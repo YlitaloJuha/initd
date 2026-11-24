@@ -18,6 +18,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     private let catchUp: CatchUpStore
     private let fileViewer: FileViewController
     private let files: FilesModel
+    private let team: TeamStore
     private let branches = BranchController(identifier: MainWindowController.branchToolbarItem)
     private let palette = PaletteController()
     private let attention = Attention()
@@ -58,9 +59,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         ))
         home.sizingOptions = []
         let fileViewer = FileViewController()
+        let team = TeamStore()
+        let teamScreen = NSHostingController(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
+        teamScreen.sizingOptions = []
         let homeRepo = NSHostingController(rootView: HomeView(store: store))
         homeRepo.sizingOptions = []
-        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer, .homeRepo: homeRepo])
+        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer, .homeRepo: homeRepo, .team: teamScreen])
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 380
 
@@ -103,6 +107,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.catchUp = catchUp
         self.fileViewer = fileViewer
         self.files = files
+        self.team = team
         super.init(window: window)
 
         let toolbar = NSToolbar(identifier: "initd.main")
@@ -174,6 +179,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self.showSelection()
             self.chat.previewComposer("About \(path): ")
             self.chat.focusComposer()
+        }
+        deskActions.openBranch = { [weak self] item in
+            guard let self else { return }
+            self.store.selectedID = item.repo.id
+            DispatchQueue.main.async {
+                self.chat.show(ChatTarget(repo: item.repo, readOnlyRef: item.branch.name, author: item.branch.author, home: self.store.home?.url))
+            }
         }
         deskActions.open = { [weak self] repo in self?.store.selectedID = repo.id }
         deskActions.refresh = { [weak self] in self?.loadCatchUp(fetch: false) }
@@ -282,6 +294,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             window?.title = "Home"
             window?.subtitle = store.home?.name ?? ""
             branches.show(nil)
+            return
+        }
+        if store.selectedID == WorkspaceStore.teamID {
+            content.show(.team)
+            window?.title = "Team"
+            window?.subtitle = "branches by other people"
+            branches.show(nil)
+            let repos = store.repos
+            Task { await team.load(repos) }
             return
         }
         if store.showingCatchUp {
@@ -507,6 +528,7 @@ final class DeskActions {
     var open: ((Repo) -> Void)?
     var rebase: ((RepoNews) -> Void)?
     var refresh: (() -> Void)?
+    var openBranch: ((TeamBranch) -> Void)?
 }
 
 /// The middle pane: the conversation, with the catch-up or the pull request desk laid over it.

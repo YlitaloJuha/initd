@@ -82,11 +82,12 @@ final class BranchController: NSObject, NSMenuDelegate {
             self.mine = mine
             self.theirs = theirs
             self.rebuild()
-            await self.summarise(theirs, in: repo)
+            await Self.summarise(theirs, in: repo)
+            if repo.id == self.repo?.id { self.rebuild() }
         }
     }
 
-    private static func load(_ repo: Repo) async -> ([Branch], [Branch]) {
+    static func load(_ repo: Repo) async -> ([Branch], [Branch]) {
         let format = ["%(refname)", "%(authorname)", "%(authoremail:trim)", "%(committerdate:relative)", "%(subject)", "%(objectname:short)", "%(HEAD)"].joined(separator: "%09")
         async let refsResult = Shell.run("git", ["for-each-ref", "--sort=-committerdate", "--format=\(format)", "refs/heads", "refs/remotes"], in: repo.url)
         async let emailResult = Shell.run("git", ["config", "user.email"], in: repo.url)
@@ -181,17 +182,21 @@ final class BranchController: NSObject, NSMenuDelegate {
 
     // MARK: Summaries
 
+    nonisolated static func summaryKey(_ branch: Branch, in repo: Repo) -> String {
+        "branch:\(repo.id):\(branch.name)@\(branch.sha)"
+    }
+
     private func summaryKey(_ branch: Branch) -> String {
         "branch:\(repo?.id ?? ""):\(branch.name)@\(branch.sha)"
     }
 
     /// One short model call for all colleague branches that have no cached summary yet.
-    @MainActor
-    private func summarise(_ branches: [Branch], in repo: Repo) async {
-        let missing = branches.filter { summaries.value(for: summaryKey($0)) == nil }.prefix(8)
+    static func summarise(_ branches: [Branch], in repo: Repo) async {
+        let summaries = SummaryCache.shared
+        let missing = branches.filter { summaries.value(for: summaryKey($0, in: repo)) == nil }.prefix(8)
         guard !missing.isEmpty else { return }
 
-        let base = await Self.baseBranch(of: repo)
+        let base = await baseBranch(of: repo)
         var sections: [String] = []
         for branch in missing {
             let log = await Shell.run("git", ["log", "--format=%s", "-n", "12", "\(base)..\(branch.name)"], in: repo.url)
@@ -209,9 +214,8 @@ final class BranchController: NSObject, NSMenuDelegate {
         for branch in missing {
             // Be lenient about how the model spelled the key.
             let match = answers.first { $0.key == branch.shortName || $0.key.hasSuffix(branch.shortName) }
-            if let text = match?.value as? String { summaries.set(text, for: summaryKey(branch)) }
+            if let text = match?.value as? String { summaries.set(text, for: summaryKey(branch, in: repo)) }
         }
-        if repo.id == self.repo?.id { rebuild() }
     }
 
     static func baseBranch(of repo: Repo) async -> String {

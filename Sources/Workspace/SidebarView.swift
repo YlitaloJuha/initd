@@ -81,6 +81,10 @@ struct SidebarView: View {
                     Image(systemName: "sun.horizon").frame(width: 16).foregroundStyle(Color.themeMuted)
                     Text("Catch-up")
                 }
+                SidebarRow(selected: store.selectedID == WorkspaceStore.teamID) { store.selectedID = WorkspaceStore.teamID } content: {
+                    Image(systemName: "person.2").frame(width: 16).foregroundStyle(Color.themeMuted)
+                    Text("Team")
+                }
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
                     Image(systemName: "arrow.triangle.pull").frame(width: 16).foregroundStyle(Color.themeMuted)
                     Text("Pull requests")
