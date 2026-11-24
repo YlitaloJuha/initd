@@ -71,7 +71,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
     private func applyColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = Theme.raised.cgColor
-            layer?.borderColor = NSColor(white: 0.24, alpha: 1).cgColor
+            layer?.borderColor = Theme.inputBorder.cgColor
         }
     }
 

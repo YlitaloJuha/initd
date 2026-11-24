@@ -1,21 +1,57 @@
 import AppKit
 import SwiftUI
 
-/// The look: flat, neutral black, like a dark code editor. No translucency, no tint from the wallpaper,
-/// one warm accent reserved for Claude and for things that need you.
+/// The look: flat and neutral, like a code editor. No translucency, no tint from the wallpaper,
+/// one warm accent reserved for Claude and for things that need you. Dark is the default; every colour
+/// also has a light value so the same views work in both.
 enum Theme {
-    static let background = NSColor(srgbRed: 0x1F / 255, green: 0x1F / 255, blue: 0x1F / 255, alpha: 1) // editor
-    static let side = NSColor(srgbRed: 0x18 / 255, green: 0x18 / 255, blue: 0x18 / 255, alpha: 1) // sidebar, title bar, panels
-    static let raised = NSColor(srgbRed: 0x25 / 255, green: 0x25 / 255, blue: 0x26 / 255, alpha: 1) // popovers, inputs
-    static let border = NSColor(srgbRed: 0x2B / 255, green: 0x2B / 255, blue: 0x2B / 255, alpha: 1)
-    static let selection = NSColor(srgbRed: 0x2F / 255, green: 0x31 / 255, blue: 0x33 / 255, alpha: 1)
-    static let text = NSColor(srgbRed: 0xCC / 255, green: 0xCC / 255, blue: 0xCC / 255, alpha: 1)
-    static let strong = NSColor(srgbRed: 0xE6 / 255, green: 0xE6 / 255, blue: 0xE6 / 255, alpha: 1)
-    static let muted = NSColor(srgbRed: 0x8C / 255, green: 0x8C / 255, blue: 0x8C / 255, alpha: 1)
-    static let faint = NSColor(srgbRed: 0x5C / 255, green: 0x5C / 255, blue: 0x5C / 255, alpha: 1)
-    static let accent = NSColor(srgbRed: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255, alpha: 1)
+    static let background = dynamic(dark: 0x1F1F1F, light: 0xFFFFFF) // editor
+    static let side = dynamic(dark: 0x181818, light: 0xF8F8F8) // sidebar, title bar, panels
+    static let raised = dynamic(dark: 0x252526, light: 0xF3F3F3) // popovers, inputs
+    static let border = dynamic(dark: 0x2B2B2B, light: 0xE5E5E5)
+    static let inputBorder = dynamic(dark: 0x3D3D3D, light: 0xCECECE)
+    static let selection = dynamic(dark: 0x2F3133, light: 0xE8E8E8)
+    static let text = dynamic(dark: 0xCCCCCC, light: 0x3B3B3B)
+    static let strong = dynamic(dark: 0xE6E6E6, light: 0x1F1F1F)
+    static let muted = dynamic(dark: 0x8C8C8C, light: 0x6E6E6E)
+    static let faint = dynamic(dark: 0x5C5C5C, light: 0xA0A0A0)
+    static let accent = dynamic(dark: 0xD97757, light: 0xC2603D)
+    static let codeBackground = dynamic(dark: 0x2C2C2C, light: 0xEFEFEF)
 
-    static let appearance = NSAppearance(named: .darkAqua)
+    // Source control and diffs
+    static let added = dynamic(dark: 0x8FC98F, light: 0x2C7A43)
+    static let removed = dynamic(dark: 0xF08F7A, light: 0xC2391B)
+    static let modified = dynamic(dark: 0xE2C08D, light: 0x8F6A1E)
+
+    // Syntax
+    static let syntaxKeyword = dynamic(dark: 0xC586C0, light: 0xAF00DB)
+    static let syntaxString = dynamic(dark: 0xCE9178, light: 0xA31515)
+    static let syntaxComment = dynamic(dark: 0x6A9955, light: 0x008000)
+    static let syntaxNumber = dynamic(dark: 0xB5CEA8, light: 0x098658)
+
+    /// "dark" (default), "light" or "system".
+    static var appearance: NSAppearance? {
+        switch UserDefaults.standard.string(forKey: Settings.appearance) ?? "dark" {
+        case "light": return NSAppearance(named: .aqua)
+        case "system": return nil
+        default: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    private static func dynamic(dark: UInt32, light: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255, blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+        }
+    }
+}
+
+/// Names of the user's settings, stored in UserDefaults.
+enum Settings {
+    static let appearance = "appearance"
+    static let codeFont = "codeFont" // a font family name; empty means the system monospaced font
+    static let serifReplies = "serifReplies"
+    static let model = "model" // empty means Claude Code's own default
 }
 
 extension Color {

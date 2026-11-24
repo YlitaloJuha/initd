@@ -3,8 +3,21 @@ import AppKit
 /// Text styles for the conversation, and a small markdown renderer for finished replies.
 /// While a reply streams it is shown as plain text; when a block ends it is re-rendered once.
 enum ChatStyle {
-    static let bodyFont = NSFont.systemFont(ofSize: 13.5)
-    static let codeFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+    /// Claude's replies: the system font, or the system serif when the user prefers it.
+    static var bodyFont: NSFont {
+        let system = NSFont.systemFont(ofSize: 13.5)
+        guard UserDefaults.standard.bool(forKey: Settings.serifReplies),
+              let serif = system.fontDescriptor.withDesign(.serif), let font = NSFont(descriptor: serif, size: 14.5)
+        else { return system }
+        return font
+    }
+
+    /// Code: the chosen fixed-width family, or the system monospaced font.
+    static var codeFont: NSFont {
+        let family = UserDefaults.standard.string(forKey: Settings.codeFont) ?? ""
+        if !family.isEmpty, let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: 12.5) { return font }
+        return NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+    }
 
     private static func paragraph(before: CGFloat = 0, after: CGFloat = 8, line: CGFloat = 3, indent: CGFloat = 0, firstIndent: CGFloat? = nil) -> NSMutableParagraphStyle {
         let p = NSMutableParagraphStyle()
@@ -117,7 +130,7 @@ enum ChatStyle {
         return NSAttributedString(string: text, attributes: [
             .font: codeFont,
             .foregroundColor: Theme.text,
-            .backgroundColor: NSColor.white.withAlphaComponent(0.06),
+            .backgroundColor: Theme.codeBackground,
             .paragraphStyle: p,
         ])
     }
@@ -136,7 +149,7 @@ enum ChatStyle {
             guard let number = value as? NSNumber else { return }
             let intent = InlinePresentationIntent(rawValue: number.uintValue)
             if intent.contains(.code) {
-                result.addAttributes([.font: codeFont, .backgroundColor: NSColor.white.withAlphaComponent(0.07)], range: range)
+                result.addAttributes([.font: codeFont, .backgroundColor: Theme.codeBackground], range: range)
                 return
             }
             var styled = font

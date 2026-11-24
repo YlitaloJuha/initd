@@ -106,7 +106,9 @@ final class ClaudeSession {
         ]
         if let sessionID { arguments += ["--resume", sessionID] }
         arguments += extraArguments
-        // `-claudeArguments "--model sonnet"` passes extra flags to every session.
+        let model = UserDefaults.standard.string(forKey: Settings.model) ?? ""
+        if !model.isEmpty { arguments += ["--model", model] }
+        // `-claudeArguments "--effort low"` passes extra flags to every session.
         arguments += (UserDefaults.standard.string(forKey: "claudeArguments") ?? "").split(separator: " ").map(String.init)
 
         let process = Process()

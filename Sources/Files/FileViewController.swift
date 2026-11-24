@@ -130,7 +130,7 @@ final class FileViewController: NSViewController {
 
     private static func render(diff: String) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        let added = NSColor(srgbRed: 0.56, green: 0.79, blue: 0.56, alpha: 1), removed = NSColor(srgbRed: 0.94, green: 0.56, blue: 0.48, alpha: 1)
+        let added = Theme.added, removed = Theme.removed
         var inHunk = false
         for line in diff.components(separatedBy: "\n") {
             var attributes = code

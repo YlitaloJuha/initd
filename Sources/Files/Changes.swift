@@ -19,13 +19,13 @@ struct Change: Identifiable, Hashable {
     var color: Color {
         switch status {
         case "U", "A": return Self.added
-        case "D": return Color(red: 0.78, green: 0.31, blue: 0.22)
+        case "D": return Color(nsColor: Theme.removed)
         default: return Self.modified
         }
     }
 
-    static let added = Color(red: 0.45, green: 0.79, blue: 0.57)
-    static let modified = Color(red: 0.89, green: 0.75, blue: 0.55)
+    static let added = Color(nsColor: Theme.added)
+    static let modified = Color(nsColor: Theme.modified)
 }
 
 /// What the file list needs to know beyond the tree itself: uncommitted changes and which file is open.

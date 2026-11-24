@@ -237,6 +237,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             case "palette": self.palette.toggle(over: self.window, query: parts.count > 1 ? parts[1] : "")
             case "prs": self.showPullRequests(nil)
             case "branches": self.branches.popUp(in: self.window)
+            case "settings": NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
             case "permission": self.chat.previewPermission()
             case "steps": self.chat.previewSteps()
             case "compose": self.chat.previewComposer(parts.count > 1 ? parts[1] : "")

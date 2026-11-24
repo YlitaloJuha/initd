@@ -1,8 +1,11 @@
 import AppKit
+import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = WorkspaceStore()
     private var windowController: MainWindowController?
+    private var settingsWindow: NSWindow?
+    private var appearanceObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
@@ -12,6 +15,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `-background YES` keeps the app from taking focus on launch (scripts and tests).
         if !UserDefaults.standard.bool(forKey: "background") { NSApp.activate(ignoringOtherApps: true) }
         store.restore()
+        // Follow the Appearance setting as soon as it changes.
+        appearanceObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
+            for window in NSApp.windows where window.appearance?.name != Theme.appearance?.name { window.appearance = Theme.appearance }
+        }
+    }
+
+    /// initd ▸ Settings…
+    @objc func showSettings(_ sender: Any?) {
+        if settingsWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store)))
+            window.title = "Settings"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.appearance = Theme.appearance
+            window.center()
+            settingsWindow = window
+        }
+        settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
