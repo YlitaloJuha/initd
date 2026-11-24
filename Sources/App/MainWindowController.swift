@@ -19,6 +19,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     private let fileViewer: FileViewController
     private let files: FilesModel
     private let team: TeamStore
+    private let pins: PinStore
     private let branches = BranchController(identifier: MainWindowController.branchToolbarItem)
     private let palette = PaletteController()
     private let attention = Attention()
@@ -68,7 +69,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 380
 
-        let browserItem = NSSplitViewItem(viewController: browser)
+        let pins = PinStore()
+        let pinned = NSHostingController(rootView: PinnedList(
+            store: pins,
+            openFile: { NotificationCenter.default.post(name: .openFile, object: $0) },
+            openPage: { [weak browser] in browser?.load($0) }
+        ))
+        pinned.sizingOptions = [.intrinsicContentSize]
+        let browserItem = NSSplitViewItem(viewController: RightPaneViewController(pins: pinned, browser: browser))
         browserItem.minimumThickness = 320
         browserItem.canCollapse = true
         browserItem.holdingPriority = .defaultLow - 1
@@ -108,6 +116,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.fileViewer = fileViewer
         self.files = files
         self.team = team
+        self.pins = pins
         super.init(window: window)
 
         let toolbar = NSToolbar(identifier: "initd.main")
@@ -169,6 +178,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             guard let prompt = note.object as? String else { return }
             self?.ask(prompt, remote: note.userInfo?["remote"] as? Bool ?? false)
         }
+        fileViewer.onPin = { [weak self] file in self?.pin(Pin(kind: .file, title: file.lastPathComponent, value: file.path)) }
+        browser.onPin = { [weak self] address, title in self?.pin(Pin(kind: .page, title: title, value: address)) }
         fileViewer.onClose = { [weak self] in
             self?.files.openPath = nil
             self?.showSelection()
@@ -254,6 +265,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             case "screen":
                 self.store.selectedID = parts.count > 1 && parts[1] == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
             case "settings": NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
+            case "pins":
+                self.pin(Pin(kind: .quote, title: "From house-rules.md", value: "Tests never sleep and never read the wall clock."))
+                if let repo = self.store.activeRepo { self.pin(Pin(kind: .file, title: "README.md", value: repo.url.appendingPathComponent("README.md").path)) }
+                self.pin(Pin(kind: .page, title: "CI run 88213", value: "http://localhost:8000/runs/88213"))
             case "permission": self.chat.previewPermission()
             case "steps": self.chat.previewSteps()
             case "compose": self.chat.previewComposer(parts.count > 1 ? parts[1] : "")
@@ -326,6 +341,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         branches.show(repo)
         refreshChanges()
         chat.show(repo.map { ChatTarget(repo: $0, home: store.home?.url) })
+        pins.activeKey = chat.current?.target.id
         if repo != nil, let prompt = pendingPrompt {
             pendingPrompt = nil
             chat.send(prompt)
@@ -346,6 +362,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     @objc func commitChanges(_ sender: Any?) { ask(GitPolicy.commit) }
     @objc func pushBranch(_ sender: Any?) { ask(GitPolicy.push, remote: true) }
     @objc func openPullRequest(_ sender: Any?) { ask(GitPolicy.pullRequest, remote: true) }
+
+    /// Adds something to the pinned list of the conversation in front, and makes sure the pane is showing.
+    private func pin(_ pin: Pin) {
+        pins.activeKey = chat.current?.target.id ?? store.activeRepo.map { $0.id + "@" }
+        pins.add(pin)
+        if browserItem.isCollapsed { browserItem.animator().isCollapsed = false }
+    }
+
+    /// Session ▸ Pin Selection: keep the selected text of the conversation in view.
+    @objc func pinSelection(_ sender: Any?) {
+        let text = chat.selectedText
+        guard !text.isEmpty else { return }
+        pin(Pin(kind: .quote, title: "From " + (chat.current?.target.repo.name ?? "the conversation"), value: String(text.prefix(1200))))
+    }
 
     private func refreshChanges() {
         let repo = store.activeRepo

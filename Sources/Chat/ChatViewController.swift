@@ -221,6 +221,11 @@ final class ChatViewController: NSViewController {
         return conversation
     }
 
+    /// The text currently selected in the conversation, if any.
+    var selectedText: String {
+        (textView.string as NSString).substring(with: textView.selectedRange()).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func focusComposer() {
         composer.focus()
     }

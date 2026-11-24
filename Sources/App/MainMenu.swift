@@ -66,6 +66,9 @@ enum MainMenu {
         main.addItem(submenu("Session") { m in
             m.addItem(withTitle: "Message Claude", action: #selector(MainWindowController.focusComposer(_:)), keyEquivalent: "l")
             m.addItem(withTitle: "New Session", action: #selector(MainWindowController.newSession(_:)), keyEquivalent: "n")
+            let pin = m.addItem(withTitle: "Pin Selection", action: #selector(MainWindowController.pinSelection(_:)), keyEquivalent: "p")
+            pin.keyEquivalentModifierMask = [.command, .control]
+            m.addItem(.separator())
             let commit = m.addItem(withTitle: "Commit", action: #selector(MainWindowController.commitChanges(_:)), keyEquivalent: "c")
             commit.keyEquivalentModifierMask = [.command, .option]
             let push = m.addItem(withTitle: "Push", action: #selector(MainWindowController.pushBranch(_:)), keyEquivalent: "p")

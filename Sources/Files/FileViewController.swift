@@ -11,6 +11,9 @@ final class FileViewController: NSViewController {
     var onClose: (() -> Void)?
     /// Start a message about this file: receives its path relative to the repo.
     var onAsk: ((String) -> Void)?
+    /// Keep this file beside the conversation: receives its full path.
+    var onPin: ((URL) -> Void)?
+    private var currentFile: URL?
 
     private let scrollView = NSTextView.scrollableTextView()
     private var textView: NSTextView { scrollView.documentView as! NSTextView }
@@ -43,7 +46,11 @@ final class FileViewController: NSViewController {
         bar.spacing = 10
         bar.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 12)
         bar.setViews([pathLabel], in: .leading)
-        bar.setViews([ask, close], in: .trailing)
+        let pin = NSButton(image: NSImage(systemSymbolName: "pin", accessibilityDescription: "Pin")!, target: self, action: #selector(pinPressed(_:)))
+        pin.isBordered = false
+        pin.contentTintColor = Theme.muted
+        pin.toolTip = "Pin this file beside the conversation"
+        bar.setViews([pin, ask, close], in: .trailing)
 
         let rule = RuleView()
 
@@ -96,6 +103,7 @@ final class FileViewController: NSViewController {
 
     func show(_ file: URL, in repo: Repo?) {
         loadViewIfNeeded()
+        currentFile = file
         let root = repo?.url.path ?? file.deletingLastPathComponent().path
         relativePath = file.path.hasPrefix(root + "/") ? String(file.path.dropFirst(root.count + 1)) : file.lastPathComponent
         pathLabel.stringValue = ([repo?.name].compactMap { $0 } + relativePath.split(separator: "/").map(String.init)).joined(separator: "  ›  ")
@@ -128,6 +136,7 @@ final class FileViewController: NSViewController {
     func showDiff(of path: String, in repo: Repo) {
         loadViewIfNeeded()
         relativePath = path
+        currentFile = repo.url.appendingPathComponent(path)
         isProse = false
         scrollView.rulersVisible = false
         pathLabel.stringValue = ([repo.name] + path.split(separator: "/").map(String.init)).joined(separator: "  ›  ") + "   ·   changes"
@@ -173,6 +182,10 @@ final class FileViewController: NSViewController {
         paragraph.lineSpacing = 2
         paragraph.tabStops = (1...40).map { NSTextTab(textAlignment: .left, location: CGFloat($0) * 30) }
         return [.font: ChatStyle.codeFont, .foregroundColor: Theme.text, .paragraphStyle: paragraph]
+    }
+
+    @objc private func pinPressed(_ sender: Any?) {
+        if let currentFile { onPin?(currentFile) }
     }
 
     @objc private func askPressed(_ sender: Any?) {

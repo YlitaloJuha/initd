@@ -3,6 +3,9 @@ import WebKit
 
 /// The side browser: a plain WKWebView for whatever is being served on localhost.
 final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTextFieldDelegate {
+    /// Keep the current page beside the conversation: (address, title).
+    var onPin: ((String, String) -> Void)?
+
     private let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
     private let address = NSTextField()
     private let emptyLabel = NSTextField(labelWithString: "Nothing open yet.\nType a localhost address above.")
@@ -20,7 +23,11 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
         let reloadButton = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Reload")!, target: self, action: #selector(reloadPressed(_:)))
         reloadButton.isBordered = false
 
-        let bar = NSStackView(views: [reloadButton, address])
+        let pinButton = NSButton(image: NSImage(systemSymbolName: "pin", accessibilityDescription: "Pin")!, target: self, action: #selector(pinPressed(_:)))
+        pinButton.isBordered = false
+        pinButton.toolTip = "Pin this page beside the conversation"
+
+        let bar = NSStackView(views: [reloadButton, address, pinButton])
         bar.orientation = .horizontal
         bar.spacing = 8
         bar.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
@@ -67,6 +74,11 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
         emptyLabel.isHidden = true
         webView.isHidden = false
         webView.load(URLRequest(url: url))
+    }
+
+    @objc private func pinPressed(_ sender: Any?) {
+        guard let url = webView.url else { return }
+        onPin?(url.absoluteString, webView.title?.isEmpty == false ? webView.title! : (url.host ?? url.absoluteString))
     }
 
     func reload() {
