@@ -41,6 +41,7 @@ final class Conversation {
                 houseRules = rules.name
                 system.append("These are the user's house rules, from their home repo at \(home.path). Follow them in every repo:\n\n\(rules.text)")
             }
+            system += HomeRepo.sessionInstructions(home: home, repo: target.repo.name)
         }
         if let ref = target.readOnlyRef {
             arguments += ["--disallowedTools", "Edit", "Write", "NotebookEdit"]

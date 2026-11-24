@@ -38,6 +38,9 @@ final class WorkspaceStore: ObservableObject {
     /// The home screen: what changed while you were away.
     static let catchUpID = "initd.catch-up"
     var showingCatchUp: Bool { selectedID == Self.catchUpID }
+    /// Overview screens that are not repos.
+    static let homeScreenID = "initd.home"
+    static let teamID = "initd.team"
     private static let rootKey = "workspaceRoot"
 
     var selected: Repo? { repos.first { $0.id == selectedID } }

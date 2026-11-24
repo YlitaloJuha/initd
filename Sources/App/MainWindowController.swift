@@ -58,7 +58,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         ))
         home.sizingOptions = []
         let fileViewer = FileViewController()
-        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer])
+        let homeRepo = NSHostingController(rootView: HomeView(store: store))
+        homeRepo.sizingOptions = []
+        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer, .homeRepo: homeRepo])
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 380
 
@@ -237,6 +239,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             case "palette": self.palette.toggle(over: self.window, query: parts.count > 1 ? parts[1] : "")
             case "prs": self.showPullRequests(nil)
             case "branches": self.branches.popUp(in: self.window)
+            case "screen":
+                self.store.selectedID = parts.count > 1 && parts[1] == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
             case "settings": NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
             case "permission": self.chat.previewPermission()
             case "steps": self.chat.previewSteps()
@@ -273,6 +277,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     // MARK: Showing things
 
     private func showSelection() {
+        if store.selectedID == WorkspaceStore.homeScreenID {
+            content.show(.homeRepo)
+            window?.title = "Home"
+            window?.subtitle = store.home?.name ?? ""
+            branches.show(nil)
+            return
+        }
         if store.showingCatchUp {
             content.show(.home)
             window?.title = "Catch-up"
@@ -500,7 +511,7 @@ final class DeskActions {
 
 /// The middle pane: the conversation, with the catch-up or the pull request desk laid over it.
 final class ContentViewController: NSViewController {
-    enum Overlay: Hashable { case desk, home, file }
+    enum Overlay: Hashable { case desk, home, file, homeRepo, team }
 
     private let chat: ChatViewController
     private let overlays: [Overlay: NSViewController]

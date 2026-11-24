@@ -71,6 +71,12 @@ struct SidebarView: View {
     private var repoList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if store.home != nil {
+                    SidebarRow(selected: store.selectedID == WorkspaceStore.homeScreenID) { store.selectedID = WorkspaceStore.homeScreenID } content: {
+                        Image(systemName: "house").frame(width: 16).foregroundStyle(Color.themeMuted)
+                        Text("Home")
+                    }
+                }
                 SidebarRow(selected: store.showingCatchUp) { store.selectedID = WorkspaceStore.catchUpID } content: {
                     Image(systemName: "sun.horizon").frame(width: 16).foregroundStyle(Color.themeMuted)
                     Text("Catch-up")
