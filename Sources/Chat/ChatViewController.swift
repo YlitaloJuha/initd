@@ -209,6 +209,7 @@ final class ChatViewController: NSViewController {
             guard let self, let conversation else { return }
             self.handle(event, in: conversation)
         }
+        if restore(conversation) { return conversation }
         if let rules = conversation.houseRules, let home = target.home {
             append("House rules: \(home.lastPathComponent)/\(rules)\n", ChatStyle.note, to: conversation)
         }
@@ -226,6 +227,7 @@ final class ChatViewController: NSViewController {
     func newSession() {
         guard let old = current else { return }
         old.session.terminate()
+        forget(old)
         conversations[old.target.id] = nil
         current = nil
         show(old.target)
@@ -243,6 +245,7 @@ final class ChatViewController: NSViewController {
     }
 
     func terminateAll() {
+        conversations.values.forEach(save)
         conversations.values.forEach { $0.session.terminate() }
     }
 
@@ -342,6 +345,7 @@ final class ChatViewController: NSViewController {
         conversation.textBlockStart = nil
         if let error { append(error + "\n", ChatStyle.error, to: conversation) }
         stateChanged(conversation)
+        save(conversation)
     }
 
     private func lastLine(of conversation: Conversation) -> String {
@@ -369,6 +373,48 @@ final class ChatViewController: NSViewController {
         stateChanged(conversation)
     }
 
+    // MARK: Keeping conversations between launches
+
+    /// Each conversation is stored as rich text plus the id of its Claude session, so reopening the app
+    /// shows the history and the next message continues the same session.
+    private static let storeFolder: URL = {
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("initd/conversations")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }()
+
+    private func storeURL(_ target: ChatTarget, _ suffix: String) -> URL {
+        // A short stable name derived from the repo path and branch.
+        var hash: UInt64 = 5381
+        for byte in target.id.utf8 { hash = hash &* 33 &+ UInt64(byte) }
+        return Self.storeFolder.appendingPathComponent("\(target.repo.name)-\(String(hash, radix: 16)).\(suffix)")
+    }
+
+    private func save(_ conversation: Conversation) {
+        let storage = conversation.storage
+        let range = NSRange(location: 0, length: storage.length)
+        guard storage.length > 0, let data = storage.rtf(from: range, documentAttributes: [:]) else { return }
+        try? data.write(to: storeURL(conversation.target, "rtf"), options: .atomic)
+        if let id = conversation.session.sessionID {
+            try? id.write(to: storeURL(conversation.target, "session"), atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func restore(_ conversation: Conversation) -> Bool {
+        guard let data = try? Data(contentsOf: storeURL(conversation.target, "rtf")),
+              let text = NSAttributedString(rtf: data, documentAttributes: nil), text.length > 0
+        else { return false }
+        conversation.storage.setAttributedString(text)
+        if let id = try? String(contentsOf: storeURL(conversation.target, "session"), encoding: .utf8), !id.isEmpty {
+            conversation.session.resume(id.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return true
+    }
+
+    private func forget(_ conversation: Conversation) {
+        for suffix in ["rtf", "session"] { try? FileManager.default.removeItem(at: storeURL(conversation.target, suffix)) }
+    }
+
     // MARK: Previews (launch options, for checking the UI without a model call)
 
     func previewPermission() {
@@ -389,6 +435,7 @@ final class ChatViewController: NSViewController {
         for step in ["Read · session_test.go", "Grep · time.Sleep", "Read · session.go", "Bash · go test ./auth -count=30"] { handle(.tool(step), in: conversation) }
         handle(.text("The test compares token expiry against the real clock, so a slow machine tips it over."), in: conversation)
         handle(.blockEnd, in: conversation)
+        save(conversation)
     }
 
     // MARK: Text

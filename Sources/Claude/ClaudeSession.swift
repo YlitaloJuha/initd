@@ -38,6 +38,11 @@ final class ClaudeSession {
 
     deinit { process?.terminate() }
 
+    /// Continue an earlier conversation: the next launch of the process resumes this session.
+    func resume(_ id: String) {
+        if process == nil { sessionID = id }
+    }
+
     /// Looks in the usual install locations; a GUI app does not inherit the shell's PATH.
     static func locate() -> URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
