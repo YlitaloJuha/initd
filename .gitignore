@@ -1,0 +1,7 @@
+.DS_Store
+build/
+DerivedData/
+xcuserdata/
+*.xcodeproj
+design-board/node_modules/
+design-board/dist/
