@@ -16,6 +16,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     private let pullRequests: PullRequestStore
     private let deskActions: DeskActions
     private let catchUp: CatchUpStore
+    private let fileViewer: FileViewController
+    private let files: FilesModel
     private let branches = BranchController(identifier: MainWindowController.branchToolbarItem)
     private let palette = PaletteController()
     private let attention = Attention()
@@ -36,7 +38,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let deskActions = DeskActions()
         let catchUp = CatchUpStore()
 
-        let sidebar = NSHostingController(rootView: SidebarView(store: store, activity: activity) { title, command, directory in
+        let files = FilesModel()
+        let sidebar = NSHostingController(rootView: SidebarView(store: store, activity: activity, files: files) { title, command, directory in
             runs.run(title: title, command: command, in: directory)
         })
         sidebar.sizingOptions = [] // the window decides its size, not the SwiftUI content
@@ -54,7 +57,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             open: { deskActions.open?($0) }, rebase: { deskActions.rebase?($0) }, refresh: { deskActions.refresh?() }
         ))
         home.sizingOptions = []
-        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home])
+        let fileViewer = FileViewController()
+        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer])
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 380
 
@@ -95,6 +99,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.pullRequests = pullRequests
         self.deskActions = deskActions
         self.catchUp = catchUp
+        self.fileViewer = fileViewer
+        self.files = files
         super.init(window: window)
 
         let toolbar = NSToolbar(identifier: "initd.main")
@@ -136,6 +142,37 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     private func wire() {
         deskActions.discuss = { [weak self] request in self?.discuss(request) }
+        // Clicking a file in the sidebar shows it in the middle pane.
+        NotificationCenter.default.addObserver(forName: .openFile, object: nil, queue: .main) { [weak self] note in
+            guard let self, let file = note.object as? URL else { return }
+            self.fileViewer.show(file, in: self.store.activeRepo)
+            let root = self.store.activeRepo?.url.path ?? ""
+            self.files.openPath = file.path.hasPrefix(root + "/") ? String(file.path.dropFirst(root.count + 1)) : nil
+            self.content.show(.file)
+            self.window?.subtitle = file.lastPathComponent
+        }
+        NotificationCenter.default.addObserver(forName: .openDiff, object: nil, queue: .main) { [weak self] note in
+            guard let self, let path = note.object as? String, let repo = self.store.activeRepo else { return }
+            self.fileViewer.showDiff(of: path, in: repo)
+            self.files.openPath = "diff:" + path
+            self.content.show(.file)
+            self.window?.subtitle = "Changes in " + (path as NSString).lastPathComponent
+        }
+        NotificationCenter.default.addObserver(forName: .askClaude, object: nil, queue: .main) { [weak self] note in
+            guard let prompt = note.object as? String else { return }
+            self?.ask(prompt, remote: note.userInfo?["remote"] as? Bool ?? false)
+        }
+        fileViewer.onClose = { [weak self] in
+            self?.files.openPath = nil
+            self?.showSelection()
+        }
+        fileViewer.onAsk = { [weak self] path in
+            guard let self else { return }
+            if self.store.selected == nil, let repo = self.store.activeRepo { self.store.selectedID = repo.id }
+            self.showSelection()
+            self.chat.previewComposer("About \(path): ")
+            self.chat.focusComposer()
+        }
         deskActions.open = { [weak self] repo in self?.store.selectedID = repo.id }
         deskActions.refresh = { [weak self] in self?.loadCatchUp(fetch: false) }
         deskActions.rebase = { [weak self] item in
@@ -150,7 +187,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             guard let self, self.store.selected != nil else { return }
             self.window?.subtitle = status
         }
-        chat.onActivity = { [weak self] in self?.activityChanged() }
+        chat.onActivity = { [weak self] in
+            self?.activityChanged()
+            self?.refreshChanges() // Claude may have edited files
+        }
+        runs.onChange = { [weak self] in self?.refreshChanges() }
+        store.$mode.receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshChanges() }.store(in: &bag)
         chat.onAttention = { [weak self] title, body, id, isPermission in
             self?.attention.notify(title: title, body: body, conversationID: id, isPermission: isPermission)
         }
@@ -198,6 +240,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             case "permission": self.chat.previewPermission()
             case "steps": self.chat.previewSteps()
             case "compose": self.chat.previewComposer(parts.count > 1 ? parts[1] : "")
+            case "file":
+                guard parts.count > 1, let repo = self.store.activeRepo else { break }
+                NotificationCenter.default.post(name: .openFile, object: repo.url.appendingPathComponent(parts[1]))
+            case "diff":
+                guard parts.count > 1 else { break }
+                NotificationCenter.default.post(name: .openDiff, object: parts[1])
             case "params":
                 guard parts.count > 1, let repo = self.store.activeRepo else { break }
                 let node = FileNode(url: repo.url.appendingPathComponent(parts[1]), isDirectory: false)
@@ -243,11 +291,32 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let repo = store.selected
         window?.title = repo?.name ?? "initd"
         branches.show(repo)
+        refreshChanges()
         chat.show(repo.map { ChatTarget(repo: $0, home: store.home?.url) })
         if repo != nil, let prompt = pendingPrompt {
             pendingPrompt = nil
             chat.send(prompt)
         }
+    }
+
+    /// Sends a prompt to Claude in the active repo and brings that conversation forward.
+    private func ask(_ prompt: String, remote: Bool = false) {
+        guard let repo = store.activeRepo else { return }
+        files.openPath = nil
+        if store.selectedID != repo.id { store.selectedID = repo.id }
+        DispatchQueue.main.async {
+            self.showSelection()
+            self.chat.send(prompt, remote: remote)
+        }
+    }
+
+    @objc func commitChanges(_ sender: Any?) { ask(GitPolicy.commit) }
+    @objc func pushBranch(_ sender: Any?) { ask(GitPolicy.push, remote: true) }
+    @objc func openPullRequest(_ sender: Any?) { ask(GitPolicy.pullRequest, remote: true) }
+
+    private func refreshChanges() {
+        let repo = store.activeRepo
+        Task { await files.refresh(repo) }
     }
 
     private func loadCatchUp(fetch: Bool) {
@@ -430,7 +499,7 @@ final class DeskActions {
 
 /// The middle pane: the conversation, with the catch-up or the pull request desk laid over it.
 final class ContentViewController: NSViewController {
-    enum Overlay: Hashable { case desk, home }
+    enum Overlay: Hashable { case desk, home, file }
 
     private let chat: ChatViewController
     private let overlays: [Overlay: NSViewController]

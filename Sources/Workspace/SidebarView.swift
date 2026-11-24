@@ -4,6 +4,7 @@ struct SidebarView: View {
     @ObservedObject var store: WorkspaceStore
     /// Per-repo activity dots: repo id → waiting for you (true) or working (false).
     @ObservedObject var activity: ActivityModel
+    @ObservedObject var files: FilesModel
     var run: (String, [String], URL) -> Void
 
     var body: some View {
@@ -38,11 +39,12 @@ struct SidebarView: View {
                         repoList
                     case .files:
                         if let repo = store.activeRepo {
+                            ChangesList(files: files)
                             HStack(spacing: 0) {
                                 SidebarHeader(repo.name)
                                 IgnoredFilesToggle()
                             }
-                            FilesView(repo: repo, run: run)
+                            FilesView(repo: repo, files: files, run: run)
                         } else {
                             Text("Choose a repo first")
                                 .foregroundStyle(Color.themeMuted)

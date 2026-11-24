@@ -199,15 +199,21 @@ struct Runnable {
 
 struct FilesView: View {
     let repo: Repo
+    @ObservedObject var files: FilesModel
     /// Off by default: .git, node_modules, virtual environments and build folders stay out of the way.
     @AppStorage("showIgnoredFiles") private var showAll = false
     /// (title, command, working directory)
     var run: (String, [String], URL) -> Void
 
+    private func relative(_ node: FileNode) -> String {
+        let root = repo.url.path
+        return node.url.path.hasPrefix(root + "/") ? String(node.url.path.dropFirst(root.count + 1)) : node.name
+    }
+
     var body: some View {
         let root = FileNode(url: repo.url, isDirectory: true, showAll: showAll)
         List(root.children ?? [], children: \.children) { node in
-            FileRow(node: node, repo: repo, run: run)
+            FileRow(node: node, repo: repo, change: files.status(of: relative(node)), folderChanged: node.isDirectory && files.folderHasChanges(relative(node)), isOpen: files.openPath == relative(node), run: run)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -219,6 +225,9 @@ struct FilesView: View {
 private struct FileRow: View {
     let node: FileNode
     let repo: Repo
+    let change: Change?
+    let folderChanged: Bool
+    let isOpen: Bool
     var run: (String, [String], URL) -> Void
 
     @State private var hovering = false
@@ -230,7 +239,14 @@ private struct FileRow: View {
                 .foregroundStyle(.tertiary)
                 .frame(width: 16)
             Text(node.name).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(change?.color ?? (isOpen ? Color(nsColor: Theme.strong) : Color.themeText))
             Spacer(minLength: 2)
+            if folderChanged {
+                Circle().fill(Change.modified).frame(width: 6, height: 6).help("Contains uncommitted changes")
+            }
+            if let change {
+                Text(change.status).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(change.color)
+            }
             if let runnable = node.isDirectory ? nil : node.runnable {
                 if !runnable.takesParameters || runnable.kind == .python {
                     iconButton("play.fill", help: "Run with the last values") {
@@ -250,10 +266,14 @@ private struct FileRow: View {
             }
         }
         .onHover { hovering = $0 }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !node.isDirectory { NotificationCenter.default.post(name: .openFile, object: node.url) }
+        }
         .font(.system(size: 13))
         .foregroundStyle(Color.themeText)
         .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
+        .listRowBackground(isOpen ? Color.themeSelection : Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 10))
     }
 

@@ -26,6 +26,8 @@ final class Conversation {
     /// The folded line that stands for a run of consecutive steps.
     var stepRange: NSRange?
     var stepCount = 0
+    /// True for one turn started by the Push or Pull Request button: pushing is allowed without a prompt.
+    var remoteGranted = false
     /// File name of the house rules this session was started with, if any.
     private(set) var houseRules: String?
 
@@ -48,6 +50,7 @@ final class Conversation {
                     + "Never check it out, modify files, commit or push."
             )
         }
+        if !target.isReadOnly { system.append(GitPolicy.instruction) }
         if !system.isEmpty { arguments += ["--append-system-prompt", system.joined(separator: "\n\n")] }
         session = ClaudeSession(directory: target.repo.url, extraArguments: arguments)
     }
@@ -255,7 +258,8 @@ final class ChatViewController: NSViewController {
         }
     }
 
-    func send(_ text: String) {
+    /// `remote` marks a turn the user started with the Push or Pull Request button.
+    func send(_ text: String, remote: Bool = false) {
         guard let conversation = current else { return }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
@@ -264,6 +268,7 @@ final class ChatViewController: NSViewController {
             return
         }
         append(prompt + "\n", ChatStyle.prompt, to: conversation, forceScroll: true)
+        conversation.remoteGranted = remote
         conversation.isRunning = true
         conversation.session.send(prompt)
         stateChanged(conversation)
@@ -305,6 +310,9 @@ final class ChatViewController: NSViewController {
         case .permission(let permission):
             if conversation.target.isReadOnly {
                 conversation.session.respond(to: permission, allow: false)
+            } else if permission.tool == "Bash", let command = permission.input["command"] as? String, GitPolicy.autoAllows(command, remote: conversation.remoteGranted) {
+                // Commits are Claude's job and never wait for a click; pushes only in a turn the user started with a button.
+                conversation.session.respond(to: permission, allow: true)
             } else if conversation.alwaysAllow.contains(permission.tool) {
                 conversation.session.respond(to: permission, allow: true)
             } else {
@@ -328,6 +336,7 @@ final class ChatViewController: NSViewController {
     }
 
     private func finish(_ conversation: Conversation, error: String?) {
+        conversation.remoteGranted = false
         conversation.isRunning = false
         conversation.pending = nil
         conversation.textBlockStart = nil
