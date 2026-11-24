@@ -47,6 +47,7 @@ final class FileViewController: NSViewController {
 
         let rule = RuleView()
 
+        textView.textContainer?.replaceLayoutManager(LineBackgroundLayoutManager()) // full-width diff colours
         textView.isEditable = false
         textView.isSelectable = true
         textView.usesFindBar = true
@@ -56,6 +57,13 @@ final class FileViewController: NSViewController {
         textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
         scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
+        scrollView.verticalRulerView = LineNumberRuler(textView: textView, scrollView: scrollView)
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = false
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
+            self?.scrollView.verticalRulerView?.needsDisplay = true
+        }
 
         for v in [bar, rule, scrollView] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -99,12 +107,19 @@ final class FileViewController: NSViewController {
             content = NSAttributedString(string: "This file is too large to show here (\(size / 1_000_000) MB).", attributes: ChatStyle.note)
         } else if let text = try? String(contentsOf: file, encoding: .utf8) {
             isProse = ["md", "markdown"].contains(file.pathExtension.lowercased())
-            content = isProse ? ChatStyle.markdown(text) : NSAttributedString(string: text, attributes: Self.code)
+            if isProse {
+                content = ChatStyle.markdown(text)
+            } else {
+                let code = NSMutableAttributedString(string: text, attributes: Self.code)
+                Highlighter.highlight(code, fileName: file.lastPathComponent)
+                content = code
+            }
         } else {
             isProse = true
             content = NSAttributedString(string: "This file is not text, so there is nothing to show.", attributes: ChatStyle.note)
         }
         textView.textStorage?.setAttributedString(content)
+        scrollView.rulersVisible = !isProse
         textView.scroll(.zero)
         view.needsLayout = true
     }
@@ -114,6 +129,7 @@ final class FileViewController: NSViewController {
         loadViewIfNeeded()
         relativePath = path
         isProse = false
+        scrollView.rulersVisible = false
         pathLabel.stringValue = ([repo.name] + path.split(separator: "/").map(String.init)).joined(separator: "  ›  ") + "   ·   changes"
         textView.textStorage?.setAttributedString(NSAttributedString(string: "", attributes: Self.code))
         Task { @MainActor in
@@ -141,10 +157,10 @@ final class FileViewController: NSViewController {
                 continue // file headers: the path bar already says which file this is
             } else if line.hasPrefix("+") {
                 attributes[.foregroundColor] = added
-                attributes[.backgroundColor] = added.withAlphaComponent(0.10)
+                attributes[.lineBackground] = added.withAlphaComponent(0.13)
             } else if line.hasPrefix("-") {
                 attributes[.foregroundColor] = removed
-                attributes[.backgroundColor] = removed.withAlphaComponent(0.10)
+                attributes[.lineBackground] = removed.withAlphaComponent(0.13)
             }
             out.append(NSAttributedString(string: line + "\n", attributes: attributes))
         }

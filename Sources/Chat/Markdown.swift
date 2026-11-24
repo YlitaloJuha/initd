@@ -59,6 +59,7 @@ enum ChatStyle {
     static func markdown(_ raw: String) -> NSAttributedString {
         let out = NSMutableAttributedString()
         var code: [String]?
+        var table: [String] = []
 
         func add(_ text: NSAttributedString) {
             out.append(text)
@@ -81,6 +82,15 @@ enum ChatStyle {
                 code?.append(line)
                 continue
             }
+            // Consecutive lines starting with | form a table; render it when the run ends.
+            if trimmed.hasPrefix("|") {
+                table.append(trimmed)
+                continue
+            }
+            if !table.isEmpty {
+                add(renderTable(table))
+                table = []
+            }
             if trimmed.isEmpty { continue }
 
             let indentLevel = CGFloat(line.prefix { $0 == " " }.count / 2)
@@ -99,15 +109,38 @@ enum ChatStyle {
             } else if trimmed.hasPrefix(">") {
                 let text = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
                 add(inline(text, font: bodyFont, paragraph: paragraph(indent: 14), color: Theme.muted))
-            } else if trimmed.hasPrefix("|") {
-                add(NSAttributedString(string: trimmed, attributes: [.font: codeFont, .foregroundColor: Theme.text, .paragraphStyle: paragraph(after: 1, line: 1)]))
             } else {
                 add(inline(trimmed, font: bodyFont, paragraph: paragraph()))
             }
         }
         if let lines = code { add(codeBlock(lines.joined(separator: "\n"))) }
+        if !table.isEmpty { add(renderTable(table)) }
 
         if out.length > 0 { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        return out
+    }
+
+    /// A markdown table as aligned monospaced columns with a bold header.
+    private static func renderTable(_ lines: [String]) -> NSAttributedString {
+        let rows: [[String]] = lines.map { line in
+            line.trimmingCharacters(in: CharacterSet(charactersIn: "|")).components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+        }.filter { row in !row.allSatisfy { !$0.isEmpty && $0.allSatisfy { "-: ".contains($0) } } } // drop the |---| rule
+        let columns = rows.map(\.count).max() ?? 0
+        let widths = (0..<columns).map { column in rows.map { $0.count > column ? $0[column].count : 0 }.max() ?? 0 }
+        let out = NSMutableAttributedString()
+        let style = paragraph(after: 2, line: 2)
+        style.lineBreakMode = .byClipping
+        for (index, row) in rows.enumerated() {
+            let cells = (0..<columns).map { column -> String in
+                let cell = row.count > column ? row[column] : ""
+                return cell.padding(toLength: widths[column], withPad: " ", startingAt: 0)
+            }
+            let font = index == 0 ? NSFontManager.shared.convert(codeFont, toHaveTrait: .boldFontMask) : codeFont
+            out.append(NSAttributedString(
+                string: cells.joined(separator: "   ") + (index == rows.count - 1 ? "" : "\n"),
+                attributes: [.font: font, .foregroundColor: index == 0 ? Theme.strong : Theme.text, .paragraphStyle: style]
+            ))
+        }
         return out
     }
 
