@@ -178,6 +178,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             guard let prompt = note.object as? String else { return }
             self?.ask(prompt, remote: note.userInfo?["remote"] as? Bool ?? false)
         }
+        // Shortcuts actions.
+        NotificationCenter.default.addObserver(forName: .intentCatchUp, object: nil, queue: .main) { [weak self] _ in self?.showCatchUp(nil) }
+        NotificationCenter.default.addObserver(forName: .intentAsk, object: nil, queue: .main) { [weak self] note in
+            guard let self, let name = note.userInfo?["repo"] as? String, let message = note.userInfo?["message"] as? String,
+                  let repo = self.store.repos.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+            else { return }
+            self.store.selectedID = repo.id
+            DispatchQueue.main.async {
+                self.showSelection()
+                self.chat.send(message)
+            }
+        }
         fileViewer.onPin = { [weak self] file in self?.pin(Pin(kind: .file, title: file.lastPathComponent, value: file.path)) }
         browser.onPin = { [weak self] address, title in self?.pin(Pin(kind: .page, title: title, value: address)) }
         fileViewer.onClose = { [weak self] in

@@ -67,7 +67,9 @@ final class CatchUpStore: ObservableObject {
         }
         let base = await BranchController.baseBranch(of: repo)
         let baseSHA = await git("rev-parse", "--verify", "--quiet", base)
-        guard !baseSHA.isEmpty else { return nil } // no commits yet
+        guard !baseSHA.isEmpty else { // no commits yet: still listed, so no repo silently goes missing
+            return RepoNews(repo: repo, base: "", baseSHA: "", newOnBase: 0, subjects: [], behind: 0, ahead: 0, uncommitted: 0)
+        }
 
         var newOnBase = 0
         var subjects: [String] = []
@@ -177,6 +179,7 @@ struct CatchUpView: View {
     }
 
     private func detail(_ item: RepoNews) -> String {
+        if item.baseSHA.isEmpty { return "No commits yet" }
         var parts: [String] = []
         if item.newOnBase > 0 { parts.append("\(item.newOnBase) new on \(item.base)") }
         if item.needsRebase { parts.append("\(item.repo.branch ?? "your branch") is \(item.behind) behind") }
