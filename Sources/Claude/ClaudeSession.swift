@@ -106,6 +106,9 @@ final class ClaudeSession {
         ]
         if let sessionID { arguments += ["--resume", sessionID] }
         arguments += extraArguments
+        // A PermissionRequest hook from another tool can approve a request before initd's prompt is answered.
+        // With this setting on, hooks are off for initd's sessions only; nothing in the user's own settings changes.
+        if UserDefaults.standard.bool(forKey: Settings.ownPrompts) { arguments += ["--settings", #"{"disableAllHooks": true}"#] }
         let model = UserDefaults.standard.string(forKey: Settings.model) ?? ""
         if !model.isEmpty { arguments += ["--model", model] }
         // `-claudeArguments "--effort low"` passes extra flags to every session.

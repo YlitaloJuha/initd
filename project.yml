@@ -27,3 +27,16 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: NO
         ENABLE_APP_SANDBOX: NO
+    scheme:
+      testTargets: [initdTests]
+  initdTests:
+    type: bundle.unit-test
+    platform: macOS
+    # Logic tests only: they compile the files under test directly, so the app never launches.
+    sources: [Tests, Sources/Git/GitPolicy.swift]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"

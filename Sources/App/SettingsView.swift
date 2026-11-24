@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(Settings.codeFont) private var codeFont = ""
     @AppStorage(Settings.serifReplies) private var serifReplies = false
     @AppStorage(Settings.model) private var model = ""
+    @AppStorage(Settings.ownPrompts) private var ownPrompts = false
 
     /// Every fixed-width font family installed on this Mac.
     private let monospaced: [String] = NSFontManager.shared.availableFontFamilies.filter { family in
@@ -44,6 +45,10 @@ struct SettingsView: View {
                     Text("Haiku").tag("haiku")
                 }
                 Text("Applies to sessions started after the change. Summaries always use a small model.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Only initd answers permission prompts", isOn: $ownPrompts)
+                Text("Turns off Claude Code hooks for sessions started here. Leave it off if another tool, such as a permission hook, should keep approving requests for you.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

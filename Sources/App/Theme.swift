@@ -52,6 +52,8 @@ enum Settings {
     static let codeFont = "codeFont" // a font family name; empty means the system monospaced font
     static let serifReplies = "serifReplies"
     static let model = "model" // empty means Claude Code's own default
+    /// When true, sessions started by initd ignore Claude Code hooks, so only initd answers permission prompts.
+    static let ownPrompts = "ownPermissionPrompts"
 }
 
 extension Color {
