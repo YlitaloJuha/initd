@@ -27,16 +27,30 @@ extension ChatViewController {
         conversation.stopRequested = false
         conversation.lastCLIMessage = nil
         conversation.activity = nil
+        applyPlanFirst(conversation)
         if let uuid = conversation.session.send(prompt) { conversation.prompts.append(SentPrompt(uuid: uuid, text: prompt)) }
         stateChanged(conversation)
+    }
+
+    /// Plan first: the message goes out in plan mode, set before it (or at launch, when the process is not running
+    /// yet). Turning the toggle off before the next message puts the session back in its usual mode.
+    private func applyPlanFirst(_ conversation: Conversation) {
+        guard !conversation.target.isReadOnly else { return }
+        if conversation.planFirst {
+            conversation.session.setPermissionMode("plan")
+            conversation.planModeFromToggle = true
+        } else if conversation.planModeFromToggle {
+            conversation.session.setPermissionMode(ClaudeSession.defaultPermissionMode)
+            conversation.planModeFromToggle = false
+        }
     }
 
     func stop() {
         guard let conversation = current, conversation.isRunning else { return }
         conversation.stopRequested = true
         if let pending = conversation.pending {
-            conversation.session.deny(pending, message: "The user stopped this turn.")
-            conversation.pending = nil
+            conversation.session.deny(pending, message: DenyMessage.stopped)
+            conversation.pendingAnswer = nil
         }
         conversation.session.interrupt()
         stateChanged(conversation)

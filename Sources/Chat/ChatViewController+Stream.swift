@@ -25,13 +25,17 @@ extension ChatViewController {
         switch event {
         case .initialized(let info):
             conversation.sessionInfo = info
+            if let mode = info.permissionMode { conversation.session.observePermissionMode(mode) }
 
         case .conversationReset:
             conversation.contextTokens = nil
             append("Context cleared. Claude starts fresh from here; the transcript above stays for reference.\n", ChatStyle.note, to: conversation)
 
         case .status(let update):
-            if let mode = update.permissionMode { conversation.sessionInfo?.permissionMode = mode }
+            if let mode = update.permissionMode {
+                conversation.sessionInfo?.permissionMode = mode
+                conversation.session.observePermissionMode(mode)
+            }
             setActivity(update.status == "compacting" ? "Compacting…" : nil, in: conversation)
 
         case .thinkingProgress:
@@ -82,7 +86,7 @@ extension ChatViewController {
 
         case .permissionWithdrawn(let id):
             guard conversation.pending?.requestID == id else { return }
-            conversation.pending = nil
+            conversation.pendingAnswer = nil
             stateChanged(conversation)
 
         case .permissionDenied(let denial):
@@ -133,7 +137,7 @@ extension ChatViewController {
     private func finish(_ conversation: Conversation, error: String?) {
         conversation.remoteGranted = false
         conversation.isRunning = false
-        conversation.pending = nil
+        conversation.pendingAnswer = nil
         conversation.textBlockStart = nil
         conversation.stopRequested = false
         conversation.activity = nil

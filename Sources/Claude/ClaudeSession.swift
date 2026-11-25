@@ -91,18 +91,40 @@ final class ClaudeSession {
         return uuid
     }
 
-    /// Lets the tool run, with its input as asked or as changed by the user.
-    func allow(_ request: PermissionRequest, updatedInput: [String: JSONValue]? = nil) {
-        answer(request, ["behavior": "allow", "updatedInput": (updatedInput ?? request.input).any])
+    /// Lets the tool run, with its input as asked or as changed by the user, and any of the CLI's suggested rules the
+    /// user chose (sent back as `updatedPermissions`, so the CLI stops asking for similar calls).
+    func allow(_ request: PermissionRequest, updatedInput: [String: JSONValue]? = nil, rules: [JSONValue] = []) {
+        respond(request, .allow(updatedInput: updatedInput ?? request.input, updatedPermissions: rules))
     }
 
     /// Refuses the tool. The message reaches Claude as the tool's result, so it should say why and what to do instead.
     func deny(_ request: PermissionRequest, message: String) {
-        answer(request, ["behavior": "deny", "message": message])
+        respond(request, .deny(message: message))
     }
 
-    private func answer(_ request: PermissionRequest, _ decision: [String: Any]) {
-        write(["type": "control_response", "response": ["subtype": "success", "request_id": request.requestID, "response": decision]])
+    /// Answers a permission request with a reply built in `Sources/Core` (questions, plans, rules).
+    func respond(_ request: PermissionRequest, _ reply: PermissionReply) {
+        guard let line = reply.line(requestID: request.requestID).object else { return }
+        write(line.any)
+    }
+
+    /// The mode every session starts in: the CLI asks before each tool it does not allow by its own rules.
+    static let defaultPermissionMode = "manual"
+    /// The mode the CLI is in, or will start in. `plan` makes Claude plan and ask (ExitPlanMode) before changing anything.
+    private(set) var permissionMode = ClaudeSession.defaultPermissionMode
+
+    /// Changes the permission mode: at once with `set_permission_mode` when the process runs (verified with
+    /// CLI 2.1.330; it reports "manual" back as "default"), otherwise from the next launch.
+    /// Sent even when the mode seems unchanged: what the app last heard may be a line behind, and a repeat is harmless.
+    func setPermissionMode(_ mode: String) {
+        permissionMode = mode
+        if let process, process.isRunning { sendControl(["subtype": "set_permission_mode", "mode": mode]) }
+    }
+
+    /// Follows a mode change the CLI reports (`system/init`, `system/status`), so the next change starts from the
+    /// truth. The CLI calls the manual mode "default".
+    func observePermissionMode(_ mode: String) {
+        permissionMode = mode == "default" ? "manual" : mode
     }
 
     /// Sends a control request (`interrupt`, `set_model`, `get_context_usage`, …). `reply` runs on the main thread when
@@ -163,7 +185,7 @@ final class ClaudeSession {
 
         var arguments = [
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "manual",
+            "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", permissionMode,
             // Echo each message back with its uuid, so the app knows what each prompt is stored under.
             "--replay-user-messages",
         ]

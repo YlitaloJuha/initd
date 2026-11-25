@@ -1,0 +1,25 @@
+commandLifecycle 1b422e97-4218-4a38-b8cd-fb753a6620d1 queued
+commandLifecycle 1b422e97-4218-4a38-b8cd-fb753a6620d1 started
+initialized session=8022061c-fe3f-459c-8eb7-0d3765be24d7 model=claude-haiku-5-5 mode=default version=2.1.330 cwd=/Users/dev/demo tools=["Bash", "Read", "Edit"] commands=["model", "context", "compact"] skills=["code-review", "simplify"]
+status requesting mode=- compact=-
+userEcho 1b422e97-4218-4a38-b8cd-fb753a6620d1 "Use your AskUserQuestion tool once to ask me two questions in one call: which colours I like (multiSelect true; options …"
+usage input=2 cacheCreation=28978 cacheRead=0 output=25
+toolStarted AskUserQuestion id=toolu_011mAzMc389oBuxeAMMGQE15 parent=- input="{\"questions\":[{\"header\":\"Colours\",\"multiSelect\":true,\"options\":[{\"description\":\"Red\",\"label\":\"Red\"},{\"description\":\"Gree…"
+permissionRequest d4ab8533-0487-48b4-9fd7-0815dcdcc5dd tool=AskUserQuestion display=AskUserQuestion toolUse=toolu_011mAzMc389oBuxeAMMGQE15 blocked=- interaction=true suggestions="[]" input="{\"questions\":[{\"header\":\"Colours\",\"multiSelect\":true,\"options\":[{\"description\":\"Red\",\"label\":\"Red\"},{\"description\":\"Gree…"
+rateLimit allowed_warning fiveHour=0.32 sevenDay=0.24
+controlResponse d4ab8533-0487-48b4-9fd7-0815dcdcc5dd ok=true payload="{\"behavior\":\"allow\",\"updatedInput\":{\"answers\":{\"Which colours do you like?\":\"Red, Blue\",\"Which size do you prefer?\":\"Lar…" error=-
+toolFinished id=toolu_011mAzMc389oBuxeAMMGQE15 error=false parent=- "Your questions have been answered: \"Which colours do you like?\"=\"Red, Blue\", \"Which size do you prefer?\"=\"Large\". You ca…"
+status requesting mode=- compact=-
+thinkingProgress 50
+thinkingProgress 222
+usage input=2 cacheCreation=1013 cacheRead=28978 output=6
+textStart
+text "\""
+text "Which colours do you like?"
+text "\"=\"Red, Blue"
+text "\", \"Which size do you pr"
+text "efer?\"=\"Large\""
+blockEnd
+rateLimit allowed_warning fiveHour=0.33 sevenDay=0.24
+turnDone success error=false turns=2 cost=0.006467 context=29993/1000000 command=- reason=completed denials=[] message=- text="\"Which colours do you like?\"=\"Red, Blue\", \"Which size do you…"
+commandLifecycle 1b422e97-4218-4a38-b8cd-fb753a6620d1 completed

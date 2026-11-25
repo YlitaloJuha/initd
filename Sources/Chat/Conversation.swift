@@ -20,9 +20,16 @@ final class Conversation {
     let storage = NSTextStorage()
     let session: ClaudeSession
     var isRunning = false
-    var pending: PermissionRequest?
-    /// Tools the user chose Always Allow for, by their real name (never the display name).
-    var alwaysAllow = Set<String>()
+    /// What waits for the user right now: a tool to allow, a question to answer or a plan to approve. The one place
+    /// to read the needs-you state of a conversation (sidebar, dock, notifications).
+    var pendingAnswer: PendingAnswer?
+    /// The request behind `pendingAnswer`, whatever its kind.
+    var pending: PermissionRequest? { pendingAnswer?.request }
+    /// The next message starts in plan mode: Claude plans, then asks (ExitPlanMode) before changing anything.
+    /// Turns itself off once a plan is approved.
+    var planFirst = false
+    /// True while the session is in plan mode because of Plan first, so turning the toggle off puts it back.
+    var planModeFromToggle = false
     var textBlockStart: Int?
     /// The folded line that stands for a run of consecutive steps, how many it stands for, and how many failed.
     var stepRange: NSRange?

@@ -26,7 +26,8 @@ final class ChatViewController: NSViewController {
     private let sendButton = NSButton()
     private let emptyLabel = NSTextField(labelWithString: "")
 
-    private let permissionBar = PermissionBar()
+    /// The permission, question or plan card above the composer.
+    private let answerCard = AnswerCard()
 
     private static let columnWidth: CGFloat = 700
 
@@ -63,16 +64,19 @@ final class ChatViewController: NSViewController {
         emptyLabel.textColor = Theme.faint
         emptyLabel.font = .systemFont(ofSize: 15)
 
-        permissionBar.onAllow = { [weak self] in self?.answer(allow: true) }
-        permissionBar.onDeny = { [weak self] in self?.answer(allow: false) }
-        permissionBar.onAlwaysAllow = { [weak self] in self?.alwaysAllowPending() }
+        answerCard.onAction = { [weak self] action in self?.perform(action) }
+        composer.onPlanFirstChange = { [weak self] on in
+            guard let self, let conversation = self.current else { return }
+            conversation.planFirst = on
+            self.refresh()
+        }
 
         let inputRow = NSStackView(views: [composer, sendButton])
         inputRow.orientation = .horizontal
         inputRow.alignment = .bottom
         inputRow.spacing = 8
 
-        let bottom = NSStackView(views: [permissionBar, inputRow])
+        let bottom = NSStackView(views: [answerCard, inputRow])
         bottom.orientation = .vertical
         bottom.alignment = .leading
         bottom.spacing = 10
@@ -92,7 +96,9 @@ final class ChatViewController: NSViewController {
             bottom.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 28),
             preferredWidth,
             bottom.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-            permissionBar.widthAnchor.constraint(equalTo: bottom.widthAnchor),
+            answerCard.widthAnchor.constraint(equalTo: bottom.widthAnchor),
+            // A tall card (several questions) scrolls inside itself rather than pushing the transcript away.
+            answerCard.heightAnchor.constraint(lessThanOrEqualTo: root.heightAnchor, multiplier: 0.6),
             inputRow.widthAnchor.constraint(equalTo: bottom.widthAnchor),
             sendButton.widthAnchor.constraint(equalToConstant: 26),
             sendButton.heightAnchor.constraint(equalToConstant: 36),
@@ -217,15 +223,19 @@ final class ChatViewController: NSViewController {
         composer.isEnabled = current != nil
         sendButton.isEnabled = current != nil
 
-        permissionBar.show(current?.pending)
+        answerCard.show(current?.pendingAnswer, root: current?.target.repo.url.path)
+        // Nothing to plan in a read-only conversation, and nothing to toggle while a card waits for an answer.
+        composer.planFirstAvailable = current.map { !$0.target.isReadOnly && $0.pendingAnswer == nil } ?? false
+        composer.planFirst = current?.planFirst ?? false
 
         if let current {
-            composer.placeholder = current.pending != nil ? "Answer above to continue…" : running ? "Claude is working…" : (current.target.isReadOnly ? "Ask about this branch…" : "Message Claude…")
+            let idle = current.target.isReadOnly ? "Ask about this branch…"
+                : current.planFirst ? "Plan first: Claude plans, then asks before changing anything…" : "Message Claude…"
+            composer.placeholder = current.pendingAnswer != nil ? "Answer above to continue…" : running ? "Claude is working…" : idle
             emptyLabel.stringValue = "Ask Claude about \(current.target.repo.name)"
             emptyLabel.isHidden = current.storage.length > 0
-            let waiting = current.pending != nil
             let working = current.stopRequested ? "Stopping…" : (current.activity ?? "Claude is working…")
-            onStatus?(waiting ? "Waiting for you" : running ? working : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? ""))
+            onStatus?(current.pendingAnswer?.waitingText ?? (running ? working : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? "")))
         } else {
             composer.placeholder = "Message Claude…"
             emptyLabel.stringValue = "Choose a repo to start"
