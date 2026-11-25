@@ -13,7 +13,7 @@ import SwiftUI
 ///     controller.status.permissionMode = "Plan"
 ///     controller.status.onModel = { anchor in … }            // optional: makes the slot a button; pop a menu from `anchor`
 ///
-/// The accent appears in the bar only for `.waiting`.
+/// The accent appears in the bar only for `.waiting`, and for context or plan usage at 80 % or more.
 final class StatusBarModel: ObservableObject {
     enum ClaudeState: Equatable {
         case ready
@@ -34,6 +34,14 @@ final class StatusBarModel: ObservableObject {
     @Published var model: String?
     @Published var context: Double?
     @Published var permissionMode: String?
+    /// The fuller of the plan's five-hour and seven-day windows, 0…1.
+    @Published var usage: Double?
+    /// Hover text: tokens, cost estimate and model id; each usage window and when it resets.
+    @Published var contextHelp: String?
+    @Published var usageHelp: String?
+    /// From 80 % up, context and usage take the accent: they will need the user soon.
+    @Published var contextNeedsYou = false
+    @Published var usageNeedsYou = false
 
     // Running scripts
     @Published var running = 0
@@ -51,6 +59,7 @@ final class StatusBarModel: ObservableObject {
     var onClaude: ((NSView) -> Void)?
     var onModel: ((NSView) -> Void)?
     var onContext: ((NSView) -> Void)?
+    var onUsage: ((NSView) -> Void)?
     var onPermissionMode: ((NSView) -> Void)?
 }
 
@@ -85,7 +94,13 @@ struct StatusBarView: View {
             }
             if let context = model.context {
                 let text = StatusText.context(context)
-                StatusItem(symbol: "circle.dashed", text: text, help: "Context window in use", label: "Context \(text) used", action: model.onContext)
+                StatusItem(symbol: "circle.dashed", text: text, help: model.contextHelp ?? "Context window in use", label: "Context \(text) used",
+                           tint: model.contextNeedsYou ? .themeAccent : nil, action: model.onContext)
+            }
+            if let usage = model.usage {
+                let text = StatusText.context(usage)
+                StatusItem(symbol: "gauge.with.dots.needle.33percent", text: text, help: model.usageHelp ?? "Plan usage", label: "Plan usage \(text)",
+                           tint: model.usageNeedsYou ? .themeAccent : nil, action: model.onUsage)
             }
             if let mode = model.permissionMode {
                 StatusItem(text: mode, help: "Permission mode", label: "Permission mode \(mode)", action: model.onPermissionMode)

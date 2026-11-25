@@ -29,7 +29,9 @@ enum StreamEvent: Equatable {
     case toolFinished(ToolOutcome)
     /// Token use of one model call at the top level; its input side is how full the context is.
     case usage(CallUsage)
-    /// `system/task_*`: a subagent or background task started, progressed or finished.
+    /// `system/task_*`: a subagent or background task started, progressed or finished. Also `system/task_summary`
+    /// (a live phrase for the running turn, in `summary`) and `system/post_turn_summary` (a summary of the turn that
+    /// ended: `status` is its category, `summary` its detail, `needsAction` what the user should do, if anything).
     case task(TaskUpdate)
 
     /// `control_request/can_use_tool`: the CLI asks the app whether a tool may run.
@@ -128,6 +130,8 @@ struct TaskUpdate: Equatable {
     /// "completed", "failed", … when the task ends.
     var status: String?
     var summary: String?
+    /// `post_turn_summary` only: what the user needs to do, as the CLI words it.
+    var needsAction: String?
 }
 
 struct PermissionRequest: Equatable {

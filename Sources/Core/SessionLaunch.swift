@@ -1,7 +1,7 @@
 import Foundation
 
 /// Choices about a launch that are not read from files: what the composer, Settings or a mode decide.
-/// Nil means "leave it to Claude Code" (or, this batch, to `ClaudeSession`'s own base flags).
+/// Nil means "leave it to Claude Code". `SessionAssembler` is the only source of these flags.
 struct LaunchOptions: Equatable {
     /// Turns off Claude Code hooks for this session, so only initd answers permission prompts.
     var disableAllHooks = false
@@ -10,14 +10,14 @@ struct LaunchOptions: Equatable {
     var protectHome = false
     var model: String?
     var effort: String?
-    /// "plan", "manual", …; passed after `ClaudeSession`'s own `--permission-mode`, so it wins.
+    /// "plan", "manual", …; the one `--permission-mode` of the launch.
     var permissionMode: String?
 }
 
 /// Everything a session starts with: the appended prompt and the arguments that carry it.
 struct SessionLaunch: Equatable {
     let prompt: SessionPrompt
-    /// Flags for `ClaudeSession(directory:extraArguments:)`, in a fixed order.
+    /// Flags after `SessionAssembler.baseArguments` and any `--resume`, in a fixed order.
     let arguments: [String]
     /// The single `--settings` object, keys sorted; nil when there is nothing to set.
     let settingsJSON: String?

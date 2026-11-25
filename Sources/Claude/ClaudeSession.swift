@@ -24,7 +24,9 @@ final class ClaudeSession {
     private(set) var turnOpen = false
 
     private let directory: URL
-    private let extraArguments: [String]
+    /// Builds the launch for the permission mode the process should start in. The owner decides the rest (model,
+    /// effort, hooks), so the session holds no launch flags of its own.
+    private let launch: (_ permissionMode: String) -> SessionLaunch
     private var process: Process?
     private var input: FileHandle?
     /// The id this process was started to resume. The CLI exits before `init` when it no longer has that session.
@@ -34,9 +36,21 @@ final class ClaudeSession {
     private var unconfirmed: [[String: Any]] = []
     private var replies: [String: (ControlReply) -> Void] = [:]
 
-    init(directory: URL, extraArguments: [String] = []) {
+    init(directory: URL, launch: @escaping (_ permissionMode: String) -> SessionLaunch) {
         self.directory = directory
-        self.extraArguments = extraArguments
+        self.launch = launch
+    }
+
+    /// True while a `claude` process is running for this conversation.
+    var isLaunched: Bool { process?.isRunning == true }
+
+    /// Sends a control request built in `Sources/Core`, only when the process runs (a control request never starts
+    /// one). Returns false when there was no process to ask.
+    @discardableResult
+    func sendControlIfRunning(_ request: [String: JSONValue], reply: ((ControlReply) -> Void)? = nil) -> Bool {
+        guard isLaunched else { return false }
+        sendControl(JSONValue.object(request).any as? [String: Any] ?? [:], reply: reply)
+        return true
     }
 
     deinit { process?.terminate() }
@@ -183,21 +197,11 @@ final class ClaudeSession {
             return false
         }
 
-        var arguments = [
-            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", permissionMode,
-            // Echo each message back with its uuid, so the app knows what each prompt is stored under.
-            "--replay-user-messages",
-        ]
-        if let sessionID { arguments += ["--resume", sessionID] }
-        arguments += extraArguments
-        // A PermissionRequest hook from another tool can approve a request before initd's prompt is answered.
-        // With this setting on, hooks are off for initd's sessions only; nothing in the user's own settings changes.
-        if UserDefaults.standard.bool(forKey: Settings.ownPrompts) { arguments += ["--settings", #"{"disableAllHooks": true}"#] }
-        let model = UserDefaults.standard.string(forKey: Settings.model) ?? ""
-        if !model.isEmpty { arguments += ["--model", model] }
-        // `-claudeArguments "--effort low"` passes extra flags to every session.
-        arguments += (UserDefaults.standard.string(forKey: "claudeArguments") ?? "").split(separator: " ").map(String.init)
+        // Everything about the launch (settings, permission mode, model, effort) comes from `SessionAssembler`,
+        // asked afresh each time so a relaunch follows what the user chose since.
+        // `-claudeArguments "--debug"` passes extra flags to every session, for testing.
+        let extra = (UserDefaults.standard.string(forKey: "claudeArguments") ?? "").split(separator: " ").map(String.init)
+        let arguments = SessionAssembler.processArguments(resume: sessionID, launch: launch(permissionMode), extra: extra)
 
         let process = Process()
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()

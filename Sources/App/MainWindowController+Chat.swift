@@ -22,6 +22,19 @@ extension MainWindowController {
         case "plan": chat.previewPlan() // ExitPlanMode: the plan in the transcript, the card below
         case "planfirst": chat.composer.planFirst = true; chat.current?.planFirst = true; chat.refresh()
         case "measurecard": chat.measureCard() // the pane's width and the card's size, written into the conversation
+        // Composer controls and Claude's status (MainWindowController+Status.swift).
+        case "composer": // "composer:model" or "composer:effort" opens that menu
+            if argument == "effort" { chat.composer.showEffortMenu(nil) } else { chat.composer.showModelMenu(nil) }
+        case "model": chat.chooseModel(argument.isEmpty ? nil : argument) // "model:claude-sonnet-5-5", as chosen in the menu
+        case "effort": chat.chooseEffort(argument.isEmpty ? nil : argument) // "effort:high"
+        case "slash": // "slash:/co": typed into the composer, so the command list opens
+            chat.composer.text = argument.isEmpty ? "/" : argument
+            chat.focusComposer()
+        case "usage": // "usage:<context %>,<five-hour %>[,<seven-day %>]", e.g. "usage:38,20" quiet or "usage:86,91" accented
+            let numbers = argument.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            chat.previewUsage(context: Int(numbers.first ?? 38), fiveHour: numbers.count > 1 ? numbers[1] / 100 : nil, sevenDay: numbers.count > 2 ? numbers[2] / 100 : nil)
+        case "attach": // "attach:src/cart.ts:12-14": as Ask Claude from the reader with those lines selected
+            attachFromReader("About `\(argument)`: ")
         default: return false
         }
         return true

@@ -244,6 +244,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             if self.store.showingPullRequests, let repo = self.store.activeRepo { self.store.selectedID = repo.id }
             DispatchQueue.main.async { self.chat.send(text) }
         }
+        wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
     }
 
     func showSelection() {
@@ -407,7 +408,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             guard let self else { return }
             if self.store.selected == nil, let repo = self.store.activeRepo { self.store.selectedID = repo.id }
             self.main.reveal(.conversation)
-            self.chat.previewComposer(prefix)
+            self.attachFromReader(prefix)
             self.chat.focusComposer()
         }
         reader.onPin = { [weak self] file in self?.pin(Pin(kind: .file, title: file.lastPathComponent, value: file.path)) }
@@ -541,7 +542,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     @objc func focusComposer(_ sender: Any?) {
         let prefix = reader.messagePrefix()
         main.reveal(.conversation)
-        if let prefix { chat.previewComposer(prefix) }
+        if let prefix { attachFromReader(prefix) }
         chat.focusComposer()
     }
 
