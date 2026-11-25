@@ -103,6 +103,8 @@ extension MainWindowController {
             whenTurnRecorded(allowNone: true) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.reader.sendComments() }
             }
+        case "allowonce": // allows the next permission request in front, as Allow on its card would (for a real test turn)
+            allowWhenAsked(tries: 120)
         case "undomenu": // the menu bar cannot be pictured: say whether Session ▸ Undo Last Turn is enabled now
             whenTurnRecorded { [weak self] in
                 guard let self else { return }
@@ -116,7 +118,16 @@ extension MainWindowController {
 
     /// Runs `action` once the conversation in front has a turn record and no turn running, checking every half
     /// second for up to 20 seconds. `allowNone` runs it anyway at the end (for scopes that need no turn).
-    private func whenTurnRecorded(allowNone: Bool = false, tries: Int = 40, _ action: @escaping () -> Void) {
+    private func allowWhenAsked(tries: Int) {
+        if let pending = chat.current?.pendingAnswer, pending.kind == .permission {
+            chat.perform(.allow(rules: []))
+            return
+        }
+        guard tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.allowWhenAsked(tries: tries - 1) }
+    }
+
+    private func whenTurnRecorded(allowNone: Bool = false, tries: Int = 120, _ action: @escaping () -> Void) {
         let ready = chat.latestRecord != nil && chat.current?.isRunning == false
         if ready || tries == 0 {
             if ready || allowNone { action() } else { NSLog("initd: no turn record to act on") }
