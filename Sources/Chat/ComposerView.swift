@@ -13,8 +13,29 @@ final class ComposerView: NSView, NSTextViewDelegate {
         didSet { textView.isEditable = isEnabled; alphaValue = isEnabled ? 1 : 0.5 }
     }
 
+    /// Plan first: the next message starts in plan mode. The owner keeps the state per conversation and sets it here;
+    /// `onPlanFirstChange` reports the user's toggle (the button, or Shift-Tab in the text).
+    var planFirst = false {
+        didSet {
+            planButton.kind = planFirst ? .secondary : .ghost
+            planButton.setAccessibilityValue(planFirst ? "On" : "Off")
+        }
+    }
+    var onPlanFirstChange: ((Bool) -> Void)?
+    /// Hidden where there is nothing to plan (read-only conversations).
+    var planFirstAvailable = true {
+        didSet { planButton.isHidden = !planFirstAvailable }
+    }
+
     let textView = ComposerTextView(frame: .zero)
     private let scrollView = NSScrollView()
+    private lazy var planButton: FlatButton = {
+        let button = FlatButton(title: "Plan first", symbol: "list.bullet.clipboard", kind: .ghost, size: .compact, target: self, action: #selector(togglePlanFirst(_:)))
+        button.toolTip = "Claude plans first and asks before changing anything (Shift-Tab)"
+        button.setAccessibilityLabel("Plan first")
+        button.setAccessibilityValue("Off")
+        return button
+    }()
     private var height: NSLayoutConstraint!
 
     private static let minHeight: CGFloat = 36
@@ -48,13 +69,17 @@ final class ComposerView: NSView, NSTextViewDelegate {
         scrollView.autohidesScrollers = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
+        planButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(planButton)
 
         height = heightAnchor.constraint(equalToConstant: Self.minHeight)
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: planButton.leadingAnchor, constant: -Space.xs),
+            planButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Space.s),
+            planButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Space.s),
             height,
         ])
         applyColors()
@@ -96,7 +121,17 @@ final class ComposerView: NSView, NSTextViewDelegate {
         height.constant = min(max(wanted, Self.minHeight), Self.maxHeight)
     }
 
+    @objc private func togglePlanFirst(_ sender: Any?) {
+        guard planFirstAvailable else { return }
+        planFirst.toggle()
+        onPlanFirstChange?(planFirst)
+    }
+
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.insertBacktab(_:)) {
+            togglePlanFirst(nil)
+            return true
+        }
         guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
         if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
             textView.insertNewlineIgnoringFieldEditor(nil)
