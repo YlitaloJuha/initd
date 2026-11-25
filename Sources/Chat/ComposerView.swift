@@ -199,7 +199,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
         textHeight.constant = min(max(wanted, Metric.composerMin), Metric.composerMax)
     }
 
-    @objc private func togglePlanFirst(_ sender: Any?) {
+    @objc func togglePlanFirst(_ sender: Any?) {
         guard planFirstAvailable else { return }
         planFirst.toggle()
         onPlanFirstChange?(planFirst)

@@ -2,6 +2,11 @@ import AppKit
 
 /// The conversation: previews and test entry points.
 extension MainWindowController {
+    // Session menu items for the composer's own controls; the composer shows the menus above its chips.
+    @objc func chooseModelFromMenu(_ sender: Any?) { chat.composer.showModelMenu(sender) }
+    @objc func chooseEffortFromMenu(_ sender: Any?) { chat.composer.showEffortMenu(sender) }
+    @objc func togglePlanFirst(_ sender: Any?) { chat.composer.togglePlanFirst(sender) }
+
     func chatLaunchAction(_ name: String, _ argument: String) -> Bool {
         switch name {
         case "permission": chat.previewPermission(argument) // "permission", or "permission:risky|fetch|edit|long"

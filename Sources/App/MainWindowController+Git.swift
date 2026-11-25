@@ -73,6 +73,13 @@ extension MainWindowController: NSMenuItemValidation {
         if let decided = validateFilesMenuItem(item) { return decided }
         // Go ▸ Next That Needs You: only when some other conversation waits, failed or has an unread result.
         if item.action == #selector(showNextNeedingYou(_:)) { return nextNeedingYou != nil }
+        if item.action == #selector(togglePlanFirst(_:)) {
+            item.state = chat.composer.planFirst ? .on : .off
+            return chat.composer.planFirstAvailable && !chat.composer.isHidden
+        }
+        if item.action == #selector(chooseModelFromMenu(_:)) || item.action == #selector(chooseEffortFromMenu(_:)) {
+            return !chat.composer.isHidden && chat.composer.window != nil
+        }
         guard item.action == #selector(pushBranch(_:)) else { return true }
         guard let repo = store.activeRepo else { return false }
         return !isClaudeWorking(in: repo) && !PushState.shared.pushing.contains(repo.id)
