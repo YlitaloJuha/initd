@@ -1,0 +1,270 @@
+import CoreGraphics
+
+// Design tokens: every size, radius, type style and duration in the app. Adoption guide:
+//
+// WHERE THINGS LIVE
+//   Tokens.swift (here)      Space, Metric, IconSize, Radius, Stroke, TextStyle, Motion: use these values directly.
+//   Core/Swatch.swift        colour values (dark, light). Never use them directly: go through Theme.
+//   Theme.swift              Theme.<colour> (NSColor), Color.theme<Colour> (SwiftUI), Theme.font(TextStyle.x),
+//                            Theme.attributes(…), .textStyle(…), Theme.reduceMotion, Animation.token(…).
+//   Components.swift         FlatButtonStyle / FlatButton, CountBadge, StatusDot, Kbd / KbdView, SectionHeader,
+//                            ScreenHeader, TextTabs, RowBackground, EmptyState, Hairline, FlatTextField.
+//
+// WHICH TOKEN FOR WHICH JOB
+//   Spacing      Space: 2 4 6 8 12 16 20 24 32 40. Nothing in between.
+//   Rows         Metric.rowDense 22 (tree, changes, pins) · row 28 (rich rows, settings) · rowTwoLine 40. Headers 22.
+//   Insets       Metric.sidebarInset 12 on both sides of every sidebar row; documents use Metric.readingWidth 720.
+//   Type         TextStyle: display 26 (screen titles) · title1/2/3 22/17/15 (documents) · reading 14 (replies,
+//                markdown) · body 13 (rows, buttons) · callout 12 · caption 11 (metadata) · label 11 bold caps
+//                (section headers only) · micro 10 (badges, keycaps) · code 12.5 · mono 11 (branches, paths).
+//   Text colour  text = primary · muted = secondary · faint = timestamps, placeholders, line numbers only.
+//                On a selected row, step secondary text up a tier (faint -> muted, muted -> text).
+//   Fills        background (documents) · side (sidebar, panes) · raised (composer, popovers, fields) ·
+//                control (secondary buttons) · hover · selection · promptFill · codeBackground · accentWash.
+//   Icons        IconSize.glyph 13 pt regular in a 16 pt box (IconSize.box); chevrons 10 semibold; dots 6 / 8.
+//   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette.
+//   Motion       Motion.<duration> with Animation.token(curve, duration). Check reduce motion: fade instead of move.
+//
+// RULES
+//   - Never write a literal size, padding, radius, colour or duration in a view. Add a token here first.
+//   - Never use the accent for links, toggles, focus, navigation, file icons, tabs or "Open". Accent = Claude or
+//     "needs you". A Claude action on a secondary button gets an accent `sparkle` glyph, not accent text.
+//   - Never use .tint(.themeAccent), NSColor.linkColor, system label colours (.secondary, .tertiary), system red,
+//     Divider(), bezelColor or anything that follows the system accent or the key-window state.
+//   - Never use system materials, NSVisualEffectView, default NSPopover, Form(.grouped) or system segmented controls.
+//   - One primary (accent-filled) button per view. Everything else is secondary or ghost.
+//   - Row heights are 22, 28 or 40. Uppercase only through TextStyle.label. Mono only for code, paths, branches,
+//     commands, git letters and hashes. Digits that change use monospaced digits.
+//   - Never animate hover, selection, typing, user scroll, screen or file swaps, refreshes or theme changes.
+//   - One 1 pt border per pane edge. No boxes inside boxes, no shadows on rows, no left accent bars.
+
+/// The only spacing values. Use them for padding, stack spacing and gaps.
+enum Space {
+    static let xxs: CGFloat = 2
+    static let xs: CGFloat = 4
+    static let s: CGFloat = 6
+    static let m: CGFloat = 8
+    static let l: CGFloat = 12
+    static let xl: CGFloat = 16
+    static let xxl: CGFloat = 20
+    static let x3: CGFloat = 24
+    static let x4: CGFloat = 32
+    static let x5: CGFloat = 40
+}
+
+/// Fixed sizes of rows, bars, columns and controls.
+enum Metric {
+    /// Tree, changes, pins, palette section headers, status-bar items.
+    static let rowDense: CGFloat = 22
+    /// Single-line rich rows, settings rows, suggestion rows.
+    static let row: CGFloat = 28
+    /// Repo rows and needs-you rows: a name and a second fact.
+    static let rowTwoLine: CGFloat = 40
+    /// Rows in the Cmd-K palette.
+    static let paletteRow: CGFloat = 32
+
+    /// Section headers in the sidebar, panes and documents.
+    static let sectionHeader: CGFloat = 22
+    static let activityStrip: CGFloat = 32
+    static let statusBar: CGFloat = 22
+    static let tabStrip: CGFloat = 32
+    static let breadcrumb: CGFloat = 22
+    /// The viewer header when there are no tabs, and the browser address bar.
+    static let viewerBar: CGFloat = 32
+
+    /// Leading and trailing inset of every sidebar and pane row and header.
+    static let sidebarInset: CGFloat = 12
+    static let treeLeading: CGFloat = 4
+    /// Indent per tree level.
+    static let indent: CGFloat = 12
+    /// Disclosure column; files keep the empty column so icons line up.
+    static let twistie: CGFloat = 16
+    /// Gap from a row icon to its label.
+    static let iconGap: CGFloat = 6
+    /// Width of the reading column: chat, markdown, Catch-up, pull requests, Team, Home.
+    static let readingWidth: CGFloat = 720
+    /// Minimum space either side of the reading column.
+    static let readingMinSide: CGFloat = 24
+    /// How far a document row's hover fill reaches past its text, so the text stays on the column edge.
+    static let rowOutdent: CGFloat = 8
+    /// Text inset of prompt and code blocks; the fill outdents by this much.
+    static let blockPadH: CGFloat = 12
+    static let blockPadV: CGFloat = 8
+    static let codeBlockPad: CGFloat = 12
+    /// From the right edge of line numbers to the code.
+    static let gutterGap: CGFloat = 20
+
+    static let buttonCompact: CGFloat = 24
+    static let button: CGFloat = 28
+    /// Horizontal padding inside a compact and a regular button.
+    static let buttonPadCompact: CGFloat = 8
+    static let buttonPad: CGFloat = 12
+    static let badge: CGFloat = 16
+    /// Horizontal padding inside a count badge.
+    static let badgePad: CGFloat = 5
+    static let kbd: CGFloat = 16
+    /// Horizontal padding inside a keycap.
+    static let kbdPad: CGFloat = 4
+    /// Hit box of an icon-only action in a header.
+    static let headerAction: CGFloat = 20
+    /// Height of a flat text field.
+    static let field: CGFloat = 24
+    /// The widest an empty state's explanation runs.
+    static let emptyStateWidth: CGFloat = 360
+    static let composerMin: CGFloat = 40
+    static let composerMax: CGFloat = 168
+    static let sendButton: CGFloat = 24
+    static let paletteWidth: CGFloat = 600
+    static let paletteField: CGFloat = 48
+    static let paletteMaxRows = 9
+    static let windowMin = CGSize(width: 720, height: 480)
+}
+
+/// Icon sizes. Every row icon sits in a 16 x 16 box.
+enum IconSize {
+    static let box: CGFloat = 16
+    /// SF Symbol point size inside the box, regular weight.
+    static let glyph: CGFloat = 13
+    /// Monogram tile side; letters are 7 pt heavy rounded.
+    static let monogram: CGFloat = 13
+    /// Chevrons, separators, inline marks such as the Claude `sparkle` on a button.
+    static let small: CGFloat = 10
+    /// Status bar and breadcrumbs.
+    static let status: CGFloat = 12
+    static let activity: CGFloat = 16
+    /// The glyph above an empty state.
+    static let empty: CGFloat = 28
+    /// Change dots, review dot, the rebase dot.
+    static let dot: CGFloat = 6
+    /// Waiting and working marks.
+    static let stateDot: CGFloat = 8
+}
+
+/// Corner radii.
+enum Radius {
+    /// Inline code, monogram tiles, keycaps.
+    static let xs: CGFloat = 3
+    /// Command chips, tags, flat fields.
+    static let s: CGFloat = 4
+    /// Buttons, code and prompt blocks, row hover and selection pills.
+    static let m: CGFloat = 6
+    /// Cards, popovers, composer, settings groups.
+    static let l: CGFloat = 8
+    /// The palette panel.
+    static let xl: CGFloat = 10
+}
+
+/// Line widths.
+enum Stroke {
+    /// Borders, rules, field outlines, focus rings.
+    static let hairline: CGFloat = 1
+    /// Rings and spinner arcs.
+    static let ring: CGFloat = 1.5
+    /// Selected-tab indicator.
+    static let indicator: CGFloat = 2
+}
+
+/// A type style: size, line height and weight. Build fonts with `Theme.font(_:)` or `.textStyle(_:)`.
+struct TextSpec: Equatable {
+    enum Weight { case regular, medium, semibold, bold }
+
+    let size: CGFloat
+    let lineHeight: CGFloat
+    let weight: Weight
+    var mono = false
+    var tracking: CGFloat = 0
+    var uppercase = false
+
+    /// The same style in a different weight, for emphasis inside a style (a repo name in a row: `body.weight(.semibold)`).
+    func weight(_ weight: Weight) -> TextSpec {
+        TextSpec(size: size, lineHeight: lineHeight, weight: weight, mono: mono, tracking: tracking, uppercase: uppercase)
+    }
+
+    /// The same style in the system monospaced font (an address field: `callout.monospaced`).
+    var monospaced: TextSpec {
+        TextSpec(size: size, lineHeight: lineHeight, weight: weight, mono: true, tracking: tracking, uppercase: uppercase)
+    }
+}
+
+/// The type scale. Nothing else is allowed.
+enum TextStyle {
+    /// Screen titles: Catch-up, Home, Team, Pull requests.
+    static let display = TextSpec(size: 26, lineHeight: 32, weight: .semibold)
+    /// Document H1, empty-state titles on large panes.
+    static let title1 = TextSpec(size: 22, lineHeight: 28, weight: .semibold)
+    /// Document H2.
+    static let title2 = TextSpec(size: 17, lineHeight: 22, weight: .semibold)
+    /// Document H3, card titles, empty-state titles.
+    static let title3 = TextSpec(size: 15, lineHeight: 20, weight: .semibold)
+    /// Claude's replies, rendered markdown, the composer, screen subtitles.
+    static let reading = TextSpec(size: 14, lineHeight: 22, weight: .regular)
+    /// Replies when the serif option is on.
+    static let readingSerif = TextSpec(size: 15, lineHeight: 23, weight: .regular)
+    /// The user's message.
+    static let prompt = TextSpec(size: 14, lineHeight: 22, weight: .medium)
+    /// Rows, buttons, lists: the default UI text.
+    static let body = TextSpec(size: 13, lineHeight: 18, weight: .regular)
+    /// Status bar, breadcrumbs, notes, compact buttons.
+    static let callout = TextSpec(size: 12, lineHeight: 16, weight: .regular)
+    /// Metadata and timestamps.
+    static let caption = TextSpec(size: 11, lineHeight: 14, weight: .regular)
+    /// Section headers only.
+    static let label = TextSpec(size: 11, lineHeight: 14, weight: .bold, tracking: 0.3, uppercase: true)
+    /// Badges and keycaps (with monospaced digits).
+    static let micro = TextSpec(size: 10, lineHeight: 13, weight: .semibold)
+    /// Code in the viewer and in code blocks. `Theme.codeFont` honours the user's code font.
+    static let code = TextSpec(size: 12.5, lineHeight: 18, weight: .regular, mono: true)
+    /// Branches, paths, tool names, line numbers.
+    static let mono = TextSpec(size: 11, lineHeight: 14, weight: .regular, mono: true)
+    /// Git status letters.
+    static let monoStrong = TextSpec(size: 11, lineHeight: 14, weight: .semibold, mono: true)
+}
+
+/// Durations (seconds) and curves. Turn them into animations with `Animation.token(_:_:)` or `Theme.timing(_:)`.
+enum Motion {
+    /// A cubic Bézier timing curve.
+    struct Curve: Equatable {
+        let x1, y1, x2, y2: Double
+    }
+
+    /// Expand and collapse, list changes.
+    static let standard = Curve(x1: 0.2, y1: 0, x2: 0, y2: 1)
+    /// Overlays opening.
+    static let enter = Curve(x1: 0.22, y1: 1, x2: 0.36, y2: 1)
+    static let easeOut = Curve(x1: 0, y1: 0, x2: 0.58, y2: 1)
+    static let easeIn = Curve(x1: 0.42, y1: 0, x2: 1, y2: 1)
+    static let easeInOut = Curve(x1: 0.42, y1: 0, x2: 0.58, y2: 1)
+
+    /// Hover and selection fills: instant, always.
+    static let hover = 0.0
+    /// Row actions and indent guides appearing: opacity, linear.
+    static let reveal = 0.10
+    /// Chevron rotation: easeOut.
+    static let disclosure = 0.12
+    /// Status-bar item colour: easeOut.
+    static let statusChange = 0.15
+    /// Steps group, list insert and remove: standard.
+    static let expand = 0.18
+    /// Sidebar and right pane collapsing: easeInOut.
+    static let pane = 0.20
+    /// Permission card, jump-to-latest: easeOut, rise and fade.
+    static let cardIn = 0.20
+    /// Card fading out: easeIn.
+    static let cardOut = 0.12
+    /// Palette and popovers opening: enter, scale and fade.
+    static let overlayIn = 0.16
+    /// Overlays fading out: easeIn.
+    static let overlayOut = 0.10
+    /// The working spinner: one turn, linear, looping.
+    static let spin = 1.0
+    /// The waiting dot: opacity 1 -> 0.35 -> 1, easeInOut, looping.
+    static let pulse = 2.0
+    /// The "Working" sweep: linear, looping.
+    static let shimmer = 2.0
+    /// How far a card rises as it appears.
+    static let rise: CGFloat = 8
+    /// The scale an overlay starts from.
+    static let overlayScale: CGFloat = 0.98
+    /// The lowest opacity of the waiting pulse.
+    static let pulseLow = 0.35
+}
