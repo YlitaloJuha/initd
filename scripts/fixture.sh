@@ -119,4 +119,25 @@ git add -A; as Tess commit -q -m "Add a guide, the instruction file and sample o
 print "export const VAT = 0.24;" >> src/cart.ts
 print "\nSee docs/architecture.md for the request path." >> README.md
 print '"""Re-send invoices that failed."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--since", help="ISO date")\nprint(parser.parse_args())' > scripts/backfill.py
+
+# --- plc-line (repo health) -----------------------------------------------------------------------------
+# A TwinCAT-style project with things the health checks find: a key-shaped string (the sidebar's secret mark), a
+# CLAUDE.md that doesn't import AGENTS.md, a dead `make test`, CRLF files with no .gitattributes, an unignored .env
+# and settings.local.json, and a Safety folder (named as safety code with  -plcSafetyFolders Safety).
+mkdir -p "$ws/plc-line"/{PLC/POUs,Safety,tools,docs,.claude}; cd "$ws/plc-line"
+git init -q -b main; git config user.name Tess; git config user.email tess@example.com
+print '<?xml version="1.0"?>\n<TcSmProject Version="3.1"/>' > Line.tsproj
+print '<?xml version="1.0"?>\n<Project/>' > PLC/PLC.plcproj
+printf 'PROGRAM MAIN\r\nVAR\r\n  bStart : BOOL;\r\nEND_VAR\r\nEND_PROGRAM\r\n' > PLC/POUs/MAIN.TcPOU
+printf 'FUNCTION_BLOCK FB_EStop\r\nEND_FUNCTION_BLOCK\r\n' > Safety/FB_EStop.TcPOU
+print "# Safety project\n\nChanged only after a safety review." > Safety/README.md
+print "# plc-line\n\nPackaging line PLC (TwinCAT 3).\n\n- Build: open \`Line.tsproj\` and build \`PLC/PLC.plcproj\`.\n- Test: \`make test\`\n- Never change \`Safety/\` without a safety review." > AGENTS.md
+print "# plc-line\n\n- British spelling in comments.\n- Ask before touching the safety project." > CLAUDE.md
+# Not a real key: an obviously fake AWS-style id, put together here so this script itself never contains one.
+fake="TESTONLY00000000"
+print "\"\"\"Upload recipes to the line PC.\"\"\"\n# Not a real key: scripts/fixture.sh writes it to show the secret warning.\nACCESS_KEY_ID = \"AKIA${fake}\"" > tools/upload.py
+print "# Uploading\n\nAWS's documentation uses AKIAIOSFODNN7EXAMPLE as its sample key; the health check skips it." > docs/upload.md
+git add -A; as Tess commit -q -m "Start the line PLC project"
+print "ADS_NET_ID=5.1.204.160.1.1" > .env
+print '{ "permissions": { "allow": ["Bash(make:*)"] } }' > .claude/settings.local.json
 echo "$ws"
