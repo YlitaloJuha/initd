@@ -25,8 +25,6 @@ final class CatchUpStore: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var checked: Date?
 
-    private let cache = SummaryCache.shared
-
     @MainActor
     func load(_ repos: [Repo], fetch: Bool = true) async {
         guard !isLoading, !repos.isEmpty else { return }
@@ -95,24 +93,18 @@ final class CatchUpStore: ObservableObject {
             summary = nil
             return
         }
-        let key = "catchup:" + relevant.map { "\($0.repo.name)@\($0.baseSHA):\($0.behind)" }.joined(separator: ",")
-        if let cached = cache.value(for: key) {
+        // The key is a hash of the whole request, so it changes whenever anything the sentence is written from changes.
+        let request = CatchUpSummary.request(blocks: relevant.map {
+            CatchUpSummary.block(repo: $0.repo.name, branch: $0.repo.branch, base: $0.base, behind: $0.behind, subjects: $0.subjects)
+        })
+        if let cached = OneShotCache.shared.value(for: request.key) {
             summary = cached
             return
         }
-        let sections = relevant.map { item in
-            "### \(item.repo.name) (your branch: \(item.repo.branch ?? "?"), \(item.behind) behind \(item.base))\nNew on \(item.base):\n" + item.subjects.joined(separator: "\n")
-        }
-        let prompt = """
-        A developer just opened their workspace. In at most two plain sentences (40 words), say what landed while they were \
-        away and what it means for their own branches. No lists, no preamble.
-
-        \(sections.joined(separator: "\n\n"))
-        """
-        if let text = await Summariser.text(prompt) {
-            cache.set(text, for: key)
-            summary = text
-        }
+        summary = nil // a sentence about older news would be wrong now
+        guard case .success(let reply) = await OneShotRunner.run(request), let text = CatchUpSummary.answer(reply.object) else { return }
+        OneShotCache.shared.set(text, for: request.key, job: request.job, model: reply.model, costUSD: reply.costUSD)
+        summary = text
     }
 }
 

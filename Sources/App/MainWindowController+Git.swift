@@ -3,17 +3,74 @@ import AppKit
 /// Commit, push, pull request and branches.
 extension MainWindowController {
     @objc func commitChanges(_ sender: Any?) { ask(GitPolicy.commit) }
-    @objc func pushBranch(_ sender: Any?) { ask(GitPolicy.push, remote: true) }
     @objc func openPullRequest(_ sender: Any?) { ask(GitPolicy.pullRequest, remote: true) }
+
+    /// Session ▸ Push and the sidebar's Push button. Pushing is fully decided by the repo's state, so git runs here,
+    /// in code: no Claude turn, no permission prompt. The outcome is a note in the repo's conversation.
+    @objc func pushBranch(_ sender: Any?) {
+        guard let repo = store.activeRepo else { return }
+        let target = ChatTarget(repo: repo, home: store.home?.url)
+        // Bring the repo's conversation forward, as the other git actions do, so the note is seen where it lands.
+        files.openPath = nil
+        if store.selectedID != repo.id { store.selectedID = repo.id }
+        DispatchQueue.main.async {
+            self.showSelection()
+            guard !self.isClaudeWorking(in: repo) else {
+                self.note("Not pushed: Claude is working in this repo. Push when it has finished.", in: target)
+                return
+            }
+            guard PushState.shared.begin(repo.id) else { return } // already pushing
+            Task { @MainActor in
+                let outcome = await GitPush.run(in: repo.url)
+                PushState.shared.end(repo.id)
+                self.note(outcome.text, in: target)
+                self.refreshChanges()
+            }
+        }
+    }
+
+    /// True while a conversation about this repo has a turn running, or is waiting for an answer.
+    func isClaudeWorking(in repo: Repo) -> Bool {
+        chat.conversations.values.contains { $0.target.repo.id == repo.id && $0.isRunning }
+    }
+
+    /// A note in the repo's own conversation, even if another one has come to the front in the meantime.
+    private func note(_ text: String, in target: ChatTarget) {
+        if chat.current?.target.id == target.id {
+            chat.appendNote(text)
+        } else if let conversation = chat.conversations[target.id] {
+            conversation.storage.append(NSAttributedString(string: text + "\n", attributes: ChatStyle.note))
+        }
+    }
+
+    /// The window controller that shows this files model. The sidebar's Push button uses it to reach `pushBranch`
+    /// and to know whether Claude is working, since a nil-targeted action does not arrive while the app is in the
+    /// background.
+    static func owning(_ files: FilesModel) -> MainWindowController? {
+        NSApp.windows.lazy.compactMap { $0.windowController as? MainWindowController }.first { $0.files === files }
+    }
 
     func gitLaunchAction(_ name: String, _ argument: String) -> Bool {
         switch name {
         case "commit": commitChanges(nil)
         case "push": pushBranch(nil)
+        case "pushmenu": // the menu bar cannot be pictured: say whether Session ▸ Push would be enabled now
+            let item = NSMenuItem(title: "Push", action: #selector(pushBranch(_:)), keyEquivalent: "")
+            chat.appendNote("Session ▸ Push is " + (validateMenuItem(item) ? "enabled" : "disabled") + ".")
         case "switch": branches.pick(named: argument)
         case "branches": branches.popUp(in: window)
         default: return false
         }
         return true
+    }
+}
+
+extension MainWindowController: NSMenuItemValidation {
+    /// Session ▸ Push waits while Claude works in the repo (it may be half-way through a commit) and while a push runs.
+    /// Every other item stays enabled, as it was before this check existed.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(pushBranch(_:)) else { return true }
+        guard let repo = store.activeRepo else { return false }
+        return !isClaudeWorking(in: repo) && !PushState.shared.pushing.contains(repo.id)
     }
 }
