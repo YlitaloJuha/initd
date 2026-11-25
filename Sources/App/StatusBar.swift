@@ -7,7 +7,8 @@ import SwiftUI
 /// (position, language). Claude's slots are for the packages that know them: set them on
 /// `MainWindowController.status` and the bar follows.
 ///
-///     controller.status.claude = .working(since: turnStart)   // .waiting, .ready, or nil to hide
+///     controller.status.claude = .working(since: turnStart)   // .waiting, .review, .failed, .ready (quiet), or nil to hide
+///                                                            // (MainWindowController+Glim.swift sets it from the needs-you state)
 ///     controller.status.model = "Opus"
 ///     controller.status.context = 0.62                       // the share of the context window in use
 ///     controller.status.permissionMode = "Plan"
@@ -15,10 +16,26 @@ import SwiftUI
 ///
 /// The accent appears in the bar only for `.waiting`, and for context or plan usage at 80 % or more.
 final class StatusBarModel: ObservableObject {
+    /// Claude's state in the conversation in front. Each shows Glim in that state, beside the model's name.
     enum ClaudeState: Equatable {
+        /// Quiet: nothing runs (Glim alone, no words).
         case ready
         case working(since: Date?)
         case waiting
+        /// The turn finished and has not been looked at.
+        case review
+        case failed
+
+        /// Glim's state for this slot.
+        var glim: Glim.State {
+            switch self {
+            case .ready: return .quiet
+            case .working: return .working
+            case .waiting: return .needsYou
+            case .review: return .ready
+            case .failed: return .failed
+            }
+        }
     }
 
     // Repo
@@ -126,17 +143,21 @@ struct StatusBarView: View {
     @ViewBuilder private var claude: some View {
         switch model.claude {
         case .waiting:
-            StatusItem(state: .waiting, text: "Waiting for you", help: "Claude is waiting for your answer", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
+            StatusItem(glim: .needsYou, text: "Waiting for you", help: "Claude is waiting for your answer", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
         case .working(let since):
             if let since {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    StatusItem(state: .working, text: "Working · " + StatusText.elapsed(Int(context.date.timeIntervalSince(since))), help: "Claude is working", label: "Claude is working", action: model.onClaude)
+                    StatusItem(glim: .working, text: "Working · " + StatusText.elapsed(Int(context.date.timeIntervalSince(since))), help: "Claude is working", label: "Claude is working", action: model.onClaude)
                 }
             } else {
-                StatusItem(state: .working, text: "Working", help: "Claude is working", label: "Claude is working", action: model.onClaude)
+                StatusItem(glim: .working, text: "Working", help: "Claude is working", label: "Claude is working", action: model.onClaude)
             }
+        case .review:
+            StatusItem(glim: .ready, text: "Ready for review", help: "Claude finished: the result is ready to read", label: "Claude finished, ready for review", action: model.onClaude)
+        case .failed:
+            StatusItem(glim: .failed, text: "Stopped", help: "The last turn stopped with an error", label: "Claude stopped with an error", action: model.onClaude)
         case .ready:
-            StatusItem(text: "Ready", help: "Claude is ready", label: "Claude is ready", action: model.onClaude)
+            StatusItem(glim: .quiet, text: "", help: "Claude is quiet", label: "Claude is quiet", action: model.onClaude)
         case nil:
             EmptyView()
         }
@@ -148,7 +169,7 @@ struct StatusBarView: View {
 private struct StatusItem: View {
     var symbol: String?
     var dot: Color?
-    var state: StatusDot.State?
+    var glim: Glim.State?
     let text: String
     let help: String
     let label: String
@@ -178,21 +199,24 @@ private struct StatusItem: View {
     private func content(interactive: Bool) -> some View {
         let colour = tint ?? (hovering && interactive ? Color.themeText : .themeMuted)
         return HStack(spacing: Space.xs) {
-            if let state {
-                StatusDot(state: state).accessibilityHidden(true)
+            if let glim {
+                GlimView(state: glim)
             } else if let dot {
                 Circle().fill(dot).frame(width: IconSize.dot, height: IconSize.dot)
             } else if let symbol {
                 Image(systemName: symbol).font(.system(size: IconSize.status))
             }
-            Text(text)
-                .font(.token(mono ? TextStyle.mono : TextStyle.callout))
-                .monospacedDigit()
-                .lineLimit(1)
-                .truncationMode(.middle)
-                // As wide as the text, up to `maxWidth`, where it truncates in the middle.
-                .frame(maxWidth: maxWidth, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
+            // Quiet Claude is Glim alone, without words.
+            if !text.isEmpty {
+                Text(text)
+                    .font(.token(mono ? TextStyle.mono : TextStyle.callout))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    // As wide as the text, up to `maxWidth`, where it truncates in the middle.
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
         .foregroundStyle(colour)
         .padding(.horizontal, Space.s)

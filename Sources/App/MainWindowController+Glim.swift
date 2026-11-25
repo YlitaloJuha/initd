@@ -1,0 +1,210 @@
+import AppKit
+
+/// Glim, the app's keeper, on the surfaces the window controller owns: the status bar's Claude slot (the menu bar item
+/// is `Attention`, the sidebar rows read `ActivityModel`). Plus the launch actions that picture every state.
+extension MainWindowController {
+    /// Brings the status bar's Claude slot up to date from the conversation in front. Called from `syncNeedsYou`.
+    func updateGlim() {
+        let claude: StatusBarModel.ClaudeState?
+        if let forced = attention.forcedState {
+            claude = Self.claudeState(forced, since: Date())
+        } else if let conversation = chat.current {
+            let entry = needsYou.entries[conversation.target.id]
+            claude = Self.claudeState(Glim.state(entry?.state ?? .idle), since: entry?.since)
+        } else {
+            claude = nil
+        }
+        if status.claude != claude { status.claude = claude }
+    }
+
+    private static func claudeState(_ state: Glim.State, since: Date?) -> StatusBarModel.ClaudeState {
+        switch state {
+        case .quiet: return .ready
+        case .working: return .working(since: since)
+        case .needsYou: return .waiting
+        case .ready: return .review
+        case .failed: return .failed
+        }
+    }
+
+    // MARK: Launch actions
+
+    func glimLaunchAction(_ name: String, _ argument: String) -> Bool {
+        switch name {
+        // "glim:quiet|working|needs|ready|failed" holds the menu bar item and the status bar on that state; "glim:off"
+        // lets them follow the conversations again. Sidebar mixes come from "needs:…".
+        case "glim":
+            attention.forcedState = Self.glimState(argument)
+            updateGlim()
+        case "about":
+            NSApp.sendAction(#selector(AppDelegate.showAbout(_:)), to: nil, from: nil)
+        // "aboutsnap:<file.png>": the About window drawn into a PNG (for when the screen cannot be pictured).
+        case "aboutsnap":
+            NSApp.sendAction(#selector(AppDelegate.showAbout(_:)), to: nil, from: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                guard let frame = AboutWindow.current?.contentView?.superview,
+                      let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return }
+                frame.cacheDisplay(in: frame.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: argument))
+            }
+        // "glimsheet:<file.png>": every state and frame at every size, dark, light and in the menu bar's template ink,
+        // at 2x; the same at 1x beside it as "<file>-1x.png".
+        case "glimsheet":
+            Self.writeGlimSheet(to: argument, scale: 2)
+            Self.writeGlimSheet(to: argument.replacingOccurrences(of: ".png", with: "-1x.png"), scale: 1)
+        // "glimmenubar:<file.png>": the menu bar item's own image for each state, on a flat dark and light bar, at 2x.
+        // A status item does not show in window pictures, so this draws what the item holds.
+        case "glimmenubar":
+            writeMenuBarSheet(to: argument)
+        // "glimreport:<file>": what the menu bar item and the status bar show now, and whether the clock runs.
+        case "glimreport":
+            let lines = [
+                "menu bar glim: " + attention.glimState.rawValue,
+                "menu bar title: " + attention.menuBarTitle,
+                "status bar: " + (status.claude.map { "\($0.glim.rawValue)" } ?? "none"),
+                "clock running: \(GlimClock.shared.isRunning)",
+                "still (reduce motion): \(GlimClock.shared.isStill)",
+                "frame: \(GlimClock.shared.frame)",
+            ]
+            try? (lines.joined(separator: "\n") + "\n").write(toFile: argument, atomically: true, encoding: .utf8)
+        default: return false
+        }
+        return true
+    }
+
+    private static func glimState(_ argument: String) -> Glim.State? {
+        switch argument {
+        case "quiet": return .quiet
+        case "working": return .working
+        case "needs", "needsYou": return .needsYou
+        case "ready": return .ready
+        case "failed": return .failed
+        default: return nil
+        }
+    }
+
+    // MARK: Review sheets
+
+    /// Writes a bitmap drawn by `draw` (top-left origin, in points) at `scale` pixels per point.
+    private static func writePNG(_ size: NSSize, scale: CGFloat, to path: String, draw: () -> Void) {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: rep) else { return }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context.cgContext, flipped: true)
+        context.cgContext.translateBy(x: 0, y: size.height)
+        context.cgContext.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.current?.imageInterpolation = .none
+        draw()
+        NSGraphicsContext.restoreGraphicsState()
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    private static func label(_ text: String, at point: NSPoint, colour: NSColor) {
+        (text as NSString).draw(at: point, withAttributes: Theme.attributes(TextStyle.caption, color: colour))
+    }
+
+    /// One band per look (dark, light, the template on a dark and on a light menu bar), one row per size, one column
+    /// per state and frame.
+    private static func writeGlimSheet(to path: String, scale: CGFloat) {
+        let columns: [(Glim.State, Int, String)] = Glim.State.allCases.flatMap { state in
+            Glim.frames(state).indices.map { (state, $0, Glim.frames(state).count > 1 ? "\(state.rawValue) \($0 + 1)" : state.rawValue) }
+        }
+        let cells = [GlimCell.small, 2, GlimCell.empty, GlimCell.about]
+        let box = Glim.stateBox
+        let slot = CGFloat(box.width * GlimCell.about) + CGFloat(Space.x3)
+        let left: CGFloat = 140, top: CGFloat = 28
+        let rowHeights = cells.map { CGFloat(box.height * $0) + CGFloat(Space.xl) }
+        let band = rowHeights.reduce(0, +) + CGFloat(Space.xl)
+        let looks: [(String, Bool, Bool)] = [("Dark", true, false), ("Light", false, false), ("Menu bar, dark", true, true), ("Menu bar, light", false, true)]
+        let size = NSSize(width: left + slot * CGFloat(columns.count), height: top + band * CGFloat(looks.count))
+        writePNG(size, scale: scale, to: path) {
+            for (index, look) in looks.enumerated() {
+                let appearance = NSAppearance(named: look.1 ? .darkAqua : .aqua)!
+                appearance.performAsCurrentDrawingAppearance {
+                    let y0 = top + band * CGFloat(index)
+                    // The template's ground is a flat menu-bar grey; the others sit on the sidebar's fill.
+                    (look.2 ? NSColor(white: look.1 ? 0.165 : 0.925, alpha: 1) : Theme.side).setFill()
+                    NSRect(x: 0, y: y0, width: size.width, height: band).fill()
+                    label(look.0, at: NSPoint(x: Space.m, y: y0 + Space.m), colour: Theme.text)
+                    var y = y0 + CGFloat(Space.m)
+                    for (row, cell) in cells.enumerated() {
+                        label("\(cell) pt per cell", at: NSPoint(x: Space.m, y: y + Space.x3), colour: Theme.muted)
+                        for (column, entry) in columns.enumerated() {
+                            let image: NSImage
+                            if look.2 {
+                                image = Glim.isTemplate(entry.0) ? tinted(Glim.image(entry.0, frame: entry.1, cell: cell, look: .template), dark: look.1)
+                                    : scaled(Glim.menuBarImage(entry.0, frame: entry.1), cell: cell)
+                            } else {
+                                image = Glim.image(entry.0, frame: entry.1, cell: cell, look: look.1 ? .dark : .light)
+                            }
+                            let x = left + slot * CGFloat(column) + ((slot - image.size.width) / 2).rounded(.down)
+                            image.draw(in: NSRect(x: x, y: y, width: image.size.width, height: image.size.height), from: .zero, operation: .sourceOver,
+                                       fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.none.rawValue])
+                        }
+                        y += rowHeights[row]
+                    }
+                }
+            }
+            NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+                Theme.background.setFill()
+                NSRect(x: 0, y: 0, width: size.width, height: top).fill()
+                for (column, entry) in columns.enumerated() {
+                    label(entry.2, at: NSPoint(x: left + slot * CGFloat(column), y: Space.s), colour: Theme.muted)
+                }
+            }
+        }
+    }
+
+    /// A template image in the ink the system would give it on a dark or light bar.
+    private static func tinted(_ image: NSImage, dark: Bool) -> NSImage {
+        NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.none.rawValue])
+            (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.9).set()
+            rect.fill(using: .sourceIn)
+            return true
+        }
+    }
+
+    /// The needs-you menu bar image at a larger cell, nearest neighbour.
+    private static func scaled(_ image: NSImage, cell: Int) -> NSImage {
+        let size = NSSize(width: image.size.width * CGFloat(cell), height: image.size.height * CGFloat(cell))
+        return NSImage(size: size, flipped: false) { rect in
+            NSGraphicsContext.current?.imageInterpolation = .none
+            image.draw(in: rect)
+            return true
+        }
+    }
+
+    /// The real menu bar item's image for each state, as `Attention` sets it, on flat dark and light bars.
+    private func writeMenuBarSheet(to path: String) {
+        let saved = attention.forcedState
+        var pictures: [(Glim.State, NSBitmapImageRep, NSBitmapImageRep)] = []
+        for state in Glim.State.allCases {
+            attention.forcedState = state
+            if let dark = attention.menuBarPicture(dark: true, scale: 2), let light = attention.menuBarPicture(dark: false, scale: 2) {
+                pictures.append((state, dark, light))
+            }
+        }
+        attention.forcedState = saved
+        guard let first = pictures.first?.1 else { return }
+        let cellSize = first.size
+        let size = NSSize(width: 100 + cellSize.width * 2 + CGFloat(Space.m), height: (cellSize.height + CGFloat(Space.xs)) * CGFloat(pictures.count))
+        Self.writePNG(size, scale: 2, to: path) {
+            NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+                Theme.background.setFill()
+                NSRect(origin: .zero, size: size).fill()
+                for (index, picture) in pictures.enumerated() {
+                    let y = (cellSize.height + CGFloat(Space.xs)) * CGFloat(index)
+                    Self.label(picture.0.rawValue, at: NSPoint(x: Space.m, y: y + Space.xs), colour: Theme.text)
+                    picture.1.draw(in: NSRect(x: 100, y: y, width: cellSize.width, height: cellSize.height), from: .zero, operation: .sourceOver,
+                                   fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.none.rawValue])
+                    picture.2.draw(in: NSRect(x: 100 + cellSize.width + CGFloat(Space.m), y: y, width: cellSize.width, height: cellSize.height),
+                                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                                   hints: [.interpolation: NSImageInterpolation.none.rawValue])
+                }
+            }
+        }
+    }
+}

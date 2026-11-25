@@ -217,17 +217,11 @@ struct RepoSidebarRow: View {
         .help(line ?? "")
     }
 
-    /// Waiting: the accent dot that pulses. Working: the quiet arc. An unread result: a small dot in `text`.
-    /// A failed turn: a red mark (a circle, so it is not mistaken for the secret triangle).
+    /// Glim, small, in the repo's state: orange only when it needs you, its lamp swaying while Claude works, smiling
+    /// with a shining lamp when a result waits, its lamp a red ring when the turn failed. Quiet repos show nothing.
     @ViewBuilder private var mark: some View {
         switch state {
-        case .waiting: StatusDot(state: .waiting)
-        case .working: StatusDot(state: .working)
-        case .ready: StatusDot(state: .review)
-        case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: IconSize.small))
-                .foregroundStyle(Color.themeRemoved)
+        case .waiting, .working, .ready, .failed: GlimView(state: Glim.state(state))
         case .idle, .stopped: EmptyView()
         }
     }
