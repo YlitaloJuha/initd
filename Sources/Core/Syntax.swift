@@ -148,6 +148,18 @@ enum Tokenizer {
         }
     }
 
+    /// The same for text held in an `NSString` (an attributed string's `mutableString`, a text storage): its
+    /// UTF-16 is copied in one call, which is far faster than walking a bridged string's `utf16` view.
+    static func tokens(in text: NSString, language: SyntaxLanguage) -> [SyntaxToken] {
+        var units = [UInt16](repeating: 0, count: text.length)
+        text.getCharacters(&units, range: NSRange(location: 0, length: text.length))
+        return units.withUnsafeBufferPointer { buffer in
+            var lexer = Lexer(buffer)
+            lexer.scan(language)
+            return lexer.tokens
+        }
+    }
+
     /// Tokens for a file, or none when the language is unknown.
     static func tokens(in text: String, fileName: String) -> [SyntaxToken] {
         let firstLine = text.hasPrefix("#!") ? text.prefix(while: { $0 != "\n" }).description : nil

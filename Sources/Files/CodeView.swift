@@ -109,8 +109,10 @@ final class LineNumberRuler: NSRulerView {
 
         let glyphs = manager.glyphRange(forBoundingRect: textView.visibleRect, in: container)
         let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-        let codeSize = (textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 12.5
-        let font = NSFont.monospacedDigitSystemFont(ofSize: max(10, codeSize - 1.5), weight: .regular)
+        let codeFont = textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        // Every line shares the code font's baseline; an empty line has no glyph to ask.
+        let baselineOffset = manager.defaultBaselineOffset(for: codeFont)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: max(10, codeFont.pointSize - 1.5), weight: .regular)
         let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.lineNumber]
         let active: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.lineNumberActive]
         let focused = textView.window?.firstResponder === textView
@@ -125,7 +127,7 @@ final class LineNumberRuler: NSRulerView {
             guard start < length, start <= end else { break }
             let glyph = manager.glyphIndexForCharacter(at: start)
             let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            let baseline = fragment.minY + manager.location(forGlyphAt: glyph).y + origin.y
+            let baseline = fragment.minY + baselineOffset + origin.y
             let y = convert(NSPoint(x: 0, y: baseline), from: textView).y - font.ascender
             let label = String(line + 1) as NSString
             let attributes = line == selectedLine ? active : plain
@@ -146,9 +148,9 @@ enum Highlighter {
     /// Colours `text` in place on the calling thread. Kept for existing callers; files should use `highlighted`.
     static func highlight(_ text: NSMutableAttributedString, fileName: String) {
         guard text.length < mainThreadLimit else { return }
-        let string = text.string
-        guard let language = language(fileName: fileName, text: string) else { return }
-        apply(Tokenizer.tokens(in: string, language: language), to: text)
+        let firstLine = text.mutableString.hasPrefix("#!") ? text.mutableString.substring(with: text.mutableString.lineRange(for: NSRange(location: 0, length: 0))) : nil
+        guard let language = SyntaxLanguage.detect(fileName: fileName, firstLine: firstLine) else { return }
+        apply(Tokenizer.tokens(in: text.mutableString, language: language), to: text)
     }
 
     /// Colours a code block in place, given a markdown fence's info string (```` ```swift ````). For chat and
@@ -156,7 +158,7 @@ enum Highlighter {
     @discardableResult
     static func highlight(_ text: NSMutableAttributedString, fence: String) -> Bool {
         guard text.length < mainThreadLimit, let language = SyntaxLanguage.fromFence(fence) else { return false }
-        apply(Tokenizer.tokens(in: text.string, language: language), to: text)
+        apply(Tokenizer.tokens(in: text.mutableString, language: language), to: text)
         return true
     }
 
