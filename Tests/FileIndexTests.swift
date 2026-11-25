@@ -103,6 +103,12 @@ final class FileIndexTests: XCTestCase {
         XCTAssertTrue(first.paths.contains("notes.md"))
     }
 
+    func testASentenceIsNotSearchedForAsAFileName() {
+        let list = FileList(root: root, paths: ["src/cart.ts"])
+        XCTAssertEqual(list.search("src cart", limit: 5).count, 1)
+        XCTAssertTrue(list.search("why are the cart totals in src rounded per line", limit: 5).isEmpty)
+    }
+
     func testRecentlyOpenedFilesRiseInsideTheirTier() {
         let list = FileList(root: root, paths: ["src/cart.ts", "src/components/Cart.tsx"])
         XCTAssertEqual(list.search("cart", limit: 5).map(\.path).first, "src/cart.ts")

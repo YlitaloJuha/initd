@@ -52,7 +52,7 @@ final class FileList: @unchecked Sendable {
     /// (recently opened files) inside their tier. Ties go to the shorter name, the shorter path, then the alphabet.
     func search(_ query: String, limit: Int, boosts: [String: Int] = [:], isCancelled: () -> Bool = { false }) -> [Hit] {
         let pattern = FuzzyMatch.Pattern(query)
-        guard !pattern.isEmpty, limit > 0 else { return [] }
+        guard !pattern.isEmpty, limit > 0, !Self.isSentence(pattern) else { return [] }
         let matcher = FuzzyMatch.Matcher(pattern)
         // Boosted paths as bytes, by length, so checking a matched path costs a length lookup and rarely a compare.
         var boosted: [Int: [([UInt8], Int)]] = [:]
@@ -97,6 +97,11 @@ final class FileList: @unchecked Sendable {
             match.score = entry.score
             return Hit(path: path, match: match)
         }
+    }
+
+    /// Text too long to be a file name (a question for Claude, a pasted paragraph): not worth scanning every path for.
+    static func isSentence(_ pattern: FuzzyMatch.Pattern) -> Bool {
+        pattern.words.count > 6 || pattern.compact.count > 160
     }
 
     // MARK: Building
