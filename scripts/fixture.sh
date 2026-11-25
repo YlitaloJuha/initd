@@ -113,6 +113,92 @@ print "# demo\n\nA small shop back end.\n\n- Test: \`make test\`\n- Run: \`make 
 print -n "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" | base64 -d > docs/diagram.png
 mkdir -p data; print "order,customer,region,total" > data/orders.csv
 for i in {1..4000}; do print "$i,acme-$((i % 37)),eu,$((i * 7 % 500)).00"; done >> data/orders.csv
+# Code for the highlighter: a URL inside a string, a 3,000-line file, Swift, shell and a TwinCAT function block.
+cat > src/api.ts <<'EOF'
+import { lineTotal } from "./cart";
+
+const label = "a #b";
+const BASE = "http://localhost:8000"; // the local server
+
+/** Loads the open orders for one region. */
+export async function loadOrders(region: string): Promise<Order[]> {
+  const res = await fetch("http://localhost:8000/orders") // load orders
+  const rows: Order[] = await res.json();
+  return rows.filter((row) => /^(eu|us)$/i.test(row.region) && row.total / 2 > 0);
+}
+
+type Order = { id: number; region: string; total: number };
+export const summary = (orders: Order[]) => `${orders.length} orders, ${label}`;
+EOF
+{
+  print 'import { lineTotal } from "./cart";\ntype Line = { price: number; quantity: number; note?: string };\n'
+  for i in {1..333}; do cat <<EOF
+/** Totals for batch $i. See http://localhost:8000/docs#batch-$i */
+export function batchTotal$i(lines: Line[], rate = 0.24): number {
+  const net = lines.reduce((sum, line) => sum + lineTotal(line.price, line.quantity), 0); // before VAT
+  if (net > 1_000 && /bulk|trade/i.test(lines[0]?.note ?? "")) {
+    console.log(\`batch $i: \${net.toFixed(2)} (bulk)\`);
+  }
+  return Math.round(net * (1 + rate) * 100) / 100;
+}
+
+EOF
+  done
+} > src/big.ts
+cat > src/CartView.swift <<'EOF'
+import SwiftUI
+
+/// The basket, one row per item. Prices come from "http://localhost:8000/prices" // not a comment
+@MainActor
+struct CartView: View {
+    @State private var items: [Item] = []
+    let currency = "EUR"
+
+    var body: some View {
+        List(items) { item in
+            Text("\(item.name): \(item.price, format: .currency(code: currency))")
+        }
+        .task { items = await Item.load() } // refresh on appear
+    }
+}
+EOF
+cat > scripts/deploy.sh <<'EOF'
+#!/bin/sh
+# Deploy the shop to one region.
+set -eu
+REGION=${1:-eu}
+export PORT=8000
+echo "Deploying to $REGION on http://localhost:$PORT" # progress
+for f in src/*.ts; do
+  npx tsc --noEmit "$f" || exit 1
+done
+EOF
+chmod +x scripts/deploy.sh
+mkdir -p plc
+cat > plc/FB_Conveyor.TcPOU <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Conveyor" Id="{5d3c1a2b-0000-4000-8000-000000000001}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Conveyor
+VAR_INPUT
+    bEnable : BOOL;                  // start the belt
+    tDelay  : TIME := T#2S;          (* spin-up time *)
+END_VAR
+VAR
+    fbTimer : TON;
+    eState  : E_ConveyorState := E_ConveyorState.Idle;
+    sName   : STRING(80) := 'Belt $'A$'';
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fbTimer(IN := bEnable, PT := tDelay);
+IF fbTimer.Q AND eState = E_ConveyorState.Idle THEN
+    eState := E_ConveyorState.Running;
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>
+EOF
 git add -A; as Tess commit -q -m "Add a guide, the instruction file and sample orders"
 
 # Uncommitted work: one edit to prose, one to code, one new file.
