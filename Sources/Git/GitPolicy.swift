@@ -10,7 +10,8 @@ enum GitPolicy {
     Commit your work in this workspace without asking for confirmation: stage what belongs together, write clear \
     messages, and say briefly what you committed. Do not push and do not open or change pull requests unless the user \
     asks for it; in this app they ask with its Push and Pull Request buttons. Never force-push, reset --hard, or delete \
-    branches or files unless the user asks for that specifically.
+    branches or files unless the user asks for that specifically. Run git and gh as plain commands, one per call or \
+    joined with &&, without file redirection or command substitution; plain ones run without a permission prompt.
     """
 
     /// What the Commit button sends.
@@ -57,6 +58,8 @@ enum GitPolicy {
             guard rest.first == ")" else { return false }
             text.replaceSubrange(open.lowerBound..<text.index(after: rest.startIndex), with: "MESSAGE")
         }
+        // Merging or discarding error output writes no file; any other redirection still asks.
+        text = text.replacingOccurrences(of: #"\s*2>(&1|/dev/null)(?=[\s;|&]|$)"#, with: "", options: .regularExpression)
         if forbidden.contains(where: text.contains) { return false }
 
         let segments = text
@@ -73,6 +76,8 @@ enum GitPolicy {
         switch first {
         case "cd":
             return words.count == 2
+        case "head", "tail", "wc", "grep", "echo", "pwd", "true": // trimming or labelling output; none of these can write a file
+            return true
         case "git":
             guard words.count > 1 else { return false }
             let flags = Set(words.dropFirst(2))

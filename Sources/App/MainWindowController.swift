@@ -273,6 +273,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             switch parts[0] {
             case "palette": self.palette.toggle(over: self.window, query: parts.count > 1 ? parts[1] : "")
             case "prs": self.showPullRequests(nil)
+            case "commit": self.commitChanges(nil)
+            case "push": self.pushBranch(nil)
             case "branches": self.branches.popUp(in: self.window)
             case "screen":
                 self.store.selectedID = parts.count > 1 && parts[1] == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
