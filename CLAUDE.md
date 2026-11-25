@@ -18,10 +18,10 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 | Path | What lives there |
 | --- | --- |
 | `Sources/App` | Window, split panes, menus, toolbar, settings, Cmd-K palette, launch options. Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `BlockLayoutManager.swift` (bands and blocks in text views) |
-| `Sources/Claude` | `ClaudeSession`: the long-lived CLI process and its stream-json protocol; `Shell.run` |
+| `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run` |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, saved conversations |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
-| `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `Swatch` and `Contrast` (colour values and their contrast tests). Put logic here so it can be tested |
+| `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `StreamParser` / `StreamEvent` (everything the CLI says, as typed events), `Swatch` and `Contrast` (colour values and their contrast tests). Put logic here so it can be tested |
 | `Sources/Git` | Branch menu, summaries cache |
 | `Sources/Workspace` | Repo scan, sidebar, catch-up, home repo, team |
 | `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
@@ -52,7 +52,15 @@ KEEP=1 scripts/shot.sh /tmp/x 4 -repo demo            # same, but leaves the app
 swift scripts/press.swift <pid> "<label>"              # press a control by its accessibility label (--list shows them)
 scripts/snap.sh <pid> /tmp/y                           # picture the running app again (windows and floating panels)
 scripts/fixture.sh <dir>    # (re)create the fixture workspace: a home repo and a demo repo with branches and changes
+
+# A conversation without a model: the fake CLI plays a recorded stream (scripts/fixtures/stream/*.jsonl)
+scripts/shot.sh /tmp/x 6 -repo demo -claudeExecutable "$PWD/scripts/fake-claude.sh" \
+  -fakeStream "$PWD/scripts/fixtures/stream/tool-error.jsonl" -initialPrompt "Run the tests"
 ```
+
+More launch options for conversations: `-fakeLog <file>` (what the app wrote to the fake CLI), `-traceFile <file>` (every raw
+line in both directions), `-open "send:<text>"` (a second message), `-open newSession`. Fixtures are real recorded lines
+with paths rewritten to `/Users/dev`; a test fails if one contains another home path.
 
 The Debug build is its own app (`dev.initd.app.debug`, data in `~/Library/Application Support/initd-debug`), so it never
 shares settings or saved conversations with an installed copy.
