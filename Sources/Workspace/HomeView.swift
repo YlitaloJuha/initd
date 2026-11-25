@@ -111,7 +111,8 @@ struct HomeView: View {
             }
 
             section("Skills", count: skills.count)
-            ForEach(skills, id: \.file) { skill in file(skill.name, skill.file) }
+            // A skill is Claude's own file whether it is a SKILL.md in a folder or a single markdown file.
+            ForEach(skills, id: \.file) { skill in file(skill.name, skill.file, kind: FileKind.skill) }
             if skills.isEmpty { hint("Add markdown files to home/skills.") }
 
             section("Wiki", count: wiki.count)
@@ -148,10 +149,11 @@ struct HomeView: View {
         Image(systemName: symbol).font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeMuted).frame(width: IconSize.box)
     }
 
-    private func file(_ name: String, _ url: URL) -> some View {
+    /// A file to open, with its type's icon (or `kind`, when the section says more about it than the name does).
+    private func file(_ name: String, _ url: URL, kind: FileKind? = nil) -> some View {
         Button { NotificationCenter.default.post(name: .openFile, object: url) } label: {
             HStack(spacing: Metric.iconGap) {
-                icon("doc.text")
+                FileIconView(kind: kind ?? FileIcon.kind(for: url, isDirectory: false))
                 Text(name).textStyle(TextStyle.body).foregroundStyle(Color.themeText)
                 Spacer()
             }

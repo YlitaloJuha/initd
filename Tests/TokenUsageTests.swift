@@ -9,6 +9,8 @@ final class TokenUsageTests: XCTestCase {
         "Sources/App/BlockLayoutManager.swift",
         "Sources/App/Components.swift",
         "Sources/Browser/BrowserViewController.swift",
+        "Sources/Files/Changes.swift",
+        "Sources/Files/FileIcon.swift",
         "Sources/Pins/Pins.swift",
         "Sources/Workspace/CatchUp.swift",
         "Sources/Workspace/HomeView.swift",

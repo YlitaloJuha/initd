@@ -108,7 +108,7 @@ struct FileKind: Hashable {
     static let licence = symbol("checkmark.seal", .yellow, "Licence")
     static let changelog = symbol("clock.arrow.circlepath", .blue, "Changelog", language: "Markdown")
     static let env = symbol("key", .slate, "Environment")
-    static let docker = symbol("cube.transparent", .blue, "Docker")
+    static let docker = symbol("square.stack.3d.up", .blue, "Docker")
     static let build = symbol("hammer", .amber, "Build file")
     static let git = symbol("arrow.triangle.branch", .slate, "Git")
     static let config = symbol("gearshape", .slate, "Configuration")

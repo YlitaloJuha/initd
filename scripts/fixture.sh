@@ -69,6 +69,29 @@ print 'port: 8000\nregion: eu\nfeatures:\n  rounding: per-item' > config/setting
 print "# Architecture\n\nRequests enter through \`src/cart.ts\`; totals are rounded per line." > docs/architecture.md
 print 'from scripts import seed_db  # noqa: F401\n\n\ndef test_placeholder():\n    assert 1 + 1 == 2' > tests/test_seed.py
 print "node_modules/\n__pycache__/\n.venv/" > .gitignore
+# More file types, for the file-type icons: Swift, C/C++, SQL, HTML, JS, TOML, Docker, a licence, an env file,
+# Claude's own folder with a skill, and a TwinCAT PLC project. Part of the first commit, so no other state changes.
+mkdir -p .claude/skills/release mac native db web plc
+print '{\n  "permissions": { "allow": ["Bash(make test)"] }\n}' > .claude/settings.json
+print -- "---\nname: release\ndescription: Cut a release of the shop.\n---\n\nRun \`make test\`, then tag the commit." > .claude/skills/release/SKILL.md
+print 'func lineTotal(price: Double, quantity: Int) -> Double {\n    (price * Double(quantity) * 100).rounded() / 100\n}' > mac/Totals.swift
+print '#include "totals.h"\n\ndouble line_total(double price, int quantity) { return price * quantity; }' > native/totals.c
+print 'double line_total(double price, int quantity);' > native/totals.h
+print '#include <cmath>\n\ndouble round_cents(double value) { return std::round(value * 100) / 100; }' > native/round.cpp
+print 'CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, total NUMERIC);' > db/schema.sql
+print '<!doctype html>\n<title>Shop</title>\n<script src="../src/index.js"></script>' > web/index.html
+print 'import { lineTotal } from "./cart";\n\nconsole.log(lineTotal(2.5, 4));' > src/index.js
+print '[project]\nname = "demo"\nversion = "0.1.0"\n\n[tool.ruff]\nline-length = 120' > pyproject.toml
+print 'FROM python:3.12-slim\nCOPY . /app\nCMD ["make", "dev"]' > Dockerfile
+print 'DATABASE_URL=sqlite:///shop.db' > .env.example
+print 'MIT License\n\nCopyright (c) 2026 Tess' > LICENSE
+print '<?xml version="1.0" encoding="utf-8"?>\n<TcSmProject><Project Name="Shop"/></TcSmProject>' > plc/Shop.tsproj
+print '<?xml version="1.0" encoding="utf-8"?>\n<Project><PropertyGroup><Name>ShopPlc</Name></PropertyGroup></Project>' > plc/ShopPlc.plcproj
+print '<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n  <POU Name="MAIN">\n    <Declaration><![CDATA[PROGRAM MAIN\nVAR\n    fbConveyor : FB_Conveyor;\nEND_VAR]]></Declaration>\n    <Implementation><ST><![CDATA[fbConveyor(bEnable := GVL_IO.bStart);]]></ST></Implementation>\n  </POU>\n</TcPlcObject>' > plc/MAIN.TcPOU
+print '<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n  <GVL Name="GVL_IO">\n    <Declaration><![CDATA[VAR_GLOBAL\n    bStart AT %I* : BOOL;\nEND_VAR]]></Declaration>\n  </GVL>\n</TcPlcObject>' > plc/GVL_IO.TcGVL
+print '<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n  <DUT Name="ST_Order">\n    <Declaration><![CDATA[TYPE ST_Order :\nSTRUCT\n    nId : UDINT;\n    fTotal : LREAL;\nEND_STRUCT\nEND_TYPE]]></Declaration>\n  </DUT>\n</TcPlcObject>' > plc/ST_Order.TcDUT
+print '<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n  <Task Name="PlcTask" CycleTime="10000" Priority="20"/>\n</TcPlcObject>' > plc/PlcTask.TcTTO
+print 'FUNCTION_BLOCK FB_Conveyor\nVAR_INPUT\n    bEnable : BOOL;\nEND_VAR\nVAR_OUTPUT\n    bRunning : BOOL;\nEND_VAR\n\nbRunning := bEnable;' > plc/FB_Conveyor.st
 git add -A; as Tess commit -q -m "Start the shop back end"
 
 git clone -q --bare . "$ws/demo-remote.git"; git remote add origin "$ws/demo-remote.git"; git fetch -q; git branch -q -u origin/main
