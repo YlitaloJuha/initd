@@ -86,11 +86,18 @@ private struct PinRow: View {
     var open: () -> Void
     @State private var hovering = false
 
-    private var symbol: String {
+    /// A file shows its type, as everywhere a file is named; a quote and a page keep a neutral glyph.
+    @ViewBuilder private var icon: some View {
         switch pin.kind {
-        case .quote: return "text.quote"
-        case .page: return "globe"
-        case .file: return pin.isImage ? "photo" : "doc.text"
+        case .file:
+            FileIconView(url: URL(fileURLWithPath: pin.value), isDirectory: false)
+                // Centre the icon on the title's capitals, as a symbol on the text baseline would sit.
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Theme.font(TextStyle.body).capHeight / 2 }
+        case .quote, .page:
+            Image(systemName: pin.kind == .quote ? "text.quote" : "globe")
+                .font(.system(size: IconSize.glyph))
+                .foregroundStyle(Color.themeMuted)
+                .frame(width: IconSize.box)
         }
     }
 
@@ -98,7 +105,7 @@ private struct PinRow: View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xxs) {
             Button(action: open) {
                 HStack(alignment: .firstTextBaseline, spacing: Metric.iconGap) {
-                    Image(systemName: symbol).font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeMuted).frame(width: IconSize.box)
+                    icon
                     VStack(alignment: .leading, spacing: Space.xxs) {
                         // A quote's title says where it came from (metadata); a file or page pin's title is the thing itself.
                         Text(pin.title)

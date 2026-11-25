@@ -19,13 +19,24 @@ struct Change: Identifiable, Hashable {
     var color: Color {
         switch status {
         case "U", "A": return Self.added
-        case "D": return Color(nsColor: Theme.removed)
+        case "D": return Color.themeRemoved
         default: return Self.modified
         }
     }
 
-    static let added = Color(nsColor: Theme.added)
-    static let modified = Color(nsColor: Theme.modified)
+    /// The status in words, for VoiceOver and tooltips.
+    var statusName: String {
+        switch status {
+        case "U": return "new"
+        case "A": return "added"
+        case "D": return "deleted"
+        case "R": return "renamed"
+        default: return "modified"
+        }
+    }
+
+    static let added = Color.themeAdded
+    static let modified = Color.themeModified
 }
 
 /// What the file list needs to know beyond the tree itself: uncommitted changes and which file is open.
@@ -120,39 +131,58 @@ struct ChangesList: View {
 }
 
 /// Pushing and pull requests are the user's call: they happen from these two buttons, never on Claude's own initiative.
-/// Push runs git directly; Open PR asks Claude, who writes the title and description.
+/// Push runs git directly, in code; Open PR asks Claude, who writes the title and description (hence its Claude mark).
 private struct UnpushedRow: View {
     @ObservedObject var files: FilesModel
 
     var body: some View {
         if files.unpushed > 0 {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Text("↑ \(files.unpushed) unpushed")
-                        .help(files.hasUpstream ? "Commits on this branch that are not on the remote yet" : "This branch has never been pushed")
-                        .font(.system(size: 11.5))
+                HStack(spacing: Metric.iconGap) {
+                    // The arrow sits in the icon column, so the count lines up with the file names above.
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: IconSize.small, weight: .semibold))
                         .foregroundStyle(Color.themeMuted)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let controller = MainWindowController.owning(files) {
-                        PushButton(repo: files.repo, activity: controller.activity, state: .shared) { controller.pushBranch(nil) }
+                        .frame(width: IconSize.box)
+                        .accessibilityHidden(true)
+                    // In a narrow sidebar the words give way to the bare count; the buttons never do.
+                    ViewThatFits(in: .horizontal) {
+                        count("\(files.unpushed) to push")
+                        count("\(files.unpushed)")
                     }
-                    action("Open PR", GitPolicy.pullRequest, help: "Claude pushes and opens a pull request")
+                    .help(files.hasUpstream ? "Commits on this branch that are not on the remote yet" : "This branch has never been pushed")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(files.unpushed == 1 ? "1 commit to push" : "\(files.unpushed) commits to push")
+                    Spacer(minLength: Space.xs)
+                    HStack(spacing: Space.xxs) {
+                        if let controller = MainWindowController.owning(files) {
+                            PushButton(repo: files.repo, activity: controller.activity, state: .shared) { controller.pushBranch(nil) }
+                        }
+                        Button {
+                            NotificationCenter.default.post(name: .askClaude, object: GitPolicy.pullRequest, userInfo: ["remote": true])
+                        } label: {
+                            HStack(spacing: Space.xs) {
+                                ClaudeMark()
+                                Text("Open PR")
+                            }
+                        }
+                        .buttonStyle(.flat(.ghost, .compact))
+                        .fixedSize()
+                        .help("Claude pushes and opens a pull request")
+                        .accessibilityLabel("Open PR")
+                    }
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 28)
-                Rectangle().fill(Color.themeBorder).frame(height: 1)
+                .padding(.leading, Metric.sidebarInset)
+                // A ghost button's title sits its padding in from its edge: this puts the last title on the letter column.
+                .padding(.trailing, Metric.sidebarInset - Metric.buttonPadCompact)
+                .frame(height: Metric.row)
+                Hairline()
             }
         }
     }
 
-    private func action(_ title: String, _ prompt: String, help: String) -> some View {
-        Button(title) { NotificationCenter.default.post(name: .askClaude, object: prompt, userInfo: ["remote": true]) }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.themeAccent)
-            .fixedSize()
-            .help(help)
+    private func count(_ text: String) -> some View {
+        Text(text).monospacedDigit().textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
     }
 }
 
@@ -168,9 +198,7 @@ private struct PushButton: View {
 
     var body: some View {
         Button(pushing ? "Pushing…" : "Push", action: push)
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(working || pushing ? Color.themeFaint : Color.themeAccent)
+            .buttonStyle(.flat(.ghost, .compact))
             .disabled(working || pushing)
             .fixedSize()
             .help(working ? "Claude is working in this repo" : "Push this branch now, with git")
@@ -181,50 +209,37 @@ private struct PushButton: View {
 private struct ChangedFiles: View {
     @ObservedObject var files: FilesModel
     @State private var toDiscard: Change?
+    /// Rows shown before the list scrolls, so a large change set never pushes the tree out of the sidebar.
+    private static let visibleRows: CGFloat = 8
 
     var body: some View {
         if !files.changes.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
-                    SidebarHeader("Changes  \(files.changes.count)")
+                    SectionHeader("Changes", count: files.changes.count)
                     // Committing is Claude's job: one click hands it over, no form to fill in.
-                    Button("Commit") { NotificationCenter.default.post(name: .askClaude, object: GitPolicy.commit) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.themeAccent)
-                        .padding(.trailing, 12)
-                        .help("Claude reviews the diff, writes the messages and commits. Nothing is pushed.")
+                    Button { NotificationCenter.default.post(name: .askClaude, object: GitPolicy.commit) } label: {
+                        HStack(spacing: Space.xs) {
+                            ClaudeMark()
+                            Text("Commit")
+                        }
+                    }
+                    .buttonStyle(.flat(.ghost, .compact))
+                    .fixedSize()
+                    .help("Claude reviews the diff, writes the messages and commits. Nothing is pushed.")
+                    .accessibilityLabel("Commit")
+                    .padding(.trailing, Metric.sidebarInset - Metric.buttonPadCompact)
                 }
+                .frame(height: Metric.sectionHeader)
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(files.changes) { change in
-                            SidebarRow(selected: files.openPath == "diff:" + change.path) {
-                                NotificationCenter.default.post(name: .openDiff, object: change.path)
-                            } content: {
-                                Text(change.name).lineLimit(1).foregroundStyle(change.color)
-                                Text(change.folder)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Color.themeFaint)
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
-                                Spacer(minLength: 4)
-                                Text(change.status)
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(change.color)
-                            }
-                            .contextMenu {
-                                Button("Show Changes") { NotificationCenter.default.post(name: .openDiff, object: change.path) }
-                                if let repo = files.repo, change.status != "D" {
-                                    Button("Open File") { NotificationCenter.default.post(name: .openFile, object: repo.url.appendingPathComponent(change.path)) }
-                                }
-                                Divider()
-                                Button(change.status == "U" ? "Move to Trash…" : "Discard Changes…", role: .destructive) { toDiscard = change }
-                            }
+                            ChangeRow(change: change, repo: files.repo, selected: files.openPath == "diff:" + change.path) { toDiscard = change }
                         }
                     }
                 }
-                .frame(maxHeight: min(CGFloat(files.changes.count) * 24, 168))
-                Rectangle().fill(Color.themeBorder).frame(height: 1).padding(.top, 6)
+                .frame(maxHeight: min(CGFloat(files.changes.count), Self.visibleRows) * Metric.rowDense)
+                Hairline().padding(.top, Space.xs)
             }
             .confirmationDialog(
                 toDiscard.map { $0.status == "U" ? "Move \($0.name) to the Trash?" : "Discard changes to \($0.name)?" } ?? "",
@@ -237,5 +252,70 @@ private struct ChangedFiles: View {
                 Text(toDiscard?.status == "U" ? "The file is new, so git has no copy of it." : "This puts the file back to the last commit. It cannot be undone.")
             }
         }
+    }
+}
+
+/// One changed file, with the same anatomy as a tree row: the file's icon, its name in the status colour, its folder,
+/// and the git letter in the trailing column, 12 pt from the edge like the tree's letters. A click shows the diff.
+private struct ChangeRow: View {
+    let change: Change
+    let repo: Repo?
+    let selected: Bool
+    var discard: () -> Void
+
+    var body: some View {
+        Button { NotificationCenter.default.post(name: .openDiff, object: change.path) } label: {
+            HStack(spacing: Metric.iconGap) {
+                FileIconView(kind: FileKind.of(path: change.path, isDirectory: false))
+                Text(change.name)
+                    .textStyle(TextStyle.body)
+                    .foregroundStyle(change.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(1)
+                if !change.folder.isEmpty {
+                    // Secondary text steps up a tier on the selected row.
+                    Text(change.folder)
+                        .textStyle(TextStyle.caption)
+                        .foregroundStyle(selected ? Color.themeText : Color.themeMuted)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+                Spacer(minLength: Space.xs)
+                Text(change.status)
+                    .textStyle(TextStyle.monoStrong)
+                    .foregroundStyle(change.color)
+                    .help(change.statusName.capitalized)
+            }
+            .padding(.horizontal, Metric.sidebarInset)
+            .frame(height: Metric.rowDense)
+            .flatRow(selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(change.folder.isEmpty ? "\(change.name), \(change.statusName)" : "\(change.name), \(change.statusName), in \(change.folder)")
+        .accessibilityHint("Shows what changed")
+        .contextMenu {
+            Section {
+                Button("Show Changes") { NotificationCenter.default.post(name: .openDiff, object: change.path) }
+                if let url, change.status != "D" {
+                    Button("Open File") { NotificationCenter.default.post(name: .openFile, object: url) }
+                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+            }
+            Section {
+                if let url { Button("Copy Path") { copy(url.path) } }
+                Button("Copy Relative Path") { copy(change.path) }
+            }
+            Section {
+                Button(change.status == "U" ? "Move to Trash…" : "Discard Changes…", role: .destructive, action: discard)
+            }
+        }
+    }
+
+    private var url: URL? { repo?.url.appendingPathComponent(change.path) }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }

@@ -131,8 +131,11 @@ enum IconSize {
     static let box: CGFloat = 16
     /// SF Symbol point size inside the box, regular weight.
     static let glyph: CGFloat = 13
-    /// Monogram tile side; letters are 7 pt heavy rounded.
-    static let monogram: CGFloat = 13
+    /// Monogram tile side (file icons). The letters are cut out of the tile, `monogramLetters` pt heavy rounded:
+    /// smaller letters or a pale tile do not read on a 1x display.
+    static let monogram: CGFloat = 14
+    static let monogramLetters: CGFloat = 8.5
+    static let monogramTracking: CGFloat = -0.4
     /// Chevrons, separators, inline marks such as the Claude `sparkle` on a button.
     static let small: CGFloat = 10
     /// Status bar and breadcrumbs.
