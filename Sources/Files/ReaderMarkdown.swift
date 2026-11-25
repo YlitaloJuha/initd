@@ -219,18 +219,20 @@ enum ReaderMarkdown {
         table.numberOfColumns = header.count
         table.collapsesBorders = true
         table.layoutAlgorithm = .automaticLayoutAlgorithm
+        // Without a width a text block sizes itself oddly (a table runs past the column, a quote collapses).
+        table.setContentWidth(100, type: .percentageValueType)
         let all = [header] + rows
         for (row, cells) in all.enumerated() {
             for (column, cell) in cells.enumerated() {
                 let block = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
                 block.setBorderColor(Theme.border)
-                block.setWidth(Stroke.hairline, type: .border)
-                block.setWidth(Space.xs, type: .padding, for: .minY)
-                block.setWidth(Space.xs, type: .padding, for: .maxY)
-                block.setWidth(Space.m, type: .padding, for: .minX)
-                block.setWidth(Space.m, type: .padding, for: .maxX)
+                block.setWidth(Stroke.hairline, type: .absoluteValueType, for: .border)
+                block.setWidth(Space.xs, type: .absoluteValueType, for: .padding, edge: .minY)
+                block.setWidth(Space.xs, type: .absoluteValueType, for: .padding, edge: .maxY)
+                block.setWidth(Space.m, type: .absoluteValueType, for: .padding, edge: .minX)
+                block.setWidth(Space.m, type: .absoluteValueType, for: .padding, edge: .maxX)
                 if row == 0 { block.backgroundColor = Theme.raised }
-                if row == all.count - 1 { block.setWidth(Space.l, type: .margin, for: .maxY) }
+                if row == all.count - 1 { block.setWidth(Space.l, type: .absoluteValueType, for: .margin, edge: .maxY) }
                 let alignment: NSTextAlignment = switch alignments.indices.contains(column) ? alignments[column] : .left {
                 case .left: .left
                 case .centre: .center
@@ -252,10 +254,11 @@ enum ReaderMarkdown {
     /// A block quote: `muted` text beside a bar, all its paragraphs in one block so the bar runs unbroken.
     private static func quote(_ paragraphs: [String], style: ReaderMarkdownStyle) -> NSAttributedString {
         let block = NSTextBlock()
-        block.setWidth(Stroke.indicator, type: .border, for: .minX)
+        block.setContentWidth(100, type: .percentageValueType)
+        block.setWidth(Stroke.indicator, type: .absoluteValueType, for: .border, edge: .minX)
         block.setBorderColor(Theme.quoteBar, for: .minX)
-        block.setWidth(Space.l, type: .padding, for: .minX)
-        block.setWidth(Space.l, type: .margin, for: .maxY)
+        block.setWidth(Space.l, type: .absoluteValueType, for: .padding, edge: .minX)
+        block.setWidth(Space.l, type: .absoluteValueType, for: .margin, edge: .maxY)
         let out = NSMutableAttributedString()
         for (index, text) in paragraphs.enumerated() {
             let attributes = paragraph(style.quote) {

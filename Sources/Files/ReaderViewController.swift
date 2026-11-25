@@ -23,6 +23,9 @@ final class ReaderViewController: NSViewController {
     var onStatus: ((TextSelection?, String?) -> Void)?
     /// The git letter (M, A, U, D, R) of a path inside the repo, if it has uncommitted changes.
     var gitLetter: ((String) -> String?)?
+    /// A link to a local server (`http://localhost:8000`) in a markdown file: the side browser. Without it the
+    /// system opens the address.
+    var onLocalLink: ((URL) -> Void)?
 
     private(set) var repo: Repo?
     /// The repo's folder, spelt as the tabs' paths are (`ReaderPaths.normal`).
@@ -91,6 +94,11 @@ final class ReaderViewController: NSViewController {
         strip.onShowConversation = { [weak self] in self?.onShowConversation?() }
         crumbs.onCrumb = { [weak self] index, anchor in self?.showFolderMenu(crumb: index, from: anchor) }
         crumbs.onHeading = { [weak self] anchor in self?.showHeadingMenu(from: anchor) }
+        crumbs.onMarkdownMode = { [weak self] mode in self?.setMarkdownMode(mode) }
+        crumbs.onToggleWrap = { CodeLayout.toggleWrap() }
+        NotificationCenter.default.addObserver(forName: .codeWrapChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.updateCrumbs()
+        }
 
         document.onSelection = { [weak self] selection in
             guard let self else { return }
@@ -233,10 +241,26 @@ final class ReaderViewController: NSViewController {
         }
         let root = repo?.url
         Task { @MainActor in
-            let result = await ReaderDocument.load(tab, root: root)
+            let loaded = await ReaderDocument.load(tab, root: root)
+            let result = loaded.document
+            let date = Self.modified(tab.path)
+            if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: date) }
+            self.finishColouring(loaded, for: tab, date: date)
             guard token == self.loadToken else { return }
-            if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: Self.modified(tab.path)) }
             self.display(result, for: tab, topLine: topLine)
+        }
+    }
+
+    /// Code shown plain while its colours were still being worked out: when they arrive, they go into the view if
+    /// the tab is still in front with the same text, and into the cache either way, so coming back is instant.
+    private func finishColouring(_ loaded: ReaderDocument.Loaded, for tab: ReaderTab, date: Date?) {
+        guard let colours = loaded.colours else { return }
+        Task { @MainActor in
+            guard let coloured = await colours.value else { return }
+            if let cached = self.cache[tab.id], cached.date == date { self.cache[tab.id] = (date, cached.document.coloured(coloured)) }
+            guard let shown = self.loaded, shown.id == tab.id, self.requested == tab.id else { return }
+            self.document.applyColours(coloured)
+            self.loaded = (tab.id, shown.document.coloured(coloured))
         }
     }
 
@@ -282,15 +306,46 @@ final class ReaderViewController: NSViewController {
 
     private func updateCrumbs() {
         guard let tab = state.active else { return }
-        let summary = loaded?.id == tab.id ? loaded?.document.summary : nil
+        let shown = loaded?.id == tab.id ? loaded?.document : nil
+        var summary = shown?.summary
+        var warning = false
+        var help: String?
+        // Instruction files show their length against the standard instead of a plain line count.
+        if case .text(_, _, let lines, _, _, _) = shown, let gauge = InstructionGauge.text(fileName: tab.name, lines: lines) {
+            summary = gauge
+            warning = InstructionGauge.isOver(lines)
+            help = InstructionGauge.help
+        }
         let letter = rootPath.flatMap { ReaderPaths.relative(tab.path, to: $0) }.flatMap { gitLetter?($0) }
-        let headings = document.isProse ? lastHeadingPath : []
-        crumbs.update(crumbs: ReaderPaths.crumbs(for: tab.path, root: rootPath), headings: headings, summary: summary, gitLetter: letter)
+        let headings = document.isMarkdown ? lastHeadingPath : []
+        crumbs.update(crumbs: ReaderPaths.crumbs(for: tab.path, root: rootPath), headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
+        var controls = BreadcrumbBar.Controls()
+        if shown != nil {
+            if document.isMarkdown { controls.markdownMode = MarkdownMode.current }
+            if document.followsWrapSetting { controls.wraps = CodeLayout.wrapsCode }
+        }
+        crumbs.update(controls: controls)
+    }
+
+    // MARK: Views of the document
+
+    /// True while the document in front follows View ▸ Word Wrap (code and diffs).
+    var canToggleWrap: Bool { loaded?.id == state.active?.id && document.followsWrapSetting }
+    /// True while a markdown file is in front.
+    var showsMarkdown: Bool { loaded?.id == state.active?.id && document.isMarkdown }
+
+    /// Preview | Source for the markdown file in front.
+    func setMarkdownMode(_ mode: MarkdownMode) {
+        guard showsMarkdown else { return }
+        document.setMarkdownMode(mode)
+        lastHeadingPath = []
+        updateHeadingPath()
+        updateCrumbs()
     }
 
     /// The breadcrumb follows the reading: the heading at the top of a markdown document.
     private func updateHeadingPath() {
-        guard document.isProse else { return }
+        guard document.isMarkdown else { return }
         let path = MarkdownOutline.path(at: document.topCharacter, headings: document.headings, offsets: document.headingOffsets).map(\.title)
         guard path != lastHeadingPath else { return }
         lastHeadingPath = path
@@ -338,11 +393,14 @@ final class ReaderViewController: NSViewController {
         let token = loadToken
         let root = repo?.url
         Task { @MainActor in
-            let result = await ReaderDocument.load(tab, root: root)
+            let loaded = await ReaderDocument.load(tab, root: root)
+            let result = loaded.document
             guard token == self.loadToken, self.requested == tab.id else { return }
-            if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: Self.modified(tab.path)) }
+            let date = Self.modified(tab.path)
+            if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: date) }
             self.document.show(result, topLine: nil) // keep the place
             self.loaded = (tab.id, result)
+            self.finishColouring(loaded, for: tab, date: date)
             self.seen[tab.path] = Self.modified(tab.path)
             if result.isMissing { self.deleted.insert(tab.path) } else { self.deleted.remove(tab.path) }
             self.strip.update(self.state.tabs.map { self.item($0) }, active: self.state.activeIndex)
@@ -364,24 +422,32 @@ final class ReaderViewController: NSViewController {
 
     // MARK: Links
 
-    /// Relative links open in the reader (as a preview, at their heading); `#heading` scrolls here. Web links
-    /// are left to the system.
+    /// Relative links open in the reader (as a preview, at their heading); `#heading` scrolls here; a local server
+    /// opens in the side browser; other web and mail links go to the default app (`ReaderLink` has the rules).
     private func follow(_ url: URL) -> Bool {
-        if url.scheme == nil || url.scheme == "file", let tab = state.active {
-            let fragment = url.fragment
-            if url.path.isEmpty, let fragment, let index = MarkdownOutline.index(ofAnchor: fragment, in: document.headings) {
-                jump { document.scroll(toHeading: index, mark: true) }
+        guard let tab = state.active,
+              let link = ReaderLink.resolve(url, document: tab.path, exists: { FileManager.default.fileExists(atPath: $0) })
+        else { return false }
+        switch link {
+        case .anchor(let anchor):
+            guard let index = MarkdownOutline.index(ofAnchor: anchor, in: document.headings) else {
+                crumbs.showNote("No heading called \(anchor)")
                 return true
             }
-            let base = URL(fileURLWithPath: tab.path).deletingLastPathComponent()
-            let file = url.scheme == "file" ? url : URL(fileURLWithPath: url.path, relativeTo: base).standardizedFileURL
-            guard FileManager.default.fileExists(atPath: file.path) else { return false }
+            jump { document.scroll(toHeading: index, mark: true) }
+        case .file(let path, let anchor):
             var info: [String: Any] = [:]
-            if let fragment { info["anchor"] = fragment }
-            NotificationCenter.default.post(name: .openFile, object: URL(fileURLWithPath: ReaderPaths.normal(file.path)), userInfo: info)
-            return true
+            if let anchor { info["anchor"] = anchor }
+            NotificationCenter.default.post(name: .openFile, object: URL(fileURLWithPath: ReaderPaths.normal(path)), userInfo: info)
+        case .browser(let address):
+            guard let onLocalLink else { return false }
+            onLocalLink(address)
+        case .external(let address):
+            NSWorkspace.shared.open(address)
+        case .missing(let written):
+            crumbs.showNote("Link target not found: \(written)")
         }
-        return false
+        return true
     }
 
     // MARK: Menus

@@ -59,6 +59,14 @@ final class MarkdownBlocksTests: XCTestCase {
         XCTAssertEqual(blocks, [.quote(["One two", "Three"]), .rule, .image(alt: "Request path", source: "diagram.png")])
     }
 
+    func testInstructionGauge() {
+        XCTAssertEqual(InstructionGauge.text(fileName: "CLAUDE.md", lines: 30), "30 / 200 lines")
+        XCTAssertEqual(InstructionGauge.text(fileName: "SKILL.md", lines: 201), "201 / 200 lines")
+        XCTAssertNil(InstructionGauge.text(fileName: "README.md", lines: 30))
+        XCTAssertFalse(InstructionGauge.isOver(200))
+        XCTAssertTrue(InstructionGauge.isOver(201))
+    }
+
     func testSlugs() {
         XCTAssertEqual(MarkdownOutline.slug("Seed data"), "seed-data")
         XCTAssertEqual(MarkdownOutline.slug("Run it!"), "run-it")

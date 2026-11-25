@@ -54,10 +54,21 @@ extension MainWindowController {
         UserDefaults.standard.set(root.showsStatusBar, forKey: "showStatusBar")
     }
 
-    /// Go ▸ Reveal in Files: the file in front, in the tree.
-    @objc func revealActiveInFiles(_ sender: Any?) {
-        guard let tab = reader.active else { return }
-        NotificationCenter.default.post(name: .revealInFiles, object: URL(fileURLWithPath: tab.path))
+    /// View ▸ Word Wrap (⌥Z) and the breadcrumb's "Wrap": code wraps at the edge or runs on. One setting for all
+    /// code, kept between launches; prose and markdown always wrap.
+    @objc func toggleWordWrap(_ sender: Any?) {
+        CodeLayout.toggleWrap()
+    }
+
+    /// View ▸ Markdown Source: the markdown file in front as its own text, or rendered again.
+    @objc func toggleMarkdownSource(_ sender: Any?) {
+        reader.setMarkdownMode(MarkdownMode.current == .source ? .preview : .source)
+    }
+
+    /// A localhost link in a markdown file opens beside the app, as a script's local address does.
+    func openInSideBrowser(_ url: URL) {
+        browser.load(url.absoluteString)
+        if browserItem.isCollapsed { browserItem.animator().isCollapsed = false }
     }
 
     // MARK: Menu enabling
@@ -91,8 +102,12 @@ extension MainWindowController {
         case #selector(toggleStatusBar(_:)):
             item.state = root.showsStatusBar ? .on : .off
             return true
-        case #selector(revealActiveInFiles(_:)):
-            return readerHasTabs
+        case #selector(toggleWordWrap(_:)):
+            item.state = CodeLayout.wrapsCode ? .on : .off
+            return readerInView && reader.canToggleWrap
+        case #selector(toggleMarkdownSource(_:)):
+            item.state = MarkdownMode.current == .source ? .on : .off
+            return readerInView && reader.showsMarkdown
         default:
             return nil
         }
@@ -189,6 +204,14 @@ extension MainWindowController {
             status.model = "Opus"
             status.context = 0.62
             status.permissionMode = "Ask before edits"
+        case "wrap": // "wrap:on" or "wrap:off" sets View ▸ Word Wrap; "wrap" flips it
+            if argument.isEmpty || (argument == "on") != CodeLayout.wrapsCode { CodeLayout.toggleWrap() }
+        case "markdown": // "markdown:source" or "markdown:preview", as the breadcrumb's switch does
+            guard let mode = MarkdownMode(rawValue: argument) else { break }
+            // The file may still be loading: wait until it is in front.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                if self?.reader.showsMarkdown == true { self?.reader.setMarkdownMode(mode) } else { MarkdownMode.current = mode }
+            }
         default: return false
         }
         return true

@@ -11,6 +11,21 @@ extension Notification.Name {
     static let openFile = Notification.Name("initd.openFile")
 }
 
+extension Settings {
+    /// "preview" or "source": how markdown files open. One choice for every file, kept between launches.
+    static let markdownMode = "markdownMode"
+}
+
+/// A markdown file shown rendered, or as its own text with line numbers.
+enum MarkdownMode: String {
+    case preview, source
+
+    static var current: MarkdownMode {
+        get { UserDefaults.standard.string(forKey: Settings.markdownMode).flatMap(MarkdownMode.init) ?? .preview }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: Settings.markdownMode) }
+    }
+}
+
 /// The reader's document: one file's text, a rendered markdown file, a diff, an image, or a short message.
 /// The tab strip and the breadcrumb above it belong to `ReaderViewController`; this view only shows and scrolls.
 final class FileViewController: NSViewController, NSTextViewDelegate {
@@ -30,10 +45,19 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     private var message: NSView?
     private var markToken = 0
 
+    /// Rendered markdown (the Preview).
     private(set) var isProse = false
+    /// Text with line numbers: code, or a markdown file's Source.
     private(set) var isCode = false
+    /// A markdown file, in either view: it has an outline and a Preview | Source switch.
+    private(set) var isMarkdown = false
+    /// Code and diffs follow View ▸ Word Wrap; prose and markdown source always wrap.
+    private(set) var followsWrapSetting = false
     private(set) var headings: [MarkdownHeading] = []
+    /// Where each heading starts in what is shown: the rendered text, or the source in the Source view.
     private(set) var headingOffsets: [Int?] = []
+    /// What is shown, so a markdown file can switch between Preview and Source without loading again.
+    private var current: ReaderDocument?
 
     override func loadView() {
         let root = FlatView(Theme.background)
@@ -49,6 +73,11 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         textView.backgroundColor = Theme.background
         textView.delegate = self
         Theme.style(textView)
+        // Links read as VS Code's preview: the link colour, no underline, the pointing hand.
+        textView.linkTextAttributes = [.foregroundColor: Theme.link, .cursor: NSCursor.pointingHand]
+        NotificationCenter.default.addObserver(forName: .codeWrapChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.applyWrap(keepingPlace: true)
+        }
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
@@ -133,14 +162,29 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         message?.removeFromSuperview()
         message = nil
         markToken += 1
+        current = document
+        isMarkdown = false
+        followsWrapSetting = false
 
         switch document {
-        case .text(let text, let prose, _, let headings, let offsets):
-            showText(text, prose: prose, code: !prose)
-            self.headings = headings
-            headingOffsets = offsets
+        case .text(let text, let prose, _, let headings, let offsets, let source):
+            if prose, let source, MarkdownMode.current == .source {
+                showText(source, prose: false, code: true)
+                self.headings = headings
+                let raw = source.string as NSString
+                headingOffsets = headings.map { Self.start(ofLine: $0.line, in: raw) }
+            } else {
+                followsWrapSetting = !prose
+                showText(text, prose: prose, code: !prose)
+                self.headings = headings
+                headingOffsets = offsets
+            }
+            isMarkdown = prose && source != nil
+            applyWrap(keepingPlace: false)
         case .diff(let text):
+            followsWrapSetting = true
             showText(text, prose: false, code: false)
+            applyWrap(keepingPlace: false)
         case .image(let image, _, _):
             showImage(image)
         case .tooLarge(let bytes):
@@ -160,6 +204,31 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
             scrollTo(y: keepY)
         }
         reportSelection()
+    }
+
+    /// Colours that arrived after the code was shown plain: put in place, keeping the scroll and the selection.
+    func applyColours(_ coloured: NSAttributedString) {
+        guard isCode, !isMarkdown, !scrollView.isHidden else { return }
+        Highlighter.show(coloured, in: textView)
+        if let current { self.current = current.coloured(coloured) }
+    }
+
+    /// Code lines run on with a horizontal scroller unless View ▸ Word Wrap is on; everything else wraps.
+    private func applyWrap(keepingPlace: Bool) {
+        guard !scrollView.isHidden else { return }
+        let line = keepingPlace && isCode ? topLine : nil
+        CodeLayout.setWraps(followsWrapSetting ? CodeLayout.wrapsCode : true, textView: textView, in: scrollView)
+        if let line { scroll(toLine: line, placement: .top) }
+    }
+
+    /// Preview | Source for a markdown file: shows the other view at the same heading, and remembers the choice.
+    func setMarkdownMode(_ mode: MarkdownMode) {
+        guard isMarkdown, let current, mode != MarkdownMode.current else { return }
+        let atTop = topCharacter
+        let heading = MarkdownOutline.path(at: atTop, headings: headings, offsets: headingOffsets).last.flatMap { headings.firstIndex(of: $0) }
+        MarkdownMode.current = mode
+        show(current, topLine: 1)
+        if let heading, atTop > 0 { scroll(toHeading: heading, mark: false) }
     }
 
     private var openAction: EmptyState.Action {
@@ -185,6 +254,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     private func showImage(_ image: NSImage) {
         isProse = false
         isCode = false
+        current = nil
         headings = []
         headingOffsets = []
         textView.textStorage?.setAttributedString(NSAttributedString())
@@ -197,6 +267,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     private func showMessage(_ state: EmptyState) {
         isProse = false
         isCode = false
+        current = nil
         headings = []
         headingOffsets = []
         textView.textStorage?.setAttributedString(NSAttributedString())

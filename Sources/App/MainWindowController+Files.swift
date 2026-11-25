@@ -14,12 +14,16 @@ extension MainWindowController {
         DispatchQueue.main.async { tree.script { tree.focus() } }
     }
 
-    /// Go ▸ Reveal Open File: show the open file's row in the tree.
+    /// Go ▸ Reveal Open File: the Files tab (and the sidebar, if it was hidden), with the open file's row selected.
     @objc func revealOpenFile(_ sender: Any?) {
-        guard var path = files.openPath else { return }
-        if path.hasPrefix("diff:") { path = String(path.dropFirst("diff:".count)) }
-        store.mode = .files
-        DispatchQueue.main.async { self.fileTree.reveal(path) }
+        guard let tab = reader.active else { return }
+        NotificationCenter.default.post(name: .revealInFiles, object: URL(fileURLWithPath: tab.path))
+        // The tree follows the open file by itself only when it changes; reveal it now in case it has not.
+        DispatchQueue.main.async {
+            guard var path = self.files.openPath else { return }
+            if path.hasPrefix("diff:") { path = String(path.dropFirst("diff:".count)) }
+            self.fileTree.script { self.fileTree.reveal(path) }
+        }
     }
 
     /// View ▸ Collapse All Folders.
@@ -43,6 +47,32 @@ extension MainWindowController {
     @objc func quickLookSelectedFile(_ sender: Any?) {
         guard fileTree.selectedItem?.kind == .file else { return }
         fileTree.toggleQuickLook()
+    }
+
+    // MARK: Menu enabling
+
+    /// The explorer's part of `validateMenuItem`; nil for items that are not the explorer's. Commands on the tree's
+    /// selection work only while the Files tab is showing, so a key never acts on a row the user cannot see.
+    func validateFilesMenuItem(_ item: NSMenuItem) -> Bool? {
+        let treeShowing = store.mode == .files && !sidebarItem.isCollapsed && main.overlay == nil
+        switch item.action {
+        case #selector(focusFileTree(_:)):
+            return true
+        case #selector(revealOpenFile(_:)):
+            return main.overlay == nil && store.selected != nil && reader.active != nil
+        case #selector(collapseAllFolders(_:)):
+            return treeShowing
+        case #selector(runSelectedFile(_:)):
+            return treeShowing && fileTree.selectionState.runs
+        case #selector(runSelectedFileWithParameters(_:)):
+            return treeShowing && fileTree.selectionState.takesParameters
+        case #selector(quickLookSelectedFile(_:)):
+            return treeShowing && fileTree.selectedItem?.kind == .file
+        case #selector(showHealth(_:)):
+            return store.activeRepo != nil
+        default:
+            return nil
+        }
     }
 
     /// "Ask Claude About This File" in the tree's menu: the repo's conversation, with the composer started.

@@ -136,6 +136,30 @@ Start with the [architecture](architecture.md), then read `src/cart.ts`.
 - [x] Keep the seed script idempotent
 
 > Totals are rounded per line. See the [README](../README.md#run-it).
+
+## Seed data
+
+1. Start the server with `make dev`; it listens on http://localhost:8000.
+2. Seed one region:
+    - **eu** for the default shop
+    - *us* when testing tax
+        - nested twice, four spaces each
+3. Check the totals.
+
+```python
+from scripts import seed_db
+
+seed_db.run("acme", region="eu", orders=20)  # writes nothing with --dry-run
+```
+
+| Region | Orders | Rounding |
+| :----- | -----: | :------: |
+| eu     | 20     | per line |
+| us     | 5      | per line |
+
+---
+
+See [the release skill](../.claude/skills/release/SKILL.md) or [a page that is not there](missing.md).
 EOF
 print "# demo\n\nA small shop back end.\n\n- Test: \`make test\`\n- Run: \`make dev\`\n- Totals are rounded per line, never per order." > CLAUDE.md
 print -n "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" | base64 -d > docs/diagram.png
