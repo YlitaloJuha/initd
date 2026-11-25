@@ -61,14 +61,13 @@ struct HomeLessons: View {
     }
 }
 
-/// One lesson: its text, then date and scope. Its actions show under the pointer and are always there for VoiceOver.
+/// One lesson: its text, then date and scope, and quiet ghost actions that are always there (also for VoiceOver).
 private struct LessonRow: View {
     let lesson: Lesson
     let canPromote: Bool
     let edit: () -> Void
     let promote: () -> Void
     let delete: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: Space.m) {
@@ -81,7 +80,7 @@ private struct LessonRow: View {
             HStack(spacing: Space.xxs) {
                 if canPromote {
                     Button(LessonStore.promoteTitle(for: lesson), action: promote)
-                        .buttonStyle(.flat(.secondary, .compact))
+                        .buttonStyle(.flat(.ghost, .compact))
                         .help("Add it to the rules sessions are given, and mark it kept")
                 }
                 Button("Edit", action: edit)
@@ -92,12 +91,23 @@ private struct LessonRow: View {
                     .buttonStyle(.flat(.ghost, .compact))
                     .accessibilityLabel("Delete lesson")
             }
-            .opacity(hovering ? 1 : 0)
         }
         .frame(minHeight: Metric.rowTwoLine)
         .flatRow(outdent: Metric.rowOutdent, radius: Radius.m)
-        .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Shows the Remember card over the window, centred, and keeps clicks from reaching what is behind it. Drawn in the
+/// window itself rather than as a system sheet: flat like the rest of the app, and the window can still be pictured.
+struct RememberOverlay: View {
+    let sheet: RememberSheet
+
+    var body: some View {
+        ZStack {
+            Color.clear.contentShape(Rectangle()).onTapGesture {}.accessibilityHidden(true)
+            sheet
+        }
     }
 }
 
@@ -170,7 +180,8 @@ struct RememberSheet: View {
         }
         .padding(Space.xl)
         .frame(width: Metric.paletteWidth)
-        .background(Color.themeRaised)
+        .background(RoundedRectangle(cornerRadius: Radius.l).fill(Color.themeRaised))
+        .overlay(RoundedRectangle(cornerRadius: Radius.l).strokeBorder(Color.themeBorder, lineWidth: Stroke.hairline))
         .tint(Color.themeText)
         .onAppear { duplicate = LessonStore.duplicate(of: trimmed, scope: lessonScope, home: home) }
     }

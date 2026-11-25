@@ -95,6 +95,50 @@ final class LessonsTests: XCTestCase {
         XCTAssertEqual(Lessons.removing(lesson, from: text), "## Accepted\n\n- Same.\n\n## To review\n\n")
     }
 
+    // MARK: Files
+
+    private func files() throws -> (LessonFiles, URL) {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("lessons-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("wiki"), withIntermediateDirectories: true)
+        try "# House rules\n\n- Tests never sleep.\n".write(to: home.appendingPathComponent("house-rules.md"), atomically: true, encoding: .utf8)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let files = LessonFiles(lessons: home.appendingPathComponent("wiki/learned.md"), houseRules: home.appendingPathComponent("house-rules.md"),
+                                projectNotes: { home.appendingPathComponent("projects/\($0).md") }, today: "2026-11-25")
+        return (files, home)
+    }
+
+    func testRememberWritesTheConfirmedLineAndRefusesDuplicates() throws {
+        let (files, home) = try files()
+        XCTAssertEqual(files.remember("Run the seed script with --dry-run first", scope: .repo("demo")), .done)
+        XCTAssertEqual(files.read(home.appendingPathComponent("wiki/learned.md")),
+                       "# Lessons\n\n## To review\n\n- 2026-11-25 [demo] Run the seed script with --dry-run first\n")
+        XCTAssertEqual(files.remember("run the seed script with --dry-run first.", scope: .all), .duplicate("your lessons"))
+        XCTAssertEqual(files.remember("Tests never sleep", scope: .all), .duplicate("your house rules"))
+    }
+
+    func testPromoteToHouseRulesAndToNotes() throws {
+        let (files, home) = try files()
+        _ = files.remember("Prefer small commits.", scope: .all)
+        _ = files.remember("Use port 8000.", scope: .repo("demo"))
+        let waiting = files.list()
+        XCTAssertEqual(files.promote(waiting[0]), .done)
+        XCTAssertEqual(files.promote(waiting[1]), .done)
+        XCTAssertEqual(files.read(home.appendingPathComponent("house-rules.md")), "# House rules\n\n- Tests never sleep.\n\n## Learned\n\n- Prefer small commits.\n")
+        XCTAssertEqual(files.read(home.appendingPathComponent("projects/demo.md")), "# demo\n\n## Learned\n\n- Use port 8000.\n")
+        XCTAssertEqual(files.list().map(\.section), [.accepted, .accepted])
+        XCTAssertEqual(files.promote(waiting[0]), .changedOnDisk, "a lesson already moved is not kept twice")
+    }
+
+    func testDeleteAfterAnEditElsewhereWritesNothing() throws {
+        let (files, home) = try files()
+        _ = files.remember("Prefer small commits.", scope: .all)
+        let lesson = files.list()[0]
+        let file = home.appendingPathComponent("wiki/learned.md")
+        try "# Lessons\n\n## To review\n\n- 2026-11-25 [all] Prefer small, focused commits.\n".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(files.delete(lesson), .changedOnDisk)
+        XCTAssertTrue(files.read(file).contains("small, focused"))
+    }
+
     func testDuplicates() {
         let sources = [("your house rules", "# House rules\n\n- British spelling in prose.\n"), ("your lessons", fixture)]
         XCTAssertEqual(Lessons.duplicate(of: "british spelling in prose", in: sources), "your house rules")

@@ -20,14 +20,19 @@ extension MainWindowController {
     /// Opens the Remember sheet: the exact lesson line and the file it goes to. Nothing is written until the user
     /// presses Add to lessons. The conversation's Remember command calls this with the selected text.
     func showRemember(_ text: String) {
-        guard let window, window.attachedSheet == nil else { return }
+        let id = NSUserInterfaceItemIdentifier("initd.remember")
+        guard let content = window?.contentView, !content.subviews.contains(where: { $0.identifier == id }) else { return }
         let home = store.home?.url
         let repo = store.activeRepo.flatMap { $0.id == store.home?.id ? nil : $0.name }
-        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
-        sheet.contentViewController = NSHostingController(rootView: RememberSheet(home: home, repo: repo, close: { [weak window, weak sheet] in
-            if let sheet { window?.endSheet(sheet) }
-        }, text: String(text.prefix(Lessons.maxLength))))
-        sheet.backgroundColor = Theme.raised
-        window.beginSheet(sheet)
+        let host = NSHostingView(rootView: RememberOverlay(sheet: RememberSheet(home: home, repo: repo, close: {}, text: "")))
+        host.rootView = RememberOverlay(sheet: RememberSheet(home: home, repo: repo, close: { [weak host] in host?.removeFromSuperview() },
+                                                             text: String(text.prefix(Lessons.maxLength))))
+        host.identifier = id
+        host.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: content.leadingAnchor), host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            host.topAnchor.constraint(equalTo: content.topAnchor), host.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
     }
 }
