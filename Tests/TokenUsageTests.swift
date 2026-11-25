@@ -6,6 +6,7 @@ final class TokenUsageTests: XCTestCase {
     /// Files that use the tokens throughout. When your package moves a file onto the tokens, add it here.
     /// Tokens.swift, Theme.swift and Core/Swatch.swift define the values, so they are never listed.
     private let adopted = [
+        "Sources/App/BlockLayoutManager.swift",
         "Sources/App/Components.swift",
         "Sources/Browser/BrowserViewController.swift",
         "Sources/Pins/Pins.swift",

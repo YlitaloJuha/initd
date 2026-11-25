@@ -424,16 +424,21 @@ final class FlatButton: NSButton {
     var kind: FlatButtonStyle.Kind { didSet { needsDisplay = true } }
     var size: FlatButtonStyle.Size { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
     private var symbol: NSImage?
+    /// The symbol is Claude's sparkle, drawn in the accent (the AppKit `ClaudeMark`).
+    private let marksClaude: Bool
     private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
 
     /// A button with a title, an SF Symbol, or both. An icon-only button needs `title` too: it becomes the tooltip
-    /// and the accessibility label.
-    init(title: String, symbol: String? = nil, kind: FlatButtonStyle.Kind = .secondary, size: FlatButtonStyle.Size = .regular, target: AnyObject?, action: Selector?) {
+    /// and the accessibility label. `claude: true` marks an action Claude carries out with the accent sparkle
+    /// in place of a symbol; use it on secondary and ghost buttons, never to make a button orange.
+    init(title: String, symbol: String? = nil, claude: Bool = false, kind: FlatButtonStyle.Kind = .secondary, size: FlatButtonStyle.Size = .regular, target: AnyObject?, action: Selector?) {
         self.kind = kind
         self.size = size
+        marksClaude = claude
         super.init(frame: .zero)
-        self.symbol = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: title) }?
-            .withSymbolConfiguration(.init(pointSize: IconSize.glyph, weight: .regular))
+        self.symbol = claude
+            ? NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: IconSize.small, weight: .semibold))
+            : symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: title) }?.withSymbolConfiguration(.init(pointSize: IconSize.glyph, weight: .regular))
         self.title = size == .icon ? "" : title
         self.target = target
         self.action = action
@@ -458,8 +463,11 @@ final class FlatButton: NSButton {
     private var contentWidth: CGFloat {
         let text = title.isEmpty ? 0 : (title as NSString).size(withAttributes: [.font: labelFont]).width
         let image = symbol?.size.width ?? 0
-        return text + image + (text > 0 && image > 0 ? Space.s : 0)
+        return text + image + (text > 0 && image > 0 ? gap : 0)
     }
+
+    /// Between the symbol and the title; the small Claude mark sits closer, as `ClaudeMark` does in SwiftUI.
+    private var gap: CGFloat { marksClaude ? Space.xs : Space.s }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -495,14 +503,14 @@ final class FlatButton: NSButton {
         var x = (bounds.width - contentWidth) / 2
         if let symbol {
             let rect = NSRect(x: x, y: (bounds.height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height)
-            let tint = colours.text
+            let tint = marksClaude && isEnabled && kind != .primary ? Theme.accent : colours.text
             NSImage(size: symbol.size, flipped: false) { frame in
                 symbol.draw(in: frame)
                 tint.set()
                 frame.fill(using: .sourceAtop)
                 return true
             }.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            x += symbol.size.width + Space.s
+            x += symbol.size.width + gap
         }
         if !title.isEmpty {
             let text = NSAttributedString(string: title, attributes: [.font: labelFont, .foregroundColor: colours.text])

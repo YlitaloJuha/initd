@@ -161,12 +161,18 @@ extension Theme {
     }
 
     /// Attributes for a type style in a text view or attributed string: font, colour, a fixed line height and tracking.
-    /// Uppercase the string yourself for `TextStyle.label`.
-    static func attributes(_ spec: TextSpec, color: NSColor = Theme.text, tabular: Bool = false) -> [NSAttributedString.Key: Any] {
+    /// Uppercase the string yourself for `TextStyle.label`. Pass `font` to keep the line height with another face
+    /// (the user's code font, the serif reading font).
+    static func attributes(_ spec: TextSpec, color: NSColor = Theme.text, tabular: Bool = false, font custom: NSFont? = nil) -> [NSAttributedString.Key: Any] {
+        let face = custom ?? font(spec, tabular: tabular)
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = spec.lineHeight
         paragraph.maximumLineHeight = spec.lineHeight
-        var attributes: [NSAttributedString.Key: Any] = [.font: font(spec, tabular: tabular), .foregroundColor: color, .paragraphStyle: paragraph]
+        var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: color, .paragraphStyle: paragraph]
+        // TextKit puts a fixed line height's extra room above the glyphs; raise them so they sit in the middle,
+        // or text in a block or a row looks low.
+        let spare = spec.lineHeight - NSLayoutManager().defaultLineHeight(for: face)
+        if spare > 0 { attributes[.baselineOffset] = spare / 2 }
         if spec.tracking != 0 { attributes[.kern] = spec.tracking }
         return attributes
     }

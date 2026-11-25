@@ -1,0 +1,115 @@
+import AppKit
+
+extension NSAttributedString.Key {
+    /// An `NSColor` painted across the whole width of the text view behind each line of the range: diff lines,
+    /// the line a search landed on. Edge to edge, not just behind the glyphs.
+    static let lineBand = NSAttributedString.Key("initd.lineBand")
+    /// A `BlockStyle`: one rounded fill around all the lines of the range, as a single block. Code blocks, the
+    /// user's prompt, the permission card. Give the paragraphs `Metric.blockPadV` of spacing before and after
+    /// (and a head indent if the text should sit inside the fill), since the fill grows into that space.
+    static let block = NSAttributedString.Key("initd.block")
+    /// An `NSColor`: a one-point rule `Space.s` below the paragraph, across the column. Under H1 and H2.
+    static let rule = NSAttributedString.Key("initd.rule")
+}
+
+/// How a `.block` range is drawn.
+final class BlockStyle: NSObject {
+    let fill: NSColor
+    let radius: CGFloat
+    /// How far the fill reaches past the column on each side, so the text inside stays on the column edge.
+    let outdent: CGFloat
+
+    init(fill: NSColor, radius: CGFloat = Radius.m, outdent: CGFloat = Metric.blockPadH) {
+        self.fill = fill
+        self.radius = radius
+        self.outdent = outdent
+    }
+
+    /// Equal styles let adjacent runs merge into one block.
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? BlockStyle else { return false }
+        return other.fill == fill && other.radius == radius && other.outdent == outdent
+    }
+
+    override var hash: Int { radius.hashValue ^ outdent.hashValue }
+}
+
+/// A TextKit 1 layout manager that draws `.lineBand`, `.block` and `.rule` behind the text. Install it on the
+/// chat, markdown and diff text views in place of the plain layout manager. These are drawing attributes only:
+/// RTF does not save them, so a saved transcript must add them again when it is rendered.
+final class BlockLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        // Ours first, so the selection and `.backgroundColor` that `super` draws stay on top.
+        if let storage = textStorage, storage.length > 0, let context = NSGraphicsContext.current {
+            // NSTextView clips this drawing to the text container, which would cut bands short at the inset and
+            // square off a block's outdented corners. Widen the clip to the view's width for our fills only, and up
+            // into the top inset when the clip stops at the container's top. Vertically it otherwise stays the dirty
+            // region, so a fill never paints over lines that are not being redrawn. The insets hold no glyphs.
+            context.saveGraphicsState()
+            if let textView = textContainers.first?.textView {
+                let clip = context.cgContext.boundingBoxOfClipPath
+                let top = clip.minY <= origin.y ? textView.bounds.minY : clip.minY
+                NSBezierPath(rect: NSRect(x: textView.bounds.minX, y: top, width: textView.bounds.width, height: clip.maxY - top)).setClip()
+            }
+            let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            drawLineBands(in: characters, storage: storage, origin: origin)
+            drawBlocks(in: characters, storage: storage, origin: origin)
+            drawRules(in: characters, storage: storage, origin: origin)
+            context.restoreGraphicsState()
+        }
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    private func drawLineBands(in characters: NSRange, storage: NSTextStorage, origin: NSPoint) {
+        storage.enumerateAttribute(.lineBand, in: characters) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            enumerateLineFragments(forGlyphRange: glyphs) { rect, _, container, _, _ in
+                // From the text view's left edge to its right edge, whatever the container inset.
+                let width = container.textView?.bounds.width ?? rect.maxX + origin.x
+                color.setFill()
+                NSRect(x: 0, y: rect.minY + origin.y, width: width, height: rect.height).fill()
+            }
+        }
+    }
+
+    private func drawBlocks(in characters: NSRange, storage: NSTextStorage, origin: NSPoint) {
+        var drawn = Set<Int>()
+        let all = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(.block, in: characters) { value, range, _ in
+            guard value is BlockStyle else { return }
+            // Draw the whole block even when only part of it is being redrawn, or its corners would show at the seam.
+            var whole = NSRange()
+            guard let style = storage.attribute(.block, at: range.location, longestEffectiveRange: &whole, in: all) as? BlockStyle,
+                  drawn.insert(whole.location).inserted
+            else { return }
+            var union = NSRect.null
+            let glyphs = glyphRange(forCharacterRange: whole, actualCharacterRange: nil)
+            enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in union = union.union(used) }
+            guard !union.isNull, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) else { return }
+            // The block spans the column, not just the longest line, and grows into the paragraph spacing.
+            let column = NSRect(x: container.lineFragmentPadding, y: union.minY, width: columnWidth(container), height: union.height)
+            let rect = column.insetBy(dx: -style.outdent, dy: -Metric.blockPadV).offsetBy(dx: origin.x, dy: origin.y)
+            style.fill.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: style.radius, yRadius: style.radius).fill()
+        }
+    }
+
+    private func drawRules(in characters: NSRange, storage: NSTextStorage, origin: NSPoint) {
+        storage.enumerateAttribute(.rule, in: characters) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            var last = NSRect.null
+            enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in last = used }
+            guard !last.isNull, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) else { return }
+            color.setFill()
+            NSRect(x: container.lineFragmentPadding + origin.x, y: last.maxY + Space.s + origin.y, width: columnWidth(container), height: Stroke.hairline).fill()
+        }
+    }
+
+    /// The width text can use: the container's, or the visible width when the container is unbounded (code that does not wrap).
+    private func columnWidth(_ container: NSTextContainer) -> CGFloat {
+        let visible = container.textView.map { $0.bounds.width - $0.textContainerInset.width * 2 } ?? container.size.width
+        return min(container.size.width, visible) - container.lineFragmentPadding * 2
+    }
+}

@@ -7,8 +7,9 @@ import CoreGraphics
 //   Core/Swatch.swift        colour values (dark, light). Never use them directly: go through Theme.
 //   Theme.swift              Theme.<colour> (NSColor), Color.theme<Colour> (SwiftUI), Theme.font(TextStyle.x),
 //                            Theme.attributes(…), .textStyle(…), Theme.reduceMotion, Animation.token(…).
-//   Components.swift         FlatButtonStyle / FlatButton, CountBadge, StatusDot, Kbd / KbdView, SectionHeader,
-//                            ScreenHeader, TextTabs, RowBackground, EmptyState, Hairline, FlatTextField.
+//   Components.swift         FlatButtonStyle / FlatButton, ClaudeMark, CountBadge, StatusDot, Kbd / KbdView,
+//                            SectionHeader, ScreenHeader, TextTabs, RowBackground / .flatRow, EmptyState, Hairline,
+//                            FlatTextField. BlockLayoutManager.swift: .lineBand, .block, .rule in text views.
 //
 // WHICH TOKEN FOR WHICH JOB
 //   Spacing      Space: 2 4 6 8 12 16 20 24 32 40. Nothing in between.
@@ -37,6 +38,7 @@ import CoreGraphics
 //     commands, git letters and hashes. Digits that change use monospaced digits.
 //   - Never animate hover, selection, typing, user scroll, screen or file swaps, refreshes or theme changes.
 //   - One 1 pt border per pane edge. No boxes inside boxes, no shadows on rows, no left accent bars.
+//   - Call Theme.style(textView) on every text view. Once a file uses only tokens, list it in TokenUsageTests.
 
 /// The only spacing values. Use them for padding, stack spacing and gaps.
 enum Space {
