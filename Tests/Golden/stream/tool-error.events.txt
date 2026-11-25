@@ -1,0 +1,21 @@
+commandLifecycle 00000000-0000-4000-8000-000000000001 queued
+commandLifecycle 00000000-0000-4000-8000-000000000001 started
+initialized session=00000000-0000-4000-8000-000000000003 model=claude-haiku-5-5 mode=default version=2.1.330 cwd=/Users/dev/demo tools=["Bash", "Read", "Edit"] commands=["model", "context", "compact"] skills=["code-review", "simplify"]
+status requesting mode=- compact=-
+userEcho 00000000-0000-4000-8000-000000000001 "Run this exact shell command with the Bash tool: ls /nonexistent-initd-probe\nThen tell me in one short sentence what hap…"
+usage input=2 cacheCreation=13336 cacheRead=13892 output=16
+toolStarted Bash id=toolu_01Fozy5ai9kJ3E14sNfa7rjY parent=- input="{\"command\":\"ls /nonexistent-initd-probe\",\"description\":\"List nonexistent probe path to test error handling\"}"
+rateLimit allowed fiveHour=0.42 sevenDay=0.12
+toolFinished id=toolu_01Fozy5ai9kJ3E14sNfa7rjY error=true parent=- "Exit code 1\nls: /nonexistent-initd-probe: No such file or directory"
+status requesting mode=- compact=-
+textStart
+text "The command fail"
+text "ed with"
+text " exit code 1 "
+text "because `/"
+text "nonexistent-initd"
+text "-probe` does"
+text " not exist."
+usage input=2 cacheCreation=873 cacheRead=27228 output=3
+blockEnd
+turnDone success error=false turns=2 cost=0.003317 context=28103/1000000 command=- reason=completed denials=[] message=- text="The command failed with exit code 1 because `/nonexistent-in…"
