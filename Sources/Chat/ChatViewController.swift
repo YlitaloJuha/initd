@@ -1,62 +1,5 @@
 import AppKit
 
-/// What a conversation is about: a repo, or one read-only branch of it that belongs to someone else.
-struct ChatTarget {
-    let repo: Repo
-    var readOnlyRef: String?
-    var author: String?
-    /// The user's home repo, when there is one: its house rules are given to the session.
-    var home: URL?
-
-    var id: String { repo.id + "@" + (readOnlyRef ?? "") }
-    var isReadOnly: Bool { readOnlyRef != nil }
-    var title: String { readOnlyRef ?? repo.name }
-}
-
-/// One conversation per target. Each owns its text storage and its `claude` process, so a session
-/// keeps streaming while you look elsewhere and is simply there when you come back.
-final class Conversation {
-    let target: ChatTarget
-    let storage = NSTextStorage()
-    let session: ClaudeSession
-    var isRunning = false
-    var pending: ClaudeSession.Permission?
-    var alwaysAllow = Set<String>()
-    var textBlockStart: Int?
-    /// The folded line that stands for a run of consecutive steps.
-    var stepRange: NSRange?
-    var stepCount = 0
-    /// True for one turn started by the Push or Pull Request button: pushing is allowed without a prompt.
-    var remoteGranted = false
-    /// File name of the house rules this session was started with, if any.
-    private(set) var houseRules: String?
-
-    init(target: ChatTarget) {
-        self.target = target
-        var arguments: [String] = []
-        var system: [String] = []
-        if let home = target.home {
-            if home != target.repo.url { arguments += ["--add-dir", home.path] }
-            if let rules = HouseRules.load(from: home) {
-                houseRules = rules.name
-                system.append("These are the user's house rules, from their home repo at \(home.path). Follow them in every repo:\n\n\(rules.text)")
-            }
-            system += HomeRepo.sessionInstructions(home: home, repo: target.repo.name)
-        }
-        if let ref = target.readOnlyRef {
-            arguments += ["--disallowedTools", "Edit", "Write", "NotebookEdit"]
-            system.append(
-                "The user is viewing the branch \(ref) read-only; it belongs to \(target.author ?? "a colleague"). "
-                    + "Inspect it with git commands that take a ref (git log, git show, git diff main...\(ref)). "
-                    + "Never check it out, modify files, commit or push."
-            )
-        }
-        if !target.isReadOnly { system.append(GitPolicy.instruction) }
-        if !system.isEmpty { arguments += ["--append-system-prompt", system.joined(separator: "\n\n")] }
-        session = ClaudeSession(directory: target.repo.url, extraArguments: arguments)
-    }
-}
-
 final class ChatViewController: NSViewController {
     /// Short text for the window subtitle: what Claude is doing, or empty when idle on your own branch.
     var onStatus: ((String) -> Void)?
@@ -75,9 +18,7 @@ final class ChatViewController: NSViewController {
     private let sendButton = NSButton()
     private let emptyLabel = NSTextField(labelWithString: "")
 
-    private let permissionBar = NSStackView()
-    private let permissionLabel = NSTextField(labelWithString: "")
-    private let alwaysButton = NSButton(title: "", target: nil, action: nil)
+    private let permissionBar = PermissionBar()
 
     private static let columnWidth: CGFloat = 700
 
@@ -114,27 +55,9 @@ final class ChatViewController: NSViewController {
         emptyLabel.textColor = Theme.faint
         emptyLabel.font = .systemFont(ofSize: 15)
 
-        // Permission prompt: what Claude wants on the left; Deny, then Allow as the default on the right.
-        permissionLabel.lineBreakMode = .byTruncatingMiddle
-        permissionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        permissionLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let deny = NSButton(title: "Deny", target: self, action: #selector(denyPermission(_:)))
-        alwaysButton.target = self
-        alwaysButton.action = #selector(alwaysAllowPermission(_:))
-        // ⌘↩ rather than plain Return: a prompt can appear mid-typing, and a stray Return must not approve it.
-        let allow = NSButton(title: "Allow  ⌘↩", target: self, action: #selector(allowPermission(_:)))
-        allow.keyEquivalent = "\r"
-        allow.keyEquivalentModifierMask = [.command]
-        allow.bezelColor = Theme.accent
-        for button in [deny, alwaysButton, allow] {
-            button.bezelStyle = .rounded
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-        permissionBar.setViews([permissionLabel], in: .leading)
-        permissionBar.setViews([deny, alwaysButton, allow], in: .trailing)
-        permissionBar.orientation = .horizontal
-        permissionBar.spacing = 8
-        permissionBar.isHidden = true
+        permissionBar.onAllow = { [weak self] in self?.answer(allow: true) }
+        permissionBar.onDeny = { [weak self] in self?.answer(allow: false) }
+        permissionBar.onAlwaysAllow = { [weak self] in self?.alwaysAllowPending() }
 
         let inputRow = NSStackView(views: [composer, sendButton])
         inputRow.orientation = .horizontal
@@ -364,10 +287,7 @@ final class ChatViewController: NSViewController {
 
     // MARK: Permission prompt
 
-    @objc private func allowPermission(_ sender: Any?) { answer(allow: true) }
-    @objc private func denyPermission(_ sender: Any?) { answer(allow: false) }
-
-    @objc private func alwaysAllowPermission(_ sender: Any?) {
+    private func alwaysAllowPending() {
         if let conversation = current, let tool = conversation.pending?.tool { conversation.alwaysAllow.insert(tool) }
         answer(allow: true)
     }
@@ -488,19 +408,7 @@ final class ChatViewController: NSViewController {
         composer.isEnabled = current != nil
         sendButton.isEnabled = current != nil
 
-        if let pending = current?.pending {
-            let text = NSMutableAttributedString(string: "Claude wants to use ", attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: Theme.text])
-            text.append(NSAttributedString(string: pending.tool, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.strong]))
-            if !pending.detail.isEmpty {
-                text.append(NSAttributedString(string: "  " + pending.detail, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: Theme.muted]))
-            }
-            permissionLabel.attributedStringValue = text
-            permissionLabel.toolTip = pending.detail
-            alwaysButton.title = "Always Allow \(pending.tool)"
-            permissionBar.isHidden = false
-        } else {
-            permissionBar.isHidden = true
-        }
+        permissionBar.show(current?.pending)
 
         if let current {
             composer.placeholder = current.pending != nil ? "Answer above to continue…" : running ? "Claude is working…" : (current.target.isReadOnly ? "Ask about this branch…" : "Message Claude…")
