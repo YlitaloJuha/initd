@@ -1,0 +1,164 @@
+{
+  "fixtureNow": "2026-11-24T12:00:00Z",
+  "data": {
+    "viewer": { "login": "tess" },
+    "involved": {
+      "issueCount": 8,
+      "nodes": [
+        {
+          "number": 12, "title": "Cache dependencies in CI", "url": "https://github.com/example/demo/pull/12", "isDraft": false,
+          "createdAt": "2026-11-21T09:00:00Z", "updatedAt": "2026-11-23T15:00:00Z",
+          "body": "Adds actions/cache for pip and npm so CI stops downloading every package on each run.\n\nOn my fork the build went from about six minutes to two.",
+          "author": { "login": "aiko" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 14, "deletions": 2, "changedFiles": 1, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE",
+          "statusCheckRollup": { "state": "SUCCESS", "contexts": { "totalCount": 3, "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS" } ] } },
+          "reviewRequests": { "nodes": [ { "requestedReviewer": { "__typename": "User", "login": "tess" } } ] },
+          "latestOpinionatedReviews": { "nodes": [] },
+          "timelineItems": { "nodes": [ { "createdAt": "2026-11-22T10:00:00Z", "requestedReviewer": { "__typename": "User", "login": "tess" } } ] },
+          "files": { "totalCount": 1, "nodes": [ { "path": ".github/workflows/ci.yml", "changeType": "MODIFIED", "additions": 14, "deletions": 2 } ] }
+        },
+        {
+          "number": 11, "title": "Charge VAT per line, not per order", "url": "https://github.com/example/demo/pull/11", "isDraft": false,
+          "createdAt": "2026-11-23T08:00:00Z", "updatedAt": "2026-11-24T09:30:00Z",
+          "body": "Rounds VAT on each line before summing, which matches how invoices are printed. Adds tests for three-item carts.",
+          "author": { "login": "tess" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 40, "deletions": 6, "changedFiles": 2, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE",
+          "statusCheckRollup": { "state": "FAILURE", "contexts": { "totalCount": 4, "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE" },
+            { "__typename": "CheckRun", "name": "typecheck", "status": "COMPLETED", "conclusion": "SUCCESS" } ] } },
+          "reviewRequests": { "nodes": [ { "requestedReviewer": { "__typename": "User", "login": "jonas" } } ] },
+          "latestOpinionatedReviews": { "nodes": [] },
+          "timelineItems": { "nodes": [ { "createdAt": "2026-11-23T08:05:00Z", "requestedReviewer": { "__typename": "User", "login": "jonas" } } ] },
+          "files": { "totalCount": 2, "nodes": [
+            { "path": "src/cart.ts", "changeType": "MODIFIED", "additions": 22, "deletions": 6 },
+            { "path": "src/cart.test.ts", "changeType": "ADDED", "additions": 18, "deletions": 0 } ] }
+        },
+        {
+          "number": 10, "title": "Add a request timeout", "url": "https://github.com/example/demo/pull/10", "isDraft": false,
+          "createdAt": "2026-11-20T10:00:00Z", "updatedAt": "2026-11-24T08:00:00Z",
+          "body": "Requests now give up after 30 seconds instead of hanging.",
+          "author": { "login": "tess" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 12, "deletions": 0, "changedFiles": 2, "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
+          "statusCheckRollup": { "state": "SUCCESS", "contexts": { "totalCount": 3, "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED" } ] } },
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [ { "author": { "login": "jonas" }, "state": "APPROVED", "submittedAt": "2026-11-24T08:00:00Z" } ] },
+          "timelineItems": { "nodes": [ { "createdAt": "2026-11-20T10:05:00Z", "requestedReviewer": { "__typename": "User", "login": "jonas" } } ] },
+          "files": { "totalCount": 2, "nodes": [
+            { "path": "config/settings.yml", "changeType": "MODIFIED", "additions": 1, "deletions": 0 },
+            { "path": "tests/test_timeout.py", "changeType": "ADDED", "additions": 11, "deletions": 0 } ] }
+        },
+        {
+          "number": 13, "title": "Move billing into its own service", "url": "https://github.com/example/demo/pull/13", "isDraft": true,
+          "createdAt": "2026-11-18T09:00:00Z", "updatedAt": "2026-11-24T07:00:00Z",
+          "body": "Work in progress. Splits billing out of the shop back end behind an HTTP API; the cart calls it for totals.",
+          "author": { "login": "jonas" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 1180, "deletions": 60, "changedFiles": 26, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE",
+          "statusCheckRollup": null,
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [] },
+          "timelineItems": { "nodes": [] },
+          "files": { "totalCount": 26, "nodes": [
+            { "path": "services/billing/server.ts", "changeType": "ADDED", "additions": 420, "deletions": 0 },
+            { "path": "services/billing/totals.ts", "changeType": "ADDED", "additions": 310, "deletions": 0 },
+            { "path": "services/billing/package.json", "changeType": "ADDED", "additions": 24, "deletions": 0 },
+            { "path": "src/cart.ts", "changeType": "MODIFIED", "additions": 40, "deletions": 38 },
+            { "path": "src/billing-client.ts", "changeType": "ADDED", "additions": 96, "deletions": 0 },
+            { "path": "docs/architecture.md", "changeType": "MODIFIED", "additions": 30, "deletions": 4 } ] }
+        },
+        {
+          "number": 9, "title": "Document the seed script", "url": "https://github.com/example/demo/pull/9", "isDraft": false,
+          "createdAt": "2026-11-20T11:00:00Z", "updatedAt": "2026-11-21T11:00:00Z",
+          "body": "Explains what seed_db.py creates and how to run it for one region.",
+          "author": { "login": "tess" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 38, "deletions": 2, "changedFiles": 2, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE",
+          "statusCheckRollup": null,
+          "reviewRequests": { "nodes": [ { "requestedReviewer": { "__typename": "User", "login": "jonas" } } ] },
+          "latestOpinionatedReviews": { "nodes": [] },
+          "timelineItems": { "nodes": [ { "createdAt": "2026-11-21T11:00:00Z", "requestedReviewer": { "__typename": "User", "login": "jonas" } } ] },
+          "files": { "totalCount": 2, "nodes": [
+            { "path": "README.md", "changeType": "MODIFIED", "additions": 12, "deletions": 2 },
+            { "path": "docs/seeding.md", "changeType": "ADDED", "additions": 26, "deletions": 0 } ] }
+        },
+        {
+          "number": 7, "title": "Retry failed invoices nightly", "url": "https://github.com/example/billing/pull/7", "isDraft": false,
+          "createdAt": "2026-11-17T09:00:00Z", "updatedAt": "2026-11-23T16:00:00Z",
+          "body": "A nightly job retries invoices that failed to send, three times at most. Replaces the old retry test with one that covers the new job.",
+          "author": { "login": "tess" }, "repository": { "nameWithOwner": "example/billing" }, "baseRefName": "main",
+          "additions": 124, "deletions": 52, "changedFiles": 4, "reviewDecision": "CHANGES_REQUESTED", "mergeable": "CONFLICTING",
+          "statusCheckRollup": { "state": "ERROR", "contexts": { "totalCount": 1, "nodes": [
+            { "__typename": "StatusContext", "context": "ci/jenkins", "state": "ERROR" } ] } },
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [ { "author": { "login": "aiko" }, "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-22T13:00:00Z" } ] },
+          "timelineItems": { "nodes": [ { "createdAt": "2026-11-17T09:05:00Z", "requestedReviewer": { "__typename": "User", "login": "aiko" } } ] },
+          "files": { "totalCount": 4, "nodes": [
+            { "path": "billing/retry.py", "changeType": "MODIFIED", "additions": 64, "deletions": 10 },
+            { "path": "billing/jobs.py", "changeType": "MODIFIED", "additions": 8, "deletions": 2 },
+            { "path": "tests/test_invoice_retry.py", "changeType": "DELETED", "additions": 0, "deletions": 40 },
+            { "path": "tests/test_retry_job.py", "changeType": "ADDED", "additions": 52, "deletions": 0 } ] }
+        },
+        {
+          "number": 6, "title": "Upgrade the HTTP client to 3.x", "url": "https://github.com/example/billing/pull/6", "isDraft": false,
+          "createdAt": "2026-11-22T09:00:00Z", "updatedAt": "2026-11-24T10:00:00Z",
+          "body": "The 2.x line stops getting security fixes in January. @tess the retry helper changed shape; see src/http.ts.",
+          "author": { "login": "aiko" }, "repository": { "nameWithOwner": "example/billing" }, "baseRefName": "main",
+          "additions": 217, "deletions": 185, "changedFiles": 3, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "UNKNOWN",
+          "statusCheckRollup": { "state": "PENDING", "contexts": { "totalCount": 3, "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS", "conclusion": null },
+            { "__typename": "CheckRun", "name": "lint", "status": "QUEUED", "conclusion": null } ] } },
+          "reviewRequests": { "nodes": [ { "requestedReviewer": { "__typename": "User", "login": "jonas" } } ] },
+          "latestOpinionatedReviews": { "nodes": [] },
+          "timelineItems": { "nodes": [ { "createdAt": "2026-11-22T09:10:00Z", "requestedReviewer": { "__typename": "User", "login": "jonas" } } ] },
+          "files": { "totalCount": 3, "nodes": [
+            { "path": "package.json", "changeType": "MODIFIED", "additions": 1, "deletions": 1 },
+            { "path": "package-lock.json", "changeType": "MODIFIED", "additions": 210, "deletions": 180 },
+            { "path": "src/http.ts", "changeType": "MODIFIED", "additions": 6, "deletions": 4 } ] }
+        },
+        {
+          "number": 15, "title": "Tidy the cart component", "url": "https://github.com/example/demo/pull/15", "isDraft": false,
+          "createdAt": "2026-11-24T09:00:00Z", "updatedAt": "2026-11-24T11:00:00Z",
+          "body": "",
+          "author": { "login": "tess" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 30, "deletions": 24, "changedFiles": 1, "reviewDecision": null, "mergeable": "MERGEABLE",
+          "statusCheckRollup": { "state": "PENDING", "contexts": { "totalCount": 2, "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": null },
+            { "__typename": "StatusContext", "context": "preview", "state": "PENDING" } ] } },
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [] },
+          "timelineItems": { "nodes": [] },
+          "files": { "totalCount": 1, "nodes": [ { "path": "src/components/Cart.tsx", "changeType": "MODIFIED", "additions": 30, "deletions": 24 } ] }
+        }
+      ]
+    },
+    "requested": {
+      "issueCount": 2,
+      "nodes": [
+        { "url": "https://github.com/example/demo/pull/12" },
+        {
+          "number": 16, "title": "Round invoice totals to the cent", "url": "https://github.com/example/billing/pull/16", "isDraft": false,
+          "createdAt": "2026-11-23T14:00:00Z", "updatedAt": "2026-11-23T14:30:00Z",
+          "body": "Totals were rounded only when printed, so stored totals could carry fractions of a cent.",
+          "author": { "login": "jonas" }, "repository": { "nameWithOwner": "example/billing" }, "baseRefName": "main",
+          "additions": 43, "deletions": 5, "changedFiles": 2, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE",
+          "statusCheckRollup": { "state": "SUCCESS", "contexts": { "totalCount": 2, "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+            { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS" } ] } },
+          "reviewRequests": { "nodes": [ { "requestedReviewer": { "__typename": "Team", "slug": "billing-reviewers" } } ] },
+          "latestOpinionatedReviews": { "nodes": [] },
+          "timelineItems": { "nodes": [ { "createdAt": "2026-11-23T14:00:00Z", "requestedReviewer": { "__typename": "Team", "slug": "billing-reviewers" } } ] },
+          "files": { "totalCount": 2, "nodes": [
+            { "path": "billing/totals.py", "changeType": "MODIFIED", "additions": 21, "deletions": 5 },
+            { "path": "tests/test_totals.py", "changeType": "ADDED", "additions": 22, "deletions": 0 } ] }
+        }
+      ]
+    }
+  }
+}

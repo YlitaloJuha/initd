@@ -12,6 +12,7 @@ final class TokenUsageTests: XCTestCase {
         "Sources/Files/Changes.swift",
         "Sources/Files/FileIcon.swift",
         "Sources/Pins/Pins.swift",
+        "Sources/PullRequests/PullRequests.swift",
         "Sources/Workspace/CatchUp.swift",
         "Sources/Workspace/HomeView.swift",
         "Sources/Workspace/TeamView.swift",
