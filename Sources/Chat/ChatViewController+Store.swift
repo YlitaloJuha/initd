@@ -26,6 +26,8 @@ extension ChatViewController {
         if let id = conversation.session.sessionID {
             try? id.write(to: storeURL(conversation.target, "session"), atomically: true, encoding: .utf8)
         }
+        // What the session started with, so a later restore can say if the house rules changed.
+        PromptLedger.save(conversation.launch.prompt, to: storeURL(conversation.target, "prompt"))
     }
 
     func restore(_ conversation: Conversation) -> Bool {
@@ -41,6 +43,9 @@ extension ChatViewController {
             }
         }
         conversation.storage.setAttributedString(restored)
+        if let note = PromptLedger.noteOnRestore(conversation.launch.prompt, storedAt: storeURL(conversation.target, "prompt")) {
+            append(note + "\n", ChatStyle.note, to: conversation)
+        }
         if let id = try? String(contentsOf: storeURL(conversation.target, "session"), encoding: .utf8), !id.isEmpty {
             conversation.session.resume(id.trimmingCharacters(in: .whitespacesAndNewlines))
         }
@@ -48,7 +53,7 @@ extension ChatViewController {
     }
 
     func forget(_ conversation: Conversation) {
-        for suffix in ["rtf", "session"] { try? FileManager.default.removeItem(at: storeURL(conversation.target, suffix)) }
+        for suffix in ["rtf", "session", "prompt"] { try? FileManager.default.removeItem(at: storeURL(conversation.target, suffix)) }
     }
 
     /// Keeps the transcript but not the Claude session it was resuming.

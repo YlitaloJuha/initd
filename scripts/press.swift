@@ -41,6 +41,12 @@ func canPress(_ element: AXUIElement) -> Bool {
 var windows: CFTypeRef?
 AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &windows)
 var queue = windows as? [AXUIElement] ?? []
+// With the screen locked the window list can come back empty while the main window still answers.
+if queue.isEmpty {
+    var main: CFTypeRef?
+    AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXMainWindowAttribute as CFString, &main)
+    if let main, CFGetTypeID(main) == AXUIElementGetTypeID() { queue = [main as! AXUIElement] }
+}
 var seen = 0
 while !queue.isEmpty, seen < 20000 {
     let element = queue.removeFirst()
