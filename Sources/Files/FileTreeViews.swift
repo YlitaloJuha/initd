@@ -275,6 +275,12 @@ final class FileTreeCell: NSTableCellView {
 
     private var rowView: FileTreeRowView? { superview as? FileTreeRowView }
 
+    /// Cells are configured before they join a row, so take the row's hover and selection once they do.
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        rowStateChanged()
+    }
+
     /// Hover or selection changed: row actions show on the hovered and the selected row only, and the selected
     /// name steps up to `strong`. Under the pointer the actions fade in; on selection (keys) they appear at once.
     func rowStateChanged(fade: Bool = false) {
