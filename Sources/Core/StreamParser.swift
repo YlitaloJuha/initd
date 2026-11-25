@@ -106,6 +106,18 @@ struct StreamParser {
                 status: o["status"]?.string ?? o["patch"]?["status"]?.string,
                 summary: o["summary"]?.string
             ))]
+        case "task_summary":
+            // A short live phrase for what the turn is doing; `detail` is null when it clears.
+            return [.task(TaskUpdate(kind: "task_summary", taskID: "", summary: o["detail"]?.string))]
+        case "post_turn_summary":
+            // A summary of the turn that just ended, pointing at the assistant message it summarises.
+            return [.task(TaskUpdate(
+                kind: "post_turn_summary",
+                taskID: o["summarizes_uuid"]?.string ?? "",
+                status: o["status_category"]?.string,
+                summary: o["status_detail"]?.string,
+                needsAction: o["needs_action"]?.string
+            ))]
         case "ui_invalidate", "background_tasks_changed", "hook_started", "hook_progress", "hook_response":
             return [] // for the CLI's own screen, or about hooks initd switches off
         default:

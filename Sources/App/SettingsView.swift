@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(Settings.codeFont) private var codeFont = ""
     @AppStorage(Settings.serifReplies) private var serifReplies = false
     @AppStorage(Settings.model) private var model = ""
+    @AppStorage(Settings.effort) private var effort = ""
     @AppStorage(Settings.ownPrompts) private var ownPrompts = false
     @AppStorage(HomeSettings.shared) private var homeShared = false
     @AppStorage(TeachingSettings.underlineTerms) private var underlineTerms = true
@@ -39,8 +40,12 @@ struct SettingsView: View {
                 }
             }
             section("Claude") {
-                row("Model", note: "Applies to sessions started after the change. Summaries always use a small model.") {
-                    SettingsMenu(selection: $model, options: [("", "Claude Code's default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")])
+                row("Default model", note: "For new conversations; each conversation can choose its own under the message box. Summaries always use a small model.") {
+                    SettingsMenu(selection: $model, options: modelOptions)
+                }
+                rule
+                row("Default effort", note: "Medium suits most work. Raise it for hard bugs; it costs more and takes longer.") {
+                    SettingsMenu(selection: $effort, options: [("", "Claude Code's default")] + EffortLevel.allCases.map { ($0.rawValue, $0.title) })
                 }
                 rule
                 check("Only initd answers permission prompts", isOn: $ownPrompts,
@@ -224,6 +229,20 @@ struct SettingsMenu<Value: Hashable>: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+}
+
+extension Settings {
+    /// low, medium, high, xhigh or max; empty means Claude Code's own default.
+    static let effort = "effort"
+}
+
+extension SettingsView {
+    /// Full model ids; an older stored alias ("opus") stays listed so the menu still names it.
+    fileprivate var modelOptions: [(String, String)] {
+        var options = [("", "Claude Code's default")] + ModelCatalog.choices.map { ($0.id, $0.name) }
+        if !model.isEmpty, !options.contains(where: { $0.0 == model }) { options.append((model, ModelCatalog.name(for: model))) }
+        return options
     }
 }
 

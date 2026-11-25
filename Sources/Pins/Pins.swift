@@ -47,6 +47,42 @@ final class PinStore: ObservableObject {
     private func save() {
         if let data = try? JSONEncoder().encode(all) { try? data.write(to: url, options: .atomic) }
     }
+
+    // MARK: Telling Claude
+
+    /// The pins of one conversation, whether or not it is showing.
+    func pins(for key: String) -> [Pin] { all[key] ?? [] }
+
+    /// Removes a pin from one conversation (a chip's remove button).
+    func remove(_ pin: Pin, from key: String) {
+        all[key]?.removeAll { $0.id == pin.id }
+        save()
+    }
+
+    /// What each conversation's Claude session has been told about, by `ContextItem.key`. Kept in its own file so
+    /// `pins.json` keeps its shape.
+    private lazy var announcedURL = url.deletingLastPathComponent().appendingPathComponent("pins-announced.json")
+    private lazy var announcedAll: [String: Set<String>] =
+        (try? JSONDecoder().decode([String: Set<String>].self, from: Data(contentsOf: announcedURL))) ?? [:]
+
+    func announced(for key: String) -> Set<String> { announcedAll[key] ?? [] }
+
+    func setAnnounced(_ keys: Set<String>, for key: String) {
+        guard announcedAll[key] ?? [] != keys else { return }
+        announcedAll[key] = keys.isEmpty ? nil : keys
+        if let data = try? JSONEncoder().encode(announcedAll) { try? data.write(to: announcedURL, options: .atomic) }
+    }
+}
+
+extension Pin {
+    /// The pin as Claude is told about it: files and images by path, pages by address, quotes inline.
+    var contextItem: ContextItem {
+        switch kind {
+        case .file: return ContextItem(kind: .file, value: value, title: title)
+        case .page: return ContextItem(kind: .page, value: value, title: title)
+        case .quote: return ContextItem(kind: .quote, value: value, title: title, quoteID: TurnContext.shortID(id.uuidString))
+        }
+    }
 }
 
 struct PinnedList: View {

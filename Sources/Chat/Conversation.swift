@@ -13,6 +13,14 @@ struct ChatTarget {
     var title: String { readOnlyRef ?? repo.name }
 }
 
+extension ChatTarget {
+    /// What this conversation's prompt is assembled from (the same reading as `launch`).
+    var sessionInputs: SessionInputs {
+        let branch = readOnlyRef.map { ReadOnlyBranch(ref: $0, author: author, base: "main") }
+        return SessionSources.inputs(repo: repo.url, home: home, readOnly: branch)
+    }
+}
+
 /// One conversation per target. Each owns its text storage and its `claude` process, so a session
 /// keeps streaming while you look elsewhere and is simply there when you come back.
 final class Conversation {
@@ -65,13 +73,94 @@ final class Conversation {
 
     /// Everything this session started with: the appended prompt (and its hash) and the launch arguments.
     let launch: SessionLaunch
+    /// What the prompt was assembled from, read once, so a relaunch gives Claude the same prompt (and keeps the cache).
+    private let inputs: SessionInputs
+
+    // Composer controls and status.
+    /// The model and effort chosen for this conversation, kept beside its transcript; nil follows Settings.
+    var meta: ConversationMeta { didSet { saveMeta() } }
+    /// The latest `get_context_usage` reply.
+    var contextUsage: ContextUsage?
+    /// The CLI's live phrase for the running turn (`system/task_summary`), cleared when it says so.
+    var taskSummary: String?
+    /// One-off attachments for the next message (a file and lines from the reader); shown as chips, removable.
+    var attachments: [ContextItem] = []
+    /// The pins this Claude session has been told about (`ContextItem.key`); nil until first needed.
+    var announced: Set<String>?
 
     init(target: ChatTarget) {
         self.target = target
         // Built in one place, `SessionAssembler`, which the Home screen also shows.
-        launch = target.launch
+        inputs = target.sessionInputs
+        launch = SessionAssembler.launch(inputs)
         houseRules = launch.prompt.parts.first { $0.kind == .houseRules }?.source
-        session = ClaudeSession(directory: target.repo.url, extraArguments: launch.arguments)
+        meta = Self.loadMeta(target)
+        let inputs = inputs
+        var launchOptions: (String) -> LaunchOptions = { _ in LaunchOptions() }
+        session = ClaudeSession(directory: target.repo.url) { mode in SessionAssembler.launch(inputs, launchOptions(mode)) }
+        launchOptions = { [weak self] mode in self?.launchOptions(permissionMode: mode) ?? LaunchOptions(permissionMode: mode) }
+    }
+
+    /// The model the next launch asks for: this conversation's choice, else Settings (or `-model haiku`), else nil
+    /// for Claude Code's own default.
+    var chosenModel: String? { meta.model ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.model)) }
+    var chosenEffort: String? { meta.effort ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.effort)) }
+
+    /// The options for a launch in `permissionMode`. Hooks follow "Only initd answers permission prompts"
+    /// (`-ownPermissionPrompts YES`).
+    func launchOptions(permissionMode: String) -> LaunchOptions {
+        LaunchOptions(
+            disableAllHooks: UserDefaults.standard.bool(forKey: Settings.ownPrompts),
+            model: chosenModel,
+            effort: chosenEffort,
+            permissionMode: permissionMode
+        )
+    }
+
+    /// What the status bar and the composer show about Claude for this conversation.
+    var claudeStatus: ClaudeStatus {
+        ClaudeStatus(
+            model: sessionInfo?.model ?? contextUsage?.model ?? chosenModel,
+            effort: chosenEffort,
+            contextTokens: contextUsage?.totalTokens ?? contextTokens,
+            contextWindow: contextUsage?.maxTokens ?? lastResult?.contextWindow,
+            contextPercent: contextUsage?.percentage,
+            costUSD: lastResult?.totalCostUSD,
+            fiveHour: rateLimit?.fiveHour,
+            sevenDay: rateLimit?.sevenDay
+        )
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+        return text
+    }
+
+    // MARK: Meta
+
+    private static let metaFolder: URL = {
+        let folder = AppSupport.folder.appendingPathComponent("conversations")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }()
+
+    /// Beside the transcript, named the same way (`<repo>-<hash>.meta`).
+    private static func metaURL(_ target: ChatTarget) -> URL {
+        var hash: UInt64 = 5381
+        for byte in target.id.utf8 { hash = hash &* 33 &+ UInt64(byte) }
+        return metaFolder.appendingPathComponent("\(target.repo.name)-\(String(hash, radix: 16)).meta")
+    }
+
+    private static func loadMeta(_ target: ChatTarget) -> ConversationMeta {
+        (try? Data(contentsOf: metaURL(target))).flatMap { try? JSONDecoder().decode(ConversationMeta.self, from: $0) } ?? ConversationMeta()
+    }
+
+    private func saveMeta() {
+        if meta == ConversationMeta() {
+            try? FileManager.default.removeItem(at: Self.metaURL(target))
+        } else if let data = try? JSONEncoder().encode(meta) {
+            try? data.write(to: Self.metaURL(target), options: .atomic)
+        }
     }
 
     /// Matches the CLI's echo of a message to the prompt it belongs to. The CLI keeps the uuid the app sent; should a
