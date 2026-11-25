@@ -33,6 +33,10 @@ struct HealthView: View {
         .onChange(of: safetyFolders) { _, _ in
             if let repo { health.check(repo) }
         }
+        // A turn that ends may have fixed something (or broken it): check again, quietly.
+        .onChange(of: repo.map { activity.repos[$0.id] != nil } ?? false) { wasRunning, running in
+            if wasRunning, !running, let repo { health.check(repo) }
+        }
     }
 
     // MARK: Document
