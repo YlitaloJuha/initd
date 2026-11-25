@@ -84,7 +84,10 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     var forcedState: Glim.State? {
         didSet {
             showGlim()
-            if forcedState != nil { statusItem.isVisible = true }
+            if let forcedState {
+                statusItem.isVisible = true
+                if menuBarTitle == "hidden" { menuBarTitle = "forced " + forcedState.rawValue }
+            }
         }
     }
 
@@ -124,6 +127,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         rep.size = bar
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: scale, y: scale) // the bitmap counts pixels; draw in points
         context.imageInterpolation = .none
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
         appearance.performAsCurrentDrawingAppearance {

@@ -93,8 +93,9 @@ extension MainWindowController {
         rep.size = size
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context.cgContext, flipped: true)
-        context.cgContext.translateBy(x: 0, y: size.height)
-        context.cgContext.scaleBy(x: 1, y: -1)
+        // The bitmap context counts pixels from the bottom: scale to points and flip to a top-left origin.
+        context.cgContext.translateBy(x: 0, y: size.height * scale)
+        context.cgContext.scaleBy(x: scale, y: -scale)
         NSGraphicsContext.current?.imageInterpolation = .none
         draw()
         NSGraphicsContext.restoreGraphicsState()

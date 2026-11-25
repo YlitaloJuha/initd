@@ -8,7 +8,9 @@ enum AboutWindow {
 
     static func show() {
         if window == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: AboutView()))
+            let host = NSHostingController(rootView: AboutView())
+            host.sizingOptions = [.preferredContentSize] // the window is exactly as large as the view
+            let window = NSWindow(contentViewController: host)
             window.title = "About initd"
             window.styleMask = [.titled, .closable, .fullSizeContentView]
             window.titlebarAppearsTransparent = true
@@ -58,6 +60,7 @@ private struct AboutView: View {
         .padding(.top, Space.x5)
         .padding(.bottom, Space.x4)
         .frame(width: Metric.emptyStateWidth)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Color.themeBackground)
         .accessibilityElement(children: .combine)
     }

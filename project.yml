@@ -13,6 +13,9 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: initd
+        # The About window shows these: take them from the build settings below instead of a fixed 1.0.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
         NSPrincipalClass: NSApplication
         NSAppTransportSecurity:
