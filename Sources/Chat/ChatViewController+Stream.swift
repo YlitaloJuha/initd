@@ -15,6 +15,8 @@ extension ChatViewController {
 
         case .exited(let message):
             if conversation.isRunning || message != nil { finish(conversation, error: message, footer: nil) }
+            conversation.recording = nil // the process ended mid-turn: no record, and its checkpoints are gone
+            if let latest = conversation.transcript.latestReview?.index { redraw(latest, in: conversation) }
         }
     }
 
@@ -62,9 +64,11 @@ extension ChatViewController {
         case .toolStarted(let call):
             setActivity(nil, in: conversation)
             stepStarted(call, in: conversation)
+            if conversation.recording != nil { conversation.turnCalls.append(call) } // for the turn's review
 
         case .toolFinished(let outcome):
             stepFinished(id: outcome.toolUseID, failed: outcome.isError, output: outcome.excerpt, in: conversation)
+            if conversation.recording != nil { conversation.turnOutcomes[outcome.toolUseID] = outcome }
 
         case .usage(let usage):
             conversation.contextTokens = usage.contextTokens
@@ -81,6 +85,7 @@ extension ChatViewController {
             stateChanged(conversation)
 
         case .permissionDenied(let denial):
+            conversation.turnBlocked += 1
             let reason = "Blocked" + (denial.reason.map { " · \($0)" } ?? "")
             if let id = denial.toolUseID, conversation.transcript.hasStep(id) {
                 stepFinished(id: id, failed: true, output: reason, in: conversation)
@@ -139,6 +144,7 @@ extension ChatViewController {
             failed: result.isError
         )
         finish(conversation, error: error, footer: footer)
+        if footer != nil { recordTurn(in: conversation, durationMs: footer?.durationMs) } // ChatViewController+Review.swift
         if !result.isError && result.localCommand == nil {
             onAttention?("\(conversation.target.repo.name) is done", lastLine(of: conversation), conversation.target.id, false)
         }

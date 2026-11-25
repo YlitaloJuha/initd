@@ -90,6 +90,15 @@ final class Conversation {
     /// The pins this Claude session has been told about (`ContextItem.key`); nil until first needed.
     var announced: Set<String>?
 
+    // Turn review: what the running turn did, gathered as it happens and made into a `TurnRecord` at its end.
+    /// The turn being recorded: its message uuid, when it started and the git snapshot taken before it was sent.
+    var recording: (id: String, started: Date, snapshot: TurnSnapshot?)?
+    var turnCalls: [ToolCall] = []
+    var turnOutcomes: [String: ToolOutcome] = [:]
+    var turnBlocked = 0
+    /// After an undo: one line of data that goes before the next message, so Claude knows its edits were taken back.
+    var undoContext: String?
+
     init(target: ChatTarget) {
         self.target = target
         // Built in one place, `SessionAssembler`, which the Home screen also shows.

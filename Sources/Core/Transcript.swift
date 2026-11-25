@@ -73,10 +73,12 @@ enum TranscriptEntry: Codable, Equatable {
     case command(text: String)
     case error(text: String)
     case turnEnd(TurnFooter)
+    /// What the turn changed, with evidence and flags: the "Review this turn" block under the footer.
+    case review(TurnRecord)
     /// A conversation saved by an earlier build as rich text, kept as it was.
     case legacy(rtf: Data)
 
-    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, legacy }
+    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, review, legacy }
 
     var kind: Kind {
         switch self {
@@ -87,6 +89,7 @@ enum TranscriptEntry: Codable, Equatable {
         case .output, .command: .output
         case .error: .error
         case .turnEnd: .turnEnd
+        case .review: .review
         case .legacy: .legacy
         }
     }
@@ -96,8 +99,30 @@ enum TranscriptEntry: Codable, Equatable {
         switch self {
         case .prompt(let text, _), .reply(let text), .note(_, let text), .output(let text), .command(let text), .error(let text): text
         case .steps(let group): group.steps.map(\.title).joined(separator: "\n")
-        case .turnEnd, .legacy: ""
+        case .turnEnd, .review, .legacy: ""
         }
+    }
+}
+
+extension Transcript {
+    /// The review block of the latest turn that has one, if no prompt came after it (an undo applies only there).
+    var latestReview: (index: Int, record: TurnRecord)? {
+        for index in entries.indices.reversed() {
+            switch entries[index] {
+            case .review(let record): return (index, record)
+            case .prompt: return nil
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    /// The review block of a turn, by its message uuid.
+    func review(id: String) -> (index: Int, record: TurnRecord)? {
+        for index in entries.indices.reversed() {
+            if case .review(let record) = entries[index], record.id == id { return (index, record) }
+        }
+        return nil
     }
 }
 

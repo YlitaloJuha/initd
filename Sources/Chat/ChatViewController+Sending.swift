@@ -48,17 +48,30 @@ extension ChatViewController {
         conversation.lastCLIMessage = nil
         conversation.activity = nil
         applyPlanFirst(conversation)
-        let message = TurnContext.message(context: outgoing?.block, request: prompt)
-        if let uuid = conversation.session.send(message) {
-            conversation.prompts.append(SentPrompt(uuid: uuid, text: message))
-            if let outgoing {
-                conversation.announced = outgoing.announced
-                links.setAnnounced?(outgoing.announced, conversation.target.id)
-                conversation.attachments = []
-            }
+        var message = TurnContext.message(context: outgoing?.block, request: prompt)
+        // After an undo, Claude hears first that its edits were taken back.
+        if let undone = conversation.undoContext, !prompt.hasPrefix("/") {
+            message = undone + "\n\n" + message
+            conversation.undoContext = nil
+        }
+        if let outgoing {
+            conversation.announced = outgoing.announced
+            links.setAnnounced?(outgoing.announced, conversation.target.id)
+            conversation.attachments = []
         }
         stateChanged(conversation)
         refreshComposerControls()
+        // The working copy is pictured before the message goes, so the turn's review shows only what the turn did
+        // (ChatViewController+Review.swift). Slash commands and read-only conversations change nothing.
+        let records = !prompt.hasPrefix("/") && !conversation.target.isReadOnly
+        beforeTurn(in: conversation, records: records) { [weak self, weak conversation] snapshot in
+            guard let self, let conversation else { return }
+            guard let uuid = conversation.session.send(message) else { return }
+            conversation.prompts.append(SentPrompt(uuid: uuid, text: message))
+            if records { self.startRecording(uuid, snapshot: snapshot, in: conversation) }
+            // Stop pressed while the snapshot was being taken: the turn is stopped as soon as it starts.
+            if conversation.stopRequested { conversation.session.interrupt() }
+        }
     }
 
     /// Plan first: the message goes out in plan mode, set before it (or at launch, when the process is not running
@@ -288,6 +301,10 @@ final class ChatLinks {
     var setAnnounced: ((Set<String>, _ conversationID: String) -> Void)?
     var remember: ((String) -> Void)?
     var statusChanged: (() -> Void)?
+    /// "Review changes": the review document in the reader, for a turn (nil: no turn, the other scopes only).
+    var openReview: ((TurnRecord?, ReviewScope) -> Void)?
+    /// A turn ended and its record is ready (repo id): the reader marks files changed in it.
+    var turnRecorded: ((TurnRecord, _ repoID: String) -> Void)?
     /// The commands the last session said it has, kept between launches, so `/` completes before a conversation's
     /// process starts. Until any session has said, the commands the app has descriptions for.
     var lastCommands: [String] {
