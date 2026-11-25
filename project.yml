@@ -13,6 +13,9 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: initd
+        # The About window shows these: take them from the build settings below instead of a fixed 1.0.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
         NSPrincipalClass: NSApplication
         NSAppTransportSecurity:
@@ -27,6 +30,8 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: NO
         ENABLE_APP_SANDBOX: NO
+        # Sources/Assets.xcassets: the app icon, rendered from Glim's drawings by scripts/glim-icon.sh.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         # The Debug build is a separate app as far as macOS is concerned: own settings, own data folder.
         Debug:

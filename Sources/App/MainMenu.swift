@@ -36,7 +36,7 @@ enum MainMenu {
     // MARK: Menus
 
     private static func app(_ m: NSMenu) {
-        add(m, "About initd", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        add(m, "About initd", #selector(AppDelegate.showAbout(_:)))
         m.addItem(.separator())
         add(m, "Settings…", #selector(AppDelegate.showSettings(_:)), ",")
         m.addItem(.separator())

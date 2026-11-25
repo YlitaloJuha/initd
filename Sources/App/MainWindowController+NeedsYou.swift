@@ -60,6 +60,7 @@ extension MainWindowController {
 
         attention.update(entries.map { Attention.SessionLine(id: $0.id, title: $0.title, state: $0.state) })
         for notice in notices { attention.notify(notice) }
+        updateGlim() // the status bar's Claude slot (MainWindowController+Glim.swift)
 
         // While the conversation is out of view, the reader's chip says what Claude is doing.
         let chip: ConversationChip

@@ -35,6 +35,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
+    /// initd ▸ About initd: Glim, the version and one line (AboutWindow.swift).
+    @objc func showAbout(_ sender: Any?) {
+        AboutWindow.show()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         windowController?.shutdown()
     }

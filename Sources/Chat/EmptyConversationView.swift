@@ -107,6 +107,9 @@ struct EmptyConversationView: View {
 
     private var panel: some View {
         VStack(spacing: Space.m) {
+            // Glim dozes until there is something to do: calm, still, no accent.
+            GlimView(state: .quiet, cell: GlimCell.empty)
+                .padding(.bottom, Space.m)
             Text(model.title)
                 .textStyle(TextStyle.title1)
                 .foregroundStyle(Color.themeStrong)

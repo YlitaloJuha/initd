@@ -33,7 +33,7 @@ extension MainWindowController {
             NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
             return
         }
-        let areas = [chatLaunchAction, filesLaunchAction, readerLaunchAction, gitLaunchAction, overviewLaunchAction, paletteLaunchAction, healthLaunchAction]
+        let areas = [chatLaunchAction, filesLaunchAction, readerLaunchAction, gitLaunchAction, overviewLaunchAction, paletteLaunchAction, healthLaunchAction, glimLaunchAction]
         for area in areas where area(name, argument) { return }
         NSLog("initd: unknown launch action %@", name)
     }

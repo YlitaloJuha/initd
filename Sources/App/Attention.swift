@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import UserNotifications
 
 /// Everything that tells you something needs you while the window is not in front:
@@ -25,8 +26,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     override init() {
         super.init()
         statusItem.isVisible = false
-        statusItem.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "initd")
         statusItem.button?.imagePosition = .imageLeading
+        showGlim()
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -49,9 +50,12 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
 
         let shown = sessions.filter { $0.state != .idle && $0.state != .stopped }
             .sorted { ($0.state.rank, $0.title) < ($1.state.rank, $1.title) }
-        statusItem.isVisible = !shown.isEmpty
+        appState = Glim.appState(sessions.map(\.state))
+        showGlim()
+        statusItem.isVisible = !shown.isEmpty || forcedState != nil
         guard !shown.isEmpty else {
-            menuBarTitle = "hidden"
+            menuBarTitle = forcedState == nil ? "hidden" : "forced"
+            statusItem.button?.title = ""
             return
         }
         let ready = shown.filter { if case .ready = $0.state { return true } else { return false } }.count
@@ -66,20 +70,92 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             item.target = self
             item.representedObject = session.id
             item.subtitle = session.state.line
-            item.image = NSImage(systemSymbolName: Self.symbol(session.state), accessibilityDescription: nil)
+            item.image = Self.mark(session.state)
             menu.addItem(item)
         }
         statusItem.menu = menu
     }
 
-    private static func symbol(_ state: NeedsYou.State) -> String {
-        switch state {
-        case .waiting: return "exclamationmark.circle"
-        case .failed: return "exclamationmark.triangle"
-        case .ready: return "checkmark.circle"
-        case .working: return "circle.dotted"
-        case .idle, .stopped: return "circle"
+    // MARK: Glim in the menu bar
+
+    /// The most urgent state over all conversations.
+    private var appState = Glim.State.quiet
+    /// Set by the `glim:<state>` launch action to picture a state; nil follows the conversations.
+    var forcedState: Glim.State? {
+        didSet {
+            showGlim()
+            if let forcedState {
+                statusItem.isVisible = true
+                if menuBarTitle == "hidden" { menuBarTitle = "forced " + forcedState.rawValue }
+            }
         }
+    }
+
+    /// What the menu bar's Glim shows now.
+    var glimState: Glim.State { forcedState ?? appState }
+
+    private var ticking: AnyCancellable?
+
+    /// A template image (the system's black or white) for every state but needs you, which keeps its orange lamp
+    /// and body. While Claude works it follows the shared clock; otherwise nothing ticks.
+    private func showGlim() {
+        let state = glimState
+        if state == .working, ticking == nil {
+            GlimClock.shared.start()
+            ticking = GlimClock.shared.$frame.removeDuplicates().sink { [weak self] frame in self?.setImage(.working, frame: frame) }
+        } else if state != .working, ticking != nil {
+            ticking = nil
+            GlimClock.shared.stop()
+        }
+        if state != .working { setImage(state, frame: 0) }
+    }
+
+    private func setImage(_ state: Glim.State, frame: Int) {
+        let image = Glim.isTemplate(state) ? Glim.image(state, frame: frame, look: .template) : Glim.menuBarImage(state, frame: frame)
+        image.accessibilityDescription = "initd: " + state.label
+        statusItem.button?.image = image
+    }
+
+    /// The menu bar item's image as it would draw now, for a launch action that pictures it (a status item does not
+    /// show in window pictures): its bitmap on a flat bar of the given appearance, `scale` pixels per point.
+    func menuBarPicture(dark: Bool, scale: CGFloat) -> NSBitmapImageRep? {
+        guard let image = statusItem.button?.image else { return nil }
+        let bar = NSSize(width: image.size.width + 16, height: 24)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bar.width * scale), pixelsHigh: Int(bar.height * scale),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        rep.size = bar
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: scale, y: scale) // the bitmap counts pixels; draw in points
+        context.imageInterpolation = .none
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        appearance.performAsCurrentDrawingAppearance {
+            // The flat greys of a menu bar without wallpaper behind it.
+            NSColor(white: dark ? 0.165 : 0.925, alpha: 1).setFill()
+            NSRect(origin: .zero, size: bar).fill()
+            let target = NSRect(x: 8, y: (bar.height - image.size.height) / 2, width: image.size.width, height: image.size.height)
+            if image.isTemplate {
+                // What the system does with a template: its alpha in the bar's ink.
+                let tinted = NSImage(size: image.size, flipped: false) { rect in
+                    image.draw(in: rect)
+                    (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.9).set()
+                    rect.fill(using: .sourceIn)
+                    return true
+                }
+                tinted.draw(in: target)
+            } else {
+                image.draw(in: target)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+
+    /// A menu row's mark: Glim in that conversation's state, still (the menu is read, not watched).
+    private static func mark(_ state: NeedsYou.State) -> NSImage {
+        let glim = Glim.state(state)
+        return Glim.isTemplate(glim) ? Glim.image(glim, look: .template) : Glim.menuBarImage(glim)
     }
 
     @objc private func open(_ sender: NSMenuItem) {
