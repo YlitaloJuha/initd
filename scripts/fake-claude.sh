@@ -8,7 +8,13 @@
 #                    fixture line are instructions instead:
 #                      {"fake":"await"}           wait for the app's next line (an answer, an interrupt, a message)
 #                      {"fake":"sleep","s":2}     pause that many seconds
-#                    After the fixture it keeps reading until the app closes its input.
+#                      {"fake":"rewrite-root"}    from here on, print /Users/dev/demo as the folder the fake runs in
+#                      {"fake":"sh","cmd":"…"}    run a shell command in that folder (no double quotes or
+#                                                 backslashes in it), so a tool call really changes files
+#                      {"fake":"rewind-dry","response":{…}}   the answer to a rewind_files dry run
+#                      {"fake":"rewind-run","cmd":"…"}        what a real rewind_files does; it answers canRewind
+#                    After the fixture it keeps reading until the app closes its input, answering rewind_files
+#                    control requests from the two lines above (or with an error when the fixture has none).
 # INITD_FAKE_LOG     when set, gets the arguments and every line the app wrote, one per line ("argv: …", "in: …").
 #
 # Given --resume with an id that starts with "expired-", it fails the way the CLI does for a session it no longer has.
@@ -26,10 +32,26 @@ done
 stream=$INITD_FAKE_STREAM
 [[ -r $stream ]] || { print -u2 "fake-claude: INITD_FAKE_STREAM must name a fixture file"; exit 2; }
 
+rewrite=0; rewind_dry=''; rewind_run=''
+answer() { # answers a rewind_files control request from the app
+  local line=$1 id
+  [[ $line == *'"subtype":"rewind_files"'* ]] || return 0
+  [[ $line =~ '"request_id":"([^"]*)"' ]] && id=$match[1]
+  if [[ -z $rewind_dry ]]; then
+    print -r -- "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"$id\",\"error\":\"No file checkpoint found for this message.\"}}"
+  elif [[ $line == *'"dry_run":true'* ]]; then
+    print -r -- "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":$rewind_dry}}"
+  else
+    [[ -n $rewind_run ]] && eval "$rewind_run"
+    print -r -- "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{\"canRewind\":true,\"skippedLinks\":0}}}"
+  fi
+}
+
 take() { # read one line from the app into the log; fails when the app has closed its input
   local line
   IFS= read -r line || return 1
   print -r -- "in: $line" >> "$log"
+  answer "$line"
 }
 
 take || exit 0
@@ -38,8 +60,12 @@ while IFS= read -r -u 3 out || [[ -n $out ]]; do
   case $out in
     *'"fake":"await"'*) take || exit 0 ;;
     *'"fake":"sleep"'*) s=${out##*\"s\":}; sleep ${s%%[,\}]*} ;;
+    *'"fake":"rewrite-root"'*) rewrite=1 ;;
+    *'"fake":"sh"'*) cmd=${out#*\"cmd\":\"}; eval "${cmd%\"\}}" ;;
+    *'"fake":"rewind-dry"'*) r=${out#*\"response\":}; r=${r%\}}; rewind_dry=${r//\/Users\/dev\/demo/$PWD} ;;
+    *'"fake":"rewind-run"'*) cmd=${out#*\"cmd\":\"}; rewind_run=${cmd%\"\}} ;;
     '') ;;
-    *) print -r -- "$out"; sleep 0.03 ;;
+    *) (( rewrite )) && out=${out//\/Users\/dev\/demo/$PWD}; print -r -- "$out"; sleep 0.03 ;;
   esac
 done
 exec 3<&-

@@ -80,6 +80,9 @@ extension MainWindowController: NSMenuItemValidation {
         if item.action == #selector(chooseModelFromMenu(_:)) || item.action == #selector(chooseEffortFromMenu(_:)) {
             return !chat.composer.isHidden && chat.composer.window != nil
         }
+        // Undo Last Turn: only the latest turn, not while one runs, and only while its Claude session is open.
+        if item.action == #selector(undoLastTurn(_:)) { return main.overlay == nil && chat.canUndoLastTurn }
+        if item.action == #selector(reviewLastTurn(_:)) { return main.overlay == nil && chat.current != nil }
         guard item.action == #selector(pushBranch(_:)) else { return true }
         guard let repo = store.activeRepo else { return false }
         return !isClaudeWorking(in: repo) && !PushState.shared.pushing.contains(repo.id)

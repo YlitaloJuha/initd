@@ -107,6 +107,22 @@ extension ChatViewController {
         handle(StreamEvent.turnDone(TurnResult(subtype: "success", isError: false, durationMs: 14_200, totalCostUSD: 0.042)), in: conversation)
     }
 
+    /// The finished turn of `previewSteps` with a review block under it: three files (one changed by a command), a
+    /// failed test run and the flags they raise. No CLI, so "Undo turn" shows as unavailable.
+    func previewReviewBlock() {
+        previewSteps()
+        guard let conversation = current else { return }
+        var record = TurnRecord(id: "preview", started: Date().addingTimeInterval(-14), ended: Date(), durationMs: 14_200)
+        record.files = [
+            TurnFile(path: "auth/session.go", added: 6, removed: 2, byTool: true),
+            TurnFile(path: "auth/session_test.go", added: 9, removed: 3, byTool: true),
+            TurnFile(path: "go.sum", added: 2, removed: 0, byTool: false),
+        ]
+        record.commands = [TurnCommand(command: "go test ./auth -count=30", failed: true, isTest: true, excerpt: "--- FAIL: TestSessionExpiry (1.00s)\nFAIL")]
+        record.flags = TurnFlags.compute(record)
+        add(.review(record), to: conversation)
+    }
+
     /// Plays a recorded stream (`scripts/fixtures/stream/*.jsonl`) straight into the conversation, without a CLI.
     /// `argument`: "<path>|<prompt>". Lines that are instructions for the fake CLI are skipped.
     func previewTranscript(_ argument: String) {

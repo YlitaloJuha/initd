@@ -40,6 +40,9 @@ final class LineNumberRuler: NSRulerView {
     private var linesAreCurrent = false
     private var refreshQueued = false
     private var observers: [NSObjectProtocol] = []
+    /// Lines changed since the last commit: a 3 pt bar at the gutter's right edge (added green, modified amber) and
+    /// a small red wedge where lines were deleted, as VS Code does.
+    var marks: GutterMarks? { didSet { if marks != oldValue { needsDisplay = true } } }
 
     init(textView: NSTextView, scrollView: NSScrollView) {
         self.textView = textView
@@ -139,7 +142,31 @@ final class LineNumberRuler: NSRulerView {
             let attributes = line == selectedLine ? active : plain
             let width = label.size(withAttributes: attributes).width
             label.draw(at: NSPoint(x: ruleThickness - 8 - width, y: y), withAttributes: attributes)
+            if let marks, !marks.isEmpty { drawMark(for: line + 1, marks: marks, fragment: fragment, origin: origin, textView: textView) }
             line += 1
+        }
+    }
+
+    /// The change mark for one line (1-based), beside its number.
+    private func drawMark(for number: Int, marks: GutterMarks, fragment: NSRect, origin: NSPoint, textView: NSTextView) {
+        let top = convert(NSPoint(x: 0, y: fragment.minY + origin.y), from: textView).y
+        let bottom = convert(NSPoint(x: 0, y: fragment.maxY + origin.y), from: textView).y
+        let x = ruleThickness - Stroke.ring * 2 - 1
+        if let kind = marks.lines[number] {
+            (kind == .added ? Theme.added : Theme.modified).setFill()
+            NSRect(x: x, y: min(top, bottom), width: Stroke.ring * 2, height: abs(bottom - top)).fill()
+        }
+        // Deleted after this line (or before the first): a wedge on the boundary below it.
+        if marks.deletedAfter.contains(number) || (number == 1 && marks.deletedAfter.contains(0)) {
+            let edge = number == 1 && marks.deletedAfter.contains(0) && !marks.deletedAfter.contains(1) ? min(top, bottom) : max(top, bottom)
+            let wedge = NSBezierPath()
+            let size = Space.s
+            wedge.move(to: NSPoint(x: ruleThickness - size, y: edge))
+            wedge.line(to: NSPoint(x: ruleThickness, y: edge - size / 2))
+            wedge.line(to: NSPoint(x: ruleThickness, y: edge + size / 2))
+            wedge.close()
+            Theme.removed.setFill()
+            wedge.fill()
         }
     }
 }

@@ -9,6 +9,8 @@ struct ReviewComment: Equatable {
     /// The lines commented on, as they read in the diff.
     var quote: String
     var text: String
+    /// On removed lines, numbered as in the old file; shown under that line only.
+    var oldSide = false
 
     /// "src/cart.ts:12" or "src/cart.ts:12-14".
     var place: String {
