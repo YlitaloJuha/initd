@@ -230,7 +230,7 @@ final class ChatViewController: NSViewController {
 
         if let current {
             let idle = current.target.isReadOnly ? "Ask about this branch…"
-                : current.planFirst ? "Plan first: Claude plans, then asks before changing anything…" : "Message Claude…"
+                : current.planFirst ? "Describe what Claude should plan…" : "Message Claude…"
             composer.placeholder = current.pendingAnswer != nil ? "Answer above to continue…" : running ? "Claude is working…" : idle
             emptyLabel.stringValue = "Ask Claude about \(current.target.repo.name)"
             emptyLabel.isHidden = current.storage.length > 0

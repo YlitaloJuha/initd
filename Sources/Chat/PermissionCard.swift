@@ -66,8 +66,11 @@ final class PermissionCard: NeedsYouCard {
 
     @objc private func allow(_ sender: Any?) { act(.allow(rules: [])) }
     @objc private func allowSimilar(_ sender: Any?) { act(.allow(rules: model.suggestions.map(\.raw))) }
+    /// Opens the reason field; its own Deny button (or Return) then sends. The first Deny… steps aside meanwhile.
     @objc private func openDeny(_ sender: Any?) {
-        if denyRow.isHidden { denyRow.open() } else { act(.deny(reason: denyRow.text)) }
+        denyRow.open()
+        (sender as? NSView)?.isHidden = true
+        buttons.changed()
     }
 }
 
