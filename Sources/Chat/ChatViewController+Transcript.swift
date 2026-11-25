@@ -50,12 +50,13 @@ extension ChatViewController {
     private func rendered(_ index: Int, in conversation: Conversation) -> NSAttributedString {
         let transcript = conversation.transcript
         guard let entry = transcript.entry(index) else { return NSAttributedString() }
-        let context = TranscriptRenderer.Context(
+        var context = TranscriptRenderer.Context(
             root: conversation.target.repo.url,
             expanded: transcript.expanded,
             openSteps: transcript.openSteps,
             settled: transcript.openReply == index ? transcript.replySettled : nil
         )
+        if case .review(let record) = entry { context.undo = undoAvailability(record, at: index, in: conversation) }
         return TranscriptRenderer.render(entry, index: index, previous: transcript.entry(index - 1)?.kind, context: context)
     }
 
@@ -125,7 +126,10 @@ extension ChatViewController {
             }
         }
         conversation.transcript.turnStarted = Date()
+        let previousReview = conversation.transcript.latestReview?.index
         add(.prompt(text: prompt, date: Date()), to: conversation, forceScroll: forceScroll)
+        // That turn is no longer the latest, so its "Undo turn" goes quiet.
+        if let previousReview { redraw(previousReview, in: conversation) }
     }
 
     /// The house rules and the read-only notice, as notes.
@@ -220,6 +224,11 @@ extension ChatViewController {
                 else { return true }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(code, forType: .string)
+            case .review(let index):
+                guard case .review(let record) = transcript.entry(index) else { return true }
+                openReview(record, scope: record.startTree != nil ? .turn : .uncommitted)
+            case .undo(let index):
+                undoTurn(at: index)
             }
             return true
         }

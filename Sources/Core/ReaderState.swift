@@ -6,7 +6,8 @@ import Foundation
 /// To add a kind of tab: add a case here (its raw value is saved, so never rename one), then teach
 /// `ReaderViewController` how to load it (`ReaderDocument.load`) and how to label it (`TabItemView`).
 struct ReaderTab: Codable, Equatable {
-    enum Kind: String, Codable { case file, diff }
+    /// `review` is the turn review of a repo: its path is the repo's folder, one review tab per repo.
+    enum Kind: String, Codable { case file, diff, review }
 
     var kind: Kind
     /// Absolute path of the file.

@@ -7,6 +7,8 @@ enum ReaderDocument {
     /// text, coloured, for the Source view; nil for code.
     case text(NSAttributedString, prose: Bool, lines: Int, headings: [MarkdownHeading], offsets: [Int?], source: NSAttributedString?)
     case diff(NSAttributedString)
+    /// The turn review (`ReviewDocument`), with what it was built from.
+    case review(NSAttributedString, ReviewModel)
     case image(NSImage, pixels: NSSize, bytes: Int)
     case tooLarge(bytes: Int)
     case notText
@@ -23,6 +25,7 @@ enum ReaderDocument {
         case .text(_, _, let lines, _, _, _): return StatusText.lines(lines)
         case .image(_, let pixels, let bytes): return StatusText.image(width: Int(pixels.width), height: Int(pixels.height), bytes: bytes)
         case .tooLarge(let bytes): return StatusText.bytes(bytes)
+        case .review(_, let model): return model.summary
         case .diff, .notText, .missing: return nil
         }
     }
@@ -59,6 +62,9 @@ enum ReaderDocument {
     @MainActor
     static func load(_ tab: ReaderTab, root: URL?) async -> Loaded {
         switch tab.kind {
+        case .review:
+            // The reader loads reviews itself: it holds the turn and the scope (`ReaderViewController.loadDocument`).
+            return Loaded(document: .missing)
         case .diff:
             return Loaded(document: await diff(tab.path, root: root))
         case .file:

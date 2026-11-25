@@ -37,6 +37,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     var onLink: ((URL) -> Bool)?
     /// "Open in Default App" on a file the reader cannot show.
     var onOpenExternally: (() -> Void)?
+    /// The document's context menu, before it shows: the reader adds "Comment on Lines…" in a review.
+    var onMenu: ((NSMenu) -> NSMenu)?
 
     private let scrollView = NSTextView.scrollableTextView()
     private var textView: NSTextView { scrollView.documentView as! NSTextView }
@@ -163,6 +165,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         message = nil
         markToken += 1
         current = document
+        setGutterMarks(nil) // the reader works them out again for the new text
         isMarkdown = false
         followsWrapSetting = false
 
@@ -181,7 +184,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
             }
             isMarkdown = prose && source != nil
             applyWrap(keepingPlace: false)
-        case .diff(let text):
+        case .diff(let text), .review(let text, _):
             followsWrapSetting = true
             showText(text, prose: false, code: false)
             applyWrap(keepingPlace: false)
@@ -408,5 +411,44 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
         guard let url else { return false }
         return onLink?(url) ?? false
+    }
+
+    // MARK: Review and changes
+
+    func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+        onMenu?(menu) ?? menu
+    }
+
+    /// The diff lines of the review that the selection covers (the caret's line when nothing is selected).
+    var selectedReviewLines: [ReviewLine] {
+        guard let storage = textView.textStorage, storage.length > 0 else { return [] }
+        var range = textView.selectedRange()
+        if range.length == 0 { range = (storage.string as NSString).paragraphRange(for: NSRange(location: min(range.location, storage.length - 1), length: 0)) }
+        var lines: [ReviewLine] = []
+        storage.enumerateAttribute(.reviewLine, in: range) { value, _, _ in
+            if let line = value as? ReviewLine, !lines.contains(where: { $0 === line }) { lines.append(line) }
+        }
+        return lines
+    }
+
+    /// Selects the review line for `path:number`, as a selection by hand would (for launch actions).
+    func selectReviewLine(path: String, number: Int) -> Bool {
+        guard let storage = textView.textStorage else { return false }
+        // The line as it is now, else the removed line with that old number.
+        var found: NSRange?
+        storage.enumerateAttribute(.reviewLine, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+            guard let line = value as? ReviewLine, line.path == path, line.number == number else { return }
+            found = range
+            if !line.oldSide { stop.pointee = true }
+        }
+        guard let found else { return false }
+        textView.setSelectedRange(found)
+        textView.scrollRangeToVisible(found)
+        return true
+    }
+
+    /// The changed lines of the file in front, drawn in the gutter; nil clears them.
+    func setGutterMarks(_ marks: GutterMarks?) {
+        (scrollView.verticalRulerView as? LineNumberRuler)?.marks = marks
     }
 }

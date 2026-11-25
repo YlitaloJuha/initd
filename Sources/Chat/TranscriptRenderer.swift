@@ -14,6 +14,8 @@ enum TranscriptRenderer {
         var openSteps: Set<String> = []
         /// For the reply that is streaming: how much of its markdown is finished (UTF-16 units).
         var settled: Int?
+        /// For a review block: whether "Undo turn" can be used now.
+        var undo: TurnUndo.Availability?
     }
 
     static func render(_ entry: TranscriptEntry, index: Int, previous: TranscriptEntry.Kind?, context: Context) -> NSAttributedString {
@@ -27,6 +29,7 @@ enum TranscriptRenderer {
         case .command(let text): out = reply(text, settled: nil, root: context.root)
         case .error(let text): out = error(text)
         case .turnEnd(let footer): out = turnEnd(footer)
+        case .review(let record): out = review(record, index: index, undo: context.undo)
         case .legacy(let rtf): out = legacy(rtf)
         }
         if out.length == 0 || !out.mutableString.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: ChatStyle.reading)) }
@@ -44,6 +47,7 @@ enum TranscriptRenderer {
         case .prompt: Space.x4 + Metric.blockPadV
         case .reply: Space.l
         case .steps, .note, .output, .error, .turnEnd: Space.m
+        case .review: previous == .turnEnd ? Space.s : Space.m
         case .legacy: 0
         }
         return previous == .prompt && kind != .prompt ? base + Metric.blockPadV : base
@@ -186,6 +190,94 @@ enum TranscriptRenderer {
         let attributes = Theme.attributes(TextStyle.caption, color: Theme.faint, tabular: true)
         let time = DateFormatter.localizedString(from: footer.ended, dateStyle: .none, timeStyle: .short)
         return NSMutableAttributedString(string: TranscriptText.footer(time: time, footer) + "\n", attributes: attributes)
+    }
+
+    /// What the turn did, under its footer:
+    ///   3 files +42 −7 · 1 commit · make test ✓
+    ///   ⚑ Test file edited   ⚑ No tests ran
+    ///   Review changes   Undo turn
+    /// Numbers in the code font; flags in the modified colour with their reason as a tooltip; never the accent.
+    private static func review(_ record: TurnRecord, index: Int, undo: TurnUndo.Availability?) -> NSMutableAttributedString {
+        let base = Theme.attributes(TextStyle.callout, color: Theme.muted)
+        let number = Theme.attributes(TextStyle.callout, color: Theme.muted, font: Theme.codeFont(TextStyle.callout))
+        func numeric(_ text: String, _ color: NSColor) -> NSAttributedString {
+            var attributes = number
+            attributes[.foregroundColor] = color
+            return NSAttributedString(string: text, attributes: attributes)
+        }
+        let out = NSMutableAttributedString()
+        out.append(glyph("doc.text.magnifyingglass", color: Theme.muted, attributes: base, label: ""))
+        out.append(NSAttributedString(string: " This turn", attributes: base))
+        var parts: [NSAttributedString] = []
+        let count = record.files.count + record.moreFiles
+        if count > 0 {
+            let files = NSMutableAttributedString(string: TurnText.files(count) + " ", attributes: base)
+            files.append(numeric("+\(record.added)", Theme.added))
+            files.append(NSAttributedString(string: " ", attributes: base))
+            files.append(numeric("−\(record.removed)", Theme.removed))
+            parts.append(files)
+        }
+        if !record.commits.isEmpty {
+            parts.append(NSAttributedString(string: record.commits.count == 1 ? "1 commit" : "\(record.commits.count) commits", attributes: base))
+        }
+        for test in record.testCommands.suffix(2) {
+            let line = NSMutableAttributedString(string: TurnText.shortTest(test.command) + " ", attributes: number)
+            line.append(numeric(test.failed ? "✗" : "✓", test.failed ? Theme.removed : Theme.added))
+            if let excerpt = test.excerpt, !excerpt.isEmpty {
+                line.addAttribute(.toolTip, value: String(excerpt.suffix(600)), range: NSRange(location: 0, length: line.length))
+            }
+            parts.append(line)
+        }
+        let failedCommands = record.commands.filter { $0.failed && !$0.isTest }.count
+        if failedCommands > 0 {
+            parts.append(NSAttributedString(string: failedCommands == 1 ? "1 command failed" : "\(failedCommands) commands failed", attributes: base))
+        }
+        for part in parts {
+            out.append(NSAttributedString(string: " · ", attributes: base))
+            out.append(part)
+        }
+        out.append(NSAttributedString(string: "\n", attributes: base))
+
+        // Flags, one line, each with its reason on hover.
+        let flags = record.flags.filter { $0.kind != .testsFailed } // the ✗ above already says it
+        if !flags.isEmpty {
+            let row = ReaderMarkdown.paragraph(base) { $0.paragraphSpacingBefore = Space.xs }
+            for (position, flag) in flags.enumerated() {
+                if position > 0 { out.append(NSAttributedString(string: "   ", attributes: row)) }
+                let start = out.length
+                out.append(glyph("flag.fill", color: Theme.modified, attributes: row, label: "Flag"))
+                out.append(NSAttributedString(string: " " + flag.title, attributes: row))
+                out.addAttribute(.toolTip, value: flag.why, range: NSRange(location: start, length: out.length - start))
+            }
+            out.append(NSAttributedString(string: "\n", attributes: row))
+        }
+
+        // The two actions, as links in the text colour (the system link colour is the accent).
+        var actions = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.callout, color: Theme.text)) { $0.paragraphSpacingBefore = Space.xs }
+        actions[.cursor] = NSCursor.pointingHand
+        var reviewLink = actions
+        reviewLink[.link] = TranscriptLink.review(index).url
+        out.append(NSAttributedString(string: "Review changes", attributes: reviewLink))
+        out.append(NSAttributedString(string: "    ", attributes: actions))
+        if let undone = record.undone {
+            var done = actions
+            done[.foregroundColor] = Theme.muted
+            done[.cursor] = nil
+            let restored = undone.restored.isEmpty ? "nothing to restore" : "restored " + TurnText.files(undone.restored.count)
+            out.append(NSAttributedString(string: "Undone · \(restored)", attributes: done))
+        } else if let undo, record.files.contains(where: \.byTool) || undo == .available {
+            var link = actions
+            if undo == .available {
+                link[.link] = TranscriptLink.undo(index).url
+            } else {
+                link[.foregroundColor] = Theme.faint
+                link[.cursor] = nil
+            }
+            link[.toolTip] = TurnUndo.help(undo)
+            out.append(NSAttributedString(string: "Undo turn", attributes: link))
+        }
+        out.append(NSAttributedString(string: "\n", attributes: actions))
+        return out
     }
 
     /// A conversation saved as rich text by an earlier build, with the theme's own colours put back.

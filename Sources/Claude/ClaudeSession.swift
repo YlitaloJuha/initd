@@ -208,7 +208,11 @@ final class ClaudeSession {
         process.executableURL = executable
         process.arguments = arguments
         process.currentDirectoryURL = directory
-        process.environment = Self.environment
+        var environment = Self.environment
+        // File checkpoints: the CLI keeps each edited file's state before every user message, so Undo turn can
+        // put it back with `rewind_files` (verified with CLI 2.1.330). Only Claude's edit tools are covered.
+        environment["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "true"
+        process.environment = environment
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = stderr

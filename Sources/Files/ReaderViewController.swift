@@ -39,14 +39,14 @@ final class ReaderViewController: NSViewController {
     private var seen: [String: Date] = [:]
 
     private let strip = TabStripView()
-    private let crumbs = BreadcrumbBar()
+    let crumbs = BreadcrumbBar()
     let document = FileViewController()
     private let watcher = FileWatcher()
 
     /// What is on screen, by tab id.
-    private var loaded: (id: String, document: ReaderDocument)?
+    var loaded: (id: String, document: ReaderDocument)?
     /// The tab being loaded or shown: a switch made while a load is under way must not wait for the old one.
-    private var requested: String?
+    var requested: String?
     /// Loaded files, by tab id, with the modification date they were read at. Switching back to a tab is instant.
     private var cache: [String: (date: Date?, document: ReaderDocument)] = [:]
     private var cacheOrder: [String] = []
@@ -57,15 +57,34 @@ final class ReaderViewController: NSViewController {
     private var lastHeadingPath: [String] = []
     private var saveWork: DispatchWorkItem?
 
+    // Turn review (ReaderViewController+Review.swift).
+    /// What each repo's review tab shows: a turn (nil when opened without one) and a scope.
+    var reviews: [Repo.ID: (record: TurnRecord?, scope: ReviewScope)] = [:]
+    /// Comments left in the review, waiting for Send to Claude.
+    var comments: [ReviewComment] = [] { didSet { updateCommentBar() } }
+    /// The review in front, as built: its files and the patches behind "Revert hunk".
+    var reviewModel: ReviewModel?
+    /// The files the latest turn changed in each repo, for "changed in this turn" on the breadcrumb.
+    var turnFiles: [Repo.ID: Set<String>] = [:]
+    /// The gutter marks of the file in front and its "+12 −3", worked out off the main thread.
+    var gutter: (id: String, marks: GutterMarks?)?
+    var gutterToken = 0
+    /// "Send to Claude": the comments as one message.
+    var onSendComments: ((String) -> Void)?
+    let commentBar = CommentBar()
+    var commentBarHeight: NSLayoutConstraint?
+
     // MARK: View
 
     override func loadView() {
         let root = FlatView(Theme.background)
         addChild(document)
-        for v in [strip, crumbs, document.view] {
+        for v in [strip, crumbs, document.view, commentBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
+        let barHeight = commentBar.heightAnchor.constraint(equalToConstant: 0)
+        commentBarHeight = barHeight
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -78,9 +97,14 @@ final class ReaderViewController: NSViewController {
             document.view.topAnchor.constraint(equalTo: crumbs.bottomAnchor),
             document.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             document.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            document.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            document.view.bottomAnchor.constraint(equalTo: commentBar.topAnchor),
+            commentBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            commentBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            commentBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            barHeight,
         ])
         view = root
+        wireReview()
 
         strip.onSelect = { [weak self] index in self?.mutate { $0.activate(index) } }
         strip.onClose = { [weak self] index in self?.mutate { $0.close(index) } }
@@ -118,12 +142,13 @@ final class ReaderViewController: NSViewController {
         NotificationCenter.default.addObserver(forName: .claudeChangedFiles, object: nil, queue: .main) { [weak self] note in
             guard let self, let urls = note.object as? [URL] else { return }
             urls.forEach { self.fileChanged(ReaderPaths.normal($0.path), byClaude: true) }
+            if self.state.active?.kind == .review { self.reloadActive() } // a review in front shows the new state
         }
     }
 
     // MARK: State
 
-    private var state: ReaderState {
+    var state: ReaderState {
         get { repo.flatMap { states[$0.id] } ?? ReaderState() }
         set {
             guard let repo else { return }
@@ -212,7 +237,7 @@ final class ReaderViewController: NSViewController {
     private func render() {
         let current = state
         strip.update(current.tabs.map { item($0) }, active: current.activeIndex)
-        watcher.watch(current.tabs.map(\.path))
+        watcher.watch(current.tabs.filter { $0.kind != .review }.map(\.path)) // a review is its repo folder, not a file
         guard let tab = current.active else {
             loaded = nil
             requested = nil
@@ -241,7 +266,7 @@ final class ReaderViewController: NSViewController {
         }
         let root = repo?.url
         Task { @MainActor in
-            let loaded = await ReaderDocument.load(tab, root: root)
+            let loaded = await self.loadDocument(tab, root: root)
             let result = loaded.document
             let date = Self.modified(tab.path)
             if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: date) }
@@ -274,6 +299,7 @@ final class ReaderViewController: NSViewController {
         lastHeadingPath = []
         if wanted { applyTarget() }
         strip.update(state.tabs.map { item($0) }, active: state.activeIndex)
+        documentShown(result, for: tab) // the review's model, the gutter marks (ReaderViewController+Review.swift)
         updateCrumbs()
         if !document.isCode { onStatus?(nil, DocumentKind.language(of: tab.name)) }
     }
@@ -304,12 +330,17 @@ final class ReaderViewController: NSViewController {
         updateHeadingPath()
     }
 
-    private func updateCrumbs() {
+    func updateCrumbs() {
         guard let tab = state.active else { return }
         let shown = loaded?.id == tab.id ? loaded?.document : nil
         var summary = shown?.summary
         var warning = false
         var help: String?
+        // A changed file says how much changed since the last commit, and whether the latest turn touched it.
+        if let changes = changeSummary(for: tab) {
+            summary = [changes.text, summary].compactMap { $0 }.joined(separator: " · ")
+            help = changes.help
+        }
         // Instruction files show their length against the standard instead of a plain line count.
         if case .text(_, _, let lines, _, _, _) = shown, let gauge = InstructionGauge.text(fileName: tab.name, lines: lines) {
             summary = gauge
@@ -318,11 +349,18 @@ final class ReaderViewController: NSViewController {
         }
         let letter = rootPath.flatMap { ReaderPaths.relative(tab.path, to: $0) }.flatMap { gitLetter?($0) }
         let headings = document.isMarkdown ? lastHeadingPath : []
-        crumbs.update(crumbs: ReaderPaths.crumbs(for: tab.path, root: rootPath), headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
+        // A review is the whole repo: no path to show, and its scope switch needs the room.
+        let path = tab.kind == .review ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
+        crumbs.update(crumbs: path, headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
         var controls = BreadcrumbBar.Controls()
         if shown != nil {
             if document.isMarkdown { controls.markdownMode = MarkdownMode.current }
             if document.followsWrapSetting { controls.wraps = CodeLayout.wrapsCode }
+        }
+        if tab.kind == .review, let repo {
+            let request = reviews[repo.id]
+            controls.reviewScope = request?.scope ?? .uncommitted
+            controls.turnAvailable = request?.record != nil
         }
         crumbs.update(controls: controls)
     }
@@ -358,6 +396,11 @@ final class ReaderViewController: NSViewController {
     }
 
     private func item(_ tab: ReaderTab) -> TabStripItem {
+        if tab.kind == .review {
+            let scope = repo.flatMap { reviews[$0.id]?.scope } ?? .uncommitted
+            return TabStripItem(id: tab.id, title: "Review", suffix: scope.title.lowercased(), tooltip: "What changed: \(scope.title.lowercased())",
+                                symbol: "checklist", isPreview: false, changed: false, deleted: false)
+        }
         let symbol = tab.kind == .diff ? "plusminus" : DocumentKind.of(tab.name) == .image ? "photo" : "doc"
         return TabStripItem(
             id: tab.id, title: tab.name, suffix: tab.kind == .diff ? "diff" : nil,
@@ -393,7 +436,7 @@ final class ReaderViewController: NSViewController {
         let token = loadToken
         let root = repo?.url
         Task { @MainActor in
-            let loaded = await ReaderDocument.load(tab, root: root)
+            let loaded = await self.loadDocument(tab, root: root)
             let result = loaded.document
             guard token == self.loadToken, self.requested == tab.id else { return }
             let date = Self.modified(tab.path)
@@ -404,9 +447,16 @@ final class ReaderViewController: NSViewController {
             self.seen[tab.path] = Self.modified(tab.path)
             if result.isMissing { self.deleted.insert(tab.path) } else { self.deleted.remove(tab.path) }
             self.strip.update(self.state.tabs.map { self.item($0) }, active: self.state.activeIndex)
+            self.documentShown(result, for: tab)
             self.updateCrumbs()
             self.updateHeadingPath()
         }
+    }
+
+    /// Loads the tab in front again where it is: after a hunk was reverted, or the review's scope changed.
+    func reloadActive() {
+        guard let tab = state.active, tab.id == requested else { return }
+        reload(tab)
     }
 
     private func remember(_ id: String, _ result: ReaderDocument, date: Date?) {
@@ -425,6 +475,10 @@ final class ReaderViewController: NSViewController {
     /// Relative links open in the reader (as a preview, at their heading); `#heading` scrolls here; a local server
     /// opens in the side browser; other web and mail links go to the default app (`ReaderLink` has the rules).
     func follow(_ url: URL) -> Bool {
+        if let link = ReviewDocument.Link(url) {
+            followReview(link)
+            return true
+        }
         guard let tab = state.active,
               let link = ReaderLink.resolve(url, document: tab.path, exists: { FileManager.default.fileExists(atPath: $0) })
         else { return false }

@@ -127,6 +127,9 @@ enum MainMenu {
         add(m, "Push", #selector(MainWindowController.pushBranch(_:)), "p", [.command, .option])
         add(m, "Open Pull Request", #selector(MainWindowController.openPullRequest(_:)))
         m.addItem(.separator())
+        add(m, "Review Last Turn", #selector(MainWindowController.reviewLastTurn(_:)))
+        add(m, "Undo Last Turn", #selector(MainWindowController.undoLastTurn(_:)), "z", [.command, .option])
+        m.addItem(.separator())
         add(m, "Stop Claude", #selector(MainWindowController.stopSession(_:)), ".")
         add(m, "Stop Running Scripts", #selector(MainWindowController.stopRuns(_:)), ".", [.command, .shift])
     }

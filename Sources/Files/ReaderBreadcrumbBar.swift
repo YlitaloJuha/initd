@@ -12,6 +12,8 @@ final class BreadcrumbBar: NSView {
     var onMarkdownMode: ((MarkdownMode) -> Void)?
     /// "Wrap" was pressed: the same as View ▸ Word Wrap.
     var onToggleWrap: (() -> Void)?
+    /// A review scope was chosen.
+    var onReviewScope: ((ReviewScope) -> Void)?
 
     /// The switches on the right: what the document in front offers.
     struct Controls: Equatable {
@@ -19,6 +21,10 @@ final class BreadcrumbBar: NSView {
         var markdownMode: MarkdownMode?
         /// Word wrap, for code; nil hides it.
         var wraps: Bool?
+        /// This turn | Uncommitted | Branch, for the review; nil hides it.
+        var reviewScope: ReviewScope?
+        /// False when the review was opened without a turn: "This turn" is left out.
+        var turnAvailable = false
     }
 
     private let stack = NSStackView()
@@ -77,6 +83,20 @@ final class BreadcrumbBar: NSView {
         guard next != shownControls else { return }
         shownControls = next
         controls.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if let scope = next.reviewScope {
+            for option in ReviewScope.allCases where option != .turn || next.turnAvailable {
+                let button = TextToggle(title: option.title, on: scope == option)
+                button.toolTip = switch option {
+                case .turn: "What the latest turn changed, from before it to after it"
+                case .uncommitted: "Everything not yet committed, against the last commit"
+                case .branch: "Everything on this branch since it left its base branch"
+                }
+                button.setAccessibilityLabel(option.title)
+                button.setAccessibilityValue(scope == option ? "selected" : "not selected")
+                button.onPress = { [weak self] in self?.onReviewScope?(option) }
+                controls.addArrangedSubview(button)
+            }
+        }
         if let mode = next.markdownMode {
             for option in [MarkdownMode.preview, .source] {
                 let title = option == .preview ? "Preview" : "Source"

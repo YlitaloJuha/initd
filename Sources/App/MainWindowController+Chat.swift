@@ -7,6 +7,34 @@ extension MainWindowController {
     @objc func chooseEffortFromMenu(_ sender: Any?) { chat.composer.showEffortMenu(sender) }
     @objc func togglePlanFirst(_ sender: Any?) { chat.composer.togglePlanFirst(sender) }
 
+    // MARK: Turn review and undo
+
+    /// Session ▸ Review Last Turn: the review of the latest turn, or the uncommitted changes when there is none.
+    @objc func reviewLastTurn(_ sender: Any?) {
+        let record = chat.latestRecord
+        openReview(record, scope: record?.startTree != nil ? .turn : .uncommitted)
+    }
+
+    /// Session ▸ Undo Last Turn (⌥⌘Z).
+    @objc func undoLastTurn(_ sender: Any?) { chat.undoLastTurn() }
+
+    func openReview(_ record: TurnRecord?, scope: ReviewScope) {
+        guard let repo = chat.current?.target.repo ?? store.activeRepo else { return }
+        if store.selectedID != repo.id { store.selectedID = repo.id }
+        main.reveal(.reader)
+        reader.openReview(record, scope: scope, in: repo)
+    }
+
+    /// Links between the conversation and the reader for turn review. Called once, from `wireClaudeStatus`.
+    func wireReview() {
+        chat.links.openReview = { [weak self] record, scope in self?.openReview(record, scope: scope) }
+        chat.links.turnRecorded = { [weak self] record, repoID in self?.reader.noteTurn(record, repoID: repoID) }
+        reader.onSendComments = { [weak self] text in
+            self?.main.reveal(.conversation)
+            self?.chat.sendReviewComments(text)
+        }
+    }
+
     func chatLaunchAction(_ name: String, _ argument: String) -> Bool {
         switch name {
         case "permission": chat.previewPermission(argument) // "permission", or "permission:risky|fetch|edit|long"
@@ -46,8 +74,65 @@ extension MainWindowController {
         case "expandsteps": chat.previewExpandSteps(argument) // "expandsteps" opens the last steps line; "expandsteps:2" also its second step
         case "scrolltop": chat.previewScrollToTop()
         case "rememberselection": chat.previewRememberSelection(argument) // selects the text, then the menu's Remember…
+        // Turn review and undo. With the fake CLI and scripts/fixtures/stream/turn-review.jsonl the turn really edits
+        // the fixture repo; these wait (up to 20 s) for the turn's record before acting.
+        case "reviewpreview": chat.previewReviewBlock() // a finished turn with a review block and several flags, no CLI
+        case "review": // "review:turn|uncommitted|branch": the review document of the latest turn in that scope
+            let scope = ReviewScope(rawValue: argument) ?? .turn
+            whenTurnRecorded(allowNone: scope != .turn) { [weak self] in self?.openReview(self?.chat.latestRecord, scope: scope) }
+        case "undo": // "undo": Undo turn as clicked (dry run, then the confirmation); "undo:yes" also confirms
+            whenTurnRecorded { [weak self] in self?.chat.undoLastTurn(confirm: argument != "yes") }
+        case "reviewcomment": // "reviewcomment:src/cart.ts:2|Keep the old name": a comment on that line of the review
+            let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            guard bits.count == 2, let colon = bits[0].lastIndex(of: ":"), let line = Int(bits[0][bits[0].index(after: colon)...]) else { break }
+            let path = String(bits[0][..<colon])
+            // After the turn, once the review (opened by an earlier `review:` action) has loaded.
+            whenTurnRecorded(allowNone: true) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    if self?.reader.addComment(path: path, line: line, text: bits[1]) != true { NSLog("initd: no review line %@", bits[0]) }
+                }
+            }
+        case "reverthunk": // "reverthunk:0" asks to revert the first hunk of the review in front; "reverthunk:0|yes" reverts it
+            let bits = argument.split(separator: "|").map(String.init)
+            whenTurnRecorded(allowNone: true) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    self?.reader.revertHunk(Int(bits.first ?? "") ?? 0, confirm: bits.last != "yes")
+                }
+            }
+        case "reviewsend": // Send to Claude on the review's comments, a moment after `reviewcomment` added them
+            whenTurnRecorded(allowNone: true) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.reader.sendComments() }
+            }
+        case "allowonce": // allows the next permission request in front, as Allow on its card would (for a real test turn)
+            allowWhenAsked(tries: 120)
+        case "undomenu": // the menu bar cannot be pictured: say whether Session ▸ Undo Last Turn is enabled now
+            whenTurnRecorded { [weak self] in
+                guard let self else { return }
+                let item = NSMenuItem(title: "Undo Last Turn", action: #selector(self.undoLastTurn(_:)), keyEquivalent: "")
+                self.chat.appendNote("Session ▸ Undo Last Turn is " + (self.validateMenuItem(item) ? "enabled" : "disabled") + ".")
+            }
         default: return false
         }
         return true
+    }
+
+    /// Runs `action` once the conversation in front has a turn record and no turn running, checking every half
+    /// second for up to 20 seconds. `allowNone` runs it anyway at the end (for scopes that need no turn).
+    private func allowWhenAsked(tries: Int) {
+        if let pending = chat.current?.pendingAnswer, pending.kind == .permission {
+            chat.perform(.allow(rules: []))
+            return
+        }
+        guard tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.allowWhenAsked(tries: tries - 1) }
+    }
+
+    private func whenTurnRecorded(allowNone: Bool = false, tries: Int = 120, _ action: @escaping () -> Void) {
+        let ready = chat.latestRecord != nil && chat.current?.isRunning == false
+        if ready || tries == 0 {
+            if ready || allowNone { action() } else { NSLog("initd: no turn record to act on") }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.whenTurnRecorded(allowNone: allowNone, tries: tries - 1, action) }
     }
 }

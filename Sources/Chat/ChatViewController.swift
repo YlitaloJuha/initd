@@ -65,6 +65,10 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
+        // Room under the last line when scrolled to the end, so the turn's footer and review block never sit against
+        // (or, while the newest text is still being laid out, under) the composer.
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Space.xl, right: 0)
 
         composer.onSend = { [weak self] text in self?.send(text) }
 

@@ -168,6 +168,9 @@ enum TranscriptLink: Equatable {
     case steps(Int)
     case step(Int, Int)
     case copy
+    /// "Review changes" and "Undo turn" on a turn's review block (the entry's index).
+    case review(Int)
+    case undo(Int)
 
     static let scheme = "initd-transcript"
 
@@ -176,6 +179,8 @@ enum TranscriptLink: Equatable {
         case .steps(let entry): URL(string: "\(Self.scheme)://steps/\(entry)")!
         case .step(let entry, let step): URL(string: "\(Self.scheme)://step/\(entry)/\(step)")!
         case .copy: URL(string: "\(Self.scheme)://copy")!
+        case .review(let entry): URL(string: "\(Self.scheme)://review/\(entry)")!
+        case .undo(let entry): URL(string: "\(Self.scheme)://undo/\(entry)")!
         }
     }
 
@@ -185,6 +190,8 @@ enum TranscriptLink: Equatable {
         switch url.host {
         case "steps" where numbers.count == 1: self = .steps(numbers[0])
         case "step" where numbers.count == 2: self = .step(numbers[0], numbers[1])
+        case "review" where numbers.count == 1: self = .review(numbers[0])
+        case "undo" where numbers.count == 1: self = .undo(numbers[0])
         case "copy": self = .copy
         default: return nil
         }

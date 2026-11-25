@@ -13,6 +13,7 @@ extension MainWindowController {
         links.setAnnounced = { [weak self] keys, id in self?.pins.setAnnounced(keys, for: id) }
         links.remember = { [weak self] text in self?.showRemember(text) }
         links.statusChanged = { [weak self] in self?.updateClaudeStatus() }
+        wireReview() // MainWindowController+Chat.swift
 
         // Switching conversations refreshes the pane, which reports its status; follow it with the composer's
         // controls and Claude's slots.
