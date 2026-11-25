@@ -18,6 +18,8 @@ struct ChatTarget {
 final class Conversation {
     let target: ChatTarget
     let storage = NSTextStorage()
+    /// The conversation as entries (prompts, steps, replies, notes); `storage` is their rendering.
+    let transcript = Transcript()
     let session: ClaudeSession
     var isRunning = false
     /// What waits for the user right now: a tool to allow, a question to answer or a plan to approve. The one place

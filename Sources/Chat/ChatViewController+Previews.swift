@@ -75,7 +75,7 @@ extension ChatViewController {
 
     private func showPreview(prompt: String, request: PermissionRequest) {
         guard let conversation = current else { return }
-        append(prompt + "\n", ChatStyle.prompt, to: conversation)
+        startTurn(prompt, in: conversation)
         conversation.isRunning = true
         permissionRequested(request, in: conversation)
     }
@@ -84,12 +84,75 @@ extension ChatViewController {
         composer.text = text.replacingOccurrences(of: "\\n", with: "\n")
     }
 
+    /// A finished turn: a prompt, four steps (one failed and retried), a short reply and the footer.
     func previewSteps() {
         guard let conversation = current else { return }
-        append("Find out why the auth test is flaky.\n", ChatStyle.prompt, to: conversation)
-        for step in ["Read · session_test.go", "Grep · time.Sleep", "Read · session.go", "Bash · go test ./auth -count=30"] { addStep(step, in: conversation) }
-        handle(StreamEvent.text("The test compares token expiry against the real clock, so a slow machine tips it over."), in: conversation)
+        startTurn("Find out why the auth test is flaky.", in: conversation)
+        conversation.isRunning = true
+        let calls: [(String, [String: JSONValue], String, Bool)] = [
+            ("Read", ["file_path": .string("/Users/dev/demo/auth/session_test.go")], "func TestSessionExpiry(t *testing.T) {\n\tstart := time.Now()\n\ttime.Sleep(990 * time.Millisecond)\n\t…", false),
+            ("Grep", ["pattern": .string("time.Sleep"), "path": .string("auth")], "auth/session_test.go:14", false),
+            ("Read", ["file_path": .string("/Users/dev/demo/auth/session.go")], "func (s *Session) Expired() bool {\n\treturn time.Now().After(s.expires)\n}", false),
+            ("Bash", ["command": .string("go test ./auth -count=30"), "description": .string("Run the auth tests 30 times")], "--- FAIL: TestSessionExpiry (1.00s)\nFAIL\nFAIL\tdemo/auth\t31.2s", true),
+        ]
+        for (index, call) in calls.enumerated() {
+            let id = "preview-\(index)"
+            handle(StreamEvent.toolStarted(ToolCall(id: id, name: call.0, input: call.1)), in: conversation)
+            handle(StreamEvent.toolFinished(ToolOutcome(toolUseID: id, isError: call.3, excerpt: call.2)), in: conversation)
+        }
+        handle(StreamEvent.textStart, in: conversation)
+        handle(StreamEvent.text("The test compares token expiry against the real clock, so a slow machine tips it over.\n\n"
+            + "Pass a clock into `Session` instead of calling `time.Now()` inside `Expired`, then the test can move time itself."), in: conversation)
         handle(StreamEvent.blockEnd, in: conversation)
-        save(conversation)
+        handle(StreamEvent.turnDone(TurnResult(subtype: "success", isError: false, durationMs: 14_200, totalCostUSD: 0.042)), in: conversation)
+    }
+
+    /// Plays a recorded stream (`scripts/fixtures/stream/*.jsonl`) straight into the conversation, without a CLI.
+    /// `argument`: "<path>|<prompt>". Lines that are instructions for the fake CLI are skipped.
+    func previewTranscript(_ argument: String) {
+        guard let conversation = current else { return }
+        let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+        guard let path = parts.first, let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            appendNote("No stream at \(argument)")
+            return
+        }
+        startTurn(parts.count > 1 ? parts[1] : "Show me", in: conversation)
+        conversation.isRunning = true
+        var parser = StreamParser()
+        for line in text.split(separator: "\n") where !line.contains("\"fake\":") {
+            for event in parser.parse(String(line)) {
+                if case .permissionRequest = event { continue } // a card would wait for an answer nobody gives
+                handle(event, in: conversation)
+            }
+        }
+    }
+
+    /// Opens the last steps group, and one of its steps (1-based) to its input and output.
+    func previewExpandSteps(_ argument: String) {
+        guard let conversation = current else { return }
+        let transcript = conversation.transcript
+        guard let index = transcript.entries.lastIndex(where: { $0.kind == .steps }) else { return }
+        transcript.expanded.insert(index)
+        if let step = Int(argument), step > 0 { transcript.openSteps.insert("\(index)/\(step - 1)") }
+        redraw(index, in: conversation)
+    }
+
+    /// Selects `text` in the transcript and chooses "Remember…" from the transcript's own context menu, as a
+    /// right-click would, so the whole path from the menu to the Remember sheet runs.
+    func previewRememberSelection(_ text: String) {
+        let range = (textView.string as NSString).range(of: text)
+        guard range.location != NSNotFound else {
+            appendNote("Nothing in the transcript reads “\(text)”")
+            return
+        }
+        textView.setSelectedRange(range)
+        let menu = transcriptMenu(NSMenu())
+        guard let item = menu.items.first(where: { $0.title == "Remember…" }), let action = item.action else { return }
+        NSApp.sendAction(action, to: item.target, from: item)
+    }
+
+    /// Scrolls the transcript to its top, to picture the start of a long conversation.
+    func previewScrollToTop() {
+        textView.scroll(.zero)
     }
 }

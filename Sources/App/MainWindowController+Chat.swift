@@ -22,6 +22,12 @@ extension MainWindowController {
         case "plan": chat.previewPlan() // ExitPlanMode: the plan in the transcript, the card below
         case "planfirst": chat.composer.planFirst = true; chat.current?.planFirst = true; chat.refresh()
         case "measurecard": chat.measureCard() // the pane's width and the card's size, written into the conversation
+        // The conversation as a document. Start with `-freshConversation YES` so nothing saved is restored.
+        case "emptystate": chat.newSession() // the empty conversation: repo, branch, what Claude starts with, suggestions
+        case "transcript": chat.previewTranscript(argument) // "transcript:<fixture.jsonl>|<prompt>": a recorded stream, no CLI
+        case "expandsteps": chat.previewExpandSteps(argument) // "expandsteps" opens the last steps line; "expandsteps:2" also its second step
+        case "scrolltop": chat.previewScrollToTop()
+        case "rememberselection": chat.previewRememberSelection(argument) // selects the text, then the menu's Remember…
         default: return false
         }
         return true

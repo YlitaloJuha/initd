@@ -39,7 +39,7 @@ extension MainWindowController {
         if chat.current?.target.id == target.id {
             chat.appendNote(text)
         } else if let conversation = chat.conversations[target.id] {
-            conversation.storage.append(NSAttributedString(string: text + "\n", attributes: ChatStyle.note))
+            chat.appendNote(text, to: conversation)
         }
     }
 

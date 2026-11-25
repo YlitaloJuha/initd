@@ -2,8 +2,9 @@ import AppKit
 
 /// Keeping conversations between launches.
 ///
-/// Each conversation is stored as rich text plus the id of its Claude session, so reopening the app
-/// shows the history and the next message continues the same session.
+/// Each conversation is stored as its transcript entries (JSON) plus the id of its Claude session, so reopening the
+/// app renders the same document and the next message continues the same session. Conversations saved as rich text
+/// by earlier builds still open: their text becomes one entry, kept as it was, with new turns added below it.
 extension ChatViewController {
     private static let storeFolder: URL = {
         let folder = AppSupport.folder.appendingPathComponent("conversations")
@@ -18,11 +19,16 @@ extension ChatViewController {
         return Self.storeFolder.appendingPathComponent("\(target.repo.name)-\(String(hash, radix: 16)).\(suffix)")
     }
 
+    /// `-freshConversation YES` opens every conversation empty and leaves what was saved alone, for screenshots.
+    private static var startsFresh: Bool {
+        UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["freshConversation"].map { "\($0)" == "YES" || "\($0)" == "1" } ?? false
+    }
+
     func save(_ conversation: Conversation) {
-        let storage = conversation.storage
-        let range = NSRange(location: 0, length: storage.length)
-        guard storage.length > 0, let data = storage.rtf(from: range, documentAttributes: [:]) else { return }
-        try? data.write(to: storeURL(conversation.target, "rtf"), options: .atomic)
+        guard !Self.startsFresh, !conversation.transcript.entries.isEmpty, let data = conversation.transcript.encoded() else { return }
+        try? data.write(to: storeURL(conversation.target, "transcript.json"), options: .atomic)
+        // The rich text of an older build now lives inside the transcript.
+        try? FileManager.default.removeItem(at: storeURL(conversation.target, "rtf"))
         if let id = conversation.session.sessionID {
             try? id.write(to: storeURL(conversation.target, "session"), atomically: true, encoding: .utf8)
         }
@@ -31,20 +37,11 @@ extension ChatViewController {
     }
 
     func restore(_ conversation: Conversation) -> Bool {
-        guard let data = try? Data(contentsOf: storeURL(conversation.target, "rtf")),
-              let text = NSAttributedString(rtf: data, documentAttributes: nil), text.length > 0
-        else { return false }
-        // RTF stores plain colours; put the theme's own back so the transcript follows light and dark.
-        let restored = NSMutableAttributedString(attributedString: text)
-        let whole = NSRange(location: 0, length: restored.length)
-        for attribute in [NSAttributedString.Key.foregroundColor, .backgroundColor] {
-            restored.enumerateAttribute(attribute, in: whole) { value, range, _ in
-                if let color = value as? NSColor { restored.addAttribute(attribute, value: Theme.rethemed(color, fill: attribute == .backgroundColor), range: range) }
-            }
-        }
-        conversation.storage.setAttributedString(restored)
+        guard !Self.startsFresh, let entries = savedEntries(conversation.target), !entries.isEmpty else { return false }
+        for entry in entries { conversation.transcript.append(entry) }
+        renderAll(conversation)
         if let note = PromptLedger.noteOnRestore(conversation.launch.prompt, storedAt: storeURL(conversation.target, "prompt")) {
-            append(note + "\n", ChatStyle.note, to: conversation)
+            add(.note(kind: .houseRules, text: note), to: conversation)
         }
         if let id = try? String(contentsOf: storeURL(conversation.target, "session"), encoding: .utf8), !id.isEmpty {
             conversation.session.resume(id.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -52,8 +49,16 @@ extension ChatViewController {
         return true
     }
 
+    /// The saved transcript, or an older build's rich text as a single entry.
+    private func savedEntries(_ target: ChatTarget) -> [TranscriptEntry]? {
+        if let data = try? Data(contentsOf: storeURL(target, "transcript.json")), let entries = Transcript.decode(data) { return entries }
+        guard let rtf = try? Data(contentsOf: storeURL(target, "rtf")), let text = NSAttributedString(rtf: rtf, documentAttributes: nil), text.length > 0 else { return nil }
+        return [.legacy(rtf: rtf)]
+    }
+
     func forget(_ conversation: Conversation) {
-        for suffix in ["rtf", "session", "prompt"] { try? FileManager.default.removeItem(at: storeURL(conversation.target, suffix)) }
+        guard !Self.startsFresh else { return }
+        for suffix in ["transcript.json", "rtf", "session", "prompt"] { try? FileManager.default.removeItem(at: storeURL(conversation.target, suffix)) }
     }
 
     /// Keeps the transcript but not the Claude session it was resuming.

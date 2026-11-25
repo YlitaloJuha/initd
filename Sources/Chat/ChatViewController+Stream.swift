@@ -10,14 +10,11 @@ extension ChatViewController {
 
         case .resumeFailed:
             forgetSession(of: conversation)
-            append(
-                "Couldn't continue the earlier Claude session (Claude Code keeps them for 30 days). "
-                    + "This message starts a new one; the transcript above stays for reference.\n",
-                ChatStyle.note, to: conversation
-            )
+            add(.note(kind: .info, text: "Couldn't continue the earlier Claude session (Claude Code keeps them for 30 days). "
+                    + "This message starts a new one; the transcript above stays for reference."), to: conversation)
 
         case .exited(let message):
-            if conversation.isRunning || message != nil { finish(conversation, error: message) }
+            if conversation.isRunning || message != nil { finish(conversation, error: message, footer: nil) }
         }
     }
 
@@ -29,7 +26,7 @@ extension ChatViewController {
 
         case .conversationReset:
             conversation.contextTokens = nil
-            append("Context cleared. Claude starts fresh from here; the transcript above stays for reference.\n", ChatStyle.note, to: conversation)
+            add(.note(kind: .context, text: "Context cleared. Claude starts fresh from here; the transcript above stays for reference."), to: conversation)
 
         case .status(let update):
             if let mode = update.permissionMode {
@@ -47,33 +44,26 @@ extension ChatViewController {
 
         case .textStart:
             setActivity(nil, in: conversation)
-            conversation.textBlockStart = conversation.storage.length
 
         case .text(let text):
-            if conversation.textBlockStart == nil { conversation.textBlockStart = conversation.storage.length }
-            append(text, ChatStyle.body, to: conversation)
+            replyText(text, in: conversation)
 
         case .blockEnd:
-            guard let start = conversation.textBlockStart else { return }
-            conversation.textBlockStart = nil
-            let range = NSRange(location: start, length: conversation.storage.length - start)
-            let raw = conversation.storage.attributedSubstring(from: range).string
-            conversation.storage.replaceCharacters(in: range, with: ChatStyle.markdown(raw))
-            append("\n", ChatStyle.body, to: conversation)
+            replyEnded(in: conversation)
 
         case .cliMessage(let text, let isError):
             conversation.lastCLIMessage = text
-            append(text + "\n", isError ? ChatStyle.error : ChatStyle.body, to: conversation)
+            add(isError ? .error(text: text) : .reply(markdown: text), to: conversation)
 
         case .commandOutput(let text):
-            appendOutput(text, to: conversation)
+            add(.output(text: text), to: conversation)
 
         case .toolStarted(let call):
             setActivity(nil, in: conversation)
-            addStep(StreamText.describe(call), in: conversation)
+            stepStarted(call, in: conversation)
 
         case .toolFinished(let outcome):
-            if outcome.isError { stepFailed(in: conversation) }
+            stepFinished(id: outcome.toolUseID, failed: outcome.isError, output: outcome.excerpt, in: conversation)
 
         case .usage(let usage):
             conversation.contextTokens = usage.contextTokens
@@ -90,17 +80,25 @@ extension ChatViewController {
             stateChanged(conversation)
 
         case .permissionDenied(let denial):
-            addStep("Blocked · \(denial.toolName)" + (denial.reason.map { " · \($0)" } ?? ""), in: conversation)
+            let reason = "Blocked" + (denial.reason.map { " · \($0)" } ?? "")
+            if let id = denial.toolUseID, conversation.transcript.hasStep(id) {
+                stepFinished(id: id, failed: true, output: reason, in: conversation)
+            } else {
+                let id = denial.toolUseID ?? UUID().uuidString
+                stepStarted(ToolCall(id: id, name: denial.toolName, input: [:]), in: conversation)
+                stepFinished(id: id, failed: true, output: reason, in: conversation)
+            }
 
         case .retrying(let info):
-            showRetry(StreamText.retry(info), in: conversation)
+            let (index, isNew) = conversation.transcript.showRetry(StreamText.retry(info))
+            if isNew { insertRendered(index, in: conversation) } else { redraw(index, in: conversation) }
 
         case .compacted(let compaction):
             if let after = compaction.postTokens { conversation.contextTokens = after }
-            append(StreamText.compaction(compaction) + "\n", ChatStyle.note, to: conversation)
+            add(.note(kind: .context, text: StreamText.compaction(compaction)), to: conversation)
 
         case .notification(let text, _):
-            append(text + "\n", ChatStyle.note, to: conversation)
+            add(.note(kind: .info, text: text), to: conversation)
 
         case .rateLimit(let limit):
             conversation.rateLimit = limit
@@ -120,101 +118,58 @@ extension ChatViewController {
     }
 
     private func turnDone(_ result: TurnResult, in conversation: Conversation) {
+        // The CLI's cost is a running total for its process; this turn's share is the difference.
+        let cost = TranscriptText.turnCost(total: result.totalCostUSD, previousTotal: conversation.lastResult?.totalCostUSD)
         conversation.lastResult = result
         if let tokens = result.contextTokens { conversation.contextTokens = tokens }
         var error: String?
-        if result.isInterrupted || (conversation.stopRequested && result.isError) {
-            append("Stopped.\n", ChatStyle.note, to: conversation)
+        let stopped = result.isInterrupted || (conversation.stopRequested && result.isError)
+        if stopped {
+            add(.note(kind: .stopped, text: "Stopped."), to: conversation)
         } else if let message = result.errorMessage, message != conversation.lastCLIMessage {
             error = message
         }
-        finish(conversation, error: error)
+        // A slash command is not a turn of the conversation: no footer under its output.
+        let started = conversation.transcript.turnStarted
+        let footer = result.localCommand != nil ? nil : TurnFooter(
+            ended: Date(),
+            durationMs: result.durationMs ?? started.map { Int(Date().timeIntervalSince($0) * 1000) },
+            costUSD: cost,
+            failed: result.isError
+        )
+        finish(conversation, error: error, footer: footer)
         if !result.isError && result.localCommand == nil {
             onAttention?("\(conversation.target.repo.name) is done", lastLine(of: conversation), conversation.target.id, false)
         }
     }
 
-    private func finish(_ conversation: Conversation, error: String?) {
+    private func finish(_ conversation: Conversation, error: String?, footer: TurnFooter?) {
         conversation.remoteGranted = false
         conversation.isRunning = false
         conversation.pendingAnswer = nil
-        conversation.textBlockStart = nil
         conversation.stopRequested = false
         conversation.activity = nil
-        conversation.retryRange = nil
-        if let error { append(error + "\n", ChatStyle.error, to: conversation) }
+        replyEnded(in: conversation)
+        if let error { add(.error(text: error), to: conversation) }
+        // The steps line takes its final mark; the footer closes the turn.
+        let ended = conversation.transcript.endTurn(footer: footer, failed: error != nil || footer?.failed == true)
+        if let group = ended.group { redraw(group, in: conversation) }
+        if let index = ended.footer { insertRendered(index, in: conversation) }
+        conversation.transcript.turnStarted = nil
         stateChanged(conversation)
         save(conversation)
     }
 
+    /// The last line Claude wrote, for the notification.
     private func lastLine(of conversation: Conversation) -> String {
-        let text = conversation.storage.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String((text.components(separatedBy: "\n").last ?? "").prefix(140))
+        let text = conversation.transcript.entries.last { [.reply, .error].contains($0.kind) }?.plainText ?? ""
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").last ?? ""
+        return String(line.prefix(140))
     }
 
     private func setActivity(_ activity: String?, in conversation: Conversation) {
         guard conversation.activity != activity else { return }
         conversation.activity = activity
         if conversation === current { refresh() }
-    }
-
-    // MARK: Steps, retries and command output
-
-    /// Summaries first: a run of steps stays one line that counts up, instead of a growing log.
-    func addStep(_ description: String, in conversation: Conversation) {
-        if let range = conversation.stepRange, NSMaxRange(range) == conversation.storage.length {
-            conversation.stepCount += 1
-        } else {
-            conversation.stepRange = nil
-            conversation.stepCount = 1
-            conversation.stepFailures = 0
-        }
-        conversation.latestStep = description
-        drawSteps(in: conversation)
-    }
-
-    /// A failed step is counted on the line it belongs to, while that line is still the last thing shown.
-    private func stepFailed(in conversation: Conversation) {
-        guard let range = conversation.stepRange, NSMaxRange(range) == conversation.storage.length else { return }
-        conversation.stepFailures += 1
-        drawSteps(in: conversation)
-    }
-
-    private func drawSteps(in conversation: Conversation) {
-        let line = StreamText.steps(count: conversation.stepCount, failures: conversation.stepFailures, latest: conversation.latestStep) + "\n"
-        conversation.stepRange = replaceLast(conversation.stepRange, with: line, ChatStyle.step, in: conversation)
-    }
-
-    /// One line that changes in place while the CLI retries, instead of a line per attempt.
-    private func showRetry(_ text: String, in conversation: Conversation) {
-        conversation.retryRange = replaceLast(conversation.retryRange, with: text + "\n", ChatStyle.note, in: conversation)
-    }
-
-    /// Replaces the line at `range` when it is still the end of the conversation, otherwise adds a new one.
-    /// Returns where the line now is.
-    private func replaceLast(_ range: NSRange?, with line: String, _ attributes: [NSAttributedString.Key: Any], in conversation: Conversation) -> NSRange {
-        let storage = conversation.storage
-        if let range, NSMaxRange(range) == storage.length {
-            storage.replaceCharacters(in: range, with: NSAttributedString(string: line, attributes: attributes))
-            return NSRange(location: range.location, length: (line as NSString).length)
-        }
-        let start = storage.length
-        append(line, attributes, to: conversation)
-        return NSRange(location: start, length: (line as NSString).length)
-    }
-
-    /// A slash command's output: the muted note in the code font, its lines kept together as one block.
-    private func appendOutput(_ text: String, to conversation: Conversation) {
-        let lines = text.components(separatedBy: "\n")
-        let font = NSFontManager.shared.convert(ChatStyle.codeFont, toSize: 12)
-        let block = NSMutableAttributedString()
-        for (index, line) in lines.enumerated() {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.paragraphSpacingBefore = index == 0 ? 4 : 0
-            paragraph.paragraphSpacing = index == lines.count - 1 ? 8 : 0
-            paragraph.lineSpacing = 2
-            block.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: Theme.muted, .paragraphStyle: paragraph]))
-        }
-        append(block, to: conversation)
     }
 }
