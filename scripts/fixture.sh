@@ -199,6 +199,8 @@ export function batchTotal$i(lines: Line[], rate = 0.24): number {
 EOF
   done
 } > src/big.ts
+# Over a megabyte: coloured off the main thread, shown plain first if the colours take longer than a moment.
+for i in {1..9}; do cat src/big.ts; done > src/huge.ts
 cat > src/CartView.swift <<'EOF'
 import SwiftUI
 

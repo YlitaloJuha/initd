@@ -341,6 +341,10 @@ struct PullRequestDesk: View {
         .padding(.vertical, Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatRow(outdent: Metric.rowOutdent, radius: Radius.m)
+        .onAppear {
+            // `-prWhy demo#12` opens that row's "Why?" at launch, for a screenshot.
+            if UserDefaults.standard.string(forKey: "prWhy") == "\(request.repoName)#\(request.number)" { explained.insert(row.id) }
+        }
         .onTapGesture(count: 2) { NSWorkspace.shared.open(request.url) }
         .contextMenu { menuItems(request) }
         .accessibilityElement(children: .contain)

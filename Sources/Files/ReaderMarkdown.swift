@@ -51,7 +51,9 @@ enum ReaderMarkdown {
         func append(_ text: NSAttributedString) {
             out.append(text)
             // The newline takes the attributes of the paragraph it ends, so the paragraph style covers it.
-            let attributes = text.length > 0 ? text.attributes(at: text.length - 1, effectiveRange: nil) : style.body
+            var attributes = text.length > 0 ? text.attributes(at: text.length - 1, effectiveRange: nil) : style.body
+            // …but not what belongs to the last word: a code span's fill would run to the edge of the line.
+            for key in [NSAttributedString.Key.backgroundColor, .link, .attachment, .toolTip, .inlinePresentationIntent] { attributes[key] = nil }
             out.append(NSAttributedString(string: "\n", attributes: attributes))
         }
 

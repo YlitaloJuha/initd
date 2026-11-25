@@ -207,9 +207,21 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     }
 
     /// Colours that arrived after the code was shown plain: put in place, keeping the scroll and the selection.
+    /// Only attributes change, and the place is kept by character, not by height: the layout below the screen is an
+    /// estimate, so the same height can be a different line once the text is laid out again.
     func applyColours(_ coloured: NSAttributedString) {
-        guard isCode, !isMarkdown, !scrollView.isHidden else { return }
-        Highlighter.show(coloured, in: textView)
+        guard isCode, !isMarkdown, !scrollView.isHidden, let storage = textView.textStorage,
+              storage.length == coloured.length, storage.string == coloured.string
+        else { return }
+        let top = topCharacter
+        let selection = textView.selectedRanges
+        storage.beginEditing()
+        coloured.enumerateAttributes(in: NSRange(location: 0, length: coloured.length)) { attributes, range, _ in
+            storage.setAttributes(attributes, range: range)
+        }
+        storage.endEditing()
+        textView.selectedRanges = selection
+        if top > 0 { scroll(toCharacter: top, placement: .top, mark: false, select: false) }
         if let current { self.current = current.coloured(coloured) }
     }
 
@@ -329,7 +341,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         scroll(toCharacter: offset, placement: .top, mark: mark)
     }
 
-    func scroll(toCharacter character: Int, placement: Placement, mark: Bool) {
+    /// `select`: in code, put the caret there too.
+    func scroll(toCharacter character: Int, placement: Placement, mark: Bool, select: Bool = true) {
         guard let manager = textView.layoutManager, let storage = textView.textStorage, storage.length > 0 else { return }
         let index = min(max(0, character), storage.length - 1)
         let glyph = manager.glyphIndexForCharacter(at: index)
@@ -339,7 +352,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         if character == 0 { y = 0 }
         if placement == .third { y -= scrollView.contentSize.height / 3 }
         scrollTo(y: y)
-        if isCode { textView.setSelectedRange(NSRange(location: index, length: 0)) }
+        if isCode, select { textView.setSelectedRange(NSRange(location: index, length: 0)) }
         if mark { self.mark((storage.string as NSString).paragraphRange(for: NSRange(location: index, length: 0))) }
     }
 

@@ -20,6 +20,7 @@ final class TokenUsageTests: XCTestCase {
         "Sources/Files/FileWatcher.swift",
         "Sources/Files/ReaderBreadcrumbBar.swift",
         "Sources/Files/ReaderDocument.swift",
+        "Sources/Files/ReaderMarkdown.swift",
         "Sources/Files/ReaderTabStrip.swift",
         "Sources/Files/ReaderViewController.swift",
         "Sources/Files/TreeWatcher.swift",

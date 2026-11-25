@@ -151,6 +151,19 @@ extension MainWindowController {
             tree.script { [weak self] in
                 self?.chat.appendNote("Tree timings: " + (tree.timings.isEmpty ? "none yet" : tree.timings.joined(separator: "; ")))
             }
+        case "menubar":
+            // "menubar:File": the menu bar cannot be pictured, so its items are written into the conversation a moment
+            // later (once the launch's other steps have run): title, shortcut, and whether it is enabled and ticked now.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, let menu = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == argument })?.submenu else { return }
+                let lines = menu.items.filter { !$0.isHidden }.map { item -> String in
+                    if item.isSeparatorItem { return "—" }
+                    let keys = Self.keys(of: item).joined()
+                    let enabled = item.action.map { _ in self.validateMenuItem(item) } ?? true
+                    return item.title + (keys.isEmpty ? "" : " " + keys) + (enabled ? "" : " (disabled)") + (item.state == .on ? " ✓" : "")
+                }
+                self.chat.appendNote("\(argument) menu: " + lines.joined(separator: " · "))
+            }
         default: return false
         }
         return true
