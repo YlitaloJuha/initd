@@ -56,29 +56,15 @@ final class Conversation {
     /// File name of the house rules this session was started with, if any.
     private(set) var houseRules: String?
 
+    /// Everything this session started with: the appended prompt (and its hash) and the launch arguments.
+    let launch: SessionLaunch
+
     init(target: ChatTarget) {
         self.target = target
-        var arguments: [String] = []
-        var system: [String] = []
-        if let home = target.home {
-            if home != target.repo.url { arguments += ["--add-dir", home.path] }
-            if let rules = HouseRules.load(from: home) {
-                houseRules = rules.name
-                system.append("These are the user's house rules, from their home repo at \(home.path). Follow them in every repo:\n\n\(rules.text)")
-            }
-            system += HomeRepo.sessionInstructions(home: home, repo: target.repo.name)
-        }
-        if let ref = target.readOnlyRef {
-            arguments += ["--disallowedTools", "Edit", "Write", "NotebookEdit"]
-            system.append(
-                "The user is viewing the branch \(ref) read-only; it belongs to \(target.author ?? "a colleague"). "
-                    + "Inspect it with git commands that take a ref (git log, git show, git diff main...\(ref)). "
-                    + "Never check it out, modify files, commit or push."
-            )
-        }
-        if !target.isReadOnly { system.append(GitPolicy.instruction) }
-        if !system.isEmpty { arguments += ["--append-system-prompt", system.joined(separator: "\n\n")] }
-        session = ClaudeSession(directory: target.repo.url, extraArguments: arguments)
+        // Built in one place, `SessionAssembler`, which the Home screen also shows.
+        launch = target.launch
+        houseRules = launch.prompt.parts.first { $0.kind == .houseRules }?.source
+        session = ClaudeSession(directory: target.repo.url, extraArguments: launch.arguments)
     }
 
     /// Matches the CLI's echo of a message to the prompt it belongs to. The CLI keeps the uuid the app sent; should a

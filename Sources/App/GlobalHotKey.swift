@@ -41,12 +41,8 @@ final class GlobalHotKey {
 enum HouseRules {
     private static let names = ["house-rules.md", "HOUSE_RULES.md", "CLAUDE.md"]
 
+    /// The file only: what sessions are given from it is decided by `SessionAssembler`, which never cuts silently.
     static func file(in home: URL) -> URL? {
         names.map { home.appendingPathComponent($0) }.first { FileManager.default.fileExists(atPath: $0.path) }
-    }
-
-    static func load(from home: URL) -> (name: String, text: String)? {
-        guard let file = file(in: home), let text = try? String(contentsOf: file, encoding: .utf8), !text.isEmpty else { return nil }
-        return (file.lastPathComponent, String(text.prefix(30_000)))
     }
 }

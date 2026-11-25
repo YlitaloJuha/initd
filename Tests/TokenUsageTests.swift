@@ -40,6 +40,8 @@ final class TokenUsageTests: XCTestCase {
         "Sources/PullRequests/PullRequests.swift",
         "Sources/Workspace/CatchUp.swift",
         "Sources/Workspace/HomeView.swift",
+        "Sources/Workspace/HomeStartsWith.swift",
+        "Sources/Workspace/HomeLessons.swift",
         "Sources/Workspace/TeamView.swift",
     ]
 

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// The screens above a single repo: catch-up, pull requests, team, home.
 extension MainWindowController {
@@ -9,8 +10,29 @@ extension MainWindowController {
         // shows that state; `-prState closed` lists recently closed PRs instead.
         case "prs": showPullRequests(nil)
         case "screen": store.selectedID = argument == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
+        // "remember:<text>" opens the Remember sheet with that text, for the repo shown (`-repo demo`).
+        case "remember": showRemember(argument)
         default: return false
         }
         return true
+    }
+
+    /// Opens the Remember sheet: the exact lesson line and the file it goes to. Nothing is written until the user
+    /// presses Add to lessons. The conversation's Remember command calls this with the selected text.
+    func showRemember(_ text: String) {
+        let id = NSUserInterfaceItemIdentifier("initd.remember")
+        guard let content = window?.contentView, !content.subviews.contains(where: { $0.identifier == id }) else { return }
+        let home = store.home?.url
+        let repo = store.activeRepo.flatMap { $0.id == store.home?.id ? nil : $0.name }
+        let host = NSHostingView(rootView: RememberOverlay(sheet: RememberSheet(home: home, repo: repo, close: {}, text: "")))
+        host.rootView = RememberOverlay(sheet: RememberSheet(home: home, repo: repo, close: { [weak host] in host?.removeFromSuperview() },
+                                                             text: String(text.prefix(Lessons.maxLength))))
+        host.identifier = id
+        host.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: content.leadingAnchor), host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            host.topAnchor.constraint(equalTo: content.topAnchor), host.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
     }
 }

@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// What the home repo holds besides house rules, and what of it each session is given.
+/// What the home repo holds. What each session is given from it is decided in one place, `SessionAssembler`.
 ///
 ///     home/
 ///       house-rules.md        given to every session
 ///       projects/<repo>.md    given to sessions in that repo
 ///       skills/…              listed to every session, read on demand
-///       wiki/…                reference notes; wiki/learned.md collects what Claude has learned, for you to review
+///       wiki/…                reference notes, read when asked, never loaded
+///       wiki/learned.md       lessons you asked to remember, waiting for review (never loaded)
 enum HomeRepo {
     static func projectNotes(in home: URL, for repo: String) -> URL { home.appendingPathComponent("projects/\(repo).md") }
     static func learned(in home: URL) -> URL { home.appendingPathComponent("wiki/learned.md") }
@@ -24,46 +25,14 @@ enum HomeRepo {
             return FileManager.default.fileExists(atPath: inner.path) ? (item.lastPathComponent, inner) : nil
         }
     }
-
-    /// Lines waiting under the "To review" heading of wiki/learned.md.
-    static func toReview(in home: URL) -> [String] {
-        guard let text = try? String(contentsOf: learned(in: home), encoding: .utf8) else { return [] }
-        var collecting = false
-        var lines: [String] = []
-        for line in text.components(separatedBy: "\n") {
-            if line.hasPrefix("#") {
-                collecting = line.lowercased().contains("to review")
-            } else if collecting, line.trimmingCharacters(in: .whitespaces).hasPrefix("-") {
-                lines.append(String(line.trimmingCharacters(in: .whitespaces).dropFirst()).trimmingCharacters(in: .whitespaces))
-            }
-        }
-        return lines
-    }
-
-    /// Extra instructions for a session in `repo`, beyond the house rules.
-    static func sessionInstructions(home: URL, repo: String) -> [String] {
-        var parts: [String] = []
-        let notes = projectNotes(in: home, for: repo)
-        if let text = try? String(contentsOf: notes, encoding: .utf8), !text.isEmpty {
-            parts.append("Notes specific to this project, from \(notes.path):\n\n\(text.prefix(20_000))")
-        }
-        let names = skills(in: home)
-        if !names.isEmpty {
-            parts.append("The user's skills live in \(home.path)/skills: \(names.map(\.name).joined(separator: ", ")). Before a task one of them covers, read that skill's file and follow it.")
-        }
-        parts.append(
-            "When the user corrects you or states a lasting preference, add one line to \(learned(in: home).path) under a heading "
-                + "'## To review' (create the file and heading if missing): today's date, then the lesson in one sentence. "
-                + "The user reviews that list; never move or delete entries yourself."
-        )
-        return parts
-    }
 }
 
-/// The home repo at a glance: house rules, what Claude has learned, skills, wiki and per-project notes.
+/// The home repo at a glance: what every session starts with, lessons to review, skills, reference notes and
+/// per-project notes.
 struct HomeView: View {
     @ObservedObject var store: WorkspaceStore
     @State private var reload = 0
+    @State private var seenBy: Repo.ID?
 
     var body: some View {
         ScrollView {
@@ -75,47 +44,50 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity)
                     .id(reload)
             } else {
-                EmptyState(symbol: "house", title: "No home repo yet", detail: "Name a repo “home”, or select one and choose File ▸ Use Selected Repo as Home.")
-                    .padding(.top, Space.x5)
+                VStack(spacing: 0) {
+                    EmptyState(symbol: "house", title: "No home repo yet", detail: "Name a repo “home”, or select one and choose File ▸ Use Selected Repo as Home.")
+                    HomeLessons(home: nil) { reload += 1 }
+                        .frame(maxWidth: Metric.readingWidth, alignment: .leading)
+                        .padding(.horizontal, Metric.readingMinSide)
+                        .id(reload)
+                }
+                .padding(.top, Space.x5)
             }
         }
         .background(Color.themeBackground)
         .tint(Color.themeText)
         .onAppear { reload += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: .lessonsChanged)) { _ in reload += 1 }
+    }
+
+    /// The repos a session can start in, other than home itself, which is listed last.
+    private var sessionRepos: [Repo] {
+        let others = store.repos.filter { $0.id != store.home?.id }
+        return others + (store.home.map { [$0] } ?? [])
     }
 
     @ViewBuilder
     private func content(_ home: URL) -> some View {
-        let review = HomeRepo.toReview(in: home)
         let skills = HomeRepo.skills(in: home)
         let wiki = HomeRepo.entries(in: home.appendingPathComponent("wiki")).filter { $0.pathExtension == "md" && $0.lastPathComponent != "learned.md" }
 
         VStack(alignment: .leading, spacing: 0) {
-            ScreenHeader("Home", subtitle: "Everything that is yours rather than a project's. Sessions start from here.")
+            ScreenHeader("Home", subtitle: "What every Claude session in your repos is given, and what it can look up.")
 
-            section("House rules", detail: "given to every session")
-            if let rules = HouseRules.file(in: home) {
-                file(rules.lastPathComponent, rules)
-            } else {
+            HomeStartsWith(home: home, repos: sessionRepos,
+                           seenBy: Binding(get: { seenBy ?? defaultSeenBy }, set: { seenBy = $0 }))
+            if HouseRules.file(in: home) == nil {
                 create("house-rules.md", home.appendingPathComponent("house-rules.md"), "# House rules\n\n- \n")
             }
 
-            section("Learned by Claude", count: review.count, detail: review.isEmpty ? "nothing waiting" : "to review")
-            ForEach(Array(review.prefix(6).enumerated()), id: \.offset) { _, line in
-                Text("•  " + line).textStyle(TextStyle.body).foregroundStyle(Color.themeText).padding(.vertical, Space.xs)
-            }
-            if FileManager.default.fileExists(atPath: HomeRepo.learned(in: home).path) {
-                file("wiki/learned.md", HomeRepo.learned(in: home))
-            } else {
-                hint("Claude adds a line here when you correct it or state a lasting preference.")
-            }
+            HomeLessons(home: home) { reload += 1 }
 
             section("Skills", count: skills.count)
             // A skill is Claude's own file whether it is a SKILL.md in a folder or a single markdown file.
             ForEach(skills, id: \.file) { skill in file(skill.name, skill.file, kind: FileKind.skill) }
             if skills.isEmpty { hint("Add markdown files to home/skills.") }
 
-            section("Wiki", count: wiki.count)
+            section("Reference", count: wiki.count, detail: "Claude reads these when asked; they aren't loaded")
             ForEach(wiki, id: \.self) { page in file(page.deletingPathExtension().lastPathComponent, page) }
             if wiki.isEmpty { hint("Add markdown files to home/wiki: coding standards, glossary, decisions, preferences.") }
 
@@ -131,13 +103,14 @@ struct HomeView: View {
         }
     }
 
+    /// The repo the "starts with" table shows first: the one you were last in, unless that is home.
+    private var defaultSeenBy: Repo.ID? {
+        if let active = store.activeRepo, active.id != store.home?.id { return active.id }
+        return sessionRepos.first?.id
+    }
+
     private func section(_ title: String, count: Int? = nil, detail: String? = nil) -> some View {
-        VStack(spacing: Space.xs) {
-            SectionHeader(title, count: count, detail: detail, inset: 0)
-            Hairline()
-        }
-        .padding(.top, Space.x3)
-        .padding(.bottom, Space.xs)
+        HomeSection(title, count: count, detail: detail)
     }
 
     /// How to fill an empty section: instructions you need, so `muted`, not `faint`.
