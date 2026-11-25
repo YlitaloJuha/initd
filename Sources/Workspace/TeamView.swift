@@ -51,58 +51,55 @@ struct TeamView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Team").font(.system(size: 28, weight: .semibold))
-                    if store.isLoading { ProgressView().controlSize(.small).padding(.leading, 6) }
+                ScreenHeader(title: "Team", subtitle: "What colleagues are working on, from their branches on the remotes.") {
+                    if store.isLoading { ProgressView().controlSize(.small) }
                 }
-                Text("What colleagues are working on, from their branches on the remotes.")
-                    .font(.title3)
-                    .foregroundStyle(Color.themeMuted)
-                    .padding(.top, 4)
 
                 if store.loaded, store.people.isEmpty {
-                    Text("No branches by other people on any remote.").foregroundStyle(Color.themeFaint).padding(.top, 24)
+                    Text("No branches by other people on any remote.")
+                        .textStyle(TextStyle.body)
+                        .foregroundStyle(Color.themeMuted)
+                        .padding(.top, Space.x3)
                 }
 
                 ForEach(store.people, id: \.name) { person in
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(person.name.uppercased()).font(.system(size: 11, weight: .bold)).kerning(0.3)
-                        Text("\(person.branches.count) \(person.branches.count == 1 ? "branch" : "branches")")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.themeMuted)
+                    VStack(spacing: Space.xs) {
+                        SectionHeader(person.name, count: person.branches.count, inset: 0)
+                        Hairline()
                     }
-                    .padding(.top, 26)
-                    .padding(.bottom, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .overlay(alignment: .bottom) { Rectangle().fill(Color.themeBorder).frame(height: 1) }
+                    .padding(.top, Space.x3)
+                    .padding(.bottom, Space.xs)
 
                     ForEach(person.branches) { item in
                         Button { open(item) } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.summary).foregroundStyle(Color.themeText).fixedSize(horizontal: false, vertical: true)
-                                HStack(spacing: 8) {
-                                    Image(systemName: "lock").font(.system(size: 9))
-                                    Text(item.repo.name)
-                                    Text(item.branch.shortName).font(.system(size: 11, design: .monospaced))
-                                    Text(item.branch.age)
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text(item.summary)
+                                    .textStyle(TextStyle.body)
+                                    .foregroundStyle(Color.themeText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: Space.m) {
+                                    Image(systemName: "lock").font(.system(size: IconSize.small))
+                                    Text(item.repo.name).textStyle(TextStyle.caption)
+                                    Text(item.branch.shortName).textStyle(TextStyle.mono)
+                                    Text(item.branch.age).textStyle(TextStyle.caption)
                                 }
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.themeFaint)
+                                .foregroundStyle(Color.themeMuted)
                             }
-                            .padding(.vertical, 8)
+                            .padding(.vertical, Space.m)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .flatRow(outdent: Metric.rowOutdent, radius: Radius.m)
                         }
                         .buttonStyle(.plain)
+                        .help("Open \(item.branch.shortName) read-only")
                     }
                 }
             }
-            .frame(maxWidth: 720, alignment: .leading)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 26)
+            .frame(maxWidth: Metric.readingWidth, alignment: .leading)
+            .padding(.horizontal, Metric.readingMinSide)
+            .padding(.vertical, Space.x3)
             .frame(maxWidth: .infinity)
         }
         .background(Color.themeBackground)
-        .tint(.themeAccent)
+        .tint(Color.themeText)
     }
 }

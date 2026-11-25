@@ -57,14 +57,8 @@ struct PinnedList: View {
     var body: some View {
         if !store.pins.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "pin").font(.system(size: 10))
-                    Text("PINNED").font(.system(size: 11, weight: .bold)).kerning(0.3)
-                    Text("\(store.pins.count)").font(.system(size: 11)).foregroundStyle(Color.themeMuted)
-                }
-                .foregroundStyle(Color.themeText)
-                .padding(.horizontal, 14)
-                .frame(height: 28)
+                SectionHeader("Pinned", count: store.pins.count)
+                    .padding(.top, Space.xs)
 
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(store.pins) { pin in
@@ -77,10 +71,10 @@ struct PinnedList: View {
                         }
                     }
                 }
-                Rectangle().fill(Color.themeBorder).frame(height: 1).padding(.top, 6)
+                Hairline().padding(.top, Space.s)
             }
             .background(Color.themeSide)
-            .tint(.themeAccent)
+            .tint(Color.themeText)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -101,31 +95,45 @@ private struct PinRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Color.themeMuted).frame(width: 14).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(pin.title).font(.system(size: 11.5)).foregroundStyle(Color.themeMuted).lineLimit(1).truncationMode(.middle)
-                if pin.kind == .quote {
-                    Text(pin.value).font(.system(size: 12.5)).foregroundStyle(Color.themeText).lineLimit(5).lineSpacing(2)
-                } else if pin.isImage, let image = NSImage(contentsOfFile: pin.value) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 120).clipShape(RoundedRectangle(cornerRadius: 4))
+        HStack(alignment: .firstTextBaseline, spacing: Space.xxs) {
+            Button(action: open) {
+                HStack(alignment: .firstTextBaseline, spacing: Metric.iconGap) {
+                    Image(systemName: symbol).font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeMuted).frame(width: IconSize.box)
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        // A quote's title says where it came from (metadata); a file or page pin's title is the thing itself.
+                        Text(pin.title)
+                            .textStyle(pin.kind == .quote ? TextStyle.caption : TextStyle.body)
+                            .foregroundStyle(pin.kind == .quote ? Color.themeMuted : Color.themeText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if pin.kind == .quote {
+                            Text(pin.value).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(5)
+                        } else if pin.isImage, let image = NSImage(contentsOfFile: pin.value) {
+                            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: Metric.pinImage).clipShape(RoundedRectangle(cornerRadius: Radius.s))
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 2)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9)) }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.themeFaint)
-                .opacity(hovering ? 1 : 0)
-                .help("Unpin")
+            .buttonStyle(.plain)
+            .help(pin.kind == .quote ? "Click to copy" : "Click to open")
+            .accessibilityLabel(pin.title)
+
+            Button(action: remove) {
+                Image(systemName: "xmark").font(.system(size: IconSize.small, weight: .semibold)).frame(width: IconSize.box, height: IconSize.box)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.themeMuted)
+            .opacity(hovering ? 1 : 0)
+            .help("Unpin")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.horizontal, Metric.sidebarInset)
+        .padding(.vertical, Space.xs)
+        .frame(minHeight: Metric.rowDense)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(hovering ? Color.themeSelection.opacity(0.45) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: open)
+        .background(hovering ? Color.themeHover : Color.clear)
         .onHover { hovering = $0 }
-        .help(pin.kind == .quote ? "Click to copy" : "Click to open")
     }
 }
 
@@ -133,6 +141,7 @@ private struct PinRow: View {
 final class RightPaneViewController: NSViewController {
     private let pins: NSViewController
     private let browser: NSViewController
+    private var pinsHeight: NSLayoutConstraint?
 
     init(pins: NSViewController, browser: NSViewController) {
         self.pins = pins
@@ -144,17 +153,35 @@ final class RightPaneViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func loadView() {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.spacing = 0
-        stack.alignment = .leading
+        let root = NSView()
         for child in [pins, browser] {
             addChild(child)
-            stack.addArrangedSubview(child.view)
-            child.view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            child.view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(child.view)
         }
-        pins.view.setContentHuggingPriority(.required, for: .vertical)
-        browser.view.setContentHuggingPriority(.defaultLow, for: .vertical)
-        view = stack
+        // The pins take the height they need at the pane's width (set in viewDidLayout), the browser the rest.
+        // A hosting view's intrinsic size is measured without a width, so wrapped quotes made it too short and clipped.
+        pins.view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        pins.view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        let height = pins.view.heightAnchor.constraint(equalToConstant: 0)
+        pinsHeight = height
+        NSLayoutConstraint.activate([
+            pins.view.topAnchor.constraint(equalTo: root.topAnchor),
+            pins.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            pins.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            height,
+            browser.view.topAnchor.constraint(equalTo: pins.view.bottomAnchor),
+            browser.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            browser.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            browser.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        view = root
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard let host = pins as? NSHostingController<PinnedList>, let pinsHeight else { return }
+        let needed = host.sizeThatFits(in: CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude)).height.rounded(.up)
+        if pinsHeight.constant != needed { pinsHeight.constant = needed }
     }
 }

@@ -130,44 +130,35 @@ struct CatchUpView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .center, spacing: Space.s) {
                     Text(Date(), format: .dateTime.weekday(.wide).day().month(.wide))
-                        .font(.caption)
-                        .textCase(.uppercase)
-                        .foregroundStyle(.secondary)
-                    if store.isLoading { ProgressView().controlSize(.mini).padding(.leading, 4) }
-                    Spacer()
-                    Button("Mark as Read") { store.markSeen(); refresh() }
-                        .buttonStyle(.plain)
+                        .textStyle(TextStyle.caption)
                         .foregroundStyle(Color.themeMuted)
+                    if store.isLoading { ProgressView().controlSize(.mini) }
+                    Spacer()
+                    Button("Mark as read") { store.markSeen(); refresh() }
+                        .buttonStyle(.flat(.ghost, .compact))
                         .disabled(!store.news.contains { $0.newOnBase > 0 })
+                        .padding(.trailing, -Metric.buttonPadCompact) // the label, not the fill, sits on the column edge
                 }
-                Text(headline)
-                    .font(.system(size: 28, weight: .semibold))
-                    .padding(.top, 6)
-                if let summary = store.summary {
-                    Text(summary)
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(4)
-                        .padding(.top, 8)
-                }
+                ScreenHeader(headline, subtitle: store.summary)
+                    .padding(.top, Space.xs)
 
                 VStack(spacing: 0) {
                     ForEach(store.news) { item in
-                        Divider()
+                        Hairline()
                         row(item)
                     }
                 }
-                .padding(.top, 20)
+                .padding(.top, Space.xxl)
             }
-            .frame(maxWidth: 720, alignment: .leading)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 26)
+            .frame(maxWidth: Metric.readingWidth, alignment: .leading)
+            .padding(.horizontal, Metric.readingMinSide)
+            .padding(.vertical, Space.x3)
             .frame(maxWidth: .infinity)
         }
         .background(Color.themeBackground)
-        .tint(.themeAccent)
+        .tint(Color.themeText)
     }
 
     private func detail(_ item: RepoNews) -> String {
@@ -181,30 +172,52 @@ struct CatchUpView: View {
     }
 
     private func row(_ item: RepoNews) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Circle()
-                .fill(item.needsRebase ? Color.themeAccent : Color.clear)
-                .frame(width: 6, height: 6)
+        let waiting = activity.repos[item.repo.id] == true
+        return HStack(alignment: .firstTextBaseline, spacing: Space.l) {
+            // The leading slot: Claude waiting for you, else a rebase that needs you, else nothing.
+            Group {
+                if waiting {
+                    StatusDot(state: .waiting)
+                } else {
+                    Circle()
+                        .fill(item.needsRebase ? Color.themeAccent : Color.clear)
+                        .frame(width: IconSize.dot, height: IconSize.dot)
+                }
+            }
+            .frame(width: IconSize.box)
             Text(item.repo.name)
-                .fontWeight(.medium)
-                .frame(width: 170, alignment: .leading)
+                .textStyle(TextStyle.body.weight(.semibold))
+                .foregroundStyle(Color.themeText)
+                .frame(width: Metric.nameColumn, alignment: .leading)
                 .lineLimit(1)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(detail(item)).foregroundStyle(item.hasNews ? .primary : .secondary)
-                if activity.repos[item.repo.id] == true {
-                    Text("Claude is waiting for you").font(.callout).foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(detail(item))
+                    .textStyle(TextStyle.body)
+                    .foregroundStyle(item.hasNews ? Color.themeText : Color.themeMuted)
+                if waiting {
+                    Text("Claude is waiting for you").textStyle(TextStyle.callout).foregroundStyle(Color.themeAccent)
                 }
                 ForEach(item.subjects.prefix(3), id: \.self) { subject in
-                    Text(subject).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    Text(subject).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1)
                 }
             }
-            Spacer(minLength: 8)
-            if item.needsRebase {
-                Button("Rebase") { rebase(item) }
+            Spacer(minLength: Space.m)
+            HStack(spacing: Space.xs) {
+                if item.needsRebase {
+                    Button { rebase(item) } label: {
+                        HStack(spacing: Space.xs) {
+                            ClaudeMark()
+                            Text("Rebase")
+                        }
+                    }
+                    .buttonStyle(.flat(.ghost, .compact))
+                    .help("Ask Claude to rebase onto \(item.base)")
+                }
+                Button("Open") { open(item.repo) }
+                    .buttonStyle(.flat(.ghost, .compact))
             }
-            Button("Open") { open(item.repo) }
-                .buttonStyle(.borderless)
+            .padding(.trailing, -Metric.buttonPadCompact)
         }
-        .padding(.vertical, 11)
+        .padding(.vertical, Space.l)
     }
 }
