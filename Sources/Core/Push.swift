@@ -25,8 +25,6 @@ enum Push {
         let head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"])
         guard head.ok, !head.text.isEmpty else { return Outcome(ok: false, lines: ["Not on a branch, so there is nothing to push."]) }
         let branch = head.text
-        let uncommitted = await git(["status", "--porcelain", "--untracked-files=all"]).text.split(separator: "\n").count
-        let note = uncommittedLine(uncommitted).map { [$0] } ?? []
 
         let remote: String
         let commits: Int
@@ -39,17 +37,17 @@ enum Push {
             arguments = ["push"]
         } else {
             let remotes = await git(["remote"]).text.split(separator: "\n").map(String.init)
-            guard remotes.contains("origin") else {
-                return Outcome(ok: false, lines: ["Push failed: this repo has no remote called origin."] + note)
-            }
+            guard remotes.contains("origin") else { return Outcome(ok: false, lines: ["Push failed: this repo has no remote called origin."]) }
             remote = "origin"
             commits = Int(await git(["rev-list", "--count", "HEAD", "--not", "--remotes=origin"]).text) ?? 0
             arguments = ["push", "-u", "origin", "HEAD"]
         }
 
         let pushed = await git(arguments)
-        guard pushed.ok else { return Outcome(ok: false, lines: ["Push failed: " + firstErrorLine(pushed.error)] + note) }
-        return Outcome(ok: true, lines: [pushedLine(branch: branch, remote: remote, commits: commits)] + note)
+        // After a failure the next step is to deal with git's reason, so the line about uncommitted files waits.
+        guard pushed.ok else { return Outcome(ok: false, lines: ["Push failed: " + firstErrorLine(pushed.error)]) }
+        let uncommitted = await git(["status", "--porcelain", "--untracked-files=all"]).text.split(separator: "\n").count
+        return Outcome(ok: true, lines: [pushedLine(branch: branch, remote: remote, commits: commits)] + (uncommittedLine(uncommitted).map { [$0] } ?? []))
     }
 
     static func pushedLine(branch: String, remote: String, commits: Int) -> String {

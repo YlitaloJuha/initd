@@ -54,6 +54,9 @@ extension MainWindowController {
         switch name {
         case "commit": commitChanges(nil)
         case "push": pushBranch(nil)
+        case "pushmenu": // the menu bar cannot be pictured: say whether Session ▸ Push would be enabled now
+            let item = NSMenuItem(title: "Push", action: #selector(pushBranch(_:)), keyEquivalent: "")
+            chat.appendNote("Session ▸ Push is " + (validateMenuItem(item) ? "enabled" : "disabled") + ".")
         case "switch": branches.pick(named: argument)
         case "branches": branches.popUp(in: window)
         default: return false

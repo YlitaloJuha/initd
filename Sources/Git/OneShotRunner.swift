@@ -133,53 +133,37 @@ private enum CallLog {
     }
 }
 
-/// Answers of one-shot calls, keyed by `OneShot.key` (a hash of everything that decides the answer), in
-/// `summaries-v2.json`. An entry nobody has read for 60 days is dropped, since a key that is no longer asked for
-/// is never asked for again.
+/// Answers of one-shot calls in `summaries-v2.json` (see `OneShotStore` for the format and what it keeps).
+/// Loaded once; written on a background queue shortly after a change.
 final class OneShotCache: @unchecked Sendable {
     static let shared = OneShotCache()
 
-    struct Entry: Codable {
-        var value: String
-        var job: String
-        var model: String?
-        var costUSD: Double?
-        var createdAt: Date
-        var usedAt: Date
-    }
-
-    private struct Contents: Codable {
-        var version: Int
-        var entries: [String: Entry]
-    }
-
-    static let unusedLifetime: TimeInterval = 60 * 24 * 3600
-    static let maximumEntries = 4000
-
     private let url: URL
     private let lock = NSLock()
-    private var entries: [String: Entry]
+    private var entries: [String: OneShotStore.Entry]
     private let queue = DispatchQueue(label: "initd.oneshot.cache")
     private var writeScheduled = false
 
     private init() {
         let folder = AppSupport.folder
-        url = folder.appendingPathComponent("summaries-v2.json")
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let loaded = (try? decoder.decode(Contents.self, from: Data(contentsOf: url)))?.entries ?? [:]
-        let (kept, pruned) = Self.pruned(loaded, now: Date())
-        let migrated = Self.migrateVersion1(in: folder)
+        url = folder.appendingPathComponent(OneShotStore.fileName)
+        let now = Date()
+        let loaded = (try? Data(contentsOf: url)).flatMap(OneShotStore.decode) ?? [:]
+        let kept = OneShotStore.pruned(loaded, now: now)
+        // The first cache moves over once; the old file is then removed so nothing can grow in it.
+        let old = folder.appendingPathComponent(OneShotStore.version1FileName)
+        let version1 = (try? Data(contentsOf: old)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+        if version1 != nil { try? FileManager.default.removeItem(at: old) }
+        let migrated = OneShotStore.migrated(version1: version1 ?? [:], now: now)
         entries = kept.merging(migrated) { current, _ in current }
-        if pruned || !migrated.isEmpty { scheduleWrite() }
+        if kept.count != loaded.count || version1 != nil { scheduleWrite() }
     }
 
     func value(for key: String) -> String? {
         lock.lock()
         defer { lock.unlock() }
         guard var entry = entries[key] else { return nil }
-        // Note the use at most once a day, so reading does not rewrite the file every time.
-        if Date().timeIntervalSince(entry.usedAt) > 24 * 3600 {
+        if Date().timeIntervalSince(entry.usedAt) > OneShotStore.useResolution {
             entry.usedAt = Date()
             entries[key] = entry
             scheduleWriteLocked()
@@ -191,15 +175,9 @@ final class OneShotCache: @unchecked Sendable {
     func set(_ value: String, for key: String, job: String, model: String? = nil, costUSD: Double? = nil) {
         let now = Date()
         lock.lock()
-        entries[key] = Entry(value: value, job: job, model: model, costUSD: costUSD, createdAt: now, usedAt: now)
+        entries[key] = OneShotStore.Entry(value: value, job: job, model: model, costUSD: costUSD, createdAt: now, usedAt: now)
         scheduleWriteLocked()
         lock.unlock()
-    }
-
-    var count: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries.count
     }
 
     private func scheduleWrite() {
@@ -215,53 +193,22 @@ final class OneShotCache: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + 0.3) { [self] in
             lock.lock()
             writeScheduled = false
-            let snapshot = Contents(version: 2, entries: entries)
+            let snapshot = entries
             lock.unlock()
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.sortedKeys]
-            if let data = try? encoder.encode(snapshot) { try? data.write(to: url, options: .atomic) }
+            if let data = OneShotStore.encode(snapshot) { try? data.write(to: url, options: .atomic) }
         }
-    }
-
-    static func pruned(_ entries: [String: Entry], now: Date) -> ([String: Entry], Bool) {
-        var kept = entries.filter { now.timeIntervalSince($0.value.usedAt) < unusedLifetime }
-        if kept.count > maximumEntries {
-            let newest = kept.sorted { $0.value.usedAt > $1.value.usedAt }.prefix(maximumEntries)
-            kept = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
-        }
-        return (kept, kept.count != entries.count)
-    }
-
-    /// The first cache, `summaries.json`, was keyed by strings that the new code never builds, so most of it could
-    /// never be read again. Pull request summaries are still asked for by those strings (`SummaryCache`); they move
-    /// over under hashed keys. Branch and catch-up entries, and overview keys built from a per-launch hash, are dead
-    /// and are dropped. The old file is then removed so it cannot grow.
-    private static func migrateVersion1(in folder: URL) -> [String: Entry] {
-        let old = folder.appendingPathComponent("summaries.json")
-        guard let data = try? Data(contentsOf: old) else { return [:] }
-        let values = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
-        let now = Date()
-        var moved: [String: Entry] = [:]
-        for (key, value) in values where key.hasPrefix("pr:") {
-            moved[SummaryCache.key(key)] = Entry(value: value, job: "legacy", model: nil, costUSD: nil, createdAt: now, usedAt: now)
-        }
-        try? FileManager.default.removeItem(at: old)
-        return moved
     }
 }
 
 /// The old string-keyed cache, kept for the pull request desk until it moves to `OneShotCache` with content keys.
-/// Its entries live in `summaries-v2.json` under a hashed key, so the ones nobody reads expire like any other.
+/// Its entries live in `summaries-v2.json` under `OneShotStore.legacyKey`, so the ones nobody reads expire like any other.
 final class SummaryCache {
     static let shared = SummaryCache()
 
-    static func key(_ legacy: String) -> String { OneShot.digest(["legacy", legacy]) }
-
-    func value(for key: String) -> String? { OneShotCache.shared.value(for: Self.key(key)) }
+    func value(for key: String) -> String? { OneShotCache.shared.value(for: OneShotStore.legacyKey(key)) }
 
     func set(_ value: String, for key: String) {
-        OneShotCache.shared.set(value, for: Self.key(key), job: "legacy")
+        OneShotCache.shared.set(value, for: OneShotStore.legacyKey(key), job: "legacy")
     }
 }
 

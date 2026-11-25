@@ -60,9 +60,10 @@ final class PushTests: XCTestCase {
         try git(["push", "-q"], in: other)
 
         try commit("mine.txt", "mine\n")
+        try "uncommitted\n".write(to: repo.appendingPathComponent("draft.txt"), atomically: true, encoding: .utf8)
         let outcome = await Push.run(runner(repo))
         XCTAssertFalse(outcome.ok)
-        XCTAssertEqual(outcome.lines.count, 1)
+        XCTAssertEqual(outcome.lines.count, 1, "after a failure, committing is not the next step")
         XCTAssertTrue(outcome.text.hasPrefix("Push failed: [rejected] main -> main"), outcome.text)
     }
 
