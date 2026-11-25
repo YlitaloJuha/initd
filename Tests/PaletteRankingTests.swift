@@ -156,11 +156,15 @@ final class PaletteRankingTests: XCTestCase {
         XCTAssertNil(PaletteNavigation.move(from: nil, .down, selectable: [false, false]))
     }
 
-    func testANewQuerySelectsTheBestMatchAndStreamingKeepsTheSelection() {
+    func testANewQuerySelectsTheBestMatchAndStreamingKeepsTheUsersChoice() {
         let ids: [String?] = [nil, "a", "b", nil, "c"]
-        XCTAssertEqual(PaletteNavigation.reselect(previous: "b", sameQuery: true, ids: ids), 2)
-        XCTAssertEqual(PaletteNavigation.reselect(previous: "b", sameQuery: false, ids: ids), 1)
-        XCTAssertEqual(PaletteNavigation.reselect(previous: "gone", sameQuery: true, ids: ids), 1)
-        XCTAssertNil(PaletteNavigation.reselect(previous: nil, sameQuery: false, ids: [nil]))
+        // The user moved to b; more rows arrive: b stays selected.
+        XCTAssertEqual(PaletteNavigation.reselect(previous: "b", sameQuery: true, userMoved: true, ids: ids), 2)
+        // A new query starts from the best match.
+        XCTAssertEqual(PaletteNavigation.reselect(previous: "b", sameQuery: false, userMoved: true, ids: ids), 1)
+        XCTAssertEqual(PaletteNavigation.reselect(previous: "gone", sameQuery: true, userMoved: true, ids: ids), 1)
+        XCTAssertNil(PaletteNavigation.reselect(previous: nil, sameQuery: false, userMoved: false, ids: [nil]))
+        // Untouched, the selection follows the best match: files arriving above "Ask Claude" take it.
+        XCTAssertEqual(PaletteNavigation.reselect(previous: "ask", sameQuery: true, userMoved: false, ids: [nil, "file", "ask"]), 1)
     }
 }

@@ -81,7 +81,7 @@ struct PaletteSearch {
                 if let items = answer {
                     waiting -= 1
                     if shown {
-                        let late = rank(items, words)
+                        let late = rank(items, words, filesNote: await filesNote())
                         if !late.isEmpty { await publish(.append(late)) }
                     } else {
                         collected += items
@@ -89,7 +89,7 @@ struct PaletteSearch {
                 }
                 if !shown, answer == nil || waiting == 0 {
                     shown = true
-                    await publish(.replace(rank(collected, words)))
+                    await publish(.replace(rank(collected, words, filesNote: await filesNote())))
                 }
                 if waiting == 0 {
                     group.cancelAll()
@@ -99,11 +99,20 @@ struct PaletteSearch {
         }
     }
 
-    private func rank(_ items: [PaletteItem], _ words: String, limit: @escaping (PaletteSection) -> Int = PaletteRanking.limit) -> [PaletteGroup<PaletteRow>] {
+    private func rank(_ items: [PaletteItem], _ words: String, filesNote: String? = nil,
+                      limit: @escaping (PaletteSection) -> Int = PaletteRanking.limit) -> [PaletteGroup<PaletteRow>] {
         let candidates = items.map(\.candidate)
         return PaletteRanking.rank(candidates, query: words, recent: context.recent, limit: limit).map { group in
-            PaletteGroup(section: group.section, rows: group.rows.map { Self.row(items[$0.index], $0.match.positions) })
+            PaletteGroup(section: group.section, rows: group.rows.map { Self.row(items[$0.index], $0.match.positions) },
+                         detail: group.section == .files ? filesNote : nil)
         }
+    }
+
+    /// Said beside the Files label when a giant repo has more files than the index keeps.
+    private func filesNote() async -> String? {
+        guard let repo = context.repo, let list = await FileIndexStore.shared.cached(for: repo.url, skipping: context.skipping),
+              list.truncated else { return nil }
+        return "first \(list.count.formatted()) of \(list.total.formatted()) files"
     }
 
     /// Splits match positions between the title and, for files matched in their folders, the subtitle (the folder).
@@ -124,7 +133,7 @@ struct PaletteSearch {
                 PaletteGroup(section: group.section, rows: group.rows.map { PaletteRow(item: items[$0]) })
             }
         }
-        return rank(items, words) { _ in Int.max }
+        return rank(items, words, limit: { _ in Int.max })
     }
 
     // MARK: :line

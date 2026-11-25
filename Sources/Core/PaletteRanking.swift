@@ -269,10 +269,11 @@ enum PaletteNavigation {
         }
     }
 
-    /// The row to select after the list changes. A new query selects the best match (the first selectable row);
-    /// more rows arriving for the same query keep the row the user is on.
-    static func reselect(previous id: String?, sameQuery: Bool, ids: [String?]) -> Int? {
-        if sameQuery, let id, let kept = ids.firstIndex(where: { $0 == id }) { return kept }
+    /// The row to select after the list changes. Until the user moves the selection it is the best match (the first
+    /// selectable row), even as more rows arrive; once they have moved it, rows arriving for the same query keep
+    /// the row they chose. A new query always starts again from the best match.
+    static func reselect(previous id: String?, sameQuery: Bool, userMoved: Bool, ids: [String?]) -> Int? {
+        if sameQuery, userMoved, let id, let kept = ids.firstIndex(where: { $0 == id }) { return kept }
         return ids.firstIndex { $0 != nil }
     }
 }

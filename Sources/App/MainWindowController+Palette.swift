@@ -141,8 +141,9 @@ extension MainWindowController: PaletteHost {
         let times = max(1, Int(argument) ?? 1)
         switch name {
         case "palette":
-            // A turn of the run loop first, so a file opened by an earlier launch action counts as the open file.
-            DispatchQueue.main.async { self.palette.show(over: self.window, query: argument) }
+            // A turn of the run loop first, so a file opened by an earlier launch action counts as the open file; and
+            // after the search before it has finished, so "palette:a;palette:b" runs both, in order.
+            DispatchQueue.main.async { self.palette.afterResults { self.palette.show(over: self.window, query: argument) } }
         case "palettedown", "paletteup":
             DispatchQueue.main.async {
                 self.palette.afterResults { for _ in 0..<times { self.palette.perform(name == "palettedown" ? .down : .up) } }

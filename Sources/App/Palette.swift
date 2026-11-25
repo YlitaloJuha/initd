@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// ⌘K. The only search in the app: files (by name and path), lines (`cart:42`, `:42`), headings and symbols (`@`),
 /// text in the repo (`#`), commands (`>`), and repos, branches, screens and pull requests; or, with ⌘Return, the typed
@@ -38,6 +39,8 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
     private var ask: PaletteItem?
     private var lines: [Line] = []
     private var selected: Int?
+    /// The user moved the selection during this query, so rows that arrive later must not take it away.
+    private var userMoved = false
 
     // The search in flight.
     private var task: Task<Void, Never>?
@@ -292,6 +295,8 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
         let generation = generation
         task?.cancel()
         settled = false
+        userMoved = false
+        started = Date()
         let text = field.stringValue
         let query = PaletteQuery.parse(text)
         modeIcon.image = NSImage(systemSymbolName: PaletteIcons.mode(query), accessibilityDescription: nil)
@@ -299,12 +304,15 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
         context.recent = recent
         ask = askItem(text, query)
 
-        let search = PaletteSearch(text: text, query: query, context: context, fixed: fixed, sources: sources) { [weak self] update in
-            await MainActor.run { self?.apply(update, generation: generation) }
+        // The search runs off the main thread and hands each frame back to it; a stale generation is dropped there.
+        let show: @MainActor (PaletteUpdate) -> Void = { [weak self] update in self?.apply(update, generation: generation) }
+        let done: @MainActor () -> Void = { [weak self] in self?.finished(generation) }
+        let search = PaletteSearch(text: text, query: query, context: context, fixed: fixed, sources: sources) { update in
+            await MainActor.run { show(update) }
         }
-        task = Task.detached(priority: .userInitiated) { [weak self] in
+        task = Task.detached(priority: .userInitiated) {
             await search.run()
-            await MainActor.run { self?.finished(generation) }
+            await MainActor.run { done() }
         }
     }
 
@@ -325,6 +333,7 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
         case .replace(let fresh):
             groups = fresh
             sameQuery = false
+            trace("first frame", rows: fresh.reduce(0) { $0 + $1.rows.count })
         case .append(let late):
             groups = PaletteRanking.appending(late, to: groups) { $0.item.id }
             sameQuery = true
@@ -335,7 +344,7 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
             lines += group.rows.map { .row($0) }
         }
         if let ask { lines.append(.row(PaletteRow(item: ask))) }
-        selected = PaletteNavigation.reselect(previous: previous, sameQuery: sameQuery, ids: lines.map(selectableID))
+        selected = PaletteNavigation.reselect(previous: previous, sameQuery: sameQuery, userMoved: userMoved, ids: lines.map(selectableID))
         table.reloadData()
         resizeToFit()
         if !sameQuery { scrollToTop() }
@@ -352,9 +361,32 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
     private func finished(_ generation: Int) {
         guard generation == self.generation else { return }
         settled = true
-        let waiting = afterSettled
-        afterSettled = []
-        waiting.forEach { $0() }
+        trace("finished", rows: lines.count)
+        // One at a time: an action that starts a new search leaves the rest waiting for that one.
+        while settled, !afterSettled.isEmpty {
+            afterSettled.removeFirst()()
+        }
+    }
+
+    private var started = Date()
+
+    /// Debug builds log how long each query took and, when it finishes, the list as shown (labels in capitals, the
+    /// selected row marked with ›): log show --predicate 'subsystem == "dev.initd.palette"'
+    private func trace(_ what: String, rows: Int) {
+        #if DEBUG
+        let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+        Logger(subsystem: "dev.initd.palette", category: "timing").notice("\(what, privacy: .public) “\(self.field.stringValue, privacy: .public)” \(elapsed) ms, \(rows) rows")
+        guard what == "finished" else { return }
+        let shown = lines.prefix(16).enumerated().map { index, line -> String in
+            switch line {
+            case .header(let section, let detail): return section.title.uppercased() + (detail.map { " (\($0))" } ?? "")
+            case .row(let row):
+                let caps = row.item.keys.isEmpty ? "" : " [" + row.item.keys.joined() + "]"
+                return (index == selected ? "› " : "  ") + row.item.title + (row.item.subtitle.isEmpty ? "" : " · " + row.item.subtitle) + caps
+            }
+        }
+        Logger(subsystem: "dev.initd.palette", category: "rows").notice("“\(self.field.stringValue, privacy: .public)”: \(shown.joined(separator: " | "), privacy: .public)")
+        #endif
     }
 
     /// Runs `action` once the current search has finished (launch actions use it to act on real results).
@@ -385,6 +417,7 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
         case .close:
             close()
         default:
+            userMoved = true
             let page = max(1, Int(scroll.contentView.bounds.height / Metric.paletteRow) - 1)
             select(PaletteNavigation.move(from: selected, key, selectable: lines.map { selectableID($0) != nil }, page: page))
         }
