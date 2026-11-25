@@ -1,0 +1,25 @@
+# House rules
+From the user's home repo at /Users/dev/home. They apply in every repo.
+<house_rules file="house-rules.md">
+# House rules
+
+- Tests never sleep.
+- British spelling in prose.
+- Prefer the standard library.
+</house_rules>
+
+# Notes for this project
+From the user's home repo; they apply only in demo.
+<project_notes file="projects/demo.md">
+# demo
+
+- Uses port 8000.
+</project_notes>
+
+# The user's skills
+They live in /Users/dev/home/skills. Before a task one of them covers, read its file and follow it.
+- review-pr: Review a pull request against the house rules.
+- release-notes
+
+# Read-only branch
+The user is viewing origin/chore/ci-cache read-only; it belongs to Aiko. Inspect it with git commands that take a ref (git log, git show, git diff main...origin/chore/ci-cache). Don't check it out, change files, commit or push: initd blocks edits in this conversation.

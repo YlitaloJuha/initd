@@ -30,8 +30,9 @@ print "# Release notes\n\nGroup changes as Added, Changed, Fixed." > skills/rele
 print "# Coding standards\n\n- Conventional Commits.\n- One reason to change per pull request." > wiki/coding-standards.md
 print "# Glossary\n\n- **Station**: one test bench on the line." > wiki/glossary.md
 print "# Decisions\n\n- 2026-11-02 Keep the seed script idempotent." > wiki/decisions.md
-print "# Learned\n\n## To review\n\n- 2026-11-24 Wants a flat black editor look.\n\n## Accepted\n\n- 2026-11-20 Uses British spelling." > wiki/learned.md
-print "# demo\n\n- Uses port 8000.\n- The seed script must stay idempotent." > projects/demo.md
+print "# Learned\n\n## To review\n\n- 2026-11-24 Wants a flat black editor look.\n- 2026-11-23 [demo] Run the seed script with --dry-run before writing.\n\n## Accepted\n\n- 2026-11-20 Uses British spelling." > wiki/learned.md
+# The last line repeats a house rule, so Home can show a rule said in two places.
+print "# demo\n\n- Uses port 8000.\n- The seed script must stay idempotent.\n- Prefer the standard library." > projects/demo.md
 git add -A; as Tess commit -q -m "Start the home repo"
 
 # --- demo -----------------------------------------------------------------------------------------------

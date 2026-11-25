@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(Settings.serifReplies) private var serifReplies = false
     @AppStorage(Settings.model) private var model = ""
     @AppStorage(Settings.ownPrompts) private var ownPrompts = false
+    @AppStorage(HomeSettings.shared) private var homeShared = false
     @AppStorage(TeachingSettings.underlineTerms) private var underlineTerms = true
     @AppStorage(TeachingSettings.showWhy) private var showWhy = true
     @AppStorage(TeachingSettings.plcSafetyFolders) private var safetyFolders = ""
@@ -61,6 +62,11 @@ struct SettingsView: View {
                 rule
                 row("Home repo", note: "Its house rules go to every session in your repos.") {
                     SettingsMenu(selection: homeSelection, options: [("", "None")] + store.repos.map { ($0.id, $0.name) })
+                }
+                rule
+                row("Home repo is", note: "When it is shared, lessons you ask Claude to remember stay in a file on this Mac instead of the home repo.") {
+                    SettingsMenu(selection: $homeShared, options: [(false, "Just mine"), (true, "Shared with a team")])
+                        .accessibilityLabel("Home repo is")
                 }
             }
             section("Teaching") {
