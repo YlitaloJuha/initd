@@ -28,7 +28,8 @@ final class BranchController: NSObject, NSMenuDelegate {
     private var mine: [Branch] = []
     private var theirs: [Branch] = []
     private var viewing: Branch?
-    private let summaries = SummaryCache.shared
+    /// Written summaries of colleagues' branches, by ref, for the repo on show.
+    private var summaries: [String: String] = [:]
 
     init(identifier: NSToolbarItem.Identifier) {
         toolbarItem = NSMenuToolbarItem(itemIdentifier: identifier)
@@ -51,6 +52,7 @@ final class BranchController: NSObject, NSMenuDelegate {
         viewing = nil
         mine = []
         theirs = []
+        summaries = [:]
         updateTitle()
         reload()
     }
@@ -82,13 +84,16 @@ final class BranchController: NSObject, NSMenuDelegate {
             self.mine = mine
             self.theirs = theirs
             self.rebuild()
-            await Self.summarise(theirs, in: repo)
-            if repo.id == self.repo?.id { self.rebuild() }
+            let summaries = await Self.summarise(theirs, in: repo)
+            guard repo.id == self.repo?.id else { return }
+            self.summaries = summaries
+            self.rebuild()
         }
     }
 
     static func load(_ repo: Repo) async -> ([Branch], [Branch]) {
-        let format = ["%(refname)", "%(authorname)", "%(authoremail:trim)", "%(committerdate:relative)", "%(subject)", "%(objectname:short)", "%(HEAD)"].joined(separator: "%09")
+        // The full SHA: a short one can become ambiguous, and summaries are looked up by what the branch holds.
+        let format = ["%(refname)", "%(authorname)", "%(authoremail:trim)", "%(committerdate:relative)", "%(subject)", "%(objectname)", "%(HEAD)"].joined(separator: "%09")
         async let refsResult = Shell.run("git", ["for-each-ref", "--sort=-committerdate", "--format=\(format)", "refs/heads", "refs/remotes"], in: repo.url)
         async let emailResult = Shell.run("git", ["config", "user.email"], in: repo.url)
         let (refs, email) = await (refsResult, emailResult)
@@ -137,7 +142,7 @@ final class BranchController: NSObject, NSMenuDelegate {
             item.representedObject = branch
             item.image = NSImage(systemSymbolName: "lock", accessibilityDescription: "Read-only")
             item.state = viewing == branch ? .on : .off
-            let summary = summaries.value(for: summaryKey(branch)) ?? branch.subject
+            let summary = summaries[branch.ref] ?? branch.subject
             item.subtitle = "\(branch.author) · \(branch.age) · \(summary)"
             menu.addItem(item)
         }
@@ -188,40 +193,58 @@ final class BranchController: NSObject, NSMenuDelegate {
 
     // MARK: Summaries
 
-    nonisolated static func summaryKey(_ branch: Branch, in repo: Repo) -> String {
-        "branch:\(repo.id):\(branch.name)@\(branch.sha)"
-    }
+    /// Each branch's data for the model, by repo, branch, branch SHA and base SHA. The data follows from those
+    /// alone, so git is asked for it once per launch.
+    private static var items: [String: ItemsJob.Item] = [:]
 
-    private func summaryKey(_ branch: Branch) -> String {
-        "branch:\(repo?.id ?? ""):\(branch.name)@\(branch.sha)"
-    }
-
-    /// One short model call for all colleague branches that have no cached summary yet.
-    static func summarise(_ branches: [Branch], in repo: Repo) async {
-        let summaries = SummaryCache.shared
-        let missing = branches.filter { summaries.value(for: summaryKey($0, in: repo)) == nil }.prefix(8)
-        guard !missing.isEmpty else { return }
-
+    /// Written summaries of colleagues' branches, by ref. A branch whose data was summarised before is answered from
+    /// the cache; the rest (up to eight) share one model call. An answer only ever goes to the branch it names exactly.
+    static func summarise(_ branches: [Branch], in repo: Repo) async -> [String: String] {
+        guard !branches.isEmpty else { return [:] }
         let base = await baseBranch(of: repo)
-        var sections: [String] = []
-        for branch in missing {
-            let log = await Shell.run("git", ["log", "--format=%s", "-n", "12", "\(base)..\(branch.name)"], in: repo.url)
-            let stat = await Shell.run("git", ["diff", "--stat", "\(base)...\(branch.name)"], in: repo.url)
-            let files = stat.output.split(separator: "\n").suffix(12).joined(separator: "\n")
-            sections.append("### \(branch.shortName)\nCommits:\n\(log.output)\nFiles:\n\(files)")
-        }
-        let prompt = """
-        For each git branch below, write one plain sentence (max 14 words) saying what the branch does, for a teammate \
-        skimming a list. Do not repeat the branch name inside the sentence. Reply with only a JSON object whose keys are the branch names exactly as given in the headings.
+        let baseSHA = await Shell.run("git", ["rev-parse", "--verify", "--quiet", base + "^{commit}"], in: repo.url)
+            .output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !baseSHA.isEmpty else { return [:] }
 
-        \(sections.joined(separator: "\n\n"))
-        """
-        guard let answers = await Summariser.json(prompt) else { return }
-        for branch in missing {
-            // Be lenient about how the model spelled the key.
-            let match = answers.first { $0.key == branch.shortName || $0.key.hasSuffix(branch.shortName) }
-            if let text = match?.value as? String { summaries.set(text, for: summaryKey(branch, in: repo)) }
+        let job = BranchSummaries.job
+        var found: [String: String] = [:]
+        var missing: [(ref: String, item: ItemsJob.Item, key: String)] = []
+        for branch in branches {
+            guard let item = await item(for: branch, base: baseSHA, in: repo) else { continue }
+            let key = job.key(item)
+            if let text = OneShotCache.shared.value(for: key) {
+                found[branch.ref] = text
+            } else if !OneShotRunner.recentlyFailed(key) {
+                missing.append((branch.ref, item, key))
+            }
         }
+        let batch = Array(missing.prefix(8))
+        guard !batch.isEmpty, case .success(let reply) = await OneShotRunner.run(job.request(batch.map(\.item))) else { return found }
+
+        let answers = job.answers(reply.object, for: batch.map(\.item))
+        let share = reply.costUSD.map { $0 / Double(batch.count) }
+        for entry in batch {
+            if let text = answers[entry.item.name] {
+                OneShotCache.shared.set(text, for: entry.key, job: job.job, model: reply.model, costUSD: share)
+                found[entry.ref] = text
+            } else {
+                OneShotRunner.markFailed(entry.key) // left out of the answer: not asked for again straight away
+            }
+        }
+        return found
+    }
+
+    private static func item(for branch: Branch, base: String, in repo: Repo) async -> ItemsJob.Item? {
+        let memo = [repo.id, branch.name, branch.sha, base].joined(separator: "\u{1F}")
+        if let item = items[memo] { return item }
+        // By SHA, not by name: the data must be exactly what the memo says it is.
+        let log = await Shell.run("git", ["log", "--format=%s", "-n", "12", "\(base)..\(branch.sha)"], in: repo.url)
+        let stat = await Shell.run("git", ["diff", "--stat", "\(base)...\(branch.sha)"], in: repo.url)
+        guard log.ok, stat.ok else { return nil }
+        let files = stat.output.split(separator: "\n").suffix(12).joined(separator: "\n")
+        let item = BranchSummaries.item(name: branch.name, commits: log.output, files: files)
+        items[memo] = item
+        return item
     }
 
     static func baseBranch(of repo: Repo) async -> String {
@@ -230,48 +253,5 @@ final class BranchController: NSObject, NSMenuDelegate {
         if head.ok, !name.isEmpty { return name }
         let main = await Shell.run("git", ["rev-parse", "--verify", "--quiet", "main"], in: repo.url)
         return main.ok ? "main" : "master"
-    }
-}
-
-/// Small, cheap model calls for summaries. Results are cached on disk so nothing is asked twice.
-enum Summariser {
-    static func text(_ prompt: String) async -> String? {
-        // No tools, no MCP servers, no skills: a plain text-in, text-out call that cannot stall on a permission.
-        let arguments = [
-            "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-            "--system-prompt", "You write short, plain summaries for a developer. Reply with only what is asked for.",
-        ]
-        let result = await Shell.run("claude", arguments, in: FileManager.default.temporaryDirectory, input: prompt, timeout: 90)
-        let text = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.ok && !text.isEmpty ? text : nil
-    }
-
-    static func json(_ prompt: String) async -> [String: Any]? {
-        guard let text = await text(prompt),
-              let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"),
-              let data = String(text[start...end]).data(using: .utf8)
-        else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    }
-}
-
-final class SummaryCache {
-    static let shared = SummaryCache()
-
-    private var values: [String: String]
-    private let url: URL
-
-    private init() {
-        let folder = AppSupport.folder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        url = folder.appendingPathComponent("summaries.json")
-        values = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))) ?? [:]
-    }
-
-    func value(for key: String) -> String? { values[key] }
-
-    func set(_ value: String, for key: String) {
-        values[key] = value
-        if let data = try? JSONEncoder().encode(values) { try? data.write(to: url, options: .atomic) }
     }
 }

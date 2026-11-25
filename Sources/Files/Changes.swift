@@ -120,6 +120,7 @@ struct ChangesList: View {
 }
 
 /// Pushing and pull requests are the user's call: they happen from these two buttons, never on Claude's own initiative.
+/// Push runs git directly; Open PR asks Claude, who writes the title and description.
 private struct UnpushedRow: View {
     @ObservedObject var files: FilesModel
 
@@ -133,7 +134,9 @@ private struct UnpushedRow: View {
                         .foregroundStyle(Color.themeMuted)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    action("Push", GitPolicy.push, help: "Claude pushes this branch")
+                    if let controller = MainWindowController.owning(files) {
+                        PushButton(repo: files.repo, activity: controller.activity, state: .shared) { controller.pushBranch(nil) }
+                    }
                     action("Open PR", GitPolicy.pullRequest, help: "Claude pushes and opens a pull request")
                 }
                 .padding(.horizontal, 14)
@@ -150,6 +153,28 @@ private struct UnpushedRow: View {
             .foregroundStyle(Color.themeAccent)
             .fixedSize()
             .help(help)
+    }
+}
+
+/// Runs `git push` at once. It waits while Claude works in the repo and while a push is running.
+private struct PushButton: View {
+    let repo: Repo?
+    @ObservedObject var activity: ActivityModel
+    @ObservedObject var state: PushState
+    let push: () -> Void
+
+    private var working: Bool { repo.map { activity.repos[$0.id] != nil } ?? true }
+    private var pushing: Bool { repo.map { state.pushing.contains($0.id) } ?? false }
+
+    var body: some View {
+        Button(pushing ? "Pushing…" : "Push", action: push)
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(working || pushing ? Color.themeFaint : Color.themeAccent)
+            .disabled(working || pushing)
+            .fixedSize()
+            .help(working ? "Claude is working in this repo" : "Push this branch now, with git")
+            .accessibilityLabel("Push")
     }
 }
 

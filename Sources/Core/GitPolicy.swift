@@ -2,28 +2,25 @@ import Foundation
 
 /// Who does what with git in this app:
 /// - Commits are Claude's job and never wait for a click.
-/// - Pushes and pull requests happen only when the user presses a button (or asks in the conversation).
+/// - Pushes are the app's job: the Push button runs git itself (`Push`), with no Claude turn.
+/// - Pull requests happen only when the user presses Pull Request (or asks in the conversation).
 /// - Anything that can destroy work always asks.
 enum GitPolicy {
     /// Added to every writable session's instructions.
     static let instruction = """
     Commit your work in this workspace without asking for confirmation: stage what belongs together, write clear \
-    messages, and say briefly what you committed. Do not push and do not open or change pull requests unless the user \
-    asks for it; in this app they ask with its Push and Pull Request buttons. Never force-push, reset --hard, or delete \
-    branches or files unless the user asks for that specifically. Run git and gh as plain commands, one per call or \
-    joined with &&, without file redirection or command substitution; plain ones run without a permission prompt.
+    messages, and say briefly what you committed. Do not push: pushing is the job of this app's Push button, which \
+    runs git push itself, so leave it to the user unless they ask you to push in the conversation. Do not open or \
+    change pull requests unless the user asks for it; in this app they ask with its Pull Request button. Never \
+    force-push, reset --hard, or delete branches or files unless the user asks for that specifically. Run git and gh \
+    as plain commands, one per call or joined with &&, without file redirection or command substitution; plain ones \
+    run without a permission prompt.
     """
 
     /// What the Commit button sends.
     static let commit = """
     Commit my current changes. Look at the diff first, split unrelated changes into separate commits, and write clear \
     messages. Do not push. Don't ask me to confirm; tell me in one or two lines what you committed.
-    """
-
-    /// What the Push button sends.
-    static let push = """
-    Push the current branch, setting its upstream if it has none. If there are uncommitted changes, commit them first. \
-    Don't ask me to confirm; tell me in one line what was pushed.
     """
 
     /// What the Pull Request button sends.

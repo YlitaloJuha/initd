@@ -23,17 +23,19 @@ final class TeamStore: ObservableObject {
             let (_, theirs) = await BranchController.load(repo)
             if !theirs.isEmpty { found.append((repo, theirs)) }
         }
-        publish(found) // commit subjects first, right away
+        publish(found, summaries: [:]) // commit subjects first, right away
         loaded = true
-        for (repo, branches) in found { await BranchController.summarise(branches, in: repo) }
-        publish(found) // then the written summaries
+        // Summaries by repo, then by branch ref: the same ref can exist in two repos.
+        var summaries: [Repo.ID: [String: String]] = [:]
+        for (repo, branches) in found { summaries[repo.id] = await BranchController.summarise(branches, in: repo) }
+        publish(found, summaries: summaries) // then the written summaries
         isLoading = false
     }
 
     @MainActor
-    private func publish(_ found: [(Repo, [Branch])]) {
+    private func publish(_ found: [(Repo, [Branch])], summaries: [Repo.ID: [String: String]]) {
         let all = found.flatMap { repo, branches in
-            branches.map { TeamBranch(repo: repo, branch: $0, summary: SummaryCache.shared.value(for: BranchController.summaryKey($0, in: repo)) ?? $0.subject) }
+            branches.map { TeamBranch(repo: repo, branch: $0, summary: summaries[repo.id]?[$0.ref] ?? $0.subject) }
         }
         people = Dictionary(grouping: all, by: { $0.branch.author })
             .map { (name: $0.key, branches: $0.value) }
