@@ -1,0 +1,23 @@
+import AppKit
+
+/// The conversation: previews and test entry points.
+extension MainWindowController {
+    func chatLaunchAction(_ name: String, _ argument: String) -> Bool {
+        switch name {
+        case "permission": chat.previewPermission()
+        case "steps": chat.previewSteps()
+        case "compose": chat.previewComposer(argument)
+        case "readonly": // "readonly:<ref>|<question>"
+            guard !argument.isEmpty, let repo = store.selected else { break }
+            let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            chat.show(ChatTarget(repo: repo, readOnlyRef: bits[0], author: nil, home: store.home?.url))
+            if bits.count > 1 { chat.send(bits[1]) }
+        case "pins":
+            pin(Pin(kind: .quote, title: "From house-rules.md", value: "Tests never sleep and never read the wall clock."))
+            if let repo = store.activeRepo { pin(Pin(kind: .file, title: "README.md", value: repo.url.appendingPathComponent("README.md").path)) }
+            pin(Pin(kind: .page, title: "CI run 88213", value: "http://localhost:8000/runs/88213"))
+        default: return false
+        }
+        return true
+    }
+}

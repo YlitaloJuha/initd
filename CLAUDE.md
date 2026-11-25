@@ -31,13 +31,23 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 
 `initd.xcodeproj` is generated from `project.yml` and ignored by git. New files under `Sources/` are picked up automatically.
 
+Conventions that keep parallel work from colliding:
+
+- **Logic lives in `Sources/Core`** (Foundation only) with tests in `Tests/`. Views stay thin.
+- **`MainWindowController` is split by area**: `MainWindowController+Chat.swift`, `+Files.swift`, `+Reader.swift`, `+Git.swift`,
+  `+Overview.swift`, `+Palette.swift`, `+Health.swift`. Put an area's actions and its launch actions in its own file.
+- **Launch actions** (`-open "name:argument;name"`) are how a state gets shown for a screenshot. Add a `case` to your
+  area's `…LaunchAction` function; several can be chained with `;`. `-windowSize 1100x720` sets the window size.
+
 ## Commands
 
 ```bash
 scripts/build.sh            # Debug build (runs xcodegen first)
 scripts/build.sh test       # unit tests
 scripts/shot.sh /tmp/x 4 -repo demo -sidebar files     # launch in the background on a fixture workspace, save /tmp/x-1.png, quit
-swift scripts/press.swift <pid> "<label>"              # press a control by its accessibility label (use KEEP=1 with shot.sh)
+KEEP=1 scripts/shot.sh /tmp/x 4 -repo demo            # same, but leaves the app running and prints its pid
+swift scripts/press.swift <pid> "<label>"              # press a control by its accessibility label (--list shows them)
+scripts/snap.sh <pid> /tmp/y                           # picture the running app again (windows and floating panels)
 scripts/fixture.sh <dir>    # (re)create the fixture workspace: a home repo and a demo repo with branches and changes
 ```
 

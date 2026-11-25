@@ -5,27 +5,27 @@ import Carbon.HIToolbox
 
 /// One window, three panes: sidebar (repos or files) · content (chat or pull requests) · browser.
 final class MainWindowController: NSWindowController, NSToolbarDelegate {
-    private let store: WorkspaceStore
-    private let chat: ChatViewController
-    private let browser: BrowserViewController
-    private let browserItem: NSSplitViewItem
-    private let sidebarItem: NSSplitViewItem
-    private let content: ContentViewController
-    private let runs: RunManager
-    private let activity: ActivityModel
-    private let pullRequests: PullRequestStore
-    private let deskActions: DeskActions
-    private let catchUp: CatchUpStore
-    private let fileViewer: FileViewController
-    private let files: FilesModel
-    private let team: TeamStore
-    private let pins: PinStore
-    private let branches = BranchController(identifier: MainWindowController.branchToolbarItem)
-    private let palette = PaletteController()
-    private let attention = Attention()
-    private var bag = Set<AnyCancellable>()
-    private var pendingPrompt: String?
-    private var hotKey: GlobalHotKey?
+    let store: WorkspaceStore
+    let chat: ChatViewController
+    let browser: BrowserViewController
+    let browserItem: NSSplitViewItem
+    let sidebarItem: NSSplitViewItem
+    let content: ContentViewController
+    let runs: RunManager
+    let activity: ActivityModel
+    let pullRequests: PullRequestStore
+    let deskActions: DeskActions
+    let catchUp: CatchUpStore
+    let fileViewer: FileViewController
+    let files: FilesModel
+    let team: TeamStore
+    let pins: PinStore
+    let branches = BranchController(identifier: MainWindowController.branchToolbarItem)
+    let palette = PaletteController()
+    let attention = Attention()
+    var bag = Set<AnyCancellable>()
+    var pendingPrompt: String?
+    var hotKey: GlobalHotKey?
 
     private static let browserToolbarItem = NSToolbarItem.Identifier("browser")
     private static let sidebarToolbarItem = NSToolbarItem.Identifier("sidebar")
@@ -258,62 +258,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     /// Launch options for scripts and tests: `-sidebar files`, `-open palette[:query]`, `-open prs`, `-open branches`, `-open "run:path args"`.
-    private func applyLaunchOptions() {
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        if arguments["sidebar"] as? String == "files" { store.mode = .files }
-        guard let open = arguments["open"] as? String else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self else { return }
-            let parts = open.split(separator: ":", maxSplits: 1).map(String.init)
-            switch parts[0] {
-            case "palette": self.palette.toggle(over: self.window, query: parts.count > 1 ? parts[1] : "")
-            case "prs": self.showPullRequests(nil)
-            case "commit": self.commitChanges(nil)
-            case "push": self.pushBranch(nil)
-            case "switch": self.branches.pick(named: parts.count > 1 ? parts[1] : "")
-            case "branches": self.branches.popUp(in: self.window)
-            case "screen":
-                self.store.selectedID = parts.count > 1 && parts[1] == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
-            case "settings": NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
-            case "pins":
-                self.pin(Pin(kind: .quote, title: "From house-rules.md", value: "Tests never sleep and never read the wall clock."))
-                if let repo = self.store.activeRepo { self.pin(Pin(kind: .file, title: "README.md", value: repo.url.appendingPathComponent("README.md").path)) }
-                self.pin(Pin(kind: .page, title: "CI run 88213", value: "http://localhost:8000/runs/88213"))
-            case "permission": self.chat.previewPermission()
-            case "steps": self.chat.previewSteps()
-            case "compose": self.chat.previewComposer(parts.count > 1 ? parts[1] : "")
-            case "file":
-                guard parts.count > 1, let repo = self.store.activeRepo else { break }
-                NotificationCenter.default.post(name: .openFile, object: repo.url.appendingPathComponent(parts[1]))
-            case "diff":
-                guard parts.count > 1 else { break }
-                NotificationCenter.default.post(name: .openDiff, object: parts[1])
-            case "params":
-                guard parts.count > 1, let repo = self.store.activeRepo else { break }
-                let node = FileNode(url: repo.url.appendingPathComponent(parts[1]), isDirectory: false)
-                guard let runnable = node.runnable, let anchor = self.window?.contentView else { break }
-                let popover = NSPopover()
-                popover.contentViewController = NSHostingController(rootView: ParameterForm(node: node, runnable: runnable, repo: repo) { _ in })
-                popover.show(relativeTo: NSRect(x: 230, y: anchor.bounds.height - 140, width: 1, height: 1), of: anchor, preferredEdge: .maxX)
-            case "readonly": // "readonly:<ref>|<question>"
-                guard parts.count > 1, let repo = self.store.selected else { break }
-                let bits = parts[1].split(separator: "|", maxSplits: 1).map(String.init)
-                self.chat.show(ChatTarget(repo: repo, readOnlyRef: bits[0], author: nil, home: self.store.home?.url))
-                if bits.count > 1 { self.chat.send(bits[1]) }
-            case "run":
-                guard parts.count > 1, let repo = self.store.activeRepo else { break }
-                let words = parts[1].split(separator: " ").map(String.init)
-                let file = repo.url.appendingPathComponent(words[0])
-                guard let runnable = Runnable(file: file) else { break }
-                self.runs.run(title: file.lastPathComponent, command: runnable.baseCommand(repo: repo.url) + words.dropFirst(), in: runnable.directory)
-            default: break
-            }
-        }
-    }
-
-    // MARK: Showing things
-
-    private func showSelection() {
+    func showSelection() {
         if store.selectedID == WorkspaceStore.homeScreenID {
             content.show(.homeRepo)
             window?.title = "Home"
@@ -359,7 +304,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     /// Sends a prompt to Claude in the active repo and brings that conversation forward.
-    private func ask(_ prompt: String, remote: Bool = false) {
+    func ask(_ prompt: String, remote: Bool = false) {
         guard let repo = store.activeRepo else { return }
         files.openPath = nil
         if store.selectedID != repo.id { store.selectedID = repo.id }
@@ -369,12 +314,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
     }
 
-    @objc func commitChanges(_ sender: Any?) { ask(GitPolicy.commit) }
-    @objc func pushBranch(_ sender: Any?) { ask(GitPolicy.push, remote: true) }
-    @objc func openPullRequest(_ sender: Any?) { ask(GitPolicy.pullRequest, remote: true) }
-
     /// Adds something to the pinned list of the conversation in front, and makes sure the pane is showing.
-    private func pin(_ pin: Pin) {
+    func pin(_ pin: Pin) {
         pins.activeKey = chat.current?.target.id ?? store.activeRepo.map { $0.id + "@" }
         pins.add(pin)
         if browserItem.isCollapsed { browserItem.animator().isCollapsed = false }
@@ -387,24 +328,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         pin(Pin(kind: .quote, title: "From " + (chat.current?.target.repo.name ?? "the conversation"), value: String(text.prefix(1200))))
     }
 
-    private func refreshChanges() {
+    func refreshChanges() {
         let repo = store.activeRepo
         Task { await files.refresh(repo) }
     }
 
-    private func loadCatchUp(fetch: Bool) {
+    func loadCatchUp(fetch: Bool) {
         let repos = store.repos
         Task { await catchUp.load(repos, fetch: fetch) }
     }
 
-    private func open(conversation id: String) {
+    func open(conversation id: String) {
         guard let target = chat.target(for: id) else { return }
         window?.makeKeyAndOrderFront(nil)
         store.selectedID = target.repo.id
         DispatchQueue.main.async { self.chat.show(target) }
     }
 
-    private func discuss(_ request: PullRequest) {
+    func discuss(_ request: PullRequest) {
         guard let repo = store.repos.first(where: { $0.name == request.repoName }) else {
             NSWorkspace.shared.open(request.url) // not cloned here: open it on GitHub instead
             return
@@ -415,7 +356,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
     }
 
-    private func activityChanged() {
+    func activityChanged() {
         var repos: [Repo.ID: Bool] = [:]
         var lines: [Attention.SessionLine] = []
         for conversation in chat.conversations.values where conversation.isRunning {
@@ -432,43 +373,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         runs.stopAll()
     }
 
-    // MARK: ⌘K
-
-    private func paletteItems() -> [PaletteItem] {
-        var items: [PaletteItem] = []
-        do {
-            for item in branches.toolbarItem.menu.items where item.action != nil {
-                guard let branch = item.representedObject as? Branch else { continue }
-                items.append(PaletteItem(kind: "branch", title: branch.shortName, subtitle: item.subtitle ?? "") {
-                    _ = item.target?.perform(item.action, with: item)
-                })
-            }
-        }
-        for repo in store.repos {
-            items.append(PaletteItem(kind: "repo", title: repo.name, subtitle: repo.branch ?? "") { [weak self] in self?.store.selectedID = repo.id })
-        }
-        items.append(PaletteItem(kind: "go", title: "Catch-up", subtitle: "what changed while you were away") { [weak self] in
-            self?.showCatchUp(nil)
-        })
-        items.append(PaletteItem(kind: "go", title: "Pull requests", subtitle: "across your repos") { [weak self] in
-            self?.showPullRequests(nil)
-        })
-        // Every menu command, so the palette and the menu bar can never drift apart.
-        for top in NSApp.mainMenu?.items.dropFirst() ?? [] {
-            for item in top.submenu?.items ?? [] where item.action != nil && !item.title.isEmpty && item.action != #selector(showPalette(_:)) {
-                items.append(PaletteItem(kind: "action", title: item.title, subtitle: top.submenu?.title ?? "") {
-                    NSApp.sendAction(item.action!, to: item.target, from: item)
-                })
-            }
-        }
-        return items
-    }
-
     // MARK: Actions (reached through the responder chain from menus and toolbar)
-
-    @objc func showPalette(_ sender: Any?) {
-        palette.toggle(over: window)
-    }
 
     @objc func showPullRequests(_ sender: Any?) {
         store.mode = .repos
