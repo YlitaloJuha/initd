@@ -12,6 +12,8 @@ extension MainWindowController {
         case "screen": store.selectedID = argument == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
         // "remember:<text>" opens the Remember sheet with that text, for the repo shown (`-repo demo`).
         case "remember": showRemember(argument)
+        // Needs-you states, the Dock count and Next That Needs You: see MainWindowController+NeedsYou.swift.
+        case "needs", "needsreport", "next": return needsYouLaunchAction(name, argument)
         default: return false
         }
         return true

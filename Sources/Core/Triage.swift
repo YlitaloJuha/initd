@@ -147,15 +147,16 @@ enum Triage {
             case .waiting(_, let line):
                 needs.append(Item(id: "c:" + conversation.id, kind: .claudeWaiting, title: "\(conversation.title): Claude is waiting for you",
                                   why: line, action: .answer(conversation: conversation.id), since: conversation.since))
-            case .failed:
+            case .failed(let message):
+                // The title already says it stopped, so the reason is the error alone.
                 needs.append(Item(id: "c:" + conversation.id, kind: .claudeFailed, title: "\(conversation.title): Claude stopped",
-                                  why: conversation.state.line, action: .openConversation(conversation.id), since: conversation.since))
+                                  why: message.isEmpty ? "With an error" : message, action: .openConversation(conversation.id), since: conversation.since))
             case .working:
                 moving.append(Item(id: "c:" + conversation.id, kind: nil, title: "\(conversation.title): Claude is working",
                                    why: conversation.state.line, action: .openConversation(conversation.id), since: conversation.since))
-            case .ready:
+            case .ready(let summary):
                 done.append(Item(id: "c:" + conversation.id, kind: nil, title: "\(conversation.title): Claude finished",
-                                 why: conversation.state.line, action: .openConversation(conversation.id), since: conversation.since))
+                                 why: summary, action: .openConversation(conversation.id), since: conversation.since))
             case .idle, .stopped:
                 continue
             }

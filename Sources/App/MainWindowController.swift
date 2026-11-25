@@ -28,6 +28,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let branches = BranchController()
     let palette = PaletteController()
     let attention = Attention()
+    /// One state per conversation, for every surface that says what needs you (see MainWindowController+NeedsYou.swift).
+    var needsYou = NeedsYou.Tracker()
+    /// True while a launch action fakes states: nothing counts as seen until it is done.
+    var holdFront = false
     var bag = Set<AnyCancellable>()
     var pendingPrompt: String?
     var hotKey: GlobalHotKey?
@@ -60,10 +64,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         sidebarItem.holdingPriority = .defaultLow + 1
 
         let desk = PaneHost(rootView: PullRequestDesk(store: pullRequests) { deskActions.discuss?($0) })
-        let home = PaneHost(rootView: CatchUpView(
-            store: catchUp, activity: activity,
-            open: { deskActions.open?($0) }, rebase: { deskActions.rebase?($0) }, refresh: { deskActions.refresh?() }
-        ))
+        let home = PaneHost(rootView: CatchUpView(store: catchUp, act: { deskActions.triage?($0) }, refresh: { deskActions.refresh?() }))
         let reader = ReaderViewController()
         let team = TeamStore()
         let teamScreen = PaneHost(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
@@ -209,14 +210,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         // reader's chip; no longer in the window subtitle.
         chat.onStatus = { [weak self] _ in self?.updateConversationChip() }
         chat.onActivity = { [weak self] in
-            self?.activityChanged()
-            self?.updateConversationChip()
+            self?.activityChanged() // also redraws the reader's chip
             self?.refreshChanges() // Claude may have edited files
         }
         store.$mode.receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshChanges() }.store(in: &bag)
-        chat.onAttention = { [weak self] title, body, id, isPermission in
-            self?.attention.notify(title: title, body: body, conversationID: id, isPermission: isPermission)
-        }
+        // Notifications come from the needs-you states (one per change into a state that wants attention, never twice),
+        // so the chat's own `onAttention` is not used for them.
+        wireNeedsYou()
 
         attention.onAnswer = { [weak self] id, allow in self?.chat.answer(allow: allow, conversationID: id) }
         attention.onOpen = { [weak self] id in self?.open(conversation: id) }
@@ -336,6 +336,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     func loadCatchUp(fetch: Bool) {
         let repos = store.repos
         Task { await catchUp.load(repos, fetch: fetch) }
+        // Catch-up lists the pull requests that wait on you (`-prFixture YES` reads the fixture instead of gh).
+        if !pullRequests.loaded { Task { await pullRequests.load() } }
     }
 
     func open(conversation id: String) {
@@ -358,16 +360,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
     }
 
+    /// Any conversation started, stopped, began waiting, or came into or out of view.
     func activityChanged() {
-        var repos: [Repo.ID: Bool] = [:]
-        var lines: [Attention.SessionLine] = []
-        for conversation in chat.conversations.values where conversation.isRunning {
-            let waiting = conversation.pending != nil
-            repos[conversation.target.repo.id] = (repos[conversation.target.repo.id] ?? false) || waiting
-            lines.append(.init(id: conversation.target.id, title: conversation.target.repo.name, waiting: waiting))
-        }
-        activity.repos = repos
-        attention.update(lines)
+        syncNeedsYou()
     }
 
     func shutdown() {
@@ -448,14 +443,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         if files.openPath != path { files.openPath = path }
     }
 
-    /// While the conversation is out of view, the reader's chip says what Claude is doing.
+    /// The conversation in front or its visibility changed: that may be the user reading a result, and the reader's
+    /// chip follows what Claude is doing.
     func updateConversationChip() {
-        guard main.conversationHidden else {
-            reader.chip = nil
-            return
-        }
-        let current = chat.current
-        reader.chip = current?.pending != nil ? .waiting : current?.isRunning == true ? .working : .idle
+        syncNeedsYou()
     }
 
     /// The file side of the status bar speaks for the reader only while it is in view.
@@ -611,4 +602,6 @@ final class DeskActions {
     var rebase: ((RepoNews) -> Void)?
     var refresh: (() -> Void)?
     var openBranch: ((TeamBranch) -> Void)?
+    /// A catch-up row's one action.
+    var triage: ((Triage.Action) -> Void)?
 }

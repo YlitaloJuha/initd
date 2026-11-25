@@ -17,10 +17,13 @@ struct RepoNews: Identifiable {
     var hasNews: Bool { newOnBase > 0 || needsRebase }
 }
 
-/// The home screen: what landed while you were away and what that means for your work.
-/// Everything here comes from local git plus one background fetch; the optional sentence on top is one cached model call.
+/// The home screen: what needs you, what is moving and what is done, across every repo.
+/// Everything here comes from local git plus one background fetch, the conversations' states and the PR desk; the
+/// optional sentence on top is one cached model call.
 final class CatchUpStore: ObservableObject {
     @Published private(set) var news: [RepoNews] = []
+    /// The triage, decided by `Triage.screen` in Sources/Core and set by the window controller whenever a source changes.
+    @Published var triage: Triage.Screen?
     @Published private(set) var summary: String?
     @Published private(set) var isLoading = false
     @Published private(set) var checked: Date?
@@ -108,23 +111,21 @@ final class CatchUpStore: ObservableObject {
     }
 }
 
+/// Catch-up as triage: "Needs you" first, numbered, each row with what, why and one action; then what is moving and
+/// what is done, without buttons that compete; repos with nothing to say collapse into one line.
 struct CatchUpView: View {
     @ObservedObject var store: CatchUpStore
-    @ObservedObject var activity: ActivityModel
-    var open: (Repo) -> Void
-    var rebase: (RepoNews) -> Void
+    var act: (Triage.Action) -> Void
     var refresh: () -> Void
+    @State private var showAll = false
+    @State private var showQuiet = false
 
-    private var waiting: Int { activity.repos.values.filter { $0 }.count }
-    private var needing: Int { store.news.filter(\.needsRebase).count + waiting }
+    private var screen: Triage.Screen? { store.triage }
 
     private var headline: String {
-        if store.news.isEmpty { return store.isLoading ? "Checking your repos…" : "Nothing to catch up on." }
-        switch needing {
-        case 0: return "All quiet. Nothing needs you."
-        case 1: return "One thing needs you."
-        default: return "\(needing) things need you."
-        }
+        guard let screen else { return store.isLoading ? "Checking your repos…" : "Nothing to catch up on." }
+        if screen.needsYou.isEmpty && store.news.isEmpty && store.isLoading { return "Checking your repos…" }
+        return screen.headline
     }
 
     var body: some View {
@@ -144,13 +145,9 @@ struct CatchUpView: View {
                 ScreenHeader(headline, subtitle: store.summary)
                     .padding(.top, Space.xs)
 
-                VStack(spacing: 0) {
-                    ForEach(store.news) { item in
-                        Hairline()
-                        row(item)
-                    }
+                if let screen {
+                    sections(screen).padding(.top, Space.xxl)
                 }
-                .padding(.top, Space.xxl)
             }
             .frame(maxWidth: Metric.readingWidth, alignment: .leading)
             .padding(.horizontal, Metric.readingMinSide)
@@ -161,62 +158,139 @@ struct CatchUpView: View {
         .tint(Color.themeText)
     }
 
-    private func detail(_ item: RepoNews) -> String {
-        if item.baseSHA.isEmpty { return "No commits yet" }
-        var parts: [String] = []
-        if item.newOnBase > 0 { parts.append("\(item.newOnBase) new on \(item.base)") }
-        if item.needsRebase { parts.append("\(item.repo.branch ?? "your branch") is \(item.behind) behind") }
-        if item.ahead > 0, !item.onBase { parts.append("\(item.ahead) of yours not merged") }
-        if item.uncommitted > 0 { parts.append("\(item.uncommitted) uncommitted") }
-        return parts.isEmpty ? "Up to date" : parts.joined(separator: " · ")
+    // MARK: Sections
+
+    @ViewBuilder private func sections(_ screen: Triage.Screen) -> some View {
+        VStack(alignment: .leading, spacing: Space.x4) {
+            if !screen.needsYou.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHeader("Needs you", inset: 0)
+                    let items = showAll ? screen.needsYou : screen.shown
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        Hairline()
+                        needRow(item, number: index + 1)
+                    }
+                    if screen.more > 0 && !showAll {
+                        Hairline()
+                        Button("\(screen.more) more") { showAll = true }
+                            .buttonStyle(.flat(.ghost, .compact))
+                            .padding(.leading, -Metric.buttonPadCompact)
+                            .padding(.vertical, Space.s)
+                    }
+                }
+            }
+            if !screen.moving.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHeader("Moving", inset: 0)
+                    ForEach(screen.moving) { item in
+                        Hairline()
+                        quietRow(item)
+                    }
+                }
+            }
+            if !screen.done.isEmpty || screen.quietLine != nil || !screen.empty.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHeader("Done", inset: 0)
+                    ForEach(screen.done) { item in
+                        Hairline()
+                        quietRow(item)
+                    }
+                    if let quiet = screen.quietLine {
+                        Hairline()
+                        quietRepos(quiet, names: screen.quiet)
+                    }
+                    ForEach(screen.empty, id: \.self) { name in
+                        Hairline()
+                        Text("\(name) has no commits yet")
+                            .textStyle(TextStyle.body)
+                            .foregroundStyle(Color.themeMuted)
+                            .padding(.vertical, Space.l)
+                    }
+                }
+            }
+        }
     }
 
-    private func row(_ item: RepoNews) -> some View {
-        let waiting = activity.repos[item.repo.id] == true
-        return HStack(alignment: .firstTextBaseline, spacing: Space.l) {
-            // The leading slot: Claude waiting for you, else a rebase that needs you, else nothing.
-            Group {
-                if waiting {
-                    StatusDot(state: .waiting)
-                } else {
-                    Circle()
-                        .fill(item.needsRebase ? Color.themeAccent : Color.clear)
-                        .frame(width: IconSize.dot, height: IconSize.dot)
-                }
+    /// A numbered row: what (strong), why (muted), and one action.
+    private func needRow(_ item: Triage.Item, number: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.l) {
+            Text("\(number)")
+                .textStyle(TextStyle.body.monospaced)
+                .foregroundStyle(Color.themeAccent)
+                .frame(width: Space.x3, alignment: .leading)
+                .accessibilityHidden(true)
+            texts(item)
+            Spacer(minLength: Space.m)
+            if let action = item.action { button(action, for: item) }
+        }
+        .padding(.vertical, Space.l)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// A row in Moving or Done: what and why, with a ghost Open that does not compete with Needs you.
+    private func quietRow(_ item: Triage.Item) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.l) {
+            texts(item)
+            Spacer(minLength: Space.m)
+            if let action = item.action {
+                Button(action.label) { act(action) }
+                    .buttonStyle(.flat(.ghost, .compact))
+                    .padding(.trailing, -Metric.buttonPadCompact)
+                    .accessibilityHint(item.title)
             }
-            .frame(width: IconSize.box)
-            Text(item.repo.name)
+        }
+        .padding(.vertical, Space.l)
+    }
+
+    private func texts(_ item: Triage.Item) -> some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(item.title)
                 .textStyle(TextStyle.body.weight(.semibold))
                 .foregroundStyle(Color.themeText)
-                .frame(width: Metric.nameColumn, alignment: .leading)
-                .lineLimit(1)
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(detail(item))
-                    .textStyle(TextStyle.body)
-                    .foregroundStyle(item.hasNews ? Color.themeText : Color.themeMuted)
-                if waiting {
-                    Text("Claude is waiting for you").textStyle(TextStyle.callout).foregroundStyle(Color.themeAccent)
-                }
-                ForEach(item.subjects.prefix(3), id: \.self) { subject in
-                    Text(subject).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1)
-                }
+                .lineLimit(2)
+            if !item.why.isEmpty {
+                Text(item.why)
+                    .textStyle(TextStyle.callout)
+                    .foregroundStyle(Color.themeMuted)
+                    .lineLimit(2)
             }
-            Spacer(minLength: Space.m)
+        }
+    }
+
+    /// The row's one action. Rebase is Claude's work, so it carries the Claude mark.
+    private func button(_ action: Triage.Action, for item: Triage.Item) -> some View {
+        Button { act(action) } label: {
             HStack(spacing: Space.xs) {
-                if item.needsRebase {
-                    Button { rebase(item) } label: {
-                        HStack(spacing: Space.xs) {
-                            ClaudeMark()
-                            Text("Rebase")
-                        }
-                    }
-                    .buttonStyle(.flat(.ghost, .compact))
-                    .help("Ask Claude to rebase onto \(item.base)")
-                }
-                Button("Open") { open(item.repo) }
-                    .buttonStyle(.flat(.ghost, .compact))
+                if case .rebase = action { ClaudeMark() }
+                Text(action.label)
             }
-            .padding(.trailing, -Metric.buttonPadCompact)
+        }
+        .buttonStyle(.flat(.secondary, .compact))
+        .accessibilityLabel(action.label)
+        .accessibilityHint(item.title)
+    }
+
+    private func quietRepos(_ line: String, names: [String]) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Button { showQuiet.toggle() } label: {
+                HStack(spacing: Space.s) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: IconSize.small, weight: .semibold))
+                        .rotationEffect(.degrees(showQuiet ? 90 : 0))
+                        .frame(width: IconSize.small)
+                    Text(line).textStyle(TextStyle.body)
+                }
+                .foregroundStyle(Color.themeMuted)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showQuiet ? "Hide quiet repos" : "Show quiet repos")
+            if showQuiet {
+                Text(names.joined(separator: ", "))
+                    .textStyle(TextStyle.callout)
+                    .foregroundStyle(Color.themeMuted)
+                    .padding(.leading, IconSize.small + Space.s)
+            }
         }
         .padding(.vertical, Space.l)
     }

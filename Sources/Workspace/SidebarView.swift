@@ -76,6 +76,10 @@ struct SidebarView: View {
                 SidebarRow(selected: store.showingCatchUp) { store.selectedID = WorkspaceStore.catchUpID } content: {
                     Image(systemName: "sun.horizon").frame(width: 16).foregroundStyle(Color.themeMuted)
                     Text("Catch-up")
+                    Spacer(minLength: Space.xs)
+                    // The only place the needs-you count shows outside catch-up itself.
+                    CountBadge(count: activity.catchUpCount, tone: .attention)
+                        .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
                 }
                 SidebarRow(selected: store.selectedID == WorkspaceStore.teamID) { store.selectedID = WorkspaceStore.teamID } content: {
                     Image(systemName: "person.2").frame(width: 16).foregroundStyle(Color.themeMuted)
@@ -89,32 +93,10 @@ struct SidebarView: View {
                 SidebarHeader(store.root?.lastPathComponent ?? "Repos").padding(.top, 8)
 
                 ForEach(store.repos.sorted { ($0.id == store.home?.id ? 0 : 1) < ($1.id == store.home?.id ? 0 : 1) }) { repo in
-                    SidebarRow(selected: store.selectedID == repo.id) { store.selectedID = repo.id } content: {
-                        if repo.id == store.home?.id {
-                            Image(systemName: "house")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.themeMuted)
-                                .help("Home repo: its house rules go to every session")
-                        }
-                        Text(repo.name).lineLimit(1)
-                        SecretMark(repo: repo, workspace: store, claudeRunning: activity.repos[repo.id] != nil)
-                        if let waiting = activity.repos[repo.id] {
-                            Circle()
-                                .strokeBorder(Color.themeAccent, lineWidth: waiting ? 1.5 : 0)
-                                .background(Circle().fill(waiting ? Color.clear : Color.themeAccent))
-                                .frame(width: 7, height: 7)
-                                .help(waiting ? "Waiting for you" : "Claude is working")
-                        }
-                        Spacer(minLength: 4)
-                        if let branch = repo.branch {
-                            Text(branch)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Color.themeFaint)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: 96, alignment: .trailing)
-                        }
-                    }
+                    RepoSidebarRow(
+                        repo: repo, workspace: store, isHome: repo.id == store.home?.id, selected: store.selectedID == repo.id,
+                        state: activity.states[repo.id]?.state ?? .idle, claudeRunning: activity.repos[repo.id] != nil
+                    ) { store.selectedID = repo.id }
                     .contextMenu { Button("Health") { MainWindowController.owning(workspace: store)?.showHealth(of: repo) } }
                 }
             }
@@ -161,6 +143,111 @@ struct SidebarRow<Content: View>: View {
     }
 }
 
+/// A repo row: its name, Claude's state there as a small mark, and the state's one line underneath while it matters
+/// ("Asks: Which database?", "Wants to run npm run build", "Finished: …"). The accent is only for what needs you.
+struct RepoSidebarRow: View {
+    let repo: Repo
+    let workspace: WorkspaceStore
+    let isHome: Bool
+    let selected: Bool
+    let state: NeedsYou.State
+    let claudeRunning: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    /// Idle and stopped say nothing; the rest say why in one line.
+    private var line: String? {
+        switch state {
+        case .idle, .stopped: return nil
+        case .working, .waiting, .failed, .ready: return state.line
+        }
+    }
+
+    private var label: String { line.map { "\(repo.name), \($0)" } ?? repo.name }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Metric.iconGap) {
+                // One element for VoiceOver and scripts/press.swift: "demo, Asks: Which database?". The secret mark
+                // stays its own button.
+                HStack(spacing: Metric.iconGap) {
+                    if isHome {
+                        Image(systemName: "house")
+                            .font(.system(size: IconSize.small))
+                            .foregroundStyle(Color.themeMuted)
+                            .help("Home repo: its house rules go to every session")
+                    }
+                    Text(repo.name).lineLimit(1)
+                    mark
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { action() }
+                SecretMark(repo: repo, workspace: workspace, claudeRunning: claudeRunning)
+                Spacer(minLength: Space.xs)
+                if let branch = repo.branch {
+                    Text(branch)
+                        .textStyle(TextStyle.mono)
+                        .foregroundStyle(Color.themeFaint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: SidebarRowHeight.branchWidth, alignment: .trailing)
+                }
+            }
+            .frame(minHeight: SidebarRowHeight.line)
+            if let line {
+                Text(line)
+                    .textStyle(TextStyle.caption)
+                    .foregroundStyle(selected ? Color.themeText : Color.themeMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.bottom, Space.xs)
+                    .accessibilityHidden(true) // read as part of the row's label
+            }
+        }
+        .font(.token(TextStyle.body))
+        .foregroundStyle(selected ? Color.themeStrong : Color.themeText)
+        .padding(.horizontal, SidebarRowHeight.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? Color.themeSelection : hovering ? Color.themeSelection.opacity(0.45) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
+        .onHover { hovering = $0 }
+        .help(line ?? "")
+    }
+
+    /// Waiting: the accent dot that pulses. Working: the quiet arc. An unread result: a small dot in `text`.
+    /// A failed turn: a red mark (a circle, so it is not mistaken for the secret triangle).
+    @ViewBuilder private var mark: some View {
+        switch state {
+        case .waiting: StatusDot(state: .waiting)
+        case .working: StatusDot(state: .working)
+        case .ready: StatusDot(state: .review)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: IconSize.small))
+                .foregroundStyle(Color.themeRemoved)
+        case .idle, .stopped: EmptyView()
+        }
+    }
+}
+
+/// The sizes `SidebarRow` uses, shared with the repo rows so both line up.
+private enum SidebarRowHeight {
+    static let line: CGFloat = 24
+    static let inset: CGFloat = 14
+    static let branchWidth: CGFloat = 96
+}
+
 final class ActivityModel: ObservableObject {
+    /// Repo id -> a turn is running there: waiting for you (true) or working (false). Panes that hold back while
+    /// Claude works read this.
     @Published var repos: [Repo.ID: Bool] = [:]
+    /// Repo id -> the most urgent conversation state there; repos where every conversation is idle are absent.
+    @Published var states: [Repo.ID: NeedsYou.Entry] = [:]
+    /// Every conversation's state, by conversation id order.
+    @Published var conversations: [NeedsYou.Entry] = []
+    /// How many things catch-up lists under Needs you: the sidebar's Catch-up count.
+    @Published var catchUpCount = 0
 }
