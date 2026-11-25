@@ -212,6 +212,9 @@ extension MainWindowController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 if self?.reader.showsMarkdown == true { self?.reader.setMarkdownMode(mode) } else { MarkdownMode.current = mode }
             }
+        case "link": // "link:<href>": what clicking that link in the markdown file in front does
+            guard let url = URL(string: argument) else { break }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in _ = self?.reader.follow(url) }
         default: return false
         }
         return true

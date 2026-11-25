@@ -424,7 +424,7 @@ final class ReaderViewController: NSViewController {
 
     /// Relative links open in the reader (as a preview, at their heading); `#heading` scrolls here; a local server
     /// opens in the side browser; other web and mail links go to the default app (`ReaderLink` has the rules).
-    private func follow(_ url: URL) -> Bool {
+    func follow(_ url: URL) -> Bool {
         guard let tab = state.active,
               let link = ReaderLink.resolve(url, document: tab.path, exists: { FileManager.default.fileExists(atPath: $0) })
         else { return false }

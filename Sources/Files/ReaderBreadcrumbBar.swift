@@ -101,16 +101,13 @@ final class BreadcrumbBar: NSView {
     /// A short note in place of the summary for a few seconds ("Link target not found: docs/x.md").
     func showNote(_ text: String) {
         noteWork?.cancel()
-        let previous = (summary.stringValue, summary.textColor, summary.toolTip)
         summary.stringValue = text
         summary.textColor = Theme.muted
         summary.toolTip = text
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.summary.stringValue = previous.0
-            self.summary.textColor = previous.1
-            self.summary.toolTip = previous.2
             self.noteWork = nil
+            self.showSummary()
         }
         noteWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.noteHold, execute: work)
@@ -119,14 +116,21 @@ final class BreadcrumbBar: NSView {
     /// Long enough to read a short note once.
     private static let noteHold: TimeInterval = 4
 
+    /// What the summary says when no note is showing.
+    private var summaryValue: (text: String, warning: Bool, help: String?) = ("", false, nil)
+
+    private func showSummary() {
+        guard noteWork == nil else { return } // a note keeps its few seconds; the summary comes back after
+        summary.stringValue = summaryValue.text
+        summary.textColor = summaryValue.warning ? Theme.modified : Theme.muted
+        summary.toolTip = summaryValue.help
+    }
+
     /// `headings` is the heading path at the top of a markdown document, outermost first. `warning` shows the
     /// summary in the modified colour (an instruction file over its length); `help` is its tooltip.
     func update(crumbs: [Crumb], headings: [String], summary text: String?, gitLetter: String?, warning: Bool = false, help: String? = nil) {
-        noteWork?.cancel()
-        noteWork = nil
-        summary.stringValue = text ?? ""
-        summary.textColor = warning ? Theme.modified : Theme.muted
-        summary.toolTip = help
+        summaryValue = (text ?? "", warning, help)
+        showSummary()
         letter.stringValue = gitLetter ?? ""
         letter.textColor = gitLetter.map(Self.colour) ?? Theme.muted
         letter.toolTip = gitLetter.map(Self.meaning)
