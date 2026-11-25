@@ -40,6 +40,12 @@ extension MainWindowController {
             chat.previewUsage(context: Int(numbers.first ?? 38), fiveHour: numbers.count > 1 ? numbers[1] / 100 : nil, sevenDay: numbers.count > 2 ? numbers[2] / 100 : nil)
         case "attach": // "attach:src/cart.ts:12-14": as Ask Claude from the reader with those lines selected
             attachFromReader("About `\(argument)`: ")
+        // The conversation as a document. Start with `-freshConversation YES` so nothing saved is restored.
+        case "emptystate": chat.newSession() // the empty conversation: repo, branch, what Claude starts with, suggestions
+        case "transcript": chat.previewTranscript(argument) // "transcript:<fixture.jsonl>|<prompt>": a recorded stream, no CLI
+        case "expandsteps": chat.previewExpandSteps(argument) // "expandsteps" opens the last steps line; "expandsteps:2" also its second step
+        case "scrolltop": chat.previewScrollToTop()
+        case "rememberselection": chat.previewRememberSelection(argument) // selects the text, then the menu's Remember…
         default: return false
         }
         return true
