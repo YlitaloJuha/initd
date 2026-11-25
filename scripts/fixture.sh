@@ -10,6 +10,11 @@ ws=$1
 case "$ws" in /|"$HOME"|"$HOME/") echo "refusing to use $ws"; exit 2 ;; esac
 rm -rf "$ws"; mkdir -p "$ws"; ws=$(cd "$ws" && pwd)
 
+# --- pull requests ----------------------------------------------------------------------------------------
+# What `-prFixture YES` shows instead of asking GitHub: a `gh api graphql` answer for the user "tess". Copied before
+# any `cd`, while a relative path to this script still resolves.
+cp "${0:a:h}/fixture-prs.json" "$ws/prs.json"
+
 as() { # as <name> <git arguments…>: commit as that person, at a fixed moment so runs are identical
   local who=$1; shift
   GIT_AUTHOR_NAME=$who GIT_AUTHOR_EMAIL="${who:l}@example.com" GIT_COMMITTER_NAME=$who GIT_COMMITTER_EMAIL="${who:l}@example.com" \
