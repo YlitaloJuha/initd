@@ -5,8 +5,17 @@ extension NSAttributedString.Key {
     static let lineBackground = NSAttributedString.Key("initd.lineBackground")
 }
 
-/// Paints `.lineBackground` across the full width of the view. Used for diffs.
+/// Paints `.lineBackground` across the full width of the view (diffs). Lays out only what is on screen, so a
+/// 20,000-line file opens and scrolls without laying out everything above the visible part first.
 final class LineBackgroundLayoutManager: NSLayoutManager {
+    override init() {
+        super.init()
+        allowsNonContiguousLayout = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage else { return }
@@ -22,87 +31,272 @@ final class LineBackgroundLayoutManager: NSLayoutManager {
     }
 }
 
-/// Line numbers down the left edge of a text view.
+/// Line numbers down the left edge of a text view, in VS Code's gutter grey. The line holding the selection is
+/// brighter while the text view has focus. Line starts are indexed once per text change, so drawing is a binary
+/// search, not a count from the top of the file.
 final class LineNumberRuler: NSRulerView {
     private weak var textView: NSTextView?
+    private var lines = LineIndex()
+    private var linesAreCurrent = false
+    private var refreshQueued = false
+    private var observers: [NSObjectProtocol] = []
 
     init(textView: NSTextView, scrollView: NSScrollView) {
         self.textView = textView
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = textView
-        ruleThickness = 46
+        // Without this the ruler can paint outside its frame, over the path bar above the text (a stray 1 pt line).
+        clipsToBounds = true
+        ruleThickness = 32
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: textView.textStorage, queue: nil) { [weak self] note in
+            guard let self, let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+            self.linesAreCurrent = false
+            self.queueRefresh()
+        })
+        observers.append(center.addObserver(forName: NSTextView.didChangeSelectionNotification, object: textView, queue: nil) { [weak self] _ in
+            self?.needsDisplay = true
+        })
     }
 
     @available(*, unavailable)
     required init(coder: NSCoder) { fatalError("not used") }
 
-    override func drawHashMarksAndLabels(in rect: NSRect) {
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    override var requiredThickness: CGFloat { ruleThickness }
+
+    /// Only the gutter: no ruler border, nothing outside the bounds.
+    override func draw(_ dirtyRect: NSRect) {
         Theme.background.setFill()
         bounds.fill()
-        guard let textView, let manager = textView.layoutManager, let container = textView.textContainer else { return }
-        let text = textView.string as NSString
-        guard text.length > 0 else { return }
+        drawHashMarksAndLabels(in: dirtyRect)
+    }
 
-        let visible = manager.glyphRange(forBoundingRect: textView.visibleRect, in: container)
-        var character = manager.characterIndexForGlyph(at: visible.location)
-        // Count the lines above the first visible one.
-        var number = 1
-        text.enumerateSubstrings(in: NSRange(location: 0, length: character), options: [.byLines, .substringNotRequired]) { _, _, _, _ in number += 1 }
+    /// Re-indexes after the text changes; deferred so the thickness never changes while the text system is editing.
+    private func queueRefresh() {
+        guard !refreshQueued else { return }
+        refreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshQueued = false
+            self.refreshLines()
+            self.needsDisplay = true
+        }
+    }
 
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), .foregroundColor: Theme.faint]
-        let end = NSMaxRange(manager.characterRange(forGlyphRange: visible, actualGlyphRange: nil))
-        while character < end {
-            let line = text.lineRange(for: NSRange(location: character, length: 0))
-            let glyph = manager.glyphIndexForCharacter(at: character)
+    private func refreshLines() {
+        guard let storage = textView?.textStorage else { return }
+        let text = storage.string as NSString
+        var units = [UInt16](repeating: 0, count: text.length)
+        text.getCharacters(&units, range: NSRange(location: 0, length: text.length))
+        lines = units.withUnsafeBufferPointer { LineIndex(utf16: $0) }
+        linesAreCurrent = true
+        let digits = String(lines.lineCount(length: text.length)).count
+        let thickness = max(32, CGFloat(digits) * 7 + 16)
+        if thickness != ruleThickness {
+            ruleThickness = thickness
+            scrollView?.tile()
+        }
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        guard let textView, let manager = textView.layoutManager, let container = textView.textContainer,
+              let length = textView.textStorage?.length, length > 0 else { return }
+        if !linesAreCurrent { refreshLines() }
+
+        let glyphs = manager.glyphRange(forBoundingRect: textView.visibleRect, in: container)
+        let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let codeSize = (textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 12.5
+        let font = NSFont.monospacedDigitSystemFont(ofSize: max(10, codeSize - 1.5), weight: .regular)
+        let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.lineNumber]
+        let active: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.lineNumberActive]
+        let focused = textView.window?.firstResponder === textView
+        let selectedLine = focused ? lines.line(containing: textView.selectedRange().location) : -1
+        let origin = textView.textContainerOrigin
+        let starts = lines.starts
+        let end = NSMaxRange(characters)
+
+        var line = lines.line(containing: characters.location)
+        while line < starts.count {
+            let start = starts[line]
+            guard start < length, start <= end else { break }
+            let glyph = manager.glyphIndexForCharacter(at: start)
             let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            let y = convert(NSPoint(x: 0, y: fragment.minY + textView.textContainerInset.height), from: textView).y
-            let label = "\(number)" as NSString
-            let size = label.size(withAttributes: attributes)
-            label.draw(at: NSPoint(x: ruleThickness - size.width - 10, y: y + (fragment.height - size.height) / 2), withAttributes: attributes)
-            character = NSMaxRange(line)
-            number += 1
+            let baseline = fragment.minY + manager.location(forGlyphAt: glyph).y + origin.y
+            let y = convert(NSPoint(x: 0, y: baseline), from: textView).y - font.ascender
+            let label = String(line + 1) as NSString
+            let attributes = line == selectedLine ? active : plain
+            let width = label.size(withAttributes: attributes).width
+            label.draw(at: NSPoint(x: ruleThickness - 8 - width, y: y), withAttributes: attributes)
+            line += 1
         }
     }
 }
 
-/// A light, regex-based highlighter: comments, strings, numbers and common keywords.
-/// It is deliberately simple; it colours what is unambiguous and leaves the rest alone.
+/// Colours code with the tokeniser in `Sources/Core` (`Tokenizer`), in VS Code's Dark Modern / Light Modern colours.
 enum Highlighter {
-    private static let hashComments: Set<String> = ["py", "sh", "bash", "zsh", "rb", "yml", "yaml", "toml", "r", "pl", "makefile", "dockerfile", "conf", "ini"]
-    private static let slashComments: Set<String> = ["swift", "js", "jsx", "ts", "tsx", "go", "rs", "c", "h", "cpp", "hpp", "cc", "m", "mm", "java", "kt", "cs", "css", "scss", "php", "dart", "scala"]
-    private static let plain: Set<String> = ["txt", "log", "csv", "tsv", ""]
+    /// The synchronous entry point colours text up to this length; longer text only through `highlighted`.
+    static let mainThreadLimit = 400_000
+    /// The off-main entry point colours text up to this length (the reader shows files up to 1.5 MB).
+    static let backgroundLimit = 2_000_000
 
-    private static let keywords = """
-    def class return if else elif for while import from as try except finally with lambda yield async await pass raise \
-    func let var const guard struct enum protocol extension switch case default break continue in is not and or \
-    nil None null true false True False self static public private fileprivate internal final override init throws \
-    throw catch do new function export interface type package go defer fn impl pub use mut match where typealias \
-    void int float double bool string char long short unsigned namespace template typename this super extends implements
-    """.split(whereSeparator: { $0 == " " || $0 == "\n" }).joined(separator: "|")
-
-    private static let number = try! NSRegularExpression(pattern: #"\b\d[\d_]*(\.\d+)?\b"#)
-    private static let keyword = try! NSRegularExpression(pattern: "\\b(\(keywords))\\b")
-    private static let string = try! NSRegularExpression(pattern: #""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"#)
-    private static let hashComment = try! NSRegularExpression(pattern: #"(?m)(^|\s)#.*$"#)
-    private static let slashComment = try! NSRegularExpression(pattern: #"//.*$|/\*[\s\S]*?\*/"#, options: [.anchorsMatchLines])
-
+    /// Colours `text` in place on the calling thread. Kept for existing callers; files should use `highlighted`.
     static func highlight(_ text: NSMutableAttributedString, fileName: String) {
-        let lowered = fileName.lowercased()
-        let kind = lowered.contains(".") ? (lowered as NSString).pathExtension : lowered
-        guard !plain.contains(kind), text.length < 400_000 else { return }
-        let full = NSRange(location: 0, length: text.length)
-        let source = text.string
+        guard text.length < mainThreadLimit else { return }
+        let string = text.string
+        guard let language = language(fileName: fileName, text: string) else { return }
+        apply(Tokenizer.tokens(in: string, language: language), to: text)
+    }
 
-        func paint(_ regex: NSRegularExpression, _ color: NSColor) {
-            regex.enumerateMatches(in: source, range: full) { match, _, _ in
-                if let range = match?.range { text.addAttribute(.foregroundColor, value: color, range: range) }
-            }
+    /// Colours a code block in place, given a markdown fence's info string (```` ```swift ````). For chat and
+    /// rendered markdown; returns false when the language is unknown.
+    @discardableResult
+    static func highlight(_ text: NSMutableAttributedString, fence: String) -> Bool {
+        guard text.length < mainThreadLimit, let language = SyntaxLanguage.fromFence(fence) else { return false }
+        apply(Tokenizer.tokens(in: text.string, language: language), to: text)
+        return true
+    }
+
+    /// Off the main thread: `text` with `attributes` everywhere and syntax colours on top, ready to put into a text
+    /// view with `show(_:in:)`. Nil when the language is unknown, the text too long, or the calling task cancelled.
+    static func highlighted(_ text: String, fileName: String, attributes: [NSAttributedString.Key: Any]) async -> NSAttributedString? {
+        let input = Unchecked((text, attributes))
+        let work = Task.detached(priority: .userInitiated) { () -> Unchecked<NSAttributedString?> in
+            let (text, attributes) = input.value
+            guard text.utf16.count < backgroundLimit, let language = language(fileName: fileName, text: text) else { return Unchecked(nil) }
+            let tokens = Tokenizer.tokens(in: text, language: language)
+            if Task.isCancelled { return Unchecked(nil) }
+            let out = NSMutableAttributedString(string: text, attributes: attributes)
+            apply(tokens, to: out)
+            return Unchecked(Task.isCancelled ? nil : out)
         }
-        // Later passes win, so strings and comments override keywords and numbers inside them.
-        paint(number, Theme.syntaxNumber)
-        if kind != "json", kind != "md" { paint(keyword, Theme.syntaxKeyword) }
-        paint(string, Theme.syntaxString)
-        if hashComments.contains(kind) { paint(hashComment, Theme.syntaxComment) }
-        if slashComments.contains(kind) { paint(slashComment, Theme.syntaxComment) }
+        return await withTaskCancellationHandler { await work.value.value } onCancel: { work.cancel() }
+    }
+
+    /// Puts a result of `highlighted` into the text view showing the same text, keeping the scroll position and
+    /// selection. Does nothing if the text has changed in the meantime.
+    @MainActor
+    static func show(_ coloured: NSAttributedString, in textView: NSTextView) {
+        guard let storage = textView.textStorage, storage.length == coloured.length, storage.string == coloured.string else { return }
+        let selection = textView.selectedRanges
+        let clip = textView.enclosingScrollView?.contentView
+        let origin = clip?.bounds.origin
+        storage.setAttributedString(coloured)
+        textView.selectedRanges = selection
+        if let clip, let origin {
+            clip.scroll(to: origin)
+            textView.enclosingScrollView?.reflectScrolledClipView(clip)
+        }
+    }
+
+    /// The language of a file, using a shebang line for scripts without an extension.
+    static func language(fileName: String, text: String) -> SyntaxLanguage? {
+        let firstLine = text.hasPrefix("#!") ? String(text.prefix(while: { $0 != "\n" })) : nil
+        return SyntaxLanguage.detect(fileName: fileName, firstLine: firstLine)
+    }
+
+    /// The theme colour for a kind of token.
+    static func color(for kind: SyntaxKind) -> NSColor {
+        switch kind {
+        case .comment: return Theme.syntaxComment
+        case .string: return Theme.syntaxString
+        case .escape: return Theme.syntaxEscape
+        case .regex: return Theme.syntaxRegex
+        case .number: return Theme.syntaxNumber
+        case .keyword, .emphasis: return Theme.syntaxKeyword
+        case .storage, .interpolation, .strong: return Theme.syntaxStorage
+        case .constant: return Theme.syntaxConstant
+        case .function, .decorator: return Theme.syntaxFunction
+        case .type: return Theme.syntaxType
+        case .variable: return Theme.syntaxVariable
+        case .key: return Theme.syntaxKey
+        case .property: return Theme.syntaxProperty
+        case .tag, .heading: return Theme.syntaxTag
+        case .tagPunctuation: return Theme.syntaxTagPunctuation
+        case .selector: return Theme.syntaxSelector
+        case .value: return Theme.syntaxValue
+        case .attributeValue: return Theme.syntaxAttributeValue
+        case .listMarker: return Theme.syntaxListMarker
+        }
+    }
+
+    /// Adds colours (and bold or italic for markdown) to `text`, whose base attributes are already set.
+    static func apply(_ tokens: [SyntaxToken], to text: NSMutableAttributedString) {
+        guard !tokens.isEmpty, text.length > 0 else { return }
+        let base = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        var styles: [SyntaxKind: [NSAttributedString.Key: Any]] = [:]
+        for kind in SyntaxKind.allCases {
+            var style: [NSAttributedString.Key: Any] = [.foregroundColor: color(for: kind)]
+            if let base, let font = styled(base, kind) { style[.font] = font }
+            styles[kind] = style
+        }
+        let length = text.length
+        text.beginEditing()
+        for token in tokens where token.end <= length {
+            text.addAttributes(styles[token.kind]!, range: token.range)
+        }
+        text.endEditing()
+    }
+
+    private static func styled(_ font: NSFont, _ kind: SyntaxKind) -> NSFont? {
+        let traits: NSFontDescriptor.SymbolicTraits
+        switch kind {
+        case .heading, .strong: traits = .bold
+        case .emphasis: traits = .italic
+        default: return nil
+        }
+        return NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: font.pointSize)
+    }
+}
+
+/// Lets values the text system does not mark as Sendable cross into the background task that colours them.
+private struct Unchecked<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+extension Settings {
+    /// Whether code wraps at the window edge (View ▸ Word Wrap). Off by default, as in VS Code.
+    static let wrapCode = "wrapCode"
+}
+
+extension Notification.Name {
+    /// Posted by `CodeLayout.toggleWrap()`.
+    static let codeWrapChanged = Notification.Name("initd.codeWrapChanged")
+}
+
+/// Soft wrapping for a text view that shows code. Prose always wraps; code follows `Settings.wrapCode`.
+enum CodeLayout {
+    static var wrapsCode: Bool { UserDefaults.standard.bool(forKey: Settings.wrapCode) }
+
+    /// Flips the setting and tells open views (View ▸ Word Wrap, ⌥Z).
+    static func toggleWrap() {
+        UserDefaults.standard.set(!wrapsCode, forKey: Settings.wrapCode)
+        NotificationCenter.default.post(name: .codeWrapChanged, object: nil)
+    }
+
+    /// Wrapping on: lines break at the view's width. Off: lines run on and a horizontal scroller appears.
+    @MainActor
+    static func setWraps(_ wraps: Bool, textView: NSTextView, in scrollView: NSScrollView) {
+        guard let container = textView.textContainer else { return }
+        let width = scrollView.contentSize.width
+        if wraps {
+            scrollView.hasHorizontalScroller = false
+            textView.isHorizontallyResizable = false
+            container.widthTracksTextView = true
+            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+            textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
+        } else {
+            scrollView.hasHorizontalScroller = true
+            textView.isHorizontallyResizable = true
+            textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            textView.minSize = NSSize(width: width, height: textView.minSize.height)
+            container.widthTracksTextView = false
+            container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        }
+        textView.sizeToFit()
     }
 }
