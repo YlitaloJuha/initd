@@ -69,6 +69,8 @@ enum TranscriptEntry: Codable, Equatable {
     case note(kind: NoteKind, text: String)
     /// Command or run output, shown in the code font.
     case output(text: String)
+    /// What a slash command printed: Claude Code writes it as markdown.
+    case command(text: String)
     case error(text: String)
     case turnEnd(TurnFooter)
     /// A conversation saved by an earlier build as rich text, kept as it was.
@@ -82,7 +84,7 @@ enum TranscriptEntry: Codable, Equatable {
         case .reply: .reply
         case .steps: .steps
         case .note: .note
-        case .output: .output
+        case .output, .command: .output
         case .error: .error
         case .turnEnd: .turnEnd
         case .legacy: .legacy
@@ -92,7 +94,7 @@ enum TranscriptEntry: Codable, Equatable {
     /// Plain text of the entry, for "the last line" in a notification and for search.
     var plainText: String {
         switch self {
-        case .prompt(let text, _), .reply(let text), .note(_, let text), .output(let text), .error(let text): text
+        case .prompt(let text, _), .reply(let text), .note(_, let text), .output(let text), .command(let text), .error(let text): text
         case .steps(let group): group.steps.map(\.title).joined(separator: "\n")
         case .turnEnd, .legacy: ""
         }
@@ -168,6 +170,19 @@ final class Transcript {
         let index = append(.steps(StepGroup(steps: [step], started: date)))
         turnSteps = index
         return (index, true)
+    }
+
+    /// Closes the turn's steps line where it is, so later steps start a new one below. Used when the user answers
+    /// a card (a plan, a question): what Claude does next is a new phase, and its steps belong under the answer.
+    /// Returns the closed group's index.
+    func closeSteps() -> Int? {
+        guard let index = turnSteps, case .steps(var group) = entries[index] else { return nil }
+        turnSteps = nil
+        group.state = .succeeded
+        if group.ended == nil { group.ended = group.steps.isEmpty ? group.started : Date() }
+        for position in group.steps.indices { group.steps[position].finished = true }
+        entries[index] = .steps(group)
+        return index
     }
 
     /// True when the running turn has a step with this tool-use id.
@@ -448,6 +463,12 @@ enum StepDetail {
 /// While a reply streams in, its finished paragraphs are rendered as markdown and only the paragraph still
 /// arriving stays plain, so nothing reflows at the end. A fenced block counts as unfinished until its closing fence.
 enum MarkdownStream {
+    /// True when the unfinished part of a reply starts with a code fence, so it is shown in the code font.
+    static func opensFence(_ tail: String) -> Bool {
+        let start = tail.trimmingCharacters(in: .whitespaces)
+        return start.hasPrefix("```") || start.hasPrefix("~~~")
+    }
+
     /// How much of `source` (in UTF-16 units) is made of finished blocks: up to the last blank line outside a
     /// fence, or the end of a closing fence line.
     static func settledLength(_ source: String) -> Int {

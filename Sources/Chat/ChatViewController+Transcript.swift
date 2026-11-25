@@ -106,10 +106,14 @@ extension ChatViewController {
         case "error":
             add(.error(text: plain), to: conversation, forceScroll: forceScroll)
         default:
-            add(.note(kind: NoteKind.classify(plain), text: plain), to: conversation, forceScroll: forceScroll)
+            let note = NoteKind.classify(plain)
+            let answersCard = note == .answered || note == .declined
+            // What Claude does after an answer is a new phase: its steps start a new line under the answer.
+            if answersCard, let closed = conversation.transcript.closeSteps() { redraw(closed, in: conversation) }
+            add(.note(kind: note, text: plain), to: conversation, forceScroll: forceScroll)
+            // The note lands where the card was: keep it in view however tall the card was.
+            if answersCard { scrollToEndSoon(conversation) }
         }
-        // A note answering a card lands where the card was: keep it in view however tall the card was.
-        if kind == "note", NoteKind.classify(plain) == .answered || NoteKind.classify(plain) == .declined { scrollToEndSoon(conversation) }
     }
 
     /// The user's message. The first one in a conversation is preceded by what the session started with, which
@@ -154,15 +158,20 @@ extension ChatViewController {
         let (index, isNew) = transcript.appendReplyText(text)
         guard case .reply(let markdown) = transcript.entries[index] else { return }
         let settled = MarkdownStream.settledLength(markdown)
-        if isNew || settled != transcript.replySettled {
+        // A fence opening in the unfinished part turns it into code: draw it again in the code font.
+        let source = markdown as NSString
+        let tailStart = min(transcript.replySettled, source.length)
+        let fenceOpened = MarkdownStream.opensFence(source.substring(from: tailStart))
+            != MarkdownStream.opensFence(source.substring(with: NSRange(location: tailStart, length: max(0, source.length - (text as NSString).length - tailStart))))
+        if isNew || settled != transcript.replySettled || fenceOpened {
             transcript.replySettled = settled
             if isNew { insertRendered(index, in: conversation) } else { redraw(index, in: conversation) }
             return
         }
         // The paragraph still arriving: add the new text before the entry's last newline, plain.
         guard let range = range(of: index, in: conversation.storage) else { return }
-        var attributes = TranscriptRenderer.plainReply
-        attributes[.transcriptEntry] = index
+        // The entry's last newline carries the look of the text still arriving, and the entry's index.
+        let attributes = conversation.storage.attributes(at: NSMaxRange(range) - 1, effectiveRange: nil)
         let visible = conversation === current
         let pinned = visible && isScrolledToEnd
         conversation.storage.insert(NSAttributedString(string: text, attributes: attributes), at: NSMaxRange(range) - 1)

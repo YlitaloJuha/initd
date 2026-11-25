@@ -56,7 +56,7 @@ extension ChatViewController {
             add(isError ? .error(text: text) : .reply(markdown: text), to: conversation)
 
         case .commandOutput(let text):
-            add(.output(text: text), to: conversation)
+            add(.command(text: text), to: conversation)
 
         case .toolStarted(let call):
             setActivity(nil, in: conversation)

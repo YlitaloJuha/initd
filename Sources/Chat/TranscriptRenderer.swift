@@ -24,6 +24,7 @@ enum TranscriptRenderer {
         case .steps(let group): out = steps(group, index: index, context: context)
         case .note(let kind, let text): out = note(kind, text)
         case .output(let text): out = output(text)
+        case .command(let text): out = reply(text, settled: nil, root: context.root)
         case .error(let text): out = error(text)
         case .turnEnd(let footer): out = turnEnd(footer)
         case .legacy(let rtf): out = legacy(rtf)
@@ -64,18 +65,17 @@ enum TranscriptRenderer {
         let source = markdown as NSString
         let cut = min(settled, source.length)
         let out = NSMutableAttributedString()
-        if cut > 0 {
-            out.append(trimmed(ChatStyle.render(source.substring(to: cut), root: root)))
-            out.append(NSAttributedString(string: "\n", attributes: ChatStyle.reading))
-        }
+        if cut > 0 { out.append(trimmed(ChatStyle.render(source.substring(to: cut), root: root))) }
         let tail = source.substring(from: cut)
-        out.append(NSAttributedString(string: tail, attributes: plainReply))
+        // The newline takes the tail's look, so text streaming in later can copy it from there.
+        out.append(NSAttributedString(string: tail + "\n", attributes: plainTail(tail)))
         return out
     }
 
-    /// The paragraph of a reply still streaming in, before it is rendered.
-    static var plainReply: [NSAttributedString.Key: Any] {
-        ReaderMarkdown.paragraph(ChatStyle.reading) { $0.paragraphSpacing = Space.l }
+    /// The part of a reply still streaming in, before it is rendered: reading text, or code once a fence opened.
+    private static func plainTail(_ tail: String) -> [NSAttributedString.Key: Any] {
+        let base = MarkdownStream.opensFence(tail) ?Theme.attributes(TextStyle.code, font: Theme.codeFont()) : ChatStyle.reading
+        return ReaderMarkdown.paragraph(base) { $0.paragraphSpacing = 0 }
     }
 
     private static func steps(_ group: StepGroup, index: Int, context: Context) -> NSMutableAttributedString {
@@ -90,27 +90,31 @@ enum TranscriptRenderer {
         case .succeeded: ("checkmark", Theme.added, "Done")
         case .failed: ("xmark", Theme.removed, "Failed")
         }
+        // Only the words are the link, so its accessible name is the line itself ("4 steps · …"), not the glyphs.
         let out = NSMutableAttributedString()
-        out.append(glyph(status.0, color: status.1, attributes: line, label: status.2))
-        out.append(NSAttributedString(string: " " + TranscriptText.stepsLine(group) + " ", attributes: line))
-        out.append(glyph(expanded ? "chevron.down" : "chevron.right", color: Theme.faint, attributes: line, label: expanded ? "Hide steps" : "Show steps"))
+        out.append(glyph(status.0, color: status.1, attributes: base, label: status.2))
+        out.append(NSAttributedString(string: " ", attributes: base))
+        out.append(NSAttributedString(string: TranscriptText.stepsLine(group), attributes: line))
+        out.append(NSAttributedString(string: " ", attributes: base))
+        out.append(glyph(expanded ? "chevron.down" : "chevron.right", color: Theme.faint, attributes: base, label: expanded ? "Hide steps" : "Show steps"))
         out.append(NSAttributedString(string: "\n", attributes: base))
         guard expanded else { return out }
 
         for (position, step) in group.steps.enumerated() {
             let indent = step.subagent ? Space.xl + Space.xl : Space.xl
-            var row = ReaderMarkdown.paragraph(base) {
+            let row = ReaderMarkdown.paragraph(base) {
                 $0.firstLineHeadIndent = indent
                 $0.headIndent = indent
                 $0.paragraphSpacingBefore = position == 0 ? Space.xs : 0
             }
-            row[.link] = TranscriptLink.step(index, position).url
-            row[.cursor] = NSCursor.pointingHand
             let mark: (String, NSColor, String) = !step.finished ? ("circle.dotted", Theme.muted, "Running")
                 : step.failed ? ("xmark", Theme.removed, "Failed") : ("checkmark", Theme.muted, "Done")
             out.append(glyph(mark.0, color: mark.1, attributes: row, label: mark.2))
-            out.append(NSAttributedString(string: " " + step.title, attributes: row))
-            row[.link] = nil
+            out.append(NSAttributedString(string: " ", attributes: row))
+            var link = row
+            link[.link] = TranscriptLink.step(index, position).url
+            link[.cursor] = NSCursor.pointingHand
+            out.append(NSAttributedString(string: step.title, attributes: link))
             out.append(NSAttributedString(string: "\n", attributes: row))
             if context.openSteps.contains("\(index)/\(position)") { out.append(stepDetail(step, indent: indent)) }
         }
@@ -134,13 +138,13 @@ enum TranscriptRenderer {
         let out = NSMutableAttributedString()
         if !step.input.isEmpty {
             out.append(NSAttributedString(string: "Input\n", attributes: label))
-            out.append(NSAttributedString(string: step.input + "\n", attributes: code))
+            out.append(NSAttributedString(string: untabbed(step.input) + "\n", attributes: code))
         }
         // A little room between what went in and what came out.
         var outputLabel = label
         if !step.input.isEmpty { outputLabel = ReaderMarkdown.paragraph(label) { $0.paragraphSpacingBefore = Space.s } }
         out.append(NSAttributedString(string: (step.failed ? "Output · failed" : "Output") + "\n", attributes: outputLabel))
-        let output = step.output.map { StepDetail.lines($0.trimmingCharacters(in: .whitespacesAndNewlines), prefix: "", limit: 30) }
+        let output = step.output.map { untabbed(StepDetail.lines($0.trimmingCharacters(in: .whitespacesAndNewlines), prefix: "", limit: 30)) }
         out.append(NSAttributedString(string: (output.map { $0.isEmpty ? "(no output)" : $0 } ?? (step.finished ? "(no output)" : "Running…")) + "\n", attributes: code))
         restyleFirst(out) { $0.paragraphSpacingBefore = Metric.blockPadV + Space.xs }
         restyleLast(out) { $0.paragraphSpacing = Metric.blockPadV + Space.xs }
@@ -198,6 +202,11 @@ enum TranscriptRenderer {
     }
 
     // MARK: Helpers
+
+    /// Tabs in tool output line up with tab stops made for prose; four spaces keep the columns.
+    private static func untabbed(_ text: String) -> String {
+        text.replacingOccurrences(of: "\t", with: "    ")
+    }
 
     /// An SF Symbol at the inline-mark size, tinted, sitting on the middle of the text beside it.
     static func glyph(_ name: String, color: NSColor, attributes: [NSAttributedString.Key: Any], label: String) -> NSAttributedString {

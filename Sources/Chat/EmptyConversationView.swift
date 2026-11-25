@@ -156,37 +156,48 @@ struct EmptyConversationView: View {
         }
     }
 
-    @ViewBuilder private var factsLine: some View {
-        HStack(spacing: Space.xs) {
-            if let branch = model.branch {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: IconSize.small))
-                Text(branch).textStyle(TextStyle.mono).lineLimit(1).truncationMode(.middle)
-            }
-            if let facts = model.facts {
-                Text((model.branch == nil ? "" : "· ") + facts).textStyle(TextStyle.callout).monospacedDigit()
-            }
+    /// One run of text, so a narrow pane wraps it like a sentence instead of squeezing each part.
+    private var factsLine: some View {
+        var line = Text("")
+        if let branch = model.branch {
+            line = Text(Image(systemName: "arrow.triangle.branch")).font(.system(size: IconSize.small))
+                + Text(" " + branch).font(.token(TextStyle.mono))
         }
-        .foregroundStyle(Color.themeMuted)
-        .accessibilityElement(children: .combine)
+        if let facts = model.facts {
+            line = line + Text((model.branch == nil ? "" : " · ") + facts).font(.token(TextStyle.callout)).monospacedDigit()
+        }
+        return line
+            .foregroundStyle(Color.themeMuted)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// "Claude starts with house-rules.md · CLAUDE.md · 3 skills": each file opens in the reader.
+    /// "Claude starts with house-rules.md · CLAUDE.md · 3 skills": each file is a link that opens it in the reader.
     private var startsWith: some View {
-        HStack(spacing: Space.xs) {
-            Text("Claude starts with").foregroundStyle(Color.themeMuted)
-            ForEach(Array(model.sources.enumerated()), id: \.element.id) { index, source in
-                if index > 0 { Text("·").foregroundStyle(Color.themeFaint) }
-                if let path = source.path {
-                    Button(source.label) { model.onOpen?(path) }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.themeLink)
-                        .accessibilityLabel("Open \(source.label)")
-                } else {
-                    Text(source.label).foregroundStyle(Color.themeMuted)
-                }
+        var text = AttributedString("Claude starts with ")
+        text.foregroundColor = Color.themeMuted
+        for (index, source) in model.sources.enumerated() {
+            if index > 0 {
+                var dot = AttributedString(" · ")
+                dot.foregroundColor = Color.themeFaint
+                text += dot
             }
+            var part = AttributedString(source.label)
+            if let path = source.path {
+                part.link = URL(fileURLWithPath: path)
+                part.foregroundColor = Color.themeLink
+            } else {
+                part.foregroundColor = Color.themeMuted
+            }
+            text += part
         }
-        .textStyle(TextStyle.callout)
-        .lineLimit(1)
+        return Text(text)
+            .font(.token(TextStyle.callout))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { url in
+                model.onOpen?(url.path)
+                return .handled
+            })
     }
 }

@@ -36,6 +36,21 @@ final class TranscriptTests: XCTestCase {
         XCTAssertNotEqual(first, second.index)
     }
 
+    func testAnAnswerClosesTheStepsLineSoLaterStepsStartBelowIt() {
+        let transcript = Transcript()
+        transcript.append(.prompt(text: "Plan it", date: start))
+        let before = transcript.addStep(TranscriptStep(id: "a", tool: "Read", detail: "a", input: ""), at: start).index
+        XCTAssertEqual(transcript.closeSteps(), before)
+        guard case .steps(let closed) = transcript.entries[before] else { return XCTFail("no group") }
+        XCTAssertEqual(closed.state, .succeeded)
+        XCTAssertTrue(closed.steps[0].finished)
+        transcript.append(.note(kind: .answered, text: "You approved the plan."))
+        let after = transcript.addStep(step("b", "Edit", "a"), at: start)
+        XCTAssertTrue(after.isNew)
+        XCTAssertGreaterThan(after.index, before)
+        XCTAssertNil(Transcript().closeSteps())
+    }
+
     func testEndingATurnMarksTheGroupAndAddsTheFooterLast() {
         let transcript = Transcript()
         transcript.append(.prompt(text: "Go", date: start))
@@ -213,6 +228,12 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(MarkdownStream.settledLength(open), ("Intro.\n\n" as NSString).length, "the blank line inside the fence does not settle")
         let closed = open + "```\n"
         XCTAssertEqual(MarkdownStream.settledLength(closed), (closed as NSString).length)
+    }
+
+    func testAnUnfinishedFenceIsShownAsCode() {
+        XCTAssertTrue(MarkdownStream.opensFence("```ts\nlet a"))
+        XCTAssertTrue(MarkdownStream.opensFence("  ~~~"))
+        XCTAssertFalse(MarkdownStream.opensFence("Some `code` here"))
     }
 
     // MARK: Paths in replies
