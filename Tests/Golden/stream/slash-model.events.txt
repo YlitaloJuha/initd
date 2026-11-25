@@ -1,0 +1,3 @@
+initialized session=00000000-0000-4000-8000-000000000001 model=claude-haiku-5-5 mode=default version=2.1.330 cwd=/Users/dev/demo tools=["Bash", "Read", "Edit"] commands=["model", "context", "compact"] skills=["code-review", "simplify"]
+commandOutput "Current model: `Haiku 5.5`\nUsage: /model <name>. Available: sonnet, opus, haiku, fable, best, sonnet[1m], opus[1m], fabl…"
+turnDone success error=false turns=0 cost=0.000000 context=-/- command=model reason=- denials=[] message=- text="Current model: `Haiku 5.5`\nUsage: /model <name>. Available: …"

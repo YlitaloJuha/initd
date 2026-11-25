@@ -1,62 +1,5 @@
 import AppKit
 
-/// What a conversation is about: a repo, or one read-only branch of it that belongs to someone else.
-struct ChatTarget {
-    let repo: Repo
-    var readOnlyRef: String?
-    var author: String?
-    /// The user's home repo, when there is one: its house rules are given to the session.
-    var home: URL?
-
-    var id: String { repo.id + "@" + (readOnlyRef ?? "") }
-    var isReadOnly: Bool { readOnlyRef != nil }
-    var title: String { readOnlyRef ?? repo.name }
-}
-
-/// One conversation per target. Each owns its text storage and its `claude` process, so a session
-/// keeps streaming while you look elsewhere and is simply there when you come back.
-final class Conversation {
-    let target: ChatTarget
-    let storage = NSTextStorage()
-    let session: ClaudeSession
-    var isRunning = false
-    var pending: ClaudeSession.Permission?
-    var alwaysAllow = Set<String>()
-    var textBlockStart: Int?
-    /// The folded line that stands for a run of consecutive steps.
-    var stepRange: NSRange?
-    var stepCount = 0
-    /// True for one turn started by the Push or Pull Request button: pushing is allowed without a prompt.
-    var remoteGranted = false
-    /// File name of the house rules this session was started with, if any.
-    private(set) var houseRules: String?
-
-    init(target: ChatTarget) {
-        self.target = target
-        var arguments: [String] = []
-        var system: [String] = []
-        if let home = target.home {
-            if home != target.repo.url { arguments += ["--add-dir", home.path] }
-            if let rules = HouseRules.load(from: home) {
-                houseRules = rules.name
-                system.append("These are the user's house rules, from their home repo at \(home.path). Follow them in every repo:\n\n\(rules.text)")
-            }
-            system += HomeRepo.sessionInstructions(home: home, repo: target.repo.name)
-        }
-        if let ref = target.readOnlyRef {
-            arguments += ["--disallowedTools", "Edit", "Write", "NotebookEdit"]
-            system.append(
-                "The user is viewing the branch \(ref) read-only; it belongs to \(target.author ?? "a colleague"). "
-                    + "Inspect it with git commands that take a ref (git log, git show, git diff main...\(ref)). "
-                    + "Never check it out, modify files, commit or push."
-            )
-        }
-        if !target.isReadOnly { system.append(GitPolicy.instruction) }
-        if !system.isEmpty { arguments += ["--append-system-prompt", system.joined(separator: "\n\n")] }
-        session = ClaudeSession(directory: target.repo.url, extraArguments: arguments)
-    }
-}
-
 final class ChatViewController: NSViewController {
     /// Short text for the window subtitle: what Claude is doing, or empty when idle on your own branch.
     var onStatus: ((String) -> Void)?
@@ -75,9 +18,7 @@ final class ChatViewController: NSViewController {
     private let sendButton = NSButton()
     private let emptyLabel = NSTextField(labelWithString: "")
 
-    private let permissionBar = NSStackView()
-    private let permissionLabel = NSTextField(labelWithString: "")
-    private let alwaysButton = NSButton(title: "", target: nil, action: nil)
+    private let permissionBar = PermissionBar()
 
     private static let columnWidth: CGFloat = 700
 
@@ -114,27 +55,9 @@ final class ChatViewController: NSViewController {
         emptyLabel.textColor = Theme.faint
         emptyLabel.font = .systemFont(ofSize: 15)
 
-        // Permission prompt: what Claude wants on the left; Deny, then Allow as the default on the right.
-        permissionLabel.lineBreakMode = .byTruncatingMiddle
-        permissionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        permissionLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let deny = NSButton(title: "Deny", target: self, action: #selector(denyPermission(_:)))
-        alwaysButton.target = self
-        alwaysButton.action = #selector(alwaysAllowPermission(_:))
-        // ⌘↩ rather than plain Return: a prompt can appear mid-typing, and a stray Return must not approve it.
-        let allow = NSButton(title: "Allow  ⌘↩", target: self, action: #selector(allowPermission(_:)))
-        allow.keyEquivalent = "\r"
-        allow.keyEquivalentModifierMask = [.command]
-        allow.bezelColor = Theme.accent
-        for button in [deny, alwaysButton, allow] {
-            button.bezelStyle = .rounded
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-        permissionBar.setViews([permissionLabel], in: .leading)
-        permissionBar.setViews([deny, alwaysButton, allow], in: .trailing)
-        permissionBar.orientation = .horizontal
-        permissionBar.spacing = 8
-        permissionBar.isHidden = true
+        permissionBar.onAllow = { [weak self] in self?.answer(allow: true) }
+        permissionBar.onDeny = { [weak self] in self?.answer(allow: false) }
+        permissionBar.onAlwaysAllow = { [weak self] in self?.alwaysAllowPending() }
 
         let inputRow = NSStackView(views: [composer, sendButton])
         inputRow.orientation = .horizontal
@@ -235,7 +158,7 @@ final class ChatViewController: NSViewController {
 
     func newSession() {
         guard let old = current else { return }
-        old.session.terminate()
+        old.session.terminate() // interrupts a running turn first, so Claude Code ends it cleanly
         forget(old)
         conversations[old.target.id] = nil
         current = nil
@@ -246,16 +169,18 @@ final class ChatViewController: NSViewController {
 
     func stop() {
         guard let conversation = current, conversation.isRunning else { return }
+        conversation.stopRequested = true
         if let pending = conversation.pending {
-            conversation.session.respond(to: pending, allow: false)
+            conversation.session.deny(pending, message: "The user stopped this turn.")
             conversation.pending = nil
         }
         conversation.session.interrupt()
+        stateChanged(conversation)
     }
 
     func terminateAll() {
         conversations.values.forEach(save)
-        conversations.values.forEach { $0.session.terminate() }
+        ClaudeSession.terminateAll(conversations.values.map(\.session))
     }
 
     // MARK: Sending
@@ -282,13 +207,53 @@ final class ChatViewController: NSViewController {
         append(prompt + "\n", ChatStyle.prompt, to: conversation, forceScroll: true)
         conversation.remoteGranted = remote
         conversation.isRunning = true
-        conversation.session.send(prompt)
+        conversation.stopRequested = false
+        conversation.lastCLIMessage = nil
+        conversation.activity = nil
+        if let uuid = conversation.session.send(prompt) { conversation.prompts.append(SentPrompt(uuid: uuid, text: prompt)) }
         stateChanged(conversation)
     }
 
     private func handle(_ event: ClaudeSession.Event, in conversation: Conversation) {
         switch event {
+        case .stream(let event):
+            handle(event, in: conversation)
+
+        case .resumeFailed:
+            forgetSession(of: conversation)
+            append(
+                "Couldn't continue the earlier Claude session (Claude Code keeps them for 30 days). "
+                    + "This message starts a new one; the transcript above stays for reference.\n",
+                ChatStyle.note, to: conversation
+            )
+
+        case .exited(let message):
+            if conversation.isRunning || message != nil { finish(conversation, error: message) }
+        }
+    }
+
+    private func handle(_ event: StreamEvent, in conversation: Conversation) {
+        switch event {
+        case .initialized(let info):
+            conversation.sessionInfo = info
+
+        case .conversationReset:
+            conversation.contextTokens = nil
+            append("Context cleared. Claude starts fresh from here; the transcript above stays for reference.\n", ChatStyle.note, to: conversation)
+
+        case .status(let update):
+            if let mode = update.permissionMode { conversation.sessionInfo?.permissionMode = mode }
+            setActivity(update.status == "compacting" ? "Compacting…" : nil, in: conversation)
+
+        case .thinkingProgress:
+            // The thinking text itself is not sent; its token count is the sign of progress.
+            setActivity("Thinking…", in: conversation)
+
+        case .thinking:
+            break // nothing to show until the CLI sends thinking text
+
         case .textStart:
+            setActivity(nil, in: conversation)
             conversation.textBlockStart = conversation.storage.length
 
         case .text(let text):
@@ -303,47 +268,76 @@ final class ChatViewController: NSViewController {
             conversation.storage.replaceCharacters(in: range, with: ChatStyle.markdown(raw))
             append("\n", ChatStyle.body, to: conversation)
 
-        case .tool(let description):
-            // Summaries first: a run of steps stays one line that counts up, instead of a growing log.
-            let storage = conversation.storage
-            if let range = conversation.stepRange, NSMaxRange(range) == storage.length {
-                conversation.stepCount += 1
-                let line = "→ \(conversation.stepCount) steps · \(description)\n"
-                storage.replaceCharacters(in: range, with: NSAttributedString(string: line, attributes: ChatStyle.step))
-                conversation.stepRange = NSRange(location: range.location, length: (line as NSString).length)
-            } else {
-                conversation.stepCount = 1
-                let line = "→ " + description + "\n"
-                let start = storage.length
-                append(line, ChatStyle.step, to: conversation)
-                conversation.stepRange = NSRange(location: start, length: (line as NSString).length)
-            }
+        case .cliMessage(let text, let isError):
+            conversation.lastCLIMessage = text
+            append(text + "\n", isError ? ChatStyle.error : ChatStyle.body, to: conversation)
 
-        case .permission(let permission):
-            if conversation.target.isReadOnly {
-                conversation.session.respond(to: permission, allow: false)
-            } else if permission.tool == "Bash", let command = permission.input["command"] as? String, GitPolicy.autoAllows(command, remote: conversation.remoteGranted) {
-                // Commits are Claude's job and never wait for a click; pushes only in a turn the user started with a button.
-                conversation.session.respond(to: permission, allow: true)
-            } else if conversation.alwaysAllow.contains(permission.tool) {
-                conversation.session.respond(to: permission, allow: true)
-            } else {
-                conversation.pending = permission
-                stateChanged(conversation)
-                onAttention?("\(conversation.target.repo.name) needs you", "Claude wants to use \(permission.tool): \(permission.detail)", conversation.target.id, true)
-            }
+        case .commandOutput(let text):
+            appendOutput(text, to: conversation)
+
+        case .toolStarted(let call):
+            setActivity(nil, in: conversation)
+            addStep(StreamText.describe(call), in: conversation)
+
+        case .toolFinished(let outcome):
+            if outcome.isError { stepFailed(in: conversation) }
+
+        case .usage(let usage):
+            conversation.contextTokens = usage.contextTokens
+
+        case .task, .controlRequest, .controlResponse, .commandLifecycle:
+            break // the session answers control requests; tasks show through their tool calls
+
+        case .permissionRequest(let request):
+            permissionRequested(request, in: conversation)
 
         case .permissionWithdrawn(let id):
-            guard conversation.pending?.id == id else { return }
+            guard conversation.pending?.requestID == id else { return }
             conversation.pending = nil
             stateChanged(conversation)
 
-        case .turnDone(let isError, let message):
-            finish(conversation, error: isError ? (message ?? "Something went wrong.") : nil)
-            if !isError { onAttention?("\(conversation.target.repo.name) is done", lastLine(of: conversation), conversation.target.id, false) }
+        case .permissionDenied(let denial):
+            addStep("Blocked · \(denial.toolName)" + (denial.reason.map { " · \($0)" } ?? ""), in: conversation)
 
-        case .exited(let message):
-            if conversation.isRunning || message != nil { finish(conversation, error: message) }
+        case .retrying(let info):
+            showRetry(StreamText.retry(info), in: conversation)
+
+        case .compacted(let compaction):
+            if let after = compaction.postTokens { conversation.contextTokens = after }
+            append(StreamText.compaction(compaction) + "\n", ChatStyle.note, to: conversation)
+
+        case .notification(let text, _):
+            append(text + "\n", ChatStyle.note, to: conversation)
+
+        case .rateLimit(let limit):
+            conversation.rateLimit = limit
+
+        case .userEcho(let uuid, let text):
+            conversation.confirmPrompt(uuid: uuid, text: text)
+
+        case .turnDone(let result):
+            turnDone(result, in: conversation)
+
+        case .unknown(let type, let subtype):
+            conversation.unknownLines += 1
+            #if DEBUG
+            NSLog("initd: unknown stream line %@ %@", type, subtype ?? "")
+            #endif
+        }
+    }
+
+    private func turnDone(_ result: TurnResult, in conversation: Conversation) {
+        conversation.lastResult = result
+        if let tokens = result.contextTokens { conversation.contextTokens = tokens }
+        var error: String?
+        if result.isInterrupted || (conversation.stopRequested && result.isError) {
+            append("Stopped.\n", ChatStyle.note, to: conversation)
+        } else if let message = result.errorMessage, message != conversation.lastCLIMessage {
+            error = message
+        }
+        finish(conversation, error: error)
+        if !result.isError && result.localCommand == nil {
+            onAttention?("\(conversation.target.repo.name) is done", lastLine(of: conversation), conversation.target.id, false)
         }
     }
 
@@ -352,6 +346,9 @@ final class ChatViewController: NSViewController {
         conversation.isRunning = false
         conversation.pending = nil
         conversation.textBlockStart = nil
+        conversation.stopRequested = false
+        conversation.activity = nil
+        conversation.retryRange = nil
         if let error { append(error + "\n", ChatStyle.error, to: conversation) }
         stateChanged(conversation)
         save(conversation)
@@ -362,13 +359,105 @@ final class ChatViewController: NSViewController {
         return String((text.components(separatedBy: "\n").last ?? "").prefix(140))
     }
 
+    private func setActivity(_ activity: String?, in conversation: Conversation) {
+        guard conversation.activity != activity else { return }
+        conversation.activity = activity
+        if conversation === current { refresh() }
+    }
+
+    // MARK: Steps, retries and command output
+
+    /// Summaries first: a run of steps stays one line that counts up, instead of a growing log.
+    private func addStep(_ description: String, in conversation: Conversation) {
+        if let range = conversation.stepRange, NSMaxRange(range) == conversation.storage.length {
+            conversation.stepCount += 1
+        } else {
+            conversation.stepRange = nil
+            conversation.stepCount = 1
+            conversation.stepFailures = 0
+        }
+        conversation.latestStep = description
+        drawSteps(in: conversation)
+    }
+
+    /// A failed step is counted on the line it belongs to, while that line is still the last thing shown.
+    private func stepFailed(in conversation: Conversation) {
+        guard let range = conversation.stepRange, NSMaxRange(range) == conversation.storage.length else { return }
+        conversation.stepFailures += 1
+        drawSteps(in: conversation)
+    }
+
+    private func drawSteps(in conversation: Conversation) {
+        let line = StreamText.steps(count: conversation.stepCount, failures: conversation.stepFailures, latest: conversation.latestStep) + "\n"
+        conversation.stepRange = replaceLast(conversation.stepRange, with: line, ChatStyle.step, in: conversation)
+    }
+
+    /// One line that changes in place while the CLI retries, instead of a line per attempt.
+    private func showRetry(_ text: String, in conversation: Conversation) {
+        conversation.retryRange = replaceLast(conversation.retryRange, with: text + "\n", ChatStyle.note, in: conversation)
+    }
+
+    /// Replaces the line at `range` when it is still the end of the conversation, otherwise adds a new one.
+    /// Returns where the line now is.
+    private func replaceLast(_ range: NSRange?, with line: String, _ attributes: [NSAttributedString.Key: Any], in conversation: Conversation) -> NSRange {
+        let storage = conversation.storage
+        if let range, NSMaxRange(range) == storage.length {
+            storage.replaceCharacters(in: range, with: NSAttributedString(string: line, attributes: attributes))
+            return NSRange(location: range.location, length: (line as NSString).length)
+        }
+        let start = storage.length
+        append(line, attributes, to: conversation)
+        return NSRange(location: start, length: (line as NSString).length)
+    }
+
+    /// A slash command's output: the muted note in the code font, its lines kept together as one block.
+    private func appendOutput(_ text: String, to conversation: Conversation) {
+        let lines = text.components(separatedBy: "\n")
+        let font = NSFontManager.shared.convert(ChatStyle.codeFont, toSize: 12)
+        let block = NSMutableAttributedString()
+        for (index, line) in lines.enumerated() {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.paragraphSpacingBefore = index == 0 ? 4 : 0
+            paragraph.paragraphSpacing = index == lines.count - 1 ? 8 : 0
+            paragraph.lineSpacing = 2
+            block.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: Theme.muted, .paragraphStyle: paragraph]))
+        }
+        append(block, to: conversation)
+    }
+
     // MARK: Permission prompt
 
-    @objc private func allowPermission(_ sender: Any?) { answer(allow: true) }
-    @objc private func denyPermission(_ sender: Any?) { answer(allow: false) }
+    private static let questionRefusal = "initd cannot show AskUserQuestion to the user yet, so nobody saw the question and nothing was chosen. "
+        + "Ask it in plain text in your reply instead, then wait for the user's answer."
+    private static let planRefusal = "initd cannot show a plan for approval yet, so the user has not seen or approved this plan. "
+        + "Set the plan out in your reply instead, then wait for the user to say whether to go ahead."
 
-    @objc private func alwaysAllowPermission(_ sender: Any?) {
-        if let conversation = current, let tool = conversation.pending?.tool { conversation.alwaysAllow.insert(tool) }
+    private func permissionRequested(_ request: PermissionRequest, in conversation: Conversation) {
+        let session = conversation.session
+        // Rules check the tool's real name: a display name is for people and may change.
+        switch request.toolName {
+        case "AskUserQuestion":
+            session.deny(request, message: Self.questionRefusal)
+            append("Claude asked a question this version of initd can't show yet. It was asked to put the question in its reply instead.\n", ChatStyle.note, to: conversation)
+        case "ExitPlanMode":
+            session.deny(request, message: Self.planRefusal)
+            append("Claude has a plan to approve, which this version of initd can't show yet. It was asked to set the plan out in its reply instead.\n", ChatStyle.note, to: conversation)
+        case _ where conversation.target.isReadOnly:
+            session.deny(request, message: "This conversation is read-only: the user is looking at someone else's branch, and initd does not allow \(request.toolName) here. Answer from what you can read.")
+        case "Bash" where request.input["command"]?.string.map({ GitPolicy.autoAllows($0, remote: conversation.remoteGranted) }) == true:
+            // Commits are Claude's job and never wait for a click; pushes only in a turn the user started with a button.
+            session.allow(request)
+        case _ where conversation.alwaysAllow.contains(request.toolName):
+            session.allow(request)
+        default:
+            conversation.pending = request
+            stateChanged(conversation)
+            onAttention?("\(conversation.target.repo.name) needs you", "Claude wants to use \(request.label): \(StreamText.detail(request))", conversation.target.id, true)
+        }
+    }
+
+    private func alwaysAllowPending() {
+        if let conversation = current, let tool = conversation.pending?.toolName { conversation.alwaysAllow.insert(tool) }
         answer(allow: true)
     }
 
@@ -376,9 +465,13 @@ final class ChatViewController: NSViewController {
     func answer(allow: Bool, conversationID: String? = nil) {
         let conversation = conversationID.flatMap { conversations[$0] } ?? current
         guard let conversation, let pending = conversation.pending else { return }
-        conversation.session.respond(to: pending, allow: allow)
+        if allow {
+            conversation.session.allow(pending)
+        } else {
+            conversation.session.deny(pending, message: "The user declined this.")
+        }
         conversation.pending = nil
-        if !allow { append("Declined: \(pending.tool)\n", ChatStyle.note, to: conversation) }
+        if !allow { append("Declined: \(pending.label)\n", ChatStyle.note, to: conversation) }
         stateChanged(conversation)
     }
 
@@ -432,13 +525,18 @@ final class ChatViewController: NSViewController {
         for suffix in ["rtf", "session"] { try? FileManager.default.removeItem(at: storeURL(conversation.target, suffix)) }
     }
 
+    /// Keeps the transcript but not the Claude session it was resuming.
+    private func forgetSession(of conversation: Conversation) {
+        try? FileManager.default.removeItem(at: storeURL(conversation.target, "session"))
+    }
+
     // MARK: Previews (launch options, for checking the UI without a model call)
 
     func previewPermission() {
         guard let conversation = current else { return }
         append("Run the build and tell me if it passes.\n", ChatStyle.prompt, to: conversation)
         conversation.isRunning = true
-        conversation.pending = ClaudeSession.Permission(id: "preview", tool: "Bash", detail: "npm run build", input: [:])
+        conversation.pending = PermissionRequest(requestID: "preview", toolName: "Bash", input: ["command": .string("npm run build")], suggestions: [])
         stateChanged(conversation)
     }
 
@@ -449,9 +547,9 @@ final class ChatViewController: NSViewController {
     func previewSteps() {
         guard let conversation = current else { return }
         append("Find out why the auth test is flaky.\n", ChatStyle.prompt, to: conversation)
-        for step in ["Read · session_test.go", "Grep · time.Sleep", "Read · session.go", "Bash · go test ./auth -count=30"] { handle(.tool(step), in: conversation) }
-        handle(.text("The test compares token expiry against the real clock, so a slow machine tips it over."), in: conversation)
-        handle(.blockEnd, in: conversation)
+        for step in ["Read · session_test.go", "Grep · time.Sleep", "Read · session.go", "Bash · go test ./auth -count=30"] { addStep(step, in: conversation) }
+        handle(StreamEvent.text("The test compares token expiry against the real clock, so a slow machine tips it over."), in: conversation)
+        handle(StreamEvent.blockEnd, in: conversation)
         save(conversation)
     }
 
@@ -464,9 +562,13 @@ final class ChatViewController: NSViewController {
     }
 
     private func append(_ string: String, _ attributes: [NSAttributedString.Key: Any], to conversation: Conversation, forceScroll: Bool = false) {
+        append(NSAttributedString(string: string, attributes: attributes), to: conversation, forceScroll: forceScroll)
+    }
+
+    private func append(_ text: NSAttributedString, to conversation: Conversation, forceScroll: Bool = false) {
         let visible = conversation === current
         let pinned = visible && (forceScroll || isScrolledToEnd)
-        conversation.storage.append(NSAttributedString(string: string, attributes: attributes))
+        conversation.storage.append(text)
         if visible { emptyLabel.isHidden = true }
         if pinned { textView.scrollToEndOfDocument(nil) }
     }
@@ -488,26 +590,15 @@ final class ChatViewController: NSViewController {
         composer.isEnabled = current != nil
         sendButton.isEnabled = current != nil
 
-        if let pending = current?.pending {
-            let text = NSMutableAttributedString(string: "Claude wants to use ", attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: Theme.text])
-            text.append(NSAttributedString(string: pending.tool, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.strong]))
-            if !pending.detail.isEmpty {
-                text.append(NSAttributedString(string: "  " + pending.detail, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: Theme.muted]))
-            }
-            permissionLabel.attributedStringValue = text
-            permissionLabel.toolTip = pending.detail
-            alwaysButton.title = "Always Allow \(pending.tool)"
-            permissionBar.isHidden = false
-        } else {
-            permissionBar.isHidden = true
-        }
+        permissionBar.show(current?.pending)
 
         if let current {
             composer.placeholder = current.pending != nil ? "Answer above to continue…" : running ? "Claude is working…" : (current.target.isReadOnly ? "Ask about this branch…" : "Message Claude…")
             emptyLabel.stringValue = "Ask Claude about \(current.target.repo.name)"
             emptyLabel.isHidden = current.storage.length > 0
             let waiting = current.pending != nil
-            onStatus?(waiting ? "Waiting for you" : running ? "Claude is working…" : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? ""))
+            let working = current.stopRequested ? "Stopping…" : (current.activity ?? "Claude is working…")
+            onStatus?(waiting ? "Waiting for you" : running ? working : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? ""))
         } else {
             composer.placeholder = "Message Claude…"
             emptyLabel.stringValue = "Choose a repo to start"

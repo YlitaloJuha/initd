@@ -1,0 +1,10 @@
+commandLifecycle 00000000-0000-4000-8000-000000000003 queued
+commandLifecycle 00000000-0000-4000-8000-000000000003 started
+initialized session=00000000-0000-4000-8000-000000000002 model=claude-haiku-5-5 mode=default version=2.1.330 cwd=/Users/dev/demo tools=["Bash", "Read", "Edit"] commands=["model", "context", "compact"] skills=["code-review", "simplify"]
+status requesting mode=- compact=-
+retrying 1/2 delay=565 status=529 overloaded
+retrying 2/2 delay=1054 status=529 overloaded
+userEcho 00000000-0000-4000-8000-000000000003 "Reply with only: OK"
+cliMessage error=true "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check…"
+turnDone success error=true turns=1 cost=0.000000 context=-/- command=- reason=api_error denials=[] message="API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check…" text="API Error: 529 Overloaded. This is a server-side issue, usua…"
+commandLifecycle 00000000-0000-4000-8000-000000000003 cancelled
