@@ -229,6 +229,8 @@ END_IF]]></ST>
   </POU>
 </TcPlcObject>
 EOF
+# A runnable script with a long name, for the tree's middle truncation and its row actions.
+print '"""Check the release before tagging."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--tag", help="the release tag")\nprint(parser.parse_args())' > scripts/check_release_before_tagging_the_billing_service.py
 git add -A; as Tess commit -q -m "Add a guide, the instruction file and sample orders"
 
 # Uncommitted work: one edit to prose, one to code, one new file.
