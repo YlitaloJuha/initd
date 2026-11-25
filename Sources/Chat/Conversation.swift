@@ -103,8 +103,14 @@ final class Conversation {
 
     /// The model the next launch asks for: this conversation's choice, else Settings (or `-model haiku`), else nil
     /// for Claude Code's own default.
-    var chosenModel: String? { meta.model ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.model)) }
-    var chosenEffort: String? { meta.effort ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.effort)) }
+    /// A `-model` or `-effort` launch argument wins over everything, so a test run asked for Haiku never runs on a
+    /// bigger model a conversation chose earlier.
+    var chosenModel: String? { Self.launchArgument(Settings.model) ?? meta.model ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.model)) }
+    var chosenEffort: String? { Self.launchArgument(Settings.effort) ?? meta.effort ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.effort)) }
+
+    private static func launchArgument(_ key: String) -> String? {
+        nonEmpty(UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[key] as? String)
+    }
 
     /// The options for a launch in `permissionMode`. Hooks follow "Only initd answers permission prompts"
     /// (`-ownPermissionPrompts YES`).

@@ -288,6 +288,10 @@ final class ChatLinks {
     var setAnnounced: ((Set<String>, _ conversationID: String) -> Void)?
     var remember: ((String) -> Void)?
     var statusChanged: (() -> Void)?
-    /// The commands the last session said it has, so `/` completes before a new conversation's process starts.
-    var lastCommands: [String] = []
+    /// The commands the last session said it has, kept between launches, so `/` completes before a conversation's
+    /// process starts. Until any session has said, the commands the app has descriptions for.
+    var lastCommands: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "lastSlashCommands") ?? SlashCompletion.descriptions.keys.sorted() }
+        set { if newValue != lastCommands { UserDefaults.standard.set(newValue, forKey: "lastSlashCommands") } }
+    }
 }

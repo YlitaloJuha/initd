@@ -65,7 +65,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
     let textView = ComposerTextView(frame: .zero)
     private let scrollView = NSScrollView()
     private let commandList = CommandListView()
-    private let chipRow = NSStackView()
+    private let chipRow = ChipFlow()
     private let controlRow = NSStackView()
     private lazy var modelChip = ControlChip(title: "Default model", menu: true, target: self, action: #selector(showModelMenu(_:)))
     private lazy var effortChip = ControlChip(title: "Effort", menu: true, target: self, action: #selector(showEffortMenu(_:)))
@@ -106,9 +106,6 @@ final class ComposerView: NSView, NSTextViewDelegate {
         commandList.isHidden = true
         commandList.onPick = { [weak self] index in self?.complete(index) }
 
-        chipRow.orientation = .horizontal
-        chipRow.spacing = Space.xs
-        chipRow.edgeInsets = NSEdgeInsets(top: Space.s, left: Space.s, bottom: 0, right: Space.s)
         chipRow.isHidden = true
         chipRow.setAccessibilityLabel("Sent with the next message")
 
@@ -132,6 +129,10 @@ final class ComposerView: NSView, NSTextViewDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
+        // The box takes the row's width beside the send button, whatever its controls measure.
+        setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        for inner in [stack, controlRow] { inner.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal) }
         textHeight = scrollView.heightAnchor.constraint(equalToConstant: Metric.composerMin)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor),
@@ -140,7 +141,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             commandList.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            chipRow.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            chipRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             controlRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             textHeight,
         ])
@@ -150,6 +151,13 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// In the input row beside the send button, the box takes all the width the button leaves. A stack's default
+    /// gravity areas would size it by its chips and controls instead, so it changed width as they changed.
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        (superview as? NSStackView)?.distribution = .fill
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -267,9 +275,9 @@ final class ComposerView: NSView, NSTextViewDelegate {
     // MARK: Chips
 
     private func rebuildChips() {
-        chipRow.setViews(chips.enumerated().map { index, chip in
+        chipRow.chips = chips.enumerated().map { index, chip in
             AttachmentChip(chip) { [weak self] in self?.onRemoveChip?(index) }
-        }, in: .leading)
+        }
         chipRow.isHidden = chips.isEmpty
     }
 
@@ -417,6 +425,57 @@ final class ControlChip: NSButton {
     }
 }
 
+/// The chips, left to right, wrapping onto more lines when the box is narrow, so every chip stays readable: what is
+/// sent is never hidden.
+private final class ChipFlow: NSView {
+    var chips: [NSView] = [] {
+        didSet {
+            oldValue.forEach { $0.removeFromSuperview() }
+            chips.forEach(addSubview)
+            invalidateIntrinsicContentSize()
+            needsLayout = true
+        }
+    }
+    private static let inset = Space.s
+    private static let gap = Space.xs
+
+    override var isFlipped: Bool { true }
+
+    /// Where each chip goes at `width`, and the height that takes.
+    private func arrange(width: CGFloat) -> (frames: [NSRect], height: CGFloat) {
+        let room = max(width - Self.inset * 2, 0)
+        var frames: [NSRect] = []
+        var x = Self.inset, y = Self.inset
+        for chip in chips {
+            let size = NSSize(width: min(chip.fittingSize.width, room), height: Metric.rowDense)
+            if x > Self.inset, x + size.width > Self.inset + room {
+                x = Self.inset
+                y += size.height + Self.gap
+            }
+            frames.append(NSRect(origin: NSPoint(x: x, y: y), size: size))
+            x += size.width + Self.gap
+        }
+        return (frames, chips.isEmpty ? 0 : (frames.last?.maxY ?? 0))
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: arrange(width: bounds.width).height)
+    }
+
+    override func layout() {
+        super.layout()
+        let layout = arrange(width: bounds.width)
+        zip(chips, layout.frames).forEach { $0.frame = $1 }
+        if frame.height != layout.height { invalidateIntrinsicContentSize() }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if widthChanged { invalidateIntrinsicContentSize() }
+    }
+}
+
 /// A chip above the text for something sent with the next message: a glyph, a short name and a remove button.
 private final class AttachmentChip: NSView {
     private let remove: () -> Void
@@ -442,7 +501,8 @@ private final class AttachmentChip: NSView {
         let label = NSTextField(labelWithString: chip.title)
         label.font = Theme.font(chip.kind == .file ? TextStyle.mono : TextStyle.callout)
         label.textColor = chip.kind == .unpinned ? Theme.muted : Theme.text
-        label.lineBreakMode = .byTruncatingMiddle
+        // A path keeps its file name; a quote or a title keeps its start.
+        label.lineBreakMode = chip.kind == .file || chip.kind == .unpinned ? .byTruncatingMiddle : .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Remove")?
             .withSymbolConfiguration(.init(pointSize: IconSize.small - 2, weight: .semibold)) ?? NSImage(), target: self, action: #selector(removeChip(_:)))
