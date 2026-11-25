@@ -7,6 +7,8 @@ extension MainWindowController {
         case "permission": chat.previewPermission()
         case "steps": chat.previewSteps()
         case "compose": chat.previewComposer(argument)
+        case "send": chat.send(argument) // a second message after -initialPrompt, e.g. with a fake CLI: -open "send:/compact"
+        case "newSession": chat.newSession() // as File ▸ New Session, also while a turn runs
         case "readonly": // "readonly:<ref>|<question>"
             guard !argument.isEmpty, let repo = store.selected else { break }
             let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)

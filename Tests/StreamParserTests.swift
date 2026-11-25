@@ -83,6 +83,22 @@ final class StreamParserTests: XCTestCase {
         XCTAssertNil(result.contextTokens, "a slash command makes no model call")
     }
 
+    func testSlashCommandsAsTheAppSendsThem() throws {
+        // Recorded with the app's own -traceFile: each message carries the app's uuid.
+        let events = try events("slash-commands")
+        let outputs = events.compactMap { if case .commandOutput(let text) = $0 { return text } else { return nil } }
+        XCTAssertEqual(outputs.count, 2)
+        XCTAssertTrue(outputs[0].hasPrefix("Current model:"), outputs[0])
+        XCTAssertTrue(outputs[1].hasPrefix("## Context Usage"), outputs[1])
+        let echoes = events.compactMap { if case .userEcho(let uuid, let text) = $0 { return (uuid, text) } else { return nil } }
+        XCTAssertEqual(echoes.map { String($0.1.prefix(29)) }, ["<command-name>/model</command", "<command-name>/context</comma"])
+        let started = events.compactMap { if case .commandLifecycle(let uuid, "started") = $0 { return uuid } else { return nil } }
+        XCTAssertEqual(started, echoes.map(\.0), "the echo of each command carries the uuid the app sent")
+        let results = events.compactMap { if case .turnDone(let result) = $0 { return result } else { return nil } }
+        XCTAssertEqual(results.map(\.localCommand), ["model", "context"])
+        XCTAssertEqual(results.map(\.totalCostUSD), [0, 0], "slash commands make no model call")
+    }
+
     func testLocalCommandOutputLineAndResultOnlyOutput() {
         // Shapes from the CLI's own schema: system/local_command_output, and a result that alone carries the output.
         XCTAssertEqual(parse(#"{"type":"system","subtype":"local_command_output","content":"Set model to Opus 5.5\n","uuid":"u","session_id":"s"}"#),

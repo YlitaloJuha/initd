@@ -37,19 +37,20 @@ final class PermissionBar: NSStackView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// Shows the request, or hides the bar when there is none.
-    func show(_ permission: ClaudeSession.Permission?) {
+    func show(_ permission: PermissionRequest?) {
         guard let permission else {
             isHidden = true
             return
         }
+        let detail = StreamText.detail(permission)
         let text = NSMutableAttributedString(string: "Claude wants to use ", attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: Theme.text])
-        text.append(NSAttributedString(string: permission.tool, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.strong]))
-        if !permission.detail.isEmpty {
-            text.append(NSAttributedString(string: "  " + permission.detail, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: Theme.muted]))
+        text.append(NSAttributedString(string: permission.label, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.strong]))
+        if !detail.isEmpty {
+            text.append(NSAttributedString(string: "  " + detail, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: Theme.muted]))
         }
         label.attributedStringValue = text
-        label.toolTip = permission.detail
-        alwaysButton.title = "Always Allow \(permission.tool)"
+        label.toolTip = detail
+        alwaysButton.title = "Always Allow \(permission.label)"
         isHidden = false
     }
 
