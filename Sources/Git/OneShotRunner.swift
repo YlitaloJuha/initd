@@ -28,21 +28,6 @@ enum OneShotRunner {
 
     static func markFailed(_ key: String) { failedAt[key] = Date() }
 
-    /// The answer to a request: from the cache when this exact request was answered before, else from one call.
-    /// For one-answer jobs; jobs with several items cache each item on its own (see `BranchController.summarise`).
-    static func object(for request: OneShotRequest) async -> [String: Any]? {
-        let key = request.key
-        if let cached = OneShotCache.shared.value(for: key), let data = cached.data(using: .utf8),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            return object
-        }
-        guard case .success(let reply) = await run(request),
-              let data = try? JSONSerialization.data(withJSONObject: reply.object, options: [.sortedKeys])
-        else { return nil }
-        OneShotCache.shared.set(String(decoding: data, as: UTF8.self), for: key, job: request.job, model: reply.model, costUSD: reply.costUSD)
-        return reply.object
-    }
-
     // MARK: The process
 
     /// An empty folder of its own, so nothing in the working folder can reach the call.
@@ -149,14 +134,10 @@ final class OneShotCache: @unchecked Sendable {
         url = folder.appendingPathComponent(OneShotStore.fileName)
         let now = Date()
         let loaded = (try? Data(contentsOf: url)).flatMap(OneShotStore.decode) ?? [:]
-        let kept = OneShotStore.pruned(loaded, now: now)
-        // The first cache moves over once; the old file is then removed so nothing can grow in it.
-        let old = folder.appendingPathComponent(OneShotStore.version1FileName)
-        let version1 = (try? Data(contentsOf: old)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
-        if version1 != nil { try? FileManager.default.removeItem(at: old) }
-        let migrated = OneShotStore.migrated(version1: version1 ?? [:], now: now)
-        entries = kept.merging(migrated) { current, _ in current }
-        if kept.count != loaded.count || version1 != nil { scheduleWrite() }
+        entries = OneShotStore.pruned(loaded, now: now)
+        // The first cache was keyed by strings nothing builds any more: remove it so nothing can grow in it.
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(OneShotStore.version1FileName))
+        if entries.count != loaded.count { scheduleWrite() }
     }
 
     func value(for key: String) -> String? {
@@ -197,31 +178,5 @@ final class OneShotCache: @unchecked Sendable {
             lock.unlock()
             if let data = OneShotStore.encode(snapshot) { try? data.write(to: url, options: .atomic) }
         }
-    }
-}
-
-/// The old string-keyed cache, kept for the pull request desk until it moves to `OneShotCache` with content keys.
-/// Its entries live in `summaries-v2.json` under `OneShotStore.legacyKey`, so the ones nobody reads expire like any other.
-final class SummaryCache {
-    static let shared = SummaryCache()
-
-    func value(for key: String) -> String? { OneShotCache.shared.value(for: OneShotStore.legacyKey(key)) }
-
-    func set(_ value: String, for key: String) {
-        OneShotCache.shared.set(value, for: OneShotStore.legacyKey(key), job: "legacy")
-    }
-}
-
-/// The first one-shot entry points, kept so the pull request desk compiles unchanged. Both now run isolated, pinned
-/// and schema-checked through `OneShotRunner`, and identical prompts are answered from the cache.
-enum Summariser {
-    static func text(_ prompt: String) async -> String? {
-        await OneShotRunner.object(for: LegacyOneShot.textRequest(prompt)).flatMap(LegacyOneShot.text)
-    }
-
-    static func json(_ prompt: String) async -> [String: Any]? {
-        guard let object = await OneShotRunner.object(for: LegacyOneShot.mapRequest(prompt)) else { return nil }
-        let map = LegacyOneShot.map(object)
-        return map.isEmpty ? nil : map
     }
 }

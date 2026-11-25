@@ -317,15 +317,17 @@ struct PullRequestDesk: View {
                     Text(row.depth.tier.rawValue)
                         .textStyle(TextStyle.callout.weight(.medium))
                         .foregroundStyle(row.depth.tier == .careful ? Color.themeModified : Color.themeMuted)
-                    PRWhyButton(expanded: open) {
-                        if open { explained.remove(row.id) } else { explained.insert(row.id) }
-                    }
-                    .help("Why \(row.depth.tier.rawValue.lowercased()) for \(request.repoName)#\(request.number)")
+                    // The shared "Why?" pair: the button sits beside the tier, the reason opens below the row's facts.
+                    WhyButton(isOpen: Binding(
+                        get: { explained.contains(row.id) },
+                        set: { if $0 { explained.insert(row.id) } else { explained.remove(row.id) } }
+                    ))
+                    .padding(.trailing, -Metric.buttonPadCompact)
                 }
                 .fixedSize()
             }
             if open {
-                ReviewDepthWhy(depth: row.depth)
+                WhyText(why: row.depth.explanation, sources: [TeachingSources.smallCLs, TeachingSources.riskTiered])
                     .padding(.vertical, Space.xs)
             }
             if let summary = store.summaries[row.id] {
@@ -407,65 +409,6 @@ struct PullRequestDesk: View {
             if !cloned { Text("Not cloned in this workspace") }
         }
         .disabled(!cloned)
-    }
-}
-
-// MARK: - Why?
-
-/// "Why?" as a quiet text button: `callout` in `muted`, `text` under the pointer.
-/// Replace with the shared teaching component (`WhyDisclosure`) once it lands.
-private struct PRWhyButton: View {
-    let expanded: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Text("Why?")
-                .textStyle(TextStyle.callout)
-                .foregroundStyle(hovering || expanded ? Color.themeText : Color.themeMuted)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityLabel("Why?")
-        .accessibilityValue(expanded ? "expanded" : "collapsed")
-    }
-}
-
-/// The reasons behind a review depth, inline under the row. Private on purpose: the shared "Why?" disclosure
-/// (`WhyDisclosure(depth.explanation, source:)`) should replace this view and `PRWhyButton` once it lands.
-private struct ReviewDepthWhy: View {
-    let depth: ReviewDepth
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Text(ReviewDepth.lead)
-                .textStyle(TextStyle.callout)
-                .foregroundStyle(Color.themeText)
-            Text(depth.tier.rawValue + ":")
-                .textStyle(TextStyle.callout.weight(.medium))
-                .foregroundStyle(Color.themeText)
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                ForEach(depth.reasons, id: \.self) { reason in
-                    Text(verbatim: "• " + reason.prefix(1).uppercased() + reason.dropFirst())
-                        .textStyle(TextStyle.callout)
-                        .foregroundStyle(Color.themeText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.leading, Space.m)
-            Text(ReviewDepth.guidance)
-                .textStyle(TextStyle.callout)
-                .foregroundStyle(Color.themeMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(ReviewDepth.sources)
-                .textStyle(TextStyle.caption)
-                .foregroundStyle(Color.themeMuted)
-        }
-        .padding(.leading, Space.l)
-        .textSelection(.enabled)
-        .accessibilityElement(children: .combine)
     }
 }
 

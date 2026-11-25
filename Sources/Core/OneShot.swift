@@ -263,34 +263,3 @@ enum CatchUpSummary {
         return trimmed.isEmpty ? nil : trimmed
     }
 }
-
-/// Calls whose prompt was written before structured answers existed (`Summariser.text` and `Summariser.json`).
-/// They get the same isolation and caching; new code should use an `ItemsJob` or its own schema instead.
-enum LegacyOneShot {
-    static func textRequest(_ prompt: String) -> OneShotRequest {
-        OneShotRequest(job: "legacy-text", prompt: prompt, schema: JSONSchema.text(JSONSchema.object(["text": JSONSchema.string])))
-    }
-
-    static func text(_ object: [String: Any]) -> String? {
-        let text = (object["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? nil : text
-    }
-
-    /// For prompts that ask for "a JSON object whose keys are …": the keys come back as items, since a schema
-    /// cannot name keys it does not know in advance.
-    static func mapRequest(_ prompt: String) -> OneShotRequest {
-        let entry = JSONSchema.object(["key": JSONSchema.string, "value": JSONSchema.string])
-        let schema = JSONSchema.text(JSONSchema.object(["entries": JSONSchema.array(of: entry)]))
-        let note = "\n\nGive each key and its text as one entry, with the key spelt exactly as asked."
-        return OneShotRequest(job: "legacy-map", prompt: prompt + note, schema: schema)
-    }
-
-    static func map(_ object: [String: Any]) -> [String: String] {
-        var found: [String: String] = [:]
-        for entry in object["entries"] as? [[String: Any]] ?? [] {
-            guard let key = entry["key"] as? String, let value = entry["value"] as? String, found[key] == nil else { continue }
-            found[key] = value
-        }
-        return found
-    }
-}
