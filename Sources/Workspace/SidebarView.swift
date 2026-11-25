@@ -40,11 +40,7 @@ struct SidebarView: View {
                     case .files:
                         if let repo = store.activeRepo {
                             ChangesList(files: files)
-                            HStack(spacing: 0) {
-                                SidebarHeader(repo.name)
-                                IgnoredFilesToggle()
-                            }
-                            FilesView(repo: repo, files: files, run: run)
+                            FilesPane(repo: repo, files: files, run: run)
                         } else {
                             Text("Choose a repo first")
                                 .foregroundStyle(Color.themeMuted)
@@ -122,23 +118,6 @@ struct SidebarView: View {
             }
             .padding(.bottom, 8)
         }
-    }
-}
-
-/// Shows or hides the folders the file list normally skips (.git, node_modules, virtual environments, build output).
-struct IgnoredFilesToggle: View {
-    @AppStorage("showIgnoredFiles") private var showAll = false
-
-    var body: some View {
-        Button { showAll.toggle() } label: {
-            Image(systemName: showAll ? "eye" : "eye.slash")
-                .font(.system(size: 11))
-                .foregroundStyle(showAll ? Color.themeText : Color.themeFaint)
-                .frame(width: 24, height: 24)
-        }
-        .buttonStyle(.plain)
-        .padding(.trailing, 8)
-        .help(showAll ? "Showing everything. Click to hide .git, node_modules, virtual environments and build folders." : "Hiding .git, node_modules, virtual environments and build folders. Click to show them.")
     }
 }
 

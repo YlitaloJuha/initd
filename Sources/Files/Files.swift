@@ -1,37 +1,5 @@
 import SwiftUI
 
-// MARK: - Tree
-
-final class FileNode: Identifiable {
-    let url: URL
-    let isDirectory: Bool
-    var id: String { url.path }
-    var name: String { url.lastPathComponent }
-
-    private static let skipped: Set<String> = [".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", "DerivedData", ".DS_Store", ".next", "target"]
-
-    /// When true, nothing is skipped: dependency, build and git folders are listed too.
-    let showAll: Bool
-
-    init(url: URL, isDirectory: Bool, showAll: Bool = false) {
-        self.url = url
-        self.isDirectory = isDirectory
-        self.showAll = showAll
-    }
-
-    /// Read on first use, so only the folders you open are ever listed.
-    lazy var children: [FileNode]? = {
-        guard isDirectory else { return nil }
-        let items = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [])) ?? []
-        return items
-            .filter { showAll || !Self.skipped.contains($0.lastPathComponent) }
-            .map { FileNode(url: $0, isDirectory: (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false, showAll: showAll) }
-            .sorted { ($0.isDirectory ? 0 : 1, $0.name.lowercased()) < ($1.isDirectory ? 0 : 1, $1.name.lowercased()) }
-    }()
-
-    lazy var runnable: Runnable? = Runnable(file: url)
-}
-
 // MARK: - What can be run, and with what
 
 struct ScriptArgument: Identifiable, Hashable {
@@ -53,6 +21,12 @@ struct Runnable {
     /// True when the file declares parameters worth a form.
     let takesParameters: Bool
 
+    /// True for names that may run, decided from the name alone, so the tree only reads the files that might.
+    static func mightRun(_ name: String) -> Bool {
+        name == "package.json" || name == "Makefile" || name.hasSuffix(".py") || name.hasSuffix(".sh")
+    }
+
+    /// Reads Python and package.json files: call it off the main thread.
     init?(file: URL) {
         let name = file.lastPathComponent
         switch (file.pathExtension, name) {
@@ -195,156 +169,12 @@ struct Runnable {
     """#
 }
 
-// MARK: - Views
-
-struct FilesView: View {
-    let repo: Repo
-    @ObservedObject var files: FilesModel
-    /// Off by default: .git, node_modules, virtual environments and build folders stay out of the way.
-    @AppStorage("showIgnoredFiles") private var showAll = false
-    /// (title, command, working directory)
-    var run: (String, [String], URL) -> Void
-
-    private func relative(_ node: FileNode) -> String {
-        let root = repo.url.path
-        return node.url.path.hasPrefix(root + "/") ? String(node.url.path.dropFirst(root.count + 1)) : node.name
-    }
-
-    /// Open folders, by path. Remembered per repo.
-    @State private var expanded: Set<String> = []
-    private var expandedKey: String { "expanded:" + repo.id }
-
-    private struct Entry: Identifiable {
-        let node: FileNode
-        let depth: Int
-        var id: String { node.id }
-    }
-
-    /// The tree as the rows now showing: each open folder is followed by its children, one level deeper.
-    private func entries() -> [Entry] {
-        var rows: [Entry] = []
-        func walk(_ nodes: [FileNode], _ depth: Int) {
-            for node in nodes {
-                rows.append(Entry(node: node, depth: depth))
-                if node.isDirectory, expanded.contains(node.id) { walk(node.children ?? [], depth + 1) }
-            }
-        }
-        walk(FileNode(url: repo.url, isDirectory: true, showAll: showAll).children ?? [], 0)
-        return rows
-    }
-
-    private func toggle(_ node: FileNode) {
-        if expanded.contains(node.id) { expanded.remove(node.id) } else { expanded.insert(node.id) }
-        UserDefaults.standard.set(Array(expanded), forKey: expandedKey)
-    }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(entries()) { entry in
-                    let node = entry.node
-                    FileRow(
-                        node: node, repo: repo, depth: entry.depth, isExpanded: expanded.contains(node.id),
-                        change: files.status(of: relative(node)), folderChanged: node.isDirectory && files.folderHasChanges(relative(node)),
-                        isOpen: files.openPath == relative(node), run: run, toggle: { toggle(node) }
-                    )
-                }
-            }
-            .padding(.bottom, 6)
-        }
-        .onAppear { expanded = Set(UserDefaults.standard.stringArray(forKey: expandedKey) ?? []) }
-        .id(repo.id + (showAll ? "+all" : ""))
-    }
-}
-
-private struct FileRow: View {
-    let node: FileNode
-    let repo: Repo
-    let depth: Int
-    let isExpanded: Bool
-    let change: Change?
-    let folderChanged: Bool
-    let isOpen: Bool
-    var run: (String, [String], URL) -> Void
-    var toggle: () -> Void
-
-    @State private var hovering = false
-    @State private var showingForm = false
-
-    var body: some View {
-        HStack(spacing: 5) {
-            // The whole row opens a folder, not only this arrow.
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color.themeMuted)
-                .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                .animation(.easeOut(duration: 0.12), value: isExpanded)
-                .opacity(node.isDirectory ? 1 : 0)
-                .frame(width: 10)
-                .padding(.leading, CGFloat(depth) * 12)
-            Image(systemName: node.isDirectory ? (isExpanded ? "folder.fill" : "folder") : "doc")
-                .foregroundStyle(.tertiary)
-                .frame(width: 16)
-            Text(node.name).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(change?.color ?? (isOpen ? Color(nsColor: Theme.strong) : Color.themeText))
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint(node.isDirectory ? (isExpanded ? "Closes the folder" : "Opens the folder") : "Opens the file")
-                .accessibilityAction { activate() }
-            Spacer(minLength: 2)
-            if folderChanged {
-                Circle().fill(Change.modified).frame(width: 6, height: 6).help("Contains uncommitted changes")
-            }
-            if let change {
-                Text(change.status).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(change.color)
-            }
-            if let runnable = node.isDirectory ? nil : node.runnable {
-                if !runnable.takesParameters || runnable.kind == .python {
-                    iconButton("play.fill", help: "Run with the last values") {
-                        let saved = UserDefaults.standard.stringArray(forKey: "run:" + node.id) ?? []
-                        run(node.name, runnable.baseCommand(repo: repo.url) + saved, runnable.directory)
-                    }
-                }
-                if runnable.takesParameters {
-                    iconButton("slider.horizontal.3", help: "Run with parameters…") { showingForm = true }
-                        .popover(isPresented: $showingForm, arrowEdge: .trailing) {
-                            ParameterForm(node: node, runnable: runnable, repo: repo) { arguments in
-                                showingForm = false
-                                run(node.name, runnable.baseCommand(repo: repo.url) + arguments, runnable.directory)
-                            }
-                        }
-                }
-            }
-        }
-        .font(.system(size: 13))
-        .foregroundStyle(Color.themeText)
-        .padding(.leading, 10)
-        .padding(.trailing, 10)
-        .frame(height: 22)
-        .background(isOpen ? Color.themeSelection : hovering ? Color.themeSelection.opacity(0.5) : Color.clear)
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .onTapGesture { activate() }
-    }
-
-    /// A click anywhere on the row: folders open or close, files show in the viewer.
-    private func activate() {
-        if node.isDirectory { toggle() } else { NotificationCenter.default.post(name: .openFile, object: node.url) }
-    }
-
-    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 10)).frame(width: 18, height: 18)
-        }
-        .buttonStyle(.borderless)
-        .opacity(hovering || showingForm ? 1 : 0.35)
-        .help(help)
-    }
-}
+// MARK: - Parameters
 
 /// The script's own arguments as a form: text for values, a picker for choices, switches for flags.
 /// The exact command builds underneath as you fill it in.
 struct ParameterForm: View {
-    let node: FileNode
+    let file: URL
     let runnable: Runnable
     let repo: Repo
     var submit: ([String]) -> Void
@@ -371,7 +201,7 @@ struct ParameterForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(node.name).font(.headline)
+                Text(file.lastPathComponent).font(.headline)
                 if !summary.isEmpty { Text(summary).font(.callout).foregroundStyle(.secondary) }
             }
 
@@ -396,8 +226,8 @@ struct ParameterForm: View {
                 Text("Defaults are left out of the command").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
                 Button("Run") {
-                    UserDefaults.standard.set(built, forKey: "run:" + node.id)
-                    UserDefaults.standard.set(values, forKey: "values:" + node.id)
+                    UserDefaults.standard.set(built, forKey: "run:" + file.path)
+                    UserDefaults.standard.set(values, forKey: "values:" + file.path)
                     submit(built)
                 }
                 .keyboardShortcut(.defaultAction)
@@ -410,7 +240,7 @@ struct ParameterForm: View {
             let (doc, found) = await runnable.inspect()
             summary = doc
             arguments = found
-            let saved = UserDefaults.standard.dictionary(forKey: "values:" + node.id) as? [String: String] ?? [:]
+            let saved = UserDefaults.standard.dictionary(forKey: "values:" + file.path) as? [String: String] ?? [:]
             for argument in found { values[argument.name] = saved[argument.name] ?? argument.defaultValue ?? "" }
             loaded = true
         }
