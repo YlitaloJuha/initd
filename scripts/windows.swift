@@ -1,4 +1,4 @@
-// Lists the windows of one process: "<window id> <width> <height>" per line, largest first.
+// Lists the windows and panels of one process: "<window id> <width> <height>" per line, largest first.
 // usage: swift scripts/windows.swift <pid>
 import CoreGraphics
 import Foundation
@@ -9,7 +9,9 @@ guard CommandLine.arguments.count > 1, let pid = Int(CommandLine.arguments[1]) e
 }
 let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
 var found: [(Int, Int, Int)] = []
-for window in all where (window[kCGWindowOwnerPID as String] as? Int) == pid && (window[kCGWindowLayer as String] as? Int) == 0 {
+// Layer 0 is ordinary windows; floating panels (the Cmd-K palette, popovers) sit a little above. Menu bar items are
+// far higher and are left out.
+for window in all where (window[kCGWindowOwnerPID as String] as? Int) == pid && (window[kCGWindowLayer as String] as? Int ?? 99) < 20 {
     let bounds = window[kCGWindowBounds as String] as? [String: Any] ?? [:]
     let width = Int((bounds["Width"] as? Double) ?? 0), height = Int((bounds["Height"] as? Double) ?? 0)
     if width > 200, height > 120 { found.append((window[kCGWindowNumber as String] as? Int ?? 0, width, height)) }

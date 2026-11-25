@@ -90,7 +90,33 @@ git switch -q main; print 'timeout: 30' >> config/settings.yml
 as Jonas commit -q -am "Add a request timeout"; git push -q origin main; git reset -q --hard HEAD~1; git fetch -q
 git switch -q feat/readme-steps
 
-# Uncommitted work: one edit, one new file.
+# Things a reader needs to be tried on: a guide with front matter, links and an image; the repo's own instruction
+# file; a long file; a binary file.
+cat > docs/guide.md <<'EOF'
+---
+title: Working on the shop
+owner: Aiko
+---
+
+# Working on the shop
+
+Start with the [architecture](architecture.md), then read `src/cart.ts`.
+
+![Request path](diagram.png)
+
+- [ ] Run `make test` before every pull request
+- [x] Keep the seed script idempotent
+
+> Totals are rounded per line. See the [README](../README.md#run-it).
+EOF
+print "# demo\n\nA small shop back end.\n\n- Test: \`make test\`\n- Run: \`make dev\`\n- Totals are rounded per line, never per order." > CLAUDE.md
+print -n "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" | base64 -d > docs/diagram.png
+mkdir -p data; print "order,customer,region,total" > data/orders.csv
+for i in {1..4000}; do print "$i,acme-$((i % 37)),eu,$((i * 7 % 500)).00"; done >> data/orders.csv
+git add -A; as Tess commit -q -m "Add a guide, the instruction file and sample orders"
+
+# Uncommitted work: one edit to prose, one to code, one new file.
+print "export const VAT = 0.24;" >> src/cart.ts
 print "\nSee docs/architecture.md for the request path." >> README.md
 print '"""Re-send invoices that failed."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--since", help="ISO date")\nprint(parser.parse_args())' > scripts/backfill.py
 echo "$ws"

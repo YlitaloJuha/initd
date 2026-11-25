@@ -9,7 +9,8 @@
 #   -repo demo  -sidebar files  -appearance light  -open file:README.md  -open diff:README.md
 #   -open palette  -open prs  -open screen:home  -open settings  -open permission  -open steps
 #   -initialPrompt "…"  (starts a real Claude turn: add  -model haiku -ownPermissionPrompts YES)
-# Environment: INITD_WS=<folder> to use another workspace; KEEP=1 to leave the app running.
+# Environment: INITD_WS=<folder> to use another workspace; KEEP=1 to leave the app running (it prints the pid:
+# press controls with scripts/press.swift, picture the result with scripts/snap.sh, then kill that pid yourself).
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app="$root/build/Build/Products/Debug/initd.app"
 [ -d "$app" ] || { echo "No Debug build yet: run scripts/build.sh"; exit 1; }
@@ -26,9 +27,5 @@ sleep "$wait"
 pid=$(pgrep -n -f "$binary")
 [ -n "$pid" ] || { echo "The app is not running (crashed on launch?)"; exit 1; }
 
-n=0
-swift "$root/scripts/windows.swift" "$pid" | while read id width height; do
-  n=$((n + 1))
-  screencapture -x -o -l "$id" "$out-$n.png" && sips -Z 1600 "$out-$n.png" >/dev/null && echo "$out-$n.png ${width}x${height}"
-done
-[ -n "$KEEP" ] || kill "$pid" 2>/dev/null
+"$root/scripts/snap.sh" "$pid" "$out"
+if [ -n "$KEEP" ]; then echo "pid $pid"; else kill "$pid" 2>/dev/null; fi
