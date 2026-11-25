@@ -79,17 +79,17 @@ enum HealthCatalog {
         ),
         HealthCheck(
             id: "I3", title: "Dead references", group: .instructions, priority: .must,
-            why: "Agents follow what instruction files tell them, so a path or command that no longer exists sends Claude looking for something that isn't there. Claude Code's own /doctor prompt-audit looks for the same thing.",
+            why: "Agents follow what instruction files tell them, so a path or command that no longer exists sends Claude looking for something that isn't there. Claude Code's own `/doctor prompt-audit` looks for the same thing.",
             sources: [TeachingSources.agentsStudy, TeachingSources.claudeMemory]
         ),
         HealthCheck(
             id: "I2", title: "AGENTS.md and CLAUDE.md", group: .instructions, priority: .must,
-            why: "Claude Code reads AGENTS.md only when there's no CLAUDE.md, while most other coding agents read AGENTS.md. With both and no import, people edit one while Claude follows the other. A line @AGENTS.md in CLAUDE.md joins them.",
+            why: "Claude Code reads AGENTS.md only when there's no CLAUDE.md, while most other coding agents read AGENTS.md. With both and no import, people edit one while Claude follows the other. A line `@AGENTS.md` in CLAUDE.md joins them.",
             sources: [TeachingSources.claudeMemory, TeachingSources.agentsMD]
         ),
         HealthCheck(
             id: "P1", title: "PLC safety folders", group: .safety, priority: .must,
-            why: "Code that guards people and machines should change only when a person decides to change it. A line in the instructions asks Claude not to touch it; a deny rule in .claude/settings.json makes Claude's edit tools refuse, in every permission mode. Shell commands can still write files unless the sandbox is on.",
+            why: "Code that guards people and machines should change only when a person decides to change it. A line in the instructions asks Claude not to touch it; a deny rule in `.claude/settings.json` makes Claude's edit tools refuse, in every permission mode. Shell commands can still write files unless the sandbox is on.",
             sources: [TeachingSources.claudeBestPractices]
         ),
         HealthCheck(
@@ -108,21 +108,21 @@ enum HealthCatalog {
         ),
         HealthCheck(
             id: "S3", title: ".gitignore", group: .safety, priority: .should,
-            why: "Build output and caches change on every run. Tracked, they bury real changes in noise and make every diff, Claude's included, look bigger than it is. A .env that isn't ignored is one git add -A away from being committed."
+            why: "Build output and caches change on every run. Tracked, they bury real changes in noise and make every diff, Claude's included, look bigger than it is. A `.env` that isn't ignored is one `git add -A` away from being committed."
         ),
         HealthCheck(
             id: "C3", title: "Line endings", group: .collaboration, priority: .should,
-            why: "In a team that edits on both Windows and Mac, line endings can flip with every save. Without a rule in .gitattributes, a one-line change can show as the whole file changing, which hides the real change from review.",
+            why: "In a team that edits on both Windows and Mac, line endings can flip with every save. Without a rule in `.gitattributes`, a one-line change can show as the whole file changing, which hides the real change from review.",
             sources: [TeachingSources.gitattributes]
         ),
         HealthCheck(
             id: "I4", title: "Instruction file length", group: .instructions, priority: .should,
-            why: "Anthropic's guidance is to keep each CLAUDE.md under 200 lines, because all of it is loaded into every session. Rules for one folder can move to .claude/rules with a paths filter, and procedures to skills, so they load only when needed.",
+            why: "Anthropic's guidance is to keep each CLAUDE.md under 200 lines, because all of it is loaded into every session. Rules for one folder can move to .claude/rules with a `paths` filter, and procedures to skills, so they load only when needed.",
             sources: [TeachingSources.claudeMemory, TeachingSources.instructionBloat]
         ),
         HealthCheck(
             id: "I7", title: "Personal Claude files", group: .instructions, priority: .should,
-            why: "CLAUDE.local.md and .claude/settings.local.json hold your own instructions and the commands you've allowed. Committed, they become everyone's, including permissions you granted only for yourself.",
+            why: "`CLAUDE.local.md` and `.claude/settings.local.json` hold your own instructions and the commands you've allowed. Committed, they become everyone's, including permissions you granted only for yourself.",
             sources: [TeachingSources.claudeMemory, TeachingSources.claudeSettings]
         ),
     ]

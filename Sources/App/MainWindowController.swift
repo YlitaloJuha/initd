@@ -60,7 +60,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let team = TeamStore()
         let teamScreen = PaneHost(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
         let homeRepo = PaneHost(rootView: HomeView(store: store))
-        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer, .homeRepo: homeRepo, .team: teamScreen])
+        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer, .homeRepo: homeRepo, .team: teamScreen, .health: Self.makeHealthPane(workspace: store, activity: activity)])
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 380
 
@@ -478,7 +478,7 @@ final class DeskActions {
 
 /// The middle pane: the conversation, with the catch-up or the pull request desk laid over it.
 final class ContentViewController: NSViewController {
-    enum Overlay: Hashable { case desk, home, file, homeRepo, team }
+    enum Overlay: Hashable { case desk, home, file, homeRepo, team, health }
 
     private let chat: ChatViewController
     private let overlays: [Overlay: NSViewController]

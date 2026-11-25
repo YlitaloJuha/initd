@@ -8,6 +8,11 @@ final class TokenUsageTests: XCTestCase {
     private let adopted = [
         "Sources/App/BlockLayoutManager.swift",
         "Sources/App/Components.swift",
+        "Sources/App/SettingsView.swift",
+        "Sources/Health/HealthView.swift",
+        "Sources/Health/SecretMark.swift",
+        "Sources/Teaching/Explained.swift",
+        "Sources/Teaching/TermPopover.swift",
         "Sources/Browser/BrowserViewController.swift",
         "Sources/Pins/Pins.swift",
         "Sources/Workspace/CatchUp.swift",

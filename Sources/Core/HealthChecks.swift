@@ -223,15 +223,16 @@ enum HealthChecks {
         let missing = Array(Set(probes.filter { !files.isIgnored($0.path) }.map(\.shown))).sorted()
         if !envs.isEmpty {
             return HealthResult(
-                "S3", .fails, "\(code(envs[0])) isn't ignored, so the next `git add -A` commits it.",
+                "S3", .fails, "\(code(envs[0])) isn't ignored, so the next `git add -A` commits it."
+                    + (missing.isEmpty ? "" : " Also not covered: \(missing.map(code).joined(separator: ", "))."),
                 evidence: envs + missing,
                 fix: "Add these to .gitignore: \((envs + missing).joined(separator: ", ")). If any are already tracked, untrack them and tell me what you removed.",
                 priority: .must
             )
         }
-        guard !missing.isEmpty else { return HealthResult("S3", .passes, ".gitignore covers build output and caches.") }
+        guard !missing.isEmpty else { return HealthResult("S3", .passes, "`.gitignore` covers build output and caches.") }
         return HealthResult(
-            "S3", .fails, ".gitignore doesn't cover \(missing.map(code).joined(separator: ", ")).",
+            "S3", .fails, "`.gitignore` doesn't cover \(missing.map(code).joined(separator: ", ")).",
             evidence: missing,
             fix: "Add these to .gitignore: \(missing.joined(separator: ", ")). If any are already tracked, untrack them and tell me what you removed."
         )
