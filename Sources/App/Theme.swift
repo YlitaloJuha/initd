@@ -38,6 +38,34 @@ enum Theme {
         }
     }
 
+    /// Saved transcripts (RTF) keep only the plain colour that was showing when they were written.
+    /// This maps such a colour back to the theme colour it came from, so it follows the appearance again.
+    /// Text and fills are looked up separately: light-mode text and the dark editor background are the same grey.
+    static func rethemed(_ color: NSColor, fill: Bool) -> NSColor {
+        guard let plain = color.usingColorSpace(.sRGB) else { return color }
+        return (fill ? fills : inks)[rgb(plain)] ?? color
+    }
+
+    private static let inks = palette([text, strong, muted, faint, accent, added, removed, modified, syntaxKeyword, syntaxString, syntaxComment, syntaxNumber])
+    private static let fills = palette([background, side, raised, codeBackground, selection, border, inputBorder])
+
+    private static func rgb(_ c: NSColor) -> UInt32 {
+        UInt32((c.redComponent * 255).rounded()) << 16 | UInt32((c.greenComponent * 255).rounded()) << 8 | UInt32((c.blueComponent * 255).rounded())
+    }
+
+    private static func palette(_ colors: [NSColor]) -> [UInt32: NSColor] {
+        var map: [UInt32: NSColor] = [:]
+        for name in [NSAppearance.Name.darkAqua, .aqua] {
+            NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+                for color in colors {
+                    guard let plain = color.usingColorSpace(.sRGB) else { continue }
+                    if map[rgb(plain)] == nil { map[rgb(plain)] = color }
+                }
+            }
+        }
+        return map
+    }
+
     private static func dynamic(dark: UInt32, light: UInt32) -> NSColor {
         NSColor(name: nil) { appearance in
             let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light

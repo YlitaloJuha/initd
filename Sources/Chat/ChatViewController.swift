@@ -410,7 +410,15 @@ final class ChatViewController: NSViewController {
         guard let data = try? Data(contentsOf: storeURL(conversation.target, "rtf")),
               let text = NSAttributedString(rtf: data, documentAttributes: nil), text.length > 0
         else { return false }
-        conversation.storage.setAttributedString(text)
+        // RTF stores plain colours; put the theme's own back so the transcript follows light and dark.
+        let restored = NSMutableAttributedString(attributedString: text)
+        let whole = NSRange(location: 0, length: restored.length)
+        for attribute in [NSAttributedString.Key.foregroundColor, .backgroundColor] {
+            restored.enumerateAttribute(attribute, in: whole) { value, range, _ in
+                if let color = value as? NSColor { restored.addAttribute(attribute, value: Theme.rethemed(color, fill: attribute == .backgroundColor), range: range) }
+            }
+        }
+        conversation.storage.setAttributedString(restored)
         if let id = try? String(contentsOf: storeURL(conversation.target, "session"), encoding: .utf8), !id.isEmpty {
             conversation.session.resume(id.trimmingCharacters(in: .whitespacesAndNewlines))
         }
