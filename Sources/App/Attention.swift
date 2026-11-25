@@ -3,12 +3,14 @@ import UserNotifications
 
 /// Everything that tells you something needs you while the window is not in front:
 /// the Dock badge, a menu bar item, and notifications you can answer in place.
-/// It stays quiet otherwise: the menu bar item only exists while something is running or waiting.
+/// It stays quiet otherwise: the menu bar item only exists while a conversation is not idle.
+/// What it shows comes from one place, the needs-you state of each conversation (`NeedsYou` in Sources/Core).
 final class Attention: NSObject, UNUserNotificationCenterDelegate {
+    /// One conversation and its state.
     struct SessionLine {
         let id: String
         let title: String
-        let waiting: Bool
+        let state: NeedsYou.State
     }
 
     /// (conversation id, allow) from a notification's buttons.
@@ -35,25 +37,49 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: Badge and menu bar
 
-    func update(_ sessions: [SessionLine]) {
-        let waiting = sessions.filter(\.waiting).count
-        NSApp.dockTile.badgeLabel = waiting > 0 ? "\(waiting)" : nil
+    /// What the menu bar item says now ("2 need you", "1 ready", "1 working"), or "hidden". For launch-action reports.
+    private(set) var menuBarTitle = "hidden"
 
-        statusItem.isVisible = !sessions.isEmpty
-        guard !sessions.isEmpty else { return }
-        let working = sessions.count - waiting
-        statusItem.button?.title = waiting > 0 ? " \(waiting) waiting" : " \(working)"
+    /// The Dock badge counts conversations that need you, nothing else. The menu bar item shows while any
+    /// conversation is not idle, each with its state line.
+    func update(_ sessions: [SessionLine]) {
+        let waiting = sessions.filter(\.state.needsYou).count
+        let label = waiting > 0 ? "\(waiting)" : nil
+        if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
+
+        let shown = sessions.filter { $0.state != .idle && $0.state != .stopped }
+            .sorted { ($0.state.rank, $0.title) < ($1.state.rank, $1.title) }
+        statusItem.isVisible = !shown.isEmpty
+        guard !shown.isEmpty else {
+            menuBarTitle = "hidden"
+            return
+        }
+        let ready = shown.filter { if case .ready = $0.state { return true } else { return false } }.count
+        let working = shown.filter { if case .working = $0.state { return true } else { return false } }.count
+        let failed = shown.count - waiting - ready - working
+        menuBarTitle = waiting > 0 ? "\(waiting) need you" : failed > 0 ? "\(failed) stopped" : ready > 0 ? "\(ready) ready" : "\(working) working"
+        statusItem.button?.title = " " + menuBarTitle
 
         let menu = NSMenu()
-        for session in sessions.sorted(by: { $0.waiting && !$1.waiting }) {
+        for session in shown {
             let item = NSMenuItem(title: session.title, action: #selector(open(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = session.id
-            item.subtitle = session.waiting ? "Waiting for you" : "Working"
-            item.image = NSImage(systemSymbolName: session.waiting ? "exclamationmark.circle" : "circle.dotted", accessibilityDescription: nil)
+            item.subtitle = session.state.line
+            item.image = NSImage(systemSymbolName: Self.symbol(session.state), accessibilityDescription: nil)
             menu.addItem(item)
         }
         statusItem.menu = menu
+    }
+
+    private static func symbol(_ state: NeedsYou.State) -> String {
+        switch state {
+        case .waiting: return "exclamationmark.circle"
+        case .failed: return "exclamationmark.triangle"
+        case .ready: return "checkmark.circle"
+        case .working: return "circle.dotted"
+        case .idle, .stopped: return "circle"
+        }
     }
 
     @objc private func open(_ sender: NSMenuItem) {
@@ -64,21 +90,26 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: Notifications
 
-    /// Only notifies while the app is in the background; in front, the window already shows it.
-    func notify(title: String, body: String, conversationID: String, isPermission: Bool) {
-        guard !NSApp.isActive else { return }
+    /// One notice per change into a state that wants attention (`NeedsYou.Tracker` never repeats one). Only while the
+    /// app is in the background, and never for scripts (`-background YES`): in front, the window already shows it.
+    /// Clicking opens the conversation; a permission keeps its Allow and Deny buttons.
+    func notify(_ notice: NeedsYou.Notice) {
+        guard !NSApp.isActive, !UserDefaults.standard.bool(forKey: "background") else { return }
         let center = UNUserNotificationCenter.current()
         let post = {
             let content = UNMutableNotificationContent()
-            content.title = title
-            content.body = body
-            content.userInfo = ["conversation": conversationID]
-            content.threadIdentifier = conversationID
-            if isPermission {
-                content.categoryIdentifier = Self.permissionCategory
-                content.interruptionLevel = .timeSensitive
+            content.title = notice.title
+            content.body = notice.body
+            content.userInfo = ["conversation": notice.conversationID]
+            content.threadIdentifier = notice.conversationID
+            switch notice.level {
+            case .timeSensitive: content.interruptionLevel = .timeSensitive
+            case .active: content.interruptionLevel = .active
+            case .passive: content.interruptionLevel = .passive
             }
-            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            if notice.isPermission { content.categoryIdentifier = Self.permissionCategory }
+            // The notice's key as the identifier: should the same thing be posted again, it replaces the first.
+            center.add(UNNotificationRequest(identifier: notice.key, content: content, trigger: nil))
         }
         if askedForPermission {
             post()

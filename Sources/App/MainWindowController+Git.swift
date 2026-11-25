@@ -71,6 +71,8 @@ extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let decided = validateReaderMenuItem(item) { return decided }
         if let decided = validateFilesMenuItem(item) { return decided }
+        // Go ▸ Next That Needs You: only when some other conversation waits, failed or has an unread result.
+        if item.action == #selector(showNextNeedingYou(_:)) { return nextNeedingYou != nil }
         guard item.action == #selector(pushBranch(_:)) else { return true }
         guard let repo = store.activeRepo else { return false }
         return !isClaudeWorking(in: repo) && !PushState.shared.pushing.contains(repo.id)

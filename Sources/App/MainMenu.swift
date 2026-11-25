@@ -105,6 +105,8 @@ enum MainMenu {
         hidden(m, #selector(MainWindowController.showPreviousReaderTab(_:)), "\u{19}", [.control, .shift]) // ⌃⇧⇥
         add(m, "Reveal Open File", #selector(MainWindowController.revealOpenFile(_:)))
         m.addItem(.separator())
+        add(m, "Next That Needs You", #selector(MainWindowController.showNextNeedingYou(_:)), "j") // ⌘J
+        m.addItem(.separator())
         add(m, "Catch-up", #selector(MainWindowController.showCatchUp(_:)), "0")
         add(m, "Repos", #selector(MainWindowController.showRepos(_:)), "1")
         add(m, "Files", #selector(MainWindowController.focusFileTree(_:)), "2")
