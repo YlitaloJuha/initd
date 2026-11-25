@@ -7,10 +7,11 @@ extension MainWindowController {
 
     /// Go ▸ Files (or its own item): show the Files tab and give the tree keyboard focus.
     @objc func focusFileTree(_ sender: Any?) {
-        guard store.mode != .files else { return fileTree.focus() }
+        let tree = fileTree
+        guard store.mode != .files || tree.outline.window == nil else { return tree.focus() }
         store.mode = .files
-        // The tab's views are built on the next pass; focus once the tree is in the window.
-        DispatchQueue.main.async { self.fileTree.focus() }
+        // The tab's views are built on the next pass; focus once the tree is in the window and listed.
+        DispatchQueue.main.async { tree.script { tree.focus() } }
     }
 
     /// Go ▸ Reveal Open File: show the open file's row in the tree.

@@ -195,8 +195,9 @@ final class FileTreeController: NSObject {
                     }
                 }
             } else {
-                // Inside a closed folder: reload the nearest folder the outline shows, so it never holds stale rows.
-                var ancestor = folder.parent
+                // A closed folder, or one inside a closed folder: reload the nearest folder the outline shows, so it
+                // never holds stale rows when it opens.
+                var ancestor: FileItem? = folder
                 while let current = ancestor, current !== model.root, outline.row(forItem: current) < 0 { ancestor = current.parent }
                 outline.reloadItem(ancestor === model.root ? nil : ancestor, reloadChildren: true)
             }
@@ -470,9 +471,11 @@ final class FileTreeController: NSObject {
         var runnable: Runnable?
         if let model, !item.isNote {
             let relative = model.relativePath(item)
-            if item.isFolder {
+            // Just after a repo switch the git status may still be the last repo's.
+            let sameRepo = files.repo?.id == model.repo.id
+            if sameRepo, item.isFolder {
                 state.folderChanged = files.folderHasChanges(relative)
-            } else if let change = files.status(of: relative) {
+            } else if sameRepo, let change = files.status(of: relative) {
                 state.status = (change.status, Self.color(forStatus: change.status))
             }
             runnable = model.runnable(for: item) { [weak self, weak item] in
@@ -533,7 +536,7 @@ final class FileTreeController: NSObject {
     func pointerMoved(to point: NSPoint?) {
         pointerInside = point != nil
         let row = point.map { outline.row(at: $0) } ?? -1
-        setHovered(item(atRow: row))
+        setHovered(item(atRow: row).flatMap { $0.isNote ? nil : $0 })
         updateGuideVisibility()
     }
 

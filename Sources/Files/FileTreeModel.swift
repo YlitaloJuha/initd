@@ -50,7 +50,7 @@ final class FileTreeModel {
     let repo: Repo
     let showAll: Bool
     let root: FileItem
-    /// Every folder that has been listed, by absolute path.
+    /// Every folder that has been listed or is being listed, by absolute path: the folders file-system events reload.
     private(set) var loaded: [String: FileItem] = [:]
     private var waiting: [String: [() -> Void]] = [:]
     /// Detected run kinds, by file path; `.some(nil)` means "not runnable".
@@ -82,12 +82,12 @@ final class FileTreeModel {
         waiting[folder.path, default: []].append(done)
         guard !folder.isLoading else { return }
         folder.isLoading = true
+        loaded[folder.path] = folder
         listingsUnderWay += 1
         list(folder) { [weak self] listing in
             guard let self else { return }
             folder.isLoading = false
             folder.children = self.items(from: listing, in: folder)
-            self.loaded[folder.path] = folder
             // Callbacks may start further listings (revealing a deep file), so the count drops only after them.
             for callback in self.waiting.removeValue(forKey: folder.path) ?? [] { callback() }
             self.listingsUnderWay -= 1
@@ -98,7 +98,12 @@ final class FileTreeModel {
     /// Lists a loaded folder again and works out what changed: offsets of removed rows in the old children and of
     /// inserted rows in the new ones. Rows that stay keep their identity.
     func relist(_ folder: FileItem, done: @escaping (_ removed: IndexSet, _ inserted: IndexSet) -> Void) {
-        guard folder.children != nil, !folder.isLoading else { return }
+        if folder.isLoading {
+            // It changed while its first listing ran, which may have missed the change: list it again afterwards.
+            waiting[folder.path, default: []].append { [weak self] in self?.relist(folder, done: done) }
+            return
+        }
+        guard folder.children != nil else { return }
         list(folder) { [weak self] listing in
             guard let self, let old = folder.children else { return }
             let fresh = self.items(from: listing, in: folder)
@@ -143,9 +148,9 @@ final class FileTreeModel {
     /// A removed folder and everything listed under it.
     private func forget(_ item: FileItem) {
         runnables[item.path] = nil
-        guard item.isFolder, let children = item.children else { return }
+        guard item.isFolder else { return }
         loaded[item.path] = nil
-        children.forEach(forget)
+        item.children?.forEach(forget)
     }
 
     /// Files in a folder that was listed again may have changed inside, so whether they run is detected again.
