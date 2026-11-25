@@ -1,174 +1,469 @@
 import AppKit
 
-struct PaletteItem {
-    let kind: String // "repo", "branch", "action" … shown dimmed on the left
-    let title: String
-    let subtitle: String
-    let run: () -> Void
-}
-
-/// ⌘K. The only search in the app: repos, branches, actions, or send the text to Claude.
-final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+/// ⌘K. The only search in the app: files (by name and path), lines (`cart:42`, `:42`), headings and symbols (`@`),
+/// text in the repo (`#`), commands (`>`), and repos, branches, screens and pull requests; or, with ⌘Return, the typed
+/// text goes to Claude in the active repo. The query syntax is in Core/PaletteQuery.swift, the ranking in
+/// Core/PaletteRanking.swift, the sources in PaletteSources.swift.
+final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+    /// The always-there rows, for a window that is not a `PaletteHost`. The host's own list wins.
     var provider: (() -> [PaletteItem])?
+    /// ⌘Return, for a window that is not a `PaletteHost`.
     var onAsk: ((String) -> Void)?
 
-    private let panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 360), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
-    private let field = NSTextField()
+    private weak var host: PaletteHost?
+    private weak var anchor: NSWindow?
+    private var registered: [PaletteSource] = []
+
+    private let panel = PalettePanel(contentRect: NSRect(x: 0, y: 0, width: Metric.paletteWidth, height: Metric.paletteField),
+                                     styleMask: [.borderless], backing: .buffered, defer: true)
+    private let card = PaletteCard()
+    private let field = PaletteField()
+    private let modeIcon = NSImageView()
     private let table = NSTableView()
-    private var all: [PaletteItem] = []
-    private var shown: [PaletteItem] = []
+    private let scroll = NSScrollView()
+    private let footer = PaletteFooter()
+    private let lowerRule = RuleView()
+
+    // What one open of the palette works with.
+    private var fixed: [PaletteItem] = []
+    private var sources: [PaletteSource] = []
+    private var context = PaletteContext()
+
+    // What the list shows.
+    private enum Line {
+        case header(PaletteSection, String?)
+        case row(PaletteRow)
+    }
+    private var groups: [PaletteGroup<PaletteRow>] = []
+    private var ask: PaletteItem?
+    private var lines: [Line] = []
+    private var selected: Int?
+
+    // The search in flight.
+    private var task: Task<Void, Never>?
+    private var generation = 0
+    private var settled = true
+    private var afterSettled: [() -> Void] = []
+
+    private static let recentKey = "paletteRecent"
+    private var recent: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.recentKey) }
+    }
+
+    /// Background test runs keep the palette up while the app is not active.
+    private var background: Bool { UserDefaults.standard.bool(forKey: "background") }
 
     override init() {
         super.init()
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
-        panel.hidesOnDeactivate = !UserDefaults.standard.bool(forKey: "background") // stay up in background test runs
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = !background
         panel.isReleasedWhenClosed = false
         panel.level = .floating
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { panel.standardWindowButton(button)?.isHidden = true }
+        panel.delegate = self
+        panel.contentView = card
+        panel.onCommandReturn = { [weak self] in self?.perform(.ask) }
+        panel.setAccessibilityLabel("Search or ask")
 
-        let background = FlatView(Theme.raised)
-        panel.appearance = Theme.appearance
-        panel.backgroundColor = Theme.raised
-        panel.contentView = background
-
-        field.placeholderString = "Search repos, branches and actions, or ask Claude"
-        field.font = .systemFont(ofSize: 17)
+        field.placeholderAttributedString = NSAttributedString(string: "Search files, repos and commands, or ask Claude",
+                                                               attributes: [.font: Self.fieldFont, .foregroundColor: Theme.faint])
+        field.font = Self.fieldFont
+        field.textColor = Theme.text
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
         field.delegate = self
+        field.setAccessibilityLabel("Search or ask Claude")
 
-        let column = NSTableColumn(identifier: .init("item"))
+        modeIcon.contentTintColor = Theme.muted
+        modeIcon.symbolConfiguration = .init(pointSize: IconSize.glyph, weight: .regular)
+        modeIcon.setAccessibilityElement(false)
+
+        let column = NSTableColumn(identifier: .init("row"))
+        column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.headerView = nil
-        table.rowHeight = 34
-        table.style = .inset
+        table.style = .plain
+        table.selectionHighlightStyle = .none
+        table.intercellSpacing = .zero
         table.backgroundColor = .clear
+        table.gridStyleMask = []
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.dataSource = self
         table.delegate = self
         table.target = self
-        table.doubleAction = #selector(runSelected)
-        table.action = #selector(runSelected)
+        table.action = #selector(clicked)
+        table.refusesFirstResponder = true
 
-        let scroll = NSScrollView()
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.contentInsets = NSEdgeInsets(top: Space.s, left: 0, bottom: Space.s, right: 0)
+        scroll.automaticallyAdjustsContentInsets = false
 
-        let rule = RuleView()
-        for v in [field, rule, scroll] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            background.addSubview(v)
+        let upperRule = RuleView()
+        for view in [modeIcon, field, upperRule, scroll, lowerRule, footer] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            field.topAnchor.constraint(equalTo: background.topAnchor, constant: 16),
-            field.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 18),
-            field.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -18),
-            rule.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 12),
-            rule.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            rule.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: rule.bottomAnchor, constant: 4),
-            scroll.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -6),
+            modeIcon.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: Space.xl),
+            modeIcon.widthAnchor.constraint(equalToConstant: IconSize.box),
+            modeIcon.centerYAnchor.constraint(equalTo: card.topAnchor, constant: Metric.paletteField / 2),
+            field.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: Space.m),
+            field.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -Space.xl),
+            field.centerYAnchor.constraint(equalTo: modeIcon.centerYAnchor),
+            upperRule.topAnchor.constraint(equalTo: card.topAnchor, constant: Metric.paletteField),
+            upperRule.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            upperRule.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: upperRule.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: lowerRule.topAnchor),
+            lowerRule.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            lowerRule.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            lowerRule.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: Metric.row),
         ])
+
+        // Files opened anywhere (the tree, a pin, the palette) count as recently used.
+        NotificationCenter.default.addObserver(forName: .openFile, object: nil, queue: .main) { [weak self] note in
+            guard let self, let url = note.object as? URL else { return }
+            self.recent = PaletteRanking.recording(PaletteItems.fileID(url), in: self.recent)
+        }
     }
+
+    private static var fieldFont: NSFont { Theme.font(TextStyle.title3.weight(.regular)) }
+
+    /// Adds a source for every later open, for code that has no place in `paletteSources()`.
+    func register(_ source: PaletteSource) {
+        registered.append(source)
+    }
+
+    var isVisible: Bool { panel.isVisible }
+
+    // MARK: Opening and closing
 
     func toggle(over window: NSWindow?, query: String = "") {
-        if panel.isVisible {
-            panel.orderOut(nil)
-            return
+        if panel.isVisible || revealing { close() } else { show(over: window, query: query) }
+    }
+
+    /// Opens the palette over `window` with `query` typed, or changes the text if it is already open.
+    func show(over window: NSWindow?, query: String = "") {
+        let opening = !panel.isVisible && !revealing
+        if opening {
+            anchor = window
+            host = window?.windowController as? PaletteHost
+            fixed = host?.paletteItems() ?? provider?() ?? []
+            sources = (host?.paletteSources() ?? []) + registered
+            panel.appearance = Theme.appearance
+            groups = []
+            lines = []
+            selected = nil
+            table.reloadData()
+            prebuildIndex()
+            // Shown with its first results, so it never opens empty and then jumps to size; a slow first frame
+            // does not hold it back for long.
+            revealing = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.revealWait) { [weak self] in self?.reveal() }
         }
-        all = provider?() ?? []
         field.stringValue = query
-        filter()
-        if let frame = window?.frame {
-            panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - panel.frame.height - 110))
-        } else {
-            panel.center()
-        }
+        queryChanged()
+    }
+
+    /// The longest the palette waits for its first results before it shows anyway.
+    private static let revealWait: TimeInterval = 0.1
+    private var revealing = false
+
+    private func reveal() {
+        guard revealing else { return }
+        revealing = false
+        resizeToFit()
+        panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
+        field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+        animateIn()
     }
 
-    // MARK: Filtering
+    func close() {
+        revealing = false
+        guard panel.isVisible else { return }
+        task?.cancel()
+        let finish = { [panel] in
+            panel.orderOut(nil)
+            panel.alphaValue = 1
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = Motion.overlayOut
+            context.timingFunction = Theme.timing(Motion.easeIn)
+            panel.animator().alphaValue = 0
+        }, completionHandler: finish)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // Clicking elsewhere closes it, as a menu would; background test runs are never key, so they keep it.
+        if !background { close() }
+    }
+
+    private func animateIn() {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.overlayIn
+            context.timingFunction = Theme.timing(Motion.enter)
+            panel.animator().alphaValue = 1
+        }
+        guard !Theme.reduceMotion, let layer = card.layer else { return }
+        // Scale up from just under full size, about the card's centre; with Reduce Motion it only fades.
+        let centre = CGPoint(x: card.bounds.midX, y: card.bounds.midY)
+        var start = CATransform3DMakeTranslation(centre.x, centre.y, 0)
+        start = CATransform3DScale(start, Motion.overlayScale, Motion.overlayScale, 1)
+        start = CATransform3DTranslate(start, -centre.x, -centre.y, 0)
+        let grow = CABasicAnimation(keyPath: "transform")
+        grow.fromValue = start
+        grow.toValue = CATransform3DIdentity
+        grow.duration = Motion.overlayIn
+        grow.timingFunction = Theme.timing(Motion.enter)
+        layer.add(grow, forKey: "open")
+    }
+
+    /// The file index of the active repo is built (or refreshed) as soon as the palette opens, before the first letter.
+    private func prebuildIndex() {
+        guard let repo = host?.paletteContext.repo else { return }
+        let skipping = host?.paletteContext.skipping ?? SkippedFolders.names
+        Task.detached(priority: .userInitiated) {
+            _ = await FileIndexStore.shared.list(for: repo.url, skipping: skipping, maxAge: FileSource.maxAge)
+        }
+    }
+
+    // MARK: Size and place
+
+    private func height(forListHeight list: CGFloat) -> CGFloat {
+        let insets = list > 0 ? Space.s * 2 : 0
+        return Metric.paletteField + Stroke.hairline + list + insets + Stroke.hairline + Metric.row
+    }
+
+
+    /// Top-anchored: the field stays put while the list grows or shrinks below it.
+    private func place(height: CGFloat) {
+        var frame = panel.frame
+        if !panel.isVisible || frame.width != Metric.paletteWidth {
+            let area = anchor?.frame ?? NSScreen.main?.visibleFrame ?? .zero
+            let top = area.maxY - area.height / 6
+            frame = NSRect(x: area.midX - Metric.paletteWidth / 2, y: top - height, width: Metric.paletteWidth, height: height)
+        } else {
+            frame.origin.y = frame.maxY - height
+            frame.size.height = height
+        }
+        panel.setFrame(frame, display: true)
+        panel.invalidateShadow()
+    }
+
+    /// Tall enough for the first `paletteMaxRows` results and the labels among them, so no row is ever cut in half.
+    private func resizeToFit() {
+        var list: CGFloat = 0
+        var results = 0
+        for line in lines {
+            if case .row = line {
+                guard results < Metric.paletteMaxRows else { break }
+                results += 1
+            }
+            list += rowHeight(line)
+        }
+        place(height: height(forListHeight: list))
+    }
+
+    // MARK: Searching
 
     func controlTextDidChange(_ notification: Notification) {
-        filter()
+        queryChanged()
     }
 
-    private func filter() {
-        let query = field.stringValue.trimmingCharacters(in: .whitespaces)
-        let words = query.lowercased().split(separator: " ")
-        shown = words.isEmpty ? all : all.filter { item in
-            let haystack = (item.title + " " + item.subtitle + " " + item.kind).lowercased()
-            return words.allSatisfy { haystack.contains($0) }
+    private func queryChanged() {
+        generation += 1
+        let generation = generation
+        task?.cancel()
+        settled = false
+        let text = field.stringValue
+        let query = PaletteQuery.parse(text)
+        modeIcon.image = NSImage(systemSymbolName: PaletteIcons.mode(query), accessibilityDescription: nil)
+        context = host?.paletteContext ?? PaletteContext()
+        context.recent = recent
+        ask = askItem(text, query)
+
+        let search = PaletteSearch(text: text, query: query, context: context, fixed: fixed, sources: sources) { [weak self] update in
+            await MainActor.run { self?.apply(update, generation: generation) }
         }
-        if !query.isEmpty {
-            shown.append(PaletteItem(kind: "ask", title: "Ask Claude: “\(query)”", subtitle: "in the current repo") { [weak self] in self?.onAsk?(query) })
+        task = Task.detached(priority: .userInitiated) { [weak self] in
+            await search.run()
+            await MainActor.run { self?.finished(generation) }
         }
+    }
+
+    /// The last row while searching everything: send the text to Claude.
+    private func askItem(_ text: String, _ query: PaletteQuery) -> PaletteItem? {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard case .search = query, !typed.isEmpty else { return nil }
+        let repo = context.repo
+        return PaletteItem(id: "ask", section: .ask, title: "Ask Claude: “\(typed)”", subtitle: repo.map { "in \($0.name)" } ?? "open a repo first",
+                           icon: .claude, keys: ["⌘", "↩"], enabled: repo != nil, remember: false) { [weak self] in self?.perform(.ask) }
+    }
+
+    private func apply(_ update: PaletteUpdate, generation: Int) {
+        guard generation == self.generation else { return }
+        let previous = selectedRow?.item.id
+        let sameQuery: Bool
+        switch update {
+        case .replace(let fresh):
+            groups = fresh
+            sameQuery = false
+        case .append(let late):
+            groups = PaletteRanking.appending(late, to: groups) { $0.item.id }
+            sameQuery = true
+        }
+        lines = []
+        for group in groups where !group.rows.isEmpty || group.detail != nil {
+            if !group.section.title.isEmpty { lines.append(.header(group.section, group.detail)) }
+            lines += group.rows.map { .row($0) }
+        }
+        if let ask { lines.append(.row(PaletteRow(item: ask))) }
+        selected = PaletteNavigation.reselect(previous: previous, sameQuery: sameQuery, ids: lines.map(selectableID))
         table.reloadData()
-        if !shown.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
+        resizeToFit()
+        if !sameQuery { scrollToTop() }
+        if let selected, !sameQuery { table.scrollRowToVisible(selected) }
+        if revealing { reveal() }
+    }
+
+    /// The very top, including the list's inset above the first row.
+    private func scrollToTop() {
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func finished(_ generation: Int) {
+        guard generation == self.generation else { return }
+        settled = true
+        let waiting = afterSettled
+        afterSettled = []
+        waiting.forEach { $0() }
+    }
+
+    /// Runs `action` once the current search has finished (launch actions use it to act on real results).
+    func afterResults(_ action: @escaping () -> Void) {
+        if settled { action() } else { afterSettled.append(action) }
     }
 
     // MARK: Keys
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        switch selector {
-        case #selector(NSResponder.moveDown(_:)): move(1)
-        case #selector(NSResponder.moveUp(_:)): move(-1)
-        case #selector(NSResponder.insertNewline(_:)): runSelected()
-        case #selector(NSResponder.cancelOperation(_:)): panel.orderOut(nil)
-        default: return false
-        }
+        let command = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
+        guard let key = PaletteNavigation.key(forSelector: NSStringFromSelector(selector), command: command) else { return false }
+        perform(key)
         return true
     }
 
-    private func move(_ delta: Int) {
-        guard !shown.isEmpty else { return }
-        let row = min(max(table.selectedRow + delta, 0), shown.count - 1)
-        table.selectRowIndexes([row], byExtendingSelection: false)
-        table.scrollRowToVisible(row)
+    /// What every key, click and launch action goes through.
+    func perform(_ key: PaletteKey) {
+        switch key {
+        case .open:
+            guard let row = selectedRow, row.item.enabled else { return }
+            run(row.item)
+        case .ask:
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            close()
+            if let host { host.paletteAsk(text) } else { onAsk?(text) }
+        case .close:
+            close()
+        default:
+            let page = max(1, Int(scroll.contentView.bounds.height / Metric.paletteRow) - 1)
+            select(PaletteNavigation.move(from: selected, key, selectable: lines.map { selectableID($0) != nil }, page: page))
+        }
     }
 
-    @objc private func runSelected() {
-        let row = table.selectedRow
-        guard shown.indices.contains(row) else { return }
-        let item = shown[row]
-        panel.orderOut(nil)
+    private func run(_ item: PaletteItem) {
+        if item.remember { recent = PaletteRanking.recording(item.id, in: recent) }
+        close()
         item.run()
+    }
+
+    @objc private func clicked() {
+        let row = table.clickedRow
+        guard lines.indices.contains(row), selectableID(lines[row]) != nil else { return }
+        select(row)
+        perform(.open)
+    }
+
+    private func select(_ row: Int?) {
+        let old = selected
+        selected = row
+        for index in [old, row].compactMap({ $0 }) where lines.indices.contains(index) {
+            (table.rowView(atRow: index, makeIfNecessary: false) as? PaletteRowView)?.picked = index == selected
+            (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? PaletteCellView)?.picked = index == selected
+        }
+        if let row { table.scrollRowToVisible(row) }
+    }
+
+    private var selectedRow: PaletteRow? {
+        guard let selected, lines.indices.contains(selected), case .row(let row) = lines[selected] else { return nil }
+        return row
+    }
+
+    private var firstSelectable: Int? { lines.firstIndex { selectableID($0) != nil } }
+
+    private func selectableID(_ line: Line) -> String? {
+        guard case .row(let row) = line, row.item.enabled else { return nil }
+        return row.item.id
     }
 
     // MARK: Table
 
-    func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { lines.count }
+
+    private func rowHeight(_ line: Line) -> CGFloat {
+        if case .header = line { return Metric.rowDense }
+        return Metric.paletteRow
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { rowHeight(lines[row]) }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = tableView.makeView(withIdentifier: .init("paletteRowView"), owner: nil) as? PaletteRowView ?? PaletteRowView()
+        view.identifier = .init("paletteRowView")
+        view.picked = row == selected
+        return view
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let item = shown[row]
-        let kind = NSTextField(labelWithString: item.kind)
-        kind.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
-        kind.textColor = .tertiaryLabelColor
-        kind.widthAnchor.constraint(equalToConstant: 52).isActive = true
-        let title = NSTextField(labelWithString: item.title)
-        title.font = item.kind == "branch" ? .monospacedSystemFont(ofSize: 12.5, weight: .regular) : .systemFont(ofSize: 13.5)
-        title.lineBreakMode = .byTruncatingTail
-        let subtitle = NSTextField(labelWithString: item.subtitle)
-        subtitle.font = .systemFont(ofSize: 11.5)
-        subtitle.textColor = .secondaryLabelColor
-        subtitle.lineBreakMode = .byTruncatingTail
-        subtitle.alignment = .right
-        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let stack = NSStackView(views: [kind, title, subtitle])
-        stack.orientation = .horizontal
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
-        return stack
+        switch lines[row] {
+        case .header(let section, let detail):
+            let view = tableView.makeView(withIdentifier: .init("paletteHeader"), owner: nil) as? PaletteHeaderView ?? PaletteHeaderView()
+            view.identifier = .init("paletteHeader")
+            view.title = section.title
+            view.detail = detail
+            return view
+        case .row(let item):
+            let view = tableView.makeView(withIdentifier: .init("paletteCell"), owner: nil) as? PaletteCellView ?? PaletteCellView()
+            view.identifier = .init("paletteCell")
+            view.row = item
+            view.picked = row == selected
+            view.onPress = { [weak self] in
+                guard let self, let index = self.lines.firstIndex(where: { self.selectableID($0) == item.item.id }) else { return }
+                self.select(index)
+                self.perform(.open)
+            }
+            return view
+        }
     }
-}
-
-private final class KeyPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
 }
