@@ -1,88 +1,24 @@
 import AppKit
 
-/// The menu bar. Every action in the app is listed here once, with its shortcut;
-/// actions travel the responder chain, so the same selectors serve toolbar and palette later.
+/// The menu bar. Every action in the app is listed here once, with its shortcut; actions travel the responder
+/// chain, so the same selectors serve the toolbar, the status bar and the ⌘K palette (which lists every titled item).
+///
+/// Each menu is filled by its own function below. To add an item, add one line to that menu's function with
+/// `add(…)`; a second shortcut for the same command is a `hidden(…)` line (it works but is not shown, and stays
+/// out of the palette). Enabling and check marks are decided in `validateMenuItem` (MainWindowController+Git.swift).
 enum MainMenu {
     static func build() -> NSMenu {
         let main = NSMenu()
-
-        main.addItem(submenu("initd") { m in
-            m.addItem(withTitle: "About initd", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-            m.addItem(.separator())
-            m.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettings(_:)), keyEquivalent: ",")
-            m.addItem(.separator())
-            m.addItem(withTitle: "Hide initd", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-            let others = m.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
-            others.keyEquivalentModifierMask = [.command, .option]
-            m.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
-            m.addItem(.separator())
-            m.addItem(withTitle: "Quit initd", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        })
-
-        main.addItem(submenu("File") { m in
-            let open = m.addItem(withTitle: "Open Workspace…", action: #selector(AppDelegate.openWorkspace(_:)), keyEquivalent: "o")
-            open.keyEquivalentModifierMask = [.command]
-            m.addItem(withTitle: "Use Selected Repo as Home", action: #selector(MainWindowController.toggleHome(_:)), keyEquivalent: "")
-            m.addItem(.separator())
-            m.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        })
-
-        main.addItem(submenu("Edit") { m in
-            m.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-            let redo = m.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
-            redo.keyEquivalentModifierMask = [.command, .shift]
-            m.addItem(.separator())
-            m.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-            m.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-            m.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-            m.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-            m.addItem(.separator())
-            let find = m.addItem(withTitle: "Find…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
-            find.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
-        })
-
-        main.addItem(submenu("View") { m in
-            let sidebar = m.addItem(withTitle: "Toggle Sidebar", action: #selector(MainWindowController.toggleSidebarPane(_:)), keyEquivalent: "s")
-            sidebar.keyEquivalentModifierMask = [.command, .control]
-            let browser = m.addItem(withTitle: "Toggle Browser", action: #selector(MainWindowController.toggleBrowser(_:)), keyEquivalent: "b")
-            browser.keyEquivalentModifierMask = [.command, .shift]
-            m.addItem(withTitle: "Show or Hide Skipped Folders", action: #selector(MainWindowController.toggleIgnoredFiles(_:)), keyEquivalent: "")
-            m.addItem(withTitle: "Reload Browser", action: #selector(MainWindowController.reloadBrowser(_:)), keyEquivalent: "r")
-            m.addItem(.separator())
-            let full = m.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
-            full.keyEquivalentModifierMask = [.command, .control]
-        })
-
-        main.addItem(submenu("Go") { m in
-            m.addItem(withTitle: "Search or Ask…", action: #selector(MainWindowController.showPalette(_:)), keyEquivalent: "k")
-            m.addItem(.separator())
-            m.addItem(withTitle: "Catch-up", action: #selector(MainWindowController.showCatchUp(_:)), keyEquivalent: "0")
-            m.addItem(withTitle: "Repos", action: #selector(MainWindowController.showRepos(_:)), keyEquivalent: "1")
-            m.addItem(withTitle: "Files", action: #selector(MainWindowController.showFiles(_:)), keyEquivalent: "2")
-            let prs = m.addItem(withTitle: "Pull Requests", action: #selector(MainWindowController.showPullRequests(_:)), keyEquivalent: "p")
-            prs.keyEquivalentModifierMask = [.command, .shift]
-        })
-
-        main.addItem(submenu("Session") { m in
-            m.addItem(withTitle: "Message Claude", action: #selector(MainWindowController.focusComposer(_:)), keyEquivalent: "l")
-            m.addItem(withTitle: "New Session", action: #selector(MainWindowController.newSession(_:)), keyEquivalent: "n")
-            let pin = m.addItem(withTitle: "Pin Selection", action: #selector(MainWindowController.pinSelection(_:)), keyEquivalent: "p")
-            pin.keyEquivalentModifierMask = [.command, .control]
-            m.addItem(.separator())
-            let commit = m.addItem(withTitle: "Commit", action: #selector(MainWindowController.commitChanges(_:)), keyEquivalent: "c")
-            commit.keyEquivalentModifierMask = [.command, .option]
-            let push = m.addItem(withTitle: "Push", action: #selector(MainWindowController.pushBranch(_:)), keyEquivalent: "p")
-            push.keyEquivalentModifierMask = [.command, .option]
-            m.addItem(withTitle: "Open Pull Request", action: #selector(MainWindowController.openPullRequest(_:)), keyEquivalent: "")
-            m.addItem(.separator())
-            m.addItem(withTitle: "Stop Claude", action: #selector(MainWindowController.stopSession(_:)), keyEquivalent: ".")
-            let runs = m.addItem(withTitle: "Stop Running Scripts", action: #selector(MainWindowController.stopRuns(_:)), keyEquivalent: ".")
-            runs.keyEquivalentModifierMask = [.command, .shift]
-        })
+        main.addItem(submenu("initd", app))
+        main.addItem(submenu("File", file))
+        main.addItem(submenu("Edit", edit))
+        main.addItem(submenu("View", view))
+        main.addItem(submenu("Go", go))
+        main.addItem(submenu("Session", session))
 
         let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        add(windowMenu, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
+        add(windowMenu, "Zoom", #selector(NSWindow.performZoom(_:)))
         let windowItem = NSMenuItem()
         windowItem.submenu = windowMenu
         main.addItem(windowItem)
@@ -95,6 +31,105 @@ enum MainMenu {
         NSApp.helpMenu = helpMenu // gives the built-in search over every menu item
 
         return main
+    }
+
+    // MARK: Menus
+
+    private static func app(_ m: NSMenu) {
+        add(m, "About initd", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        m.addItem(.separator())
+        add(m, "Settings…", #selector(AppDelegate.showSettings(_:)), ",")
+        m.addItem(.separator())
+        add(m, "Hide initd", #selector(NSApplication.hide(_:)), "h")
+        add(m, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+        add(m, "Show All", #selector(NSApplication.unhideAllApplications(_:)))
+        m.addItem(.separator())
+        add(m, "Quit initd", #selector(NSApplication.terminate(_:)), "q")
+    }
+
+    private static func file(_ m: NSMenu) {
+        add(m, "Open Workspace…", #selector(AppDelegate.openWorkspace(_:)), "o")
+        add(m, "Use Selected Repo as Home", #selector(MainWindowController.toggleHome(_:)))
+        m.addItem(.separator())
+        add(m, "Reopen Closed Tab", #selector(MainWindowController.reopenClosedReaderTab(_:)), "t", [.command, .shift])
+        add(m, "Keep Tab Open", #selector(MainWindowController.keepReaderTabOpen(_:)))
+        m.addItem(.separator())
+        add(m, "Close Tab", #selector(MainWindowController.closeReaderTab(_:)), "w")
+        add(m, "Close Other Tabs", #selector(MainWindowController.closeOtherReaderTabs(_:)), "w", [.command, .option])
+        add(m, "Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift])
+    }
+
+    private static func edit(_ m: NSMenu) {
+        add(m, "Undo", Selector(("undo:")), "z")
+        add(m, "Redo", Selector(("redo:")), "z", [.command, .shift])
+        m.addItem(.separator())
+        add(m, "Cut", #selector(NSText.cut(_:)), "x")
+        add(m, "Copy", #selector(NSText.copy(_:)), "c")
+        add(m, "Paste", #selector(NSText.paste(_:)), "v")
+        add(m, "Select All", #selector(NSText.selectAll(_:)), "a")
+        m.addItem(.separator())
+        let find = add(m, "Find…", #selector(NSTextView.performFindPanelAction(_:)), "f")
+        find.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
+    }
+
+    private static func view(_ m: NSMenu) {
+        add(m, "Toggle Sidebar", #selector(MainWindowController.toggleSidebarPane(_:)), "s", [.command, .control])
+        add(m, "Toggle Browser", #selector(MainWindowController.toggleBrowser(_:)), "b", [.command, .shift])
+        add(m, "Reader Only", #selector(MainWindowController.toggleReaderOnly(_:)), "r", [.command, .option])
+        add(m, "Show Status Bar", #selector(MainWindowController.toggleStatusBar(_:)))
+        add(m, "Show or Hide Skipped Folders", #selector(MainWindowController.toggleIgnoredFiles(_:)))
+        add(m, "Reload Browser", #selector(MainWindowController.reloadBrowser(_:)), "r")
+        m.addItem(.separator())
+        add(m, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
+    }
+
+    private static func go(_ m: NSMenu) {
+        add(m, "Search or Ask…", #selector(MainWindowController.showPalette(_:)), "k")
+        m.addItem(.separator())
+        add(m, "Back", #selector(MainWindowController.goBackInReader(_:)), "[")
+        hidden(m, #selector(MainWindowController.goBackInReader(_:)), "-", [.control]) // ⌃-, as in VS Code
+        add(m, "Forward", #selector(MainWindowController.goForwardInReader(_:)), "]")
+        hidden(m, #selector(MainWindowController.goForwardInReader(_:)), "_", [.control]) // ⌃⇧-
+        add(m, "Next Tab", #selector(MainWindowController.showNextReaderTab(_:)), "}") // ⇧⌘]
+        hidden(m, #selector(MainWindowController.showNextReaderTab(_:)), "\t", [.control]) // ⌃⇥
+        add(m, "Previous Tab", #selector(MainWindowController.showPreviousReaderTab(_:)), "{") // ⇧⌘[
+        hidden(m, #selector(MainWindowController.showPreviousReaderTab(_:)), "\u{19}", [.control, .shift]) // ⌃⇧⇥
+        add(m, "Reveal in Files", #selector(MainWindowController.revealActiveInFiles(_:)))
+        m.addItem(.separator())
+        add(m, "Catch-up", #selector(MainWindowController.showCatchUp(_:)), "0")
+        add(m, "Repos", #selector(MainWindowController.showRepos(_:)), "1")
+        add(m, "Files", #selector(MainWindowController.showFiles(_:)), "2")
+        add(m, "Pull Requests", #selector(MainWindowController.showPullRequests(_:)), "p", [.command, .shift])
+    }
+
+    private static func session(_ m: NSMenu) {
+        add(m, "Message Claude", #selector(MainWindowController.focusComposer(_:)), "l")
+        add(m, "New Session", #selector(MainWindowController.newSession(_:)), "n")
+        add(m, "Pin Selection", #selector(MainWindowController.pinSelection(_:)), "p", [.command, .control])
+        m.addItem(.separator())
+        add(m, "Commit", #selector(MainWindowController.commitChanges(_:)), "c", [.command, .option])
+        add(m, "Push", #selector(MainWindowController.pushBranch(_:)), "p", [.command, .option])
+        add(m, "Open Pull Request", #selector(MainWindowController.openPullRequest(_:)))
+        m.addItem(.separator())
+        add(m, "Stop Claude", #selector(MainWindowController.stopSession(_:)), ".")
+        add(m, "Stop Running Scripts", #selector(MainWindowController.stopRuns(_:)), ".", [.command, .shift])
+    }
+
+    // MARK: Helpers
+
+    /// Adds an item. With no key there is no shortcut; the modifiers default to ⌘.
+    @discardableResult
+    private static func add(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
+        return item
+    }
+
+    /// A second shortcut for a command: an untitled item that is never shown but still answers its keys.
+    private static func hidden(_ menu: NSMenu, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags) {
+        let item = add(menu, "", action, key, modifiers)
+        item.isHidden = true
+        item.allowsKeyEquivalentWhenHidden = true
     }
 
     private static func submenu(_ title: String, _ fill: (NSMenu) -> Void) -> NSMenuItem {
