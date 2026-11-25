@@ -1,10 +1,11 @@
 import AppKit
 
-/// What the reader shows for one tab. Reading, decoding and colouring happen off the main thread; only markdown
-/// is rendered on it, because the renderer uses the shared font manager.
+/// What the reader shows for one tab. Reading, decoding, colouring and rendering markdown all happen off the main
+/// thread.
 enum ReaderDocument {
-    /// Code or rendered markdown. `headings` and `offsets` are empty for code.
-    case text(NSAttributedString, prose: Bool, lines: Int, headings: [MarkdownHeading], offsets: [Int?])
+    /// Code or rendered markdown. `headings` and `offsets` are empty for code. `source` is a markdown file's own
+    /// text, coloured, for the Source view; nil for code.
+    case text(NSAttributedString, prose: Bool, lines: Int, headings: [MarkdownHeading], offsets: [Int?], source: NSAttributedString?)
     case diff(NSAttributedString)
     case image(NSImage, pixels: NSSize, bytes: Int)
     case tooLarge(bytes: Int)
@@ -19,7 +20,7 @@ enum ReaderDocument {
     /// "412 lines", "1280 × 800 · 240 KB": what the breadcrumb says about the document.
     var summary: String? {
         switch self {
-        case .text(_, _, let lines, _, _): return StatusText.lines(lines)
+        case .text(_, _, let lines, _, _, _): return StatusText.lines(lines)
         case .image(_, let pixels, let bytes): return StatusText.image(width: Int(pixels.width), height: Int(pixels.height), bytes: bytes)
         case .tooLarge(let bytes): return StatusText.bytes(bytes)
         case .diff, .notText, .missing: return nil
@@ -31,35 +32,76 @@ enum ReaderDocument {
         return false
     }
 
+    var isCode: Bool {
+        if case .text(_, let prose, _, _, _, _) = self { return !prose }
+        return false
+    }
+
+    /// The same code document with its colours on (see `Loaded.colours`).
+    func coloured(_ text: NSAttributedString) -> ReaderDocument {
+        guard case .text(_, false, let lines, _, _, _) = self else { return self }
+        return .text(text, prose: false, lines: lines, headings: [], offsets: [], source: nil)
+    }
+
     // MARK: Loading
 
+    /// A loaded document. Code whose colours were not ready in time comes plain, with `colours` still working: put
+    /// its result into the view when it arrives (`FileViewController.applyColours`).
+    struct Loaded {
+        let document: ReaderDocument
+        var colours: Task<NSAttributedString?, Never>?
+    }
+
+    /// How long a load waits for colours before showing plain text. Short enough not to feel like a pause; long
+    /// enough that ordinary files arrive coloured, without a flash of plain text.
+    private static let colourWait: UInt64 = 150_000_000
+
     @MainActor
-    static func load(_ tab: ReaderTab, root: URL?) async -> ReaderDocument {
+    static func load(_ tab: ReaderTab, root: URL?) async -> Loaded {
         switch tab.kind {
         case .diff:
-            return await diff(tab.path, root: root)
+            return Loaded(document: await diff(tab.path, root: root))
         case .file:
             let url = URL(fileURLWithPath: tab.path)
             let attributes = codeAttributes
-            let read = await Task.detached(priority: .userInitiated) { readFile(url, attributes: attributes) }.value
+            let style = ReaderMarkdownStyle.current
+            let read = await Task.detached(priority: .userInitiated) { Unchecked(readFile(url, attributes: attributes, style: style)) }.value.value
             switch read {
-            case .markdown(let source):
-                let rendered = ChatStyle.markdown(source)
-                let headings = MarkdownOutline.headings(in: source)
-                return .text(rendered, prose: true, lines: lineCount(source), headings: headings, offsets: MarkdownOutline.locate(headings, in: rendered.string))
+            case .code(let text, let plain, let lines):
+                let name = url.lastPathComponent
+                let done = ReaderDocument.text(plain, prose: false, lines: lines, headings: [], offsets: [], source: nil)
+                guard Highlighter.language(fileName: name, text: text) != nil else { return Loaded(document: done) }
+                let colouring = Task { await Highlighter.highlighted(text, fileName: name, attributes: attributes) }
+                if let coloured = await first(colouring, within: colourWait) { return Loaded(document: done.coloured(coloured)) }
+                return Loaded(document: done, colours: colouring)
             case .done(let document):
-                return document
+                return Loaded(document: document)
             }
         }
     }
 
+    /// The task's result if it arrives within `nanoseconds`; else nil, and the task carries on.
+    private static func first(_ task: Task<NSAttributedString?, Never>, within nanoseconds: UInt64) async -> NSAttributedString? {
+        await withTaskGroup(of: Unchecked<NSAttributedString?>.self) { group in
+            group.addTask { Unchecked(await task.value) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: nanoseconds)
+                return Unchecked(nil)
+            }
+            let winner = await group.next()?.value
+            group.cancelAll()
+            return winner
+        }
+    }
+
     private enum Read {
-        case markdown(String)
+        /// Code: its text, and the same text plain in the code font.
+        case code(String, NSAttributedString, lines: Int)
         case done(ReaderDocument)
     }
 
     /// Runs off the main thread.
-    private static func readFile(_ url: URL, attributes: [NSAttributedString.Key: Any]) -> Read {
+    private static func readFile(_ url: URL, attributes: [NSAttributedString.Key: Any], style: ReaderMarkdownStyle) -> Read {
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]), values.isDirectory != true else { return .done(.missing) }
         let bytes = values.fileSize ?? 0
         let kind = DocumentKind.of(url.lastPathComponent)
@@ -73,10 +115,14 @@ enum ReaderDocument {
         guard bytes <= maxBytes else { return .done(.tooLarge(bytes: bytes)) }
         guard let data = try? Data(contentsOf: url) else { return .done(.missing) }
         guard let text = String(data: data, encoding: .utf8), !data.contains(0) else { return .done(.notText) }
-        if kind == .markdown { return .markdown(text) }
-        let code = NSMutableAttributedString(string: text, attributes: attributes)
-        Highlighter.highlight(code, fileName: url.lastPathComponent)
-        return .done(.text(code, prose: false, lines: lineCount(text), headings: [], offsets: []))
+        if kind == .markdown {
+            let rendered = ReaderMarkdown.render(text, style: style, folder: url.deletingLastPathComponent())
+            let headings = MarkdownOutline.headings(in: text)
+            let source = NSMutableAttributedString(string: text, attributes: attributes)
+            Highlighter.apply(Tokenizer.tokens(in: source.mutableString, language: .markdown), to: source)
+            return .done(.text(rendered, prose: true, lines: lineCount(text), headings: headings, offsets: MarkdownOutline.locate(headings, in: rendered.string), source: source))
+        }
+        return .code(text, NSAttributedString(string: text, attributes: attributes), lines: lineCount(text))
     }
 
     /// Lines in the file as an editor counts them: a final newline does not start another line.

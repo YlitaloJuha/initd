@@ -38,6 +38,7 @@ extension MainWindowController {
             self.main.show(.health)
             self.window?.title = repo.name
             self.window?.subtitle = "Health"
+            self.updateFileStatus() // no file is in front: the status bar's file slots go blank
         }
         if store.selectedID == repo.id {
             reveal()

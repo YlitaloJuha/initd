@@ -225,6 +225,14 @@ final class FileTreeController: NSObject {
 
     var selectedItem: FileItem? { item(atRow: outline.selectedRow) }
 
+    /// Whether File ▸ Run and Run with Parameters… apply to the selected row. A script not yet read counts as able
+    /// to, since the command waits for the reading; asking starts it.
+    var selectionState: (runs: Bool, takesParameters: Bool) {
+        guard let item = selectedItem, item.kind == .file, Runnable.mightRun(item.name) else { return (false, false) }
+        guard let runnable = model?.runnable(for: item, detected: {}) else { return (true, true) }
+        return (true, runnable.takesParameters)
+    }
+
     /// Opens a listed folder without row animation (big folders would crawl); unlisted ones open once listed.
     private func expandNow(_ item: FileItem) {
         guard item.isFolder else { return }

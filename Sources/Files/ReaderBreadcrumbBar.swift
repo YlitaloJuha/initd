@@ -8,11 +8,26 @@ final class BreadcrumbBar: NSView {
     var onCrumb: ((Int, NSView) -> Void)?
     /// A heading was clicked.
     var onHeading: ((NSView) -> Void)?
+    /// "Preview" or "Source" was chosen for a markdown file.
+    var onMarkdownMode: ((MarkdownMode) -> Void)?
+    /// "Wrap" was pressed: the same as View ▸ Word Wrap.
+    var onToggleWrap: (() -> Void)?
+
+    /// The switches on the right: what the document in front offers.
+    struct Controls: Equatable {
+        /// Preview | Source, for markdown files; nil hides it.
+        var markdownMode: MarkdownMode?
+        /// Word wrap, for code; nil hides it.
+        var wraps: Bool?
+    }
 
     private let stack = NSStackView()
+    private let controls = NSStackView()
     private let summary = NSTextField(labelWithString: "")
     private let letter = NSTextField(labelWithString: "")
     private var shown: (crumbs: [Crumb], headings: [String])?
+    private var shownControls: Controls?
+    private var noteWork: DispatchWorkItem?
 
     init() {
         super.init(frame: .zero)
@@ -21,19 +36,25 @@ final class BreadcrumbBar: NSView {
         stack.alignment = .centerY
         stack.setClippingResistancePriority(.defaultLow, for: .horizontal)
         stack.setHuggingPriority(.defaultLow, for: .horizontal)
+        controls.orientation = .horizontal
+        controls.spacing = Space.s
+        controls.alignment = .centerY
+        controls.setContentCompressionResistancePriority(.required, for: .horizontal)
         summary.font = Theme.font(TextStyle.caption, tabular: true)
         summary.textColor = Theme.muted
         summary.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         letter.font = Theme.font(TextStyle.monoStrong)
         letter.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for v in [stack, summary, letter] as [NSView] {
+        for v in [stack, controls, summary, letter] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Metric.sidebarInset),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: summary.leadingAnchor, constant: -Space.l),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -Space.l),
+            controls.centerYAnchor.constraint(equalTo: centerYAnchor),
+            controls.trailingAnchor.constraint(equalTo: summary.leadingAnchor, constant: -Space.l),
             summary.centerYAnchor.constraint(equalTo: centerYAnchor),
             summary.trailingAnchor.constraint(equalTo: letter.leadingAnchor, constant: -Space.s),
             letter.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -51,9 +72,65 @@ final class BreadcrumbBar: NSView {
         bounds.fill()
     }
 
-    /// `headings` is the heading path at the top of a markdown document, outermost first.
-    func update(crumbs: [Crumb], headings: [String], summary text: String?, gitLetter: String?) {
-        summary.stringValue = text ?? ""
+    /// Shows the switches the document offers.
+    func update(controls next: Controls) {
+        guard next != shownControls else { return }
+        shownControls = next
+        controls.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if let mode = next.markdownMode {
+            for option in [MarkdownMode.preview, .source] {
+                let title = option == .preview ? "Preview" : "Source"
+                let button = TextToggle(title: title, on: mode == option)
+                button.toolTip = option == .preview ? "Show the file rendered" : "Show the file's markdown, with line numbers"
+                button.setAccessibilityLabel(title)
+                button.setAccessibilityValue(mode == option ? "selected" : "not selected")
+                button.onPress = { [weak self] in self?.onMarkdownMode?(option) }
+                controls.addArrangedSubview(button)
+            }
+        }
+        if let wraps = next.wraps {
+            let button = TextToggle(title: "Wrap", on: wraps)
+            button.toolTip = wraps ? "Long lines wrap. Let them run on (⌥Z)" : "Long lines run on. Wrap them at the edge (⌥Z)"
+            button.setAccessibilityLabel("Word wrap")
+            button.setAccessibilityValue(wraps ? "on" : "off")
+            button.onPress = { [weak self] in self?.onToggleWrap?() }
+            controls.addArrangedSubview(button)
+        }
+    }
+
+    /// A short note in place of the summary for a few seconds ("Link target not found: docs/x.md").
+    func showNote(_ text: String) {
+        noteWork?.cancel()
+        summary.stringValue = text
+        summary.textColor = Theme.muted
+        summary.toolTip = text
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.noteWork = nil
+            self.showSummary()
+        }
+        noteWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.noteHold, execute: work)
+    }
+
+    /// Long enough to read a short note once.
+    private static let noteHold: TimeInterval = 4
+
+    /// What the summary says when no note is showing.
+    private var summaryValue: (text: String, warning: Bool, help: String?) = ("", false, nil)
+
+    private func showSummary() {
+        guard noteWork == nil else { return } // a note keeps its few seconds; the summary comes back after
+        summary.stringValue = summaryValue.text
+        summary.textColor = summaryValue.warning ? Theme.modified : Theme.muted
+        summary.toolTip = summaryValue.help
+    }
+
+    /// `headings` is the heading path at the top of a markdown document, outermost first. `warning` shows the
+    /// summary in the modified colour (an instruction file over its length); `help` is its tooltip.
+    func update(crumbs: [Crumb], headings: [String], summary text: String?, gitLetter: String?, warning: Bool = false, help: String? = nil) {
+        summaryValue = (text ?? "", warning, help)
+        showSummary()
         letter.stringValue = gitLetter ?? ""
         letter.textColor = gitLetter.map(Self.colour) ?? Theme.muted
         letter.toolTip = gitLetter.map(Self.meaning)
@@ -145,6 +222,46 @@ private final class CrumbButton: NSButton {
             image = glyph
             contentTintColor = Theme.muted
         }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    @objc private func pressed() { onPress?() }
+}
+
+/// A switch in the breadcrumb as a word: `callout` in `text` when on, `muted` when off, `text` under the pointer.
+private final class TextToggle: NSButton {
+    var onPress: (() -> Void)?
+    private let on: Bool
+    private var hovering = false { didSet { refresh() } }
+
+    init(title: String, on: Bool) {
+        self.on = on
+        super.init(frame: .zero)
+        self.title = title
+        isBordered = false
+        focusRingType = .none
+        setButtonType(.momentaryChange)
+        target = self
+        action = #selector(pressed)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    private func refresh() {
+        let colour = on || hovering ? Theme.text : Theme.muted
+        let spec = on ? TextStyle.callout.weight(.medium) : TextStyle.callout
+        attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.font(spec), .foregroundColor: colour])
     }
 
     override func updateTrackingAreas() {

@@ -14,12 +14,16 @@ extension MainWindowController {
         DispatchQueue.main.async { tree.script { tree.focus() } }
     }
 
-    /// Go ▸ Reveal Open File: show the open file's row in the tree.
+    /// Go ▸ Reveal Open File: the Files tab (and the sidebar, if it was hidden), with the open file's row selected.
     @objc func revealOpenFile(_ sender: Any?) {
-        guard var path = files.openPath else { return }
-        if path.hasPrefix("diff:") { path = String(path.dropFirst("diff:".count)) }
-        store.mode = .files
-        DispatchQueue.main.async { self.fileTree.reveal(path) }
+        guard let tab = reader.active else { return }
+        NotificationCenter.default.post(name: .revealInFiles, object: URL(fileURLWithPath: tab.path))
+        // The tree follows the open file by itself only when it changes; reveal it now in case it has not.
+        DispatchQueue.main.async {
+            guard var path = self.files.openPath else { return }
+            if path.hasPrefix("diff:") { path = String(path.dropFirst("diff:".count)) }
+            self.fileTree.script { self.fileTree.reveal(path) }
+        }
     }
 
     /// View ▸ Collapse All Folders.
@@ -43,6 +47,32 @@ extension MainWindowController {
     @objc func quickLookSelectedFile(_ sender: Any?) {
         guard fileTree.selectedItem?.kind == .file else { return }
         fileTree.toggleQuickLook()
+    }
+
+    // MARK: Menu enabling
+
+    /// The explorer's part of `validateMenuItem`; nil for items that are not the explorer's. Commands on the tree's
+    /// selection work only while the Files tab is showing, so a key never acts on a row the user cannot see.
+    func validateFilesMenuItem(_ item: NSMenuItem) -> Bool? {
+        let treeShowing = store.mode == .files && !sidebarItem.isCollapsed && main.overlay == nil
+        switch item.action {
+        case #selector(focusFileTree(_:)):
+            return true
+        case #selector(revealOpenFile(_:)):
+            return main.overlay == nil && store.selected != nil && reader.active != nil
+        case #selector(collapseAllFolders(_:)):
+            return treeShowing
+        case #selector(runSelectedFile(_:)):
+            return treeShowing && fileTree.selectionState.runs
+        case #selector(runSelectedFileWithParameters(_:)):
+            return treeShowing && fileTree.selectionState.takesParameters
+        case #selector(quickLookSelectedFile(_:)):
+            return treeShowing && fileTree.selectedItem?.kind == .file
+        case #selector(showHealth(_:)):
+            return store.activeRepo != nil
+        default:
+            return nil
+        }
     }
 
     /// "Ask Claude About This File" in the tree's menu: the repo's conversation, with the composer started.
@@ -120,6 +150,19 @@ extension MainWindowController {
         case "treetimes": // the tree's measurements so far, written into the conversation
             tree.script { [weak self] in
                 self?.chat.appendNote("Tree timings: " + (tree.timings.isEmpty ? "none yet" : tree.timings.joined(separator: "; ")))
+            }
+        case "menubar":
+            // "menubar:File": the menu bar cannot be pictured, so its items are written into the conversation a moment
+            // later (once the launch's other steps have run): title, shortcut, and whether it is enabled and ticked now.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, let menu = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == argument })?.submenu else { return }
+                let lines = menu.items.filter { !$0.isHidden }.map { item -> String in
+                    if item.isSeparatorItem { return "—" }
+                    let keys = Self.keys(of: item).joined()
+                    let enabled = item.action.map { _ in self.validateMenuItem(item) } ?? true
+                    return item.title + (keys.isEmpty ? "" : " " + keys) + (enabled ? "" : " (disabled)") + (item.state == .on ? " ✓" : "")
+                }
+                self.chat.appendNote("\(argument) menu: " + lines.joined(separator: " · "))
             }
         default: return false
         }

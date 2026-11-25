@@ -260,8 +260,8 @@ enum Highlighter {
     }
 }
 
-/// Lets values the text system does not mark as Sendable cross into the background task that colours them.
-private struct Unchecked<Value>: @unchecked Sendable {
+/// Lets values the text system does not mark as Sendable cross into and out of background tasks.
+struct Unchecked<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
 }

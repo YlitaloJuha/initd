@@ -51,6 +51,11 @@ enum MainMenu {
         add(m, "Open Workspace…", #selector(AppDelegate.openWorkspace(_:)), "o")
         add(m, "Use Selected Repo as Home", #selector(MainWindowController.toggleHome(_:)))
         m.addItem(.separator())
+        // The file selected in the explorer.
+        add(m, "Run", #selector(MainWindowController.runSelectedFile(_:)), "r", [.command, .shift])
+        add(m, "Run with Parameters…", #selector(MainWindowController.runSelectedFileWithParameters(_:)), "r", [.command, .shift, .option])
+        add(m, "Quick Look", #selector(MainWindowController.quickLookSelectedFile(_:)), "y")
+        m.addItem(.separator())
         add(m, "Reopen Closed Tab", #selector(MainWindowController.reopenClosedReaderTab(_:)), "t", [.command, .shift])
         add(m, "Keep Tab Open", #selector(MainWindowController.keepReaderTabOpen(_:)))
         m.addItem(.separator())
@@ -78,7 +83,11 @@ enum MainMenu {
         add(m, "Reader Only", #selector(MainWindowController.toggleReaderOnly(_:)), "r", [.command, .option])
         add(m, "Show Status Bar", #selector(MainWindowController.toggleStatusBar(_:)))
         add(m, "Show or Hide Skipped Folders", #selector(MainWindowController.toggleIgnoredFiles(_:)))
+        add(m, "Collapse All Folders", #selector(MainWindowController.collapseAllFolders(_:)))
         add(m, "Reload Browser", #selector(MainWindowController.reloadBrowser(_:)), "r")
+        m.addItem(.separator())
+        add(m, "Word Wrap", #selector(MainWindowController.toggleWordWrap(_:)), "z", [.option]) // ⌥Z, as in VS Code
+        add(m, "Markdown Source", #selector(MainWindowController.toggleMarkdownSource(_:)))
         m.addItem(.separator())
         add(m, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
     }
@@ -94,12 +103,13 @@ enum MainMenu {
         hidden(m, #selector(MainWindowController.showNextReaderTab(_:)), "\t", [.control]) // ⌃⇥
         add(m, "Previous Tab", #selector(MainWindowController.showPreviousReaderTab(_:)), "{") // ⇧⌘[
         hidden(m, #selector(MainWindowController.showPreviousReaderTab(_:)), "\u{19}", [.control, .shift]) // ⌃⇧⇥
-        add(m, "Reveal in Files", #selector(MainWindowController.revealActiveInFiles(_:)))
+        add(m, "Reveal Open File", #selector(MainWindowController.revealOpenFile(_:)))
         m.addItem(.separator())
         add(m, "Catch-up", #selector(MainWindowController.showCatchUp(_:)), "0")
         add(m, "Repos", #selector(MainWindowController.showRepos(_:)), "1")
-        add(m, "Files", #selector(MainWindowController.showFiles(_:)), "2")
+        add(m, "Files", #selector(MainWindowController.focusFileTree(_:)), "2")
         add(m, "Pull Requests", #selector(MainWindowController.showPullRequests(_:)), "p", [.command, .shift])
+        add(m, "Repo Health", #selector(MainWindowController.showHealth(_:)), "h", [.command, .shift])
     }
 
     private static func session(_ m: NSMenu) {

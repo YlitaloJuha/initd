@@ -6,7 +6,7 @@ import Foundation
 enum OneShotStore {
     struct Entry: Codable, Equatable {
         var value: String
-        /// "branches", "catch-up", "legacy" …
+        /// "branches", "catch-up", "pull-requests" …
         var job: String
         /// The model that answered, from the CLI's own report.
         var model: String?
@@ -48,19 +48,5 @@ enum OneShotStore {
         guard kept.count > maximum else { return kept }
         let newest = kept.sorted { ($0.value.usedAt, $0.key) > ($1.value.usedAt, $1.key) }.prefix(maximum)
         return Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
-    }
-
-    /// Where an entry asked for by an old-style string key (`SummaryCache`) lives.
-    static func legacyKey(_ key: String) -> String { OneShot.digest(["legacy", key]) }
-
-    /// The first cache, `summaries.json`, was keyed by strings that the new code no longer builds. Pull request
-    /// summaries are still asked for by those strings, so they move over under `legacyKey`. Branch and catch-up
-    /// entries, and pull request overviews keyed by a per-launch `hashValue`, can never be read again and are dropped.
-    static func migrated(version1 values: [String: String], now: Date) -> [String: Entry] {
-        var moved: [String: Entry] = [:]
-        for (key, value) in values where key.hasPrefix("pr:") {
-            moved[legacyKey(key)] = Entry(value: value, job: "legacy", model: nil, costUSD: nil, createdAt: now, usedAt: now)
-        }
-        return moved
     }
 }

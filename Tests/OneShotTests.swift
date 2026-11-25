@@ -156,13 +156,4 @@ final class OneShotTests: XCTestCase {
         XCTAssertNil(CatchUpSummary.answer(["summary": " "]))
         XCTAssertNil(CatchUpSummary.answer(["text": "wrong field"]))
     }
-
-    func testLegacyMapTurnsEntriesIntoKeys() {
-        let request = LegacyOneShot.mapRequest("Summarise these.")
-        XCTAssertTrue(request.prompt.hasPrefix("Summarise these."))
-        XCTAssertTrue(request.schema.contains(#""entries""#))
-        let map = LegacyOneShot.map(["entries": [["key": "o/r#1", "value": "Adds a thing."], ["key": "o/r#1", "value": "later"], ["key": "_overview", "value": "Read #1 first."]]])
-        XCTAssertEqual(map, ["o/r#1": "Adds a thing.", "_overview": "Read #1 first."])
-        XCTAssertEqual(LegacyOneShot.text(["text": " Hello "]), "Hello")
-    }
 }

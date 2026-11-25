@@ -421,6 +421,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self?.chat.focusComposer()
         }
         reader.gitLetter = { [weak self] path in self?.files.status(of: path)?.status }
+        reader.onLocalLink = { [weak self] url in self?.openInSideBrowser(url) }
     }
 
     /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from Home or a pin
@@ -458,7 +459,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     /// The file side of the status bar speaks for the reader only while it is in view.
-    private func updateFileStatus() {
+    func updateFileStatus() {
         let showing = main.overlay == nil && main.visible.reader
         status.selection = showing ? readerSelection : nil
         status.language = showing ? readerLanguage : nil

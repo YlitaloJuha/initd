@@ -70,6 +70,7 @@ extension MainWindowController: NSMenuItemValidation {
     /// Every other item stays enabled, as it was before this check existed.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let decided = validateReaderMenuItem(item) { return decided }
+        if let decided = validateFilesMenuItem(item) { return decided }
         guard item.action == #selector(pushBranch(_:)) else { return true }
         guard let repo = store.activeRepo else { return false }
         return !isClaudeWorking(in: repo) && !PushState.shared.pushing.contains(repo.id)
