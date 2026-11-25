@@ -85,6 +85,8 @@ enum Metric {
     static let readingWidth: CGFloat = 720
     /// Minimum space either side of the reading column.
     static let readingMinSide: CGFloat = 24
+    /// The name column of a two-column overview row (Catch-up: repo name, then what changed).
+    static let nameColumn: CGFloat = 168
     /// How far a document row's hover fill reaches past its text, so the text stays on the column edge.
     static let rowOutdent: CGFloat = 8
     /// Text inset of prompt and code blocks; the fill outdents by this much.
@@ -109,6 +111,8 @@ enum Metric {
     static let headerAction: CGFloat = 20
     /// Height of a flat text field.
     static let field: CGFloat = 24
+    /// The tallest an image pin's preview grows.
+    static let pinImage: CGFloat = 120
     /// The widest an empty state's explanation runs.
     static let emptyStateWidth: CGFloat = 360
     static let composerMin: CGFloat = 40

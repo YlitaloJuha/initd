@@ -69,23 +69,18 @@ struct HomeView: View {
         ScrollView {
             if let home = store.home {
                 content(home.url)
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 26)
+                    .frame(maxWidth: Metric.readingWidth, alignment: .leading)
+                    .padding(.horizontal, Metric.readingMinSide)
+                    .padding(.vertical, Space.x3)
                     .frame(maxWidth: .infinity)
                     .id(reload)
             } else {
-                VStack(spacing: 8) {
-                    Text("No home repo yet").font(.title3.weight(.semibold))
-                    Text("Name a repo “home”, or select one and choose File ▸ Use Selected Repo as Home.")
-                        .foregroundStyle(Color.themeMuted)
-                }
-                .padding(60)
-                .frame(maxWidth: .infinity)
+                EmptyState(symbol: "house", title: "No home repo yet", detail: "Name a repo “home”, or select one and choose File ▸ Use Selected Repo as Home.")
+                    .padding(.top, Space.x5)
             }
         }
         .background(Color.themeBackground)
-        .tint(.themeAccent)
+        .tint(Color.themeText)
         .onAppear { reload += 1 }
     }
 
@@ -96,38 +91,34 @@ struct HomeView: View {
         let wiki = HomeRepo.entries(in: home.appendingPathComponent("wiki")).filter { $0.pathExtension == "md" && $0.lastPathComponent != "learned.md" }
 
         VStack(alignment: .leading, spacing: 0) {
-            Text("Home").font(.system(size: 28, weight: .semibold))
-            Text("Everything that is yours rather than a project's. Sessions start from here.")
-                .font(.title3)
-                .foregroundStyle(Color.themeMuted)
-                .padding(.top, 4)
+            ScreenHeader("Home", subtitle: "Everything that is yours rather than a project's. Sessions start from here.")
 
-            section("House rules", "given to every session")
+            section("House rules", detail: "given to every session")
             if let rules = HouseRules.file(in: home) {
                 file(rules.lastPathComponent, rules)
             } else {
                 create("house-rules.md", home.appendingPathComponent("house-rules.md"), "# House rules\n\n- \n")
             }
 
-            section("Learned by Claude", review.isEmpty ? "nothing waiting" : "\(review.count) to review")
+            section("Learned by Claude", count: review.count, detail: review.isEmpty ? "nothing waiting" : "to review")
             ForEach(Array(review.prefix(6).enumerated()), id: \.offset) { _, line in
-                Text("•  " + line).foregroundStyle(Color.themeText).padding(.vertical, 3)
+                Text("•  " + line).textStyle(TextStyle.body).foregroundStyle(Color.themeText).padding(.vertical, Space.xs)
             }
             if FileManager.default.fileExists(atPath: HomeRepo.learned(in: home).path) {
                 file("wiki/learned.md", HomeRepo.learned(in: home))
             } else {
-                Text("Claude adds a line here when you correct it or state a lasting preference.").foregroundStyle(Color.themeFaint).padding(.vertical, 4)
+                hint("Claude adds a line here when you correct it or state a lasting preference.")
             }
 
-            section("Skills", "\(skills.count)")
+            section("Skills", count: skills.count)
             ForEach(skills, id: \.file) { skill in file(skill.name, skill.file) }
             if skills.isEmpty { hint("Add markdown files to home/skills.") }
 
-            section("Wiki", "\(wiki.count)")
+            section("Wiki", count: wiki.count)
             ForEach(wiki, id: \.self) { page in file(page.deletingPathExtension().lastPathComponent, page) }
             if wiki.isEmpty { hint("Add markdown files to home/wiki: coding standards, glossary, decisions, preferences.") }
 
-            section("Project notes", "given to sessions in that repo")
+            section("Project notes", detail: "given to sessions in that repo")
             ForEach(store.repos.filter { $0.id != store.home?.id }) { repo in
                 let notes = HomeRepo.projectNotes(in: home, for: repo.name)
                 if FileManager.default.fileExists(atPath: notes.path) {
@@ -139,48 +130,54 @@ struct HomeView: View {
         }
     }
 
-    private func section(_ title: String, _ detail: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title.uppercased()).font(.system(size: 11, weight: .bold)).kerning(0.3)
-            Text(detail).font(.system(size: 11)).foregroundStyle(Color.themeMuted)
+    private func section(_ title: String, count: Int? = nil, detail: String? = nil) -> some View {
+        VStack(spacing: Space.xs) {
+            SectionHeader(title, count: count, detail: detail, inset: 0)
+            Hairline()
         }
-        .padding(.top, 26)
-        .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.themeBorder).frame(height: 1) }
+        .padding(.top, Space.x3)
+        .padding(.bottom, Space.xs)
     }
 
+    /// How to fill an empty section: instructions you need, so `muted`, not `faint`.
     private func hint(_ text: String) -> some View {
-        Text(text).foregroundStyle(Color.themeFaint).padding(.vertical, 4)
+        Text(text).textStyle(TextStyle.body).foregroundStyle(Color.themeMuted).padding(.vertical, Space.xs)
+    }
+
+    private func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeMuted).frame(width: IconSize.box)
     }
 
     private func file(_ name: String, _ url: URL) -> some View {
         Button { NotificationCenter.default.post(name: .openFile, object: url) } label: {
-            HStack {
-                Image(systemName: "doc.text").foregroundStyle(Color.themeFaint).frame(width: 18)
-                Text(name)
+            HStack(spacing: Metric.iconGap) {
+                icon("doc.text")
+                Text(name).textStyle(TextStyle.body).foregroundStyle(Color.themeText)
                 Spacer()
             }
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
+            .frame(height: Metric.row)
+            .flatRow(outdent: Metric.rowOutdent, radius: Radius.m)
         }
         .buttonStyle(.plain)
     }
 
     private func create(_ name: String, _ url: URL, _ template: String) -> some View {
-        HStack {
-            Image(systemName: "doc.badge.plus").foregroundStyle(Color.themeFaint).frame(width: 18)
-            Text(name).foregroundStyle(Color.themeFaint)
+        HStack(spacing: Metric.iconGap) {
+            icon("doc.badge.plus")
+            Text(name).textStyle(TextStyle.body).foregroundStyle(Color.themeMuted)
             Spacer()
-            Button("Create") {
+            Button {
                 try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? template.write(to: url, atomically: true, encoding: .utf8)
                 reload += 1
                 NotificationCenter.default.post(name: .openFile, object: url)
+            } label: {
+                Label("Create", systemImage: "plus").labelStyle(.titleAndIcon)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.themeAccent)
+            .buttonStyle(.flat(.ghost, .compact))
+            .padding(.trailing, -Metric.buttonPadCompact)
+            .help("Create \(url.lastPathComponent) from a template and open it")
         }
-        .padding(.vertical, 5)
+        .frame(height: Metric.row)
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import WebKit
 
 /// The side browser: a plain WKWebView for whatever is being served on localhost.
@@ -7,30 +8,28 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
     var onPin: ((String, String) -> Void)?
 
     private let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-    private let address = NSTextField()
-    private let emptyLabel = NSTextField(labelWithString: "Nothing open yet.\nType a localhost address above.")
+    private let address = FlatTextField(placeholder: "localhost:5173", style: TextStyle.callout.monospaced)
+    private let emptyState = NSHostingView(rootView: EmptyState(symbol: "globe", title: "Nothing open", detail: "Type a localhost address above."))
 
     override func loadView() {
         let root = FlatView(Theme.side)
 
-        address.placeholderString = "localhost:5173"
-        address.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        address.bezelStyle = .roundedBezel
-        address.target = self
-        address.action = #selector(go(_:))
-        address.lineBreakMode = .byTruncatingTail
+        // A header of its own, so the pins above and the browser read as two sections.
+        let header = NSHostingView(rootView: SectionHeader("Browser"))
 
-        let reloadButton = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Reload")!, target: self, action: #selector(reloadPressed(_:)))
-        reloadButton.isBordered = false
+        address.field.target = self
+        address.field.action = #selector(go(_:))
+        address.field.lineBreakMode = .byTruncatingTail
+        address.field.setAccessibilityLabel("Address")
 
-        let pinButton = NSButton(image: NSImage(systemSymbolName: "pin", accessibilityDescription: "Pin")!, target: self, action: #selector(pinPressed(_:)))
-        pinButton.isBordered = false
-        pinButton.toolTip = "Pin this page beside the conversation"
+        let reloadButton = FlatButton(title: "Reload", symbol: "arrow.clockwise", kind: .ghost, size: .icon, target: self, action: #selector(reloadPressed(_:)))
+        let pinButton = FlatButton(title: "Pin this page beside the conversation", symbol: "pin", kind: .ghost, size: .icon, target: self, action: #selector(pinPressed(_:)))
 
         let bar = NSStackView(views: [reloadButton, address, pinButton])
         bar.orientation = .horizontal
-        bar.spacing = 8
-        bar.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        bar.spacing = Space.xs
+        // The icon buttons' glyphs line up with the header text at the sidebar inset.
+        bar.edgeInsets = NSEdgeInsets(top: 0, left: Space.s, bottom: 0, right: Space.s)
 
         let rule = RuleView()
 
@@ -39,18 +38,19 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
         webView.allowsMagnification = true // pinch
         webView.isHidden = true
 
-        emptyLabel.alignment = .center
-        emptyLabel.textColor = Theme.faint
-        emptyLabel.maximumNumberOfLines = 0
-
-        for v in [bar, rule, webView, emptyLabel] {
+        for v in [header, bar, rule, webView, emptyState] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
+            header.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: Space.xs),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: Metric.sectionHeader),
+            bar.topAnchor.constraint(equalTo: header.bottomAnchor),
             bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bar.heightAnchor.constraint(equalToConstant: Metric.viewerBar),
             rule.topAnchor.constraint(equalTo: bar.bottomAnchor),
             rule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             rule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -58,8 +58,10 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
             webView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            emptyLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            emptyState.topAnchor.constraint(equalTo: rule.bottomAnchor),
+            emptyState.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            emptyState.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            emptyState.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         view = root
     }
@@ -70,8 +72,8 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
         guard !string.isEmpty else { return }
         if !string.contains("://") { string = "http://" + string }
         guard let url = URL(string: string) else { return }
-        address.stringValue = string
-        emptyLabel.isHidden = true
+        address.field.stringValue = string
+        emptyState.isHidden = true
         webView.isHidden = false
         webView.load(URLRequest(url: url))
     }
@@ -86,7 +88,7 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
     }
 
     @objc private func go(_ sender: Any?) {
-        load(address.stringValue)
+        load(address.field.stringValue)
     }
 
     @objc private func reloadPressed(_ sender: Any?) {
@@ -94,6 +96,6 @@ final class BrowserViewController: NSViewController, WKNavigationDelegate, NSTex
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if let url = webView.url { address.stringValue = url.absoluteString }
+        if let url = webView.url { address.field.stringValue = url.absoluteString }
     }
 }
