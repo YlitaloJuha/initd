@@ -46,8 +46,7 @@ enum ReaderDocument {
             case .markdown(let source):
                 let rendered = ChatStyle.markdown(source)
                 let headings = MarkdownOutline.headings(in: source)
-                let lines = rendered.string.isEmpty ? 0 : rendered.string.components(separatedBy: "\n").count
-                return .text(rendered, prose: true, lines: lines, headings: headings, offsets: MarkdownOutline.locate(headings, in: rendered.string))
+                return .text(rendered, prose: true, lines: lineCount(source), headings: headings, offsets: MarkdownOutline.locate(headings, in: rendered.string))
             case .done(let document):
                 return document
             }
@@ -77,8 +76,12 @@ enum ReaderDocument {
         if kind == .markdown { return .markdown(text) }
         let code = NSMutableAttributedString(string: text, attributes: attributes)
         Highlighter.highlight(code, fileName: url.lastPathComponent)
-        let lines = text.isEmpty ? 0 : text.components(separatedBy: "\n").count - (text.hasSuffix("\n") ? 1 : 0)
-        return .done(.text(code, prose: false, lines: lines, headings: [], offsets: []))
+        return .done(.text(code, prose: false, lines: lineCount(text), headings: [], offsets: []))
+    }
+
+    /// Lines in the file as an editor counts them: a final newline does not start another line.
+    private static func lineCount(_ text: String) -> Int {
+        text.isEmpty ? 0 : text.components(separatedBy: "\n").count - (text.hasSuffix("\n") ? 1 : 0)
     }
 
     /// Code in the user's code font, on a fixed line height, with tab stops four spaces apart.

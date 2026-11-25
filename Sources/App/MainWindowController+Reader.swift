@@ -100,11 +100,23 @@ extension MainWindowController {
 
     // MARK: Launch actions
 
+    /// The first visible view whose accessibility label is `label` (case-insensitive).
+    private static func find(_ label: String, in view: NSView) -> NSView? {
+        if !view.isHiddenOrHasHiddenAncestor, view.accessibilityLabel()?.caseInsensitiveCompare(label) == .orderedSame { return view }
+        for child in view.subviews {
+            if let found = find(label, in: child) { return found }
+        }
+        return nil
+    }
+
     /// `file:<path>` and `preview:<path>` open a preview tab, as a click in the tree does; `tabs:<a>,<b>` opens
     /// kept tabs with the last in front; `diff:<path>` the changes in a file; `line:<path>:<n>` and
     /// `anchor:<path>#<heading>` open at a place. `back`, `forward`, `closetab`, `closeall`, `nexttab`, `reopen`, `keep`,
-    /// `readeronly` and `conversation` act as their menu items do. `claudechanged:<path>` marks a file as changed by
-    /// Claude. `statusdemo` fills Claude's status bar slots, to picture them.
+    /// `readeronly` and `conversation` act as their menu items do; `readermenus` notes which of them are enabled.
+    /// `claudechanged:<path>` marks a file as changed by Claude; `homefile:<path>` opens a file of the home repo, as
+    /// the Home screen does. `press:<label>` presses an AppKit control by its accessibility label, and
+    /// `snapshot:[<seconds>|]<file.png>` draws the window into a file: both for when the display is asleep or the
+    /// accessibility API cannot see into a background window. `statusdemo` fills Claude's status bar slots.
     func readerLaunchAction(_ name: String, _ argument: String) -> Bool {
         let repo = store.activeRepo
         func url(_ path: String) -> URL? { repo.map { $0.url.appendingPathComponent(path) } }
@@ -139,6 +151,39 @@ extension MainWindowController {
         case "claudechanged":
             guard let file = url(argument) else { break }
             NotificationCenter.default.post(name: .claudeChangedFiles, object: [file])
+        case "homefile": // what a row on the Home screen does: open a file of the home repo
+            guard let home = store.home else { break }
+            NotificationCenter.default.post(name: .openFile, object: home.url.appendingPathComponent(argument))
+        case "press":
+            // Presses an AppKit control in this window by its accessibility label, as scripts/press.swift would,
+            // for when the accessibility API cannot see into the window (a window opened in the background).
+            guard let root = window?.contentView, let control = Self.find(argument, in: root) else {
+                NSLog("initd: nothing labelled %@", argument)
+                break
+            }
+            if let button = control as? NSButton { button.performClick(nil) } else { _ = control.accessibilityPerformPress() }
+        case "snapshot":
+            // "snapshot:<file.png>" or "snapshot:<seconds>|<file.png>": draws the window into a PNG a moment (or
+            // that many seconds) later, without the screen. For checks while the display is asleep, when
+            // screencapture only gets black.
+            let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            let delay = parts.count == 2 ? Double(parts[0]) ?? 2 : 2
+            let path = parts.last ?? argument
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let frame = self?.window?.contentView?.superview else { return }
+                guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return }
+                frame.cacheDisplay(in: frame.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+        case "readermenus": // the menu bar cannot be pictured: say which reader commands are enabled now
+            let commands: [(String, Selector)] = [
+                ("Close Tab", #selector(closeReaderTab(_:))), ("Close Other Tabs", #selector(closeOtherReaderTabs(_:))),
+                ("Reopen Closed Tab", #selector(reopenClosedReaderTab(_:))), ("Keep Tab Open", #selector(keepReaderTabOpen(_:))),
+                ("Back", #selector(goBackInReader(_:))), ("Forward", #selector(goForwardInReader(_:))),
+                ("Next Tab", #selector(showNextReaderTab(_:))), ("Reader Only", #selector(toggleReaderOnly(_:))),
+            ]
+            let enabled = commands.filter { validateMenuItem(NSMenuItem(title: $0.0, action: $0.1, keyEquivalent: "")) }.map(\.0)
+            chat.appendNote("Enabled: " + (enabled.isEmpty ? "none" : enabled.joined(separator: ", ")) + ".")
         case "statusdemo":
             status.claude = .waiting
             status.model = "Opus"

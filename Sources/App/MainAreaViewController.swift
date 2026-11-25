@@ -19,8 +19,9 @@ final class MainAreaViewController: NSViewController, NSSplitViewDelegate {
     private(set) var overlay: Overlay?
     /// Which pane shows when there is room for only one.
     private(set) var focus: ReaderLayout.Focus = .reader
-    /// The user hid the conversation while reading (View ▸ Reader Only).
-    private(set) var readerOnly = UserDefaults.standard.bool(forKey: "readerOnly")
+    /// The user hid the conversation while reading (View ▸ Reader Only). Not kept between launches: the app always
+    /// opens with Claude in view.
+    private(set) var readerOnly = false
     private(set) var visible = ReaderLayout.Visible(reader: false, conversation: true)
     /// Called when the reader or the conversation appears or goes.
     var onVisibilityChange: (() -> Void)?
@@ -115,7 +116,6 @@ final class MainAreaViewController: NSViewController, NSSplitViewDelegate {
 
     private func setReaderOnly(_ value: Bool) {
         readerOnly = value
-        UserDefaults.standard.set(value, forKey: "readerOnly")
     }
 
     private var fitsBoth: Bool {
