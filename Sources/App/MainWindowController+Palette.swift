@@ -83,7 +83,8 @@ extension MainWindowController: PaletteHost {
         for top in menus {
             guard let menu = top.submenu else { continue }
             menu.update() // asks each item whether it can run now
-            for item in menu.items where !item.isSeparatorItem && item.submenu == nil && !item.title.isEmpty && !item.isHidden {
+            // Alternates (Close All behind Close Window) appear only with ⌥ held; the palette lists what the menu shows.
+            for item in menu.items where !item.isSeparatorItem && item.submenu == nil && !item.title.isEmpty && !item.isHidden && !item.isAlternate {
                 guard let action = item.action, !skipped.contains(action) else { continue }
                 let menuName = menu.title == "initd" || menu.title.isEmpty ? "initd" : menu.title
                 // This window's own commands are checked by its own rule, whichever window is key; the rest as the menu has them.
