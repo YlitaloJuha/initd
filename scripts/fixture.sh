@@ -113,6 +113,8 @@ print "# demo\n\nA small shop back end.\n\n- Test: \`make test\`\n- Run: \`make 
 print -n "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" | base64 -d > docs/diagram.png
 mkdir -p data; print "order,customer,region,total" > data/orders.csv
 for i in {1..4000}; do print "$i,acme-$((i % 37)),eu,$((i * 7 % 500)).00"; done >> data/orders.csv
+# A runnable script with a long name, for the tree's middle truncation and its row actions.
+print '"""Check the release before tagging."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--tag", help="the release tag")\nprint(parser.parse_args())' > scripts/check_release_before_tagging_the_billing_service.py
 git add -A; as Tess commit -q -m "Add a guide, the instruction file and sample orders"
 
 # Uncommitted work: one edit to prose, one to code, one new file.

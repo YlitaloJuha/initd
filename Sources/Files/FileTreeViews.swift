@@ -122,7 +122,8 @@ final class FileOutlineView: NSOutlineView {
 // MARK: - Rows
 
 /// A row's fill: `hover` under the pointer, `selection` when selected, plus a one-point `focusRing` while the tree has
-/// keyboard focus. Indent guides sit on top of the fill, under the cell. Nothing animates but the guides' fade.
+/// keyboard focus. Indent guides sit on top of the fill, under the cell. Fills never animate; guides and row actions
+/// fade in over `Motion.reveal`.
 final class FileTreeRowView: NSTableRowView {
     let guides = GuideView()
 
@@ -130,7 +131,7 @@ final class FileTreeRowView: NSTableRowView {
         didSet {
             guard isHovered != oldValue else { return }
             needsDisplay = true
-            cell?.rowStateChanged()
+            cell?.rowStateChanged(fade: true)
         }
     }
 
@@ -275,11 +276,17 @@ final class FileTreeCell: NSTableCellView {
     private var rowView: FileTreeRowView? { superview as? FileTreeRowView }
 
     /// Hover or selection changed: row actions show on the hovered and the selected row only, and the selected
-    /// name steps up to `strong`.
-    func rowStateChanged() {
+    /// name steps up to `strong`. Under the pointer the actions fade in; on selection (keys) they appear at once.
+    func rowStateChanged(fade: Bool = false) {
         let row = rowView
         actions.fill = row?.fill
-        actions.alphaValue = (row?.isHovered == true || row?.isSelected == true) ? 1 : 0
+        let shown: CGFloat = (row?.isHovered == true || row?.isSelected == true) ? 1 : 0
+        // Through the animator either way, so hiding also replaces a fade that is still running.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = fade && shown > 0 && window != nil ? Motion.reveal : 0
+            context.timingFunction = CAMediaTimingFunction(name: .linear)
+            actions.animator().alphaValue = shown
+        }
         needsDisplay = true
     }
 

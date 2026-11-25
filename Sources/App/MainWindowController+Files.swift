@@ -7,6 +7,7 @@ extension MainWindowController {
 
     /// Go ▸ Files (or its own item): show the Files tab and give the tree keyboard focus.
     @objc func focusFileTree(_ sender: Any?) {
+        guard store.mode != .files else { return fileTree.focus() }
         store.mode = .files
         // The tab's views are built on the next pass; focus once the tree is in the window.
         DispatchQueue.main.async { self.fileTree.focus() }
@@ -53,13 +54,16 @@ extension MainWindowController {
 
     /// Launch actions for the tree. Keys cannot be pressed in a screenshot run, so `treekey:` sends the same values
     /// the key handler does (`TreeKey` names: up, down, left, right, home, end, pageup, pagedown, space, open,
-    /// collapseall), and `treetype:` types a name's first letters.
+    /// collapseall), and `treetype:` types a name's first letters. Tree steps run in order, each after the folders the
+    /// one before asked for are listed. They show the Files tab first.
     func filesLaunchAction(_ name: String, _ argument: String) -> Bool {
+        let tree = fileTree
+        let treeActions: Set = ["params", "expand", "reveal", "select", "treefocus", "treekey", "treetype", "collapseall", "hover", "guides", "quicklook", "treemenu", "treedrag"]
+        if treeActions.contains(name) { store.mode = .files }
         switch name {
         case "params": // "params:<path>": the parameter form beside the file's row
             guard !argument.isEmpty else { break }
-            store.mode = .files
-            DispatchQueue.main.async { self.fileTree.reveal(argument) { self.fileTree.showParameters($0) } }
+            tree.script { tree.reveal(argument) { tree.showParameters($0) } }
         case "run": // "run:<path> <arguments…>"
             guard !argument.isEmpty, let repo = store.activeRepo else { break }
             let words = argument.split(separator: " ").map(String.init)
@@ -67,35 +71,55 @@ extension MainWindowController {
             guard let runnable = Runnable(file: file) else { break }
             runs.run(title: file.lastPathComponent, command: runnable.baseCommand(repo: repo.url) + words.dropFirst(), in: runnable.directory)
         case "expand": // "expand:<folder>": open it (and its parents), and log how long it took
-            store.mode = .files
-            DispatchQueue.main.async { self.fileTree.expand(argument, measured: true) }
+            tree.script { tree.expand(argument, measured: true) }
         case "reveal", "select": // "reveal:<path>": select a row without opening it
-            store.mode = .files
-            DispatchQueue.main.async { self.fileTree.reveal(argument) }
-        case "treefocus": focusFileTree(nil)
+            tree.script { tree.reveal(argument) }
+        case "treefocus": tree.script { [weak self] in self?.focusFileTree(nil) }
         case "treekey":
             guard let key = TreeKey(rawValue: argument.lowercased()) else { break }
-            fileTree.perform(key)
-        case "treetype": fileTree.typeAhead(argument)
-        case "collapseall": collapseAllFolders(nil)
+            tree.script { tree.perform(key) }
+        case "treetype": tree.script { tree.typeAhead(argument) }
+        case "collapseall": tree.script { tree.collapseAll() }
         case "hover": // "hover:<path>": that row as if the pointer were on it, with the indent guides showing
-            fileTree.guidesAlways = true
-            fileTree.reveal(argument) { [weak self] item in
-                self?.fileTree.outline.deselectAll(nil)
-                self?.fileTree.setHovered(item)
+            tree.script {
+                tree.guidesAlways = true
+                tree.reveal(argument) { item in
+                    tree.outline.deselectAll(nil)
+                    tree.setHovered(item)
+                }
             }
-        case "guides": fileTree.guidesAlways = argument != "off"
+        case "guides": tree.script { tree.guidesAlways = argument != "off" }
         case "quicklook": // "quicklook:<path>"
-            fileTree.reveal(argument) { [weak self] _ in self?.fileTree.toggleQuickLook() }
-        case "treemenu": // "treemenu:<path>": the row's menu, written into the conversation (menus cannot be pictured)
-            fileTree.reveal(argument) { [weak self] item in
-                guard let self else { return }
-                let row = self.fileTree.outline.row(forItem: item)
-                let titles = self.fileTree.menu(forRow: row)?.items.map { $0.isSeparatorItem ? "—" : $0.title } ?? []
-                self.chat.appendNote("Menu for \(argument): " + titles.joined(separator: " · "))
+            tree.script { tree.reveal(argument) { _ in tree.toggleQuickLook() } }
+        case "treemenu":
+            // "treemenu:<path>": the row's menu, written into the conversation (menus cannot be pictured).
+            // "treemenu:<path>|<item title>": chooses that item, through the same action the menu sends.
+            let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            guard let path = parts.first else { break }
+            tree.script {
+                tree.reveal(path) { [weak self] item in
+                    guard let menu = tree.menu(forRow: tree.outline.row(forItem: item)) else { return }
+                    if parts.count > 1 {
+                        guard let entry = menu.items.first(where: { $0.title == parts[1] }), let action = entry.action else { return }
+                        NSApp.sendAction(action, to: entry.target, from: entry)
+                    } else {
+                        let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
+                        self?.chat.appendNote("Menu for \(path): " + titles.joined(separator: " · "))
+                    }
+                }
+            }
+        case "treedrag": // "treedrag:<path>": what dragging that row out would carry, written into the conversation
+            tree.script {
+                tree.reveal(argument) { [weak self] item in
+                    guard let writer = tree.outlineView(tree.outline, pasteboardWriterForItem: item) as? NSPasteboardItem else { return }
+                    let lines = writer.types.map { "\($0.rawValue) = \(writer.string(forType: $0) ?? "")" }
+                    self?.chat.appendNote("Dragging \(argument) carries " + lines.joined(separator: "; "))
+                }
             }
         case "treetimes": // the tree's measurements so far, written into the conversation
-            chat.appendNote("Tree timings: " + (fileTree.timings.isEmpty ? "none yet" : fileTree.timings.joined(separator: "; ")))
+            tree.script { [weak self] in
+                self?.chat.appendNote("Tree timings: " + (tree.timings.isEmpty ? "none yet" : tree.timings.joined(separator: "; ")))
+            }
         default: return false
         }
         return true

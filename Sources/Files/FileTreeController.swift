@@ -127,12 +127,14 @@ final class FileTreeController: NSObject {
         revealGeneration += 1
         let model = FileTreeModel(repo: repo, showAll: showAll)
         self.model = model
+        model.onSettled = { [weak self] in self?.runScript() }
         expanded = model.savedExpansion
         outline.reloadData()
         model.load(model.root) { [weak self] in
             guard let self, model === self.model else { return }
+            let listed = CACurrentMediaTime()
             self.outline.reloadData()
-            self.measure("first rows", since: start, rows: model.root.children?.count ?? 0)
+            self.measure("first rows", since: start, listed: listed, rows: model.root.children?.count ?? 0)
             self.restoreExpansion(model.root, in: model)
             self.startWatching(model)
             self.openPathChanged(self.files.openPath)
@@ -605,15 +607,22 @@ final class FileTreeController: NSObject {
         model?.runnable(for: item) {}
     }
 
+    /// Runs a file with its last values. Waits for run detection if the row has not been seen yet (a menu command).
     func runFile(_ item: FileItem) {
-        guard let model, let runnable = runnable(for: item) else { return }
-        let saved = UserDefaults.standard.stringArray(forKey: "run:" + item.path) ?? []
-        run?(item.name, runnable.baseCommand(repo: model.repo.url) + saved, runnable.directory)
+        model?.withRunnable(item) { [weak self] runnable in
+            guard let self, let model = self.model else { return }
+            let saved = UserDefaults.standard.stringArray(forKey: "run:" + item.path) ?? []
+            self.run?(item.name, runnable.baseCommand(repo: model.repo.url) + saved, runnable.directory)
+        }
     }
 
     /// The script's parameters as a form, beside its row.
     func showParameters(_ item: FileItem) {
-        guard let model, let runnable = runnable(for: item) else { return }
+        model?.withRunnable(item) { [weak self] runnable in self?.showParameters(item, runnable) }
+    }
+
+    private func showParameters(_ item: FileItem, _ runnable: Runnable) {
+        guard let model, runnable.takesParameters else { return }
         let row = outline.row(forItem: item)
         guard row >= 0 else { return }
         popover?.close()
@@ -733,17 +742,44 @@ final class FileTreeController: NSObject {
         }
         if !outline.hasFocus { outline.window?.makeFirstResponder(outline) }
         panel.makeKeyAndOrderFront(nil)
+        // The panel finds the tree through the key window. When the window is not key (the app is behind another),
+        // there is none, so hand it the items directly.
+        if panel.currentController == nil {
+            panel.dataSource = self
+            panel.delegate = self
+            panel.reloadData()
+        }
     }
 
     private var quickLookItem: FileItem? { selectedItem.flatMap { $0.kind == .file ? $0 : nil } }
 
+    // MARK: Launch actions
+
+    private var script: [() -> Void] = []
+
+    /// Runs launch-action steps in order, each once the folders the previous one asked for are listed, as a person
+    /// pressing keys would wait. Without this, "→ then ↓" moves on before the folder has opened.
+    func script(_ step: @escaping () -> Void) {
+        script.append(step)
+        runScript()
+    }
+
+    private func runScript() {
+        while !script.isEmpty, let model, model.listingsUnderWay == 0, model.root.children != nil {
+            script.removeFirst()()
+        }
+    }
+
     // MARK: Measuring
 
-    /// Records how long something took until its rows were laid out and drawn.
-    func measure(_ what: String, since start: CFTimeInterval, rows: Int) {
+    /// Records how long something took until its rows were laid out and drawn. `listed` is when the listing came back
+    /// from the background, so the time on the main thread shows separately.
+    func measure(_ what: String, since start: CFTimeInterval, listed: CFTimeInterval? = nil, rows: Int) {
         outline.layoutSubtreeIfNeeded()
         scrollView.displayIfNeeded()
-        let line = String(format: "%@ %.1f ms (%d rows)", what, (CACurrentMediaTime() - start) * 1000, rows)
+        let now = CACurrentMediaTime()
+        var line = String(format: "%@: %d rows in %.1f ms", what, rows, (now - start) * 1000)
+        if let listed { line += String(format: " (%.1f ms on the main thread)", (now - listed) * 1000) }
         timings.append(line)
         NSLog("initd: tree %@", line)
     }
@@ -755,8 +791,9 @@ final class FileTreeController: NSObject {
             guard let self, item.isFolder else { return }
             self.model?.load(item) { [weak self] in
                 guard let self else { return }
+                let listed = CACurrentMediaTime()
                 self.expandNow(item)
-                if measured { self.measure("expanded " + relativePath, since: start, rows: item.children?.count ?? 0) }
+                if measured { self.measure("expanded " + relativePath, since: start, listed: listed, rows: item.children?.count ?? 0) }
             }
         }
     }
@@ -895,7 +932,6 @@ struct FilesPane: View {
             // so these fade by colour instead and stay reachable by VoiceOver and scripts while hidden.
             HStack(spacing: Space.s) {
                 Text(repo.name).textStyle(TextStyle.label).foregroundStyle(Color.themeText).lineLimit(1)
-                if showAll { Text("with skipped folders").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1) }
                 Spacer(minLength: Space.s)
                 HStack(spacing: Space.xxs) {
                     HeaderIconButton(symbol: "rectangle.compress.vertical", label: "Collapse All", visible: hovering) {

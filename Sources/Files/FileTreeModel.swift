@@ -70,6 +70,10 @@ final class FileTreeModel {
 
     // MARK: Listing
 
+    /// Listings under way. When it drops to zero, `onSettled` runs.
+    private(set) var listingsUnderWay = 0
+    var onSettled: (() -> Void)?
+
     /// Lists a folder once; `done` runs on the main thread when its children are known. Calls for a folder already
     /// being listed wait for that listing.
     func load(_ folder: FileItem, done: @escaping () -> Void) {
@@ -78,12 +82,16 @@ final class FileTreeModel {
         waiting[folder.path, default: []].append(done)
         guard !folder.isLoading else { return }
         folder.isLoading = true
+        listingsUnderWay += 1
         list(folder) { [weak self] listing in
             guard let self else { return }
             folder.isLoading = false
             folder.children = self.items(from: listing, in: folder)
             self.loaded[folder.path] = folder
+            // Callbacks may start further listings (revealing a deep file), so the count drops only after them.
             for callback in self.waiting.removeValue(forKey: folder.path) ?? [] { callback() }
+            self.listingsUnderWay -= 1
+            if self.listingsUnderWay == 0 { self.onSettled?() }
         }
     }
 
@@ -157,12 +165,30 @@ final class FileTreeModel {
     // MARK: What runs
 
     /// Whether a file runs, and how. Detecting reads Python and package.json files, so it happens off the main thread:
-    /// the first call starts it and returns nil, and `detected` runs once it is known.
+    /// the first call starts it and returns nil, and `detected` runs once it is known to run.
     func runnable(for item: FileItem, detected: @escaping () -> Void) -> Runnable? {
         guard item.kind == .file, Runnable.mightRun(item.name) else { return nil }
         if let known = runnables[item.path] { return known }
+        detect(item) { if $0 != nil { detected() } }
+        return nil
+    }
+
+    /// Runs `body` with the file's run kind as soon as it is known; never if the file does not run.
+    func withRunnable(_ item: FileItem, _ body: @escaping (Runnable) -> Void) {
+        guard item.kind == .file, Runnable.mightRun(item.name) else { return }
+        if let known = runnables[item.path] {
+            known.map(body)
+        } else {
+            detect(item) { $0.map(body) }
+        }
+    }
+
+    private var detected: [String: [(Runnable?) -> Void]] = [:]
+
+    private func detect(_ item: FileItem, then: @escaping (Runnable?) -> Void) {
         let path = item.path, url = item.url
-        guard !detecting.contains(path) else { return nil }
+        detected[path, default: []].append(then)
+        guard !detecting.contains(path) else { return }
         detecting.insert(path)
         Task.detached(priority: .utility) {
             let found = Runnable(file: url)
@@ -170,10 +196,9 @@ final class FileTreeModel {
                 guard let self else { return }
                 self.detecting.remove(path)
                 self.runnables[path] = .some(found)
-                if found != nil { detected() }
+                for callback in self.detected.removeValue(forKey: path) ?? [] { callback(found) }
             }
         }
-        return nil
     }
 
     // MARK: Expansion, remembered per repo
