@@ -96,9 +96,13 @@ final class LineNumberRuler: NSRulerView {
         linesAreCurrent = true
         let digits = String(lines.lineCount(length: text.length)).count
         let thickness = max(32, CGFloat(digits) * 7 + 16)
-        if thickness != ruleThickness {
+        if thickness != ruleThickness, let scrollView {
+            // Re-tiling moves the clip view; keep the text where the reader left it.
+            let top = scrollView.contentView.bounds.origin.y
             ruleThickness = thickness
-            scrollView?.tile()
+            scrollView.tile()
+            scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: top))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
         }
     }
 
@@ -107,7 +111,10 @@ final class LineNumberRuler: NSRulerView {
               let length = textView.textStorage?.length, length > 0 else { return }
         if !linesAreCurrent { refreshLines() }
 
-        let glyphs = manager.glyphRange(forBoundingRect: textView.visibleRect, in: container)
+        let origin = textView.textContainerOrigin
+        // The layout manager works in container coordinates: the visible rect less the text's inset.
+        let visible = textView.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = manager.glyphRange(forBoundingRect: visible, in: container)
         let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let codeFont = textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
         // Every line shares the code font's baseline; an empty line has no glyph to ask.
@@ -117,7 +124,6 @@ final class LineNumberRuler: NSRulerView {
         let active: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.lineNumberActive]
         let focused = textView.window?.firstResponder === textView
         let selectedLine = focused ? lines.line(containing: textView.selectedRange().location) : -1
-        let origin = textView.textContainerOrigin
         let starts = lines.starts
         let end = NSMaxRange(characters)
 
