@@ -3,33 +3,40 @@ import SwiftUI
 import Combine
 import Carbon.HIToolbox
 
-/// One window, three panes: sidebar (repos or files) · content (chat or pull requests) · browser.
+/// One window: sidebar (repos or files) · main area (the reader beside the conversation, or an overview screen)
+/// · pins and browser, above a status bar that runs the full width.
 final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let store: WorkspaceStore
     let chat: ChatViewController
     let browser: BrowserViewController
     let browserItem: NSSplitViewItem
     let sidebarItem: NSSplitViewItem
-    let content: ContentViewController
+    /// The reader and the conversation, or an overview screen over both.
+    let main: MainAreaViewController
+    let reader: ReaderViewController
+    let root: WindowRootViewController
+    /// The status bar's slots. Claude's slots are set by the packages that know them (see `StatusBarModel`).
+    let status: StatusBarModel
     let runs: RunManager
     let activity: ActivityModel
     let pullRequests: PullRequestStore
     let deskActions: DeskActions
     let catchUp: CatchUpStore
-    let fileViewer: FileViewController
     let files: FilesModel
     let team: TeamStore
     let pins: PinStore
-    let branches = BranchController(identifier: MainWindowController.branchToolbarItem)
+    let branches = BranchController()
     let palette = PaletteController()
     let attention = Attention()
     var bag = Set<AnyCancellable>()
     var pendingPrompt: String?
     var hotKey: GlobalHotKey?
+    /// The reader's caret and language, shown in the status bar while the reader is in view.
+    private var readerSelection: TextSelection?
+    private var readerLanguage: String?
 
     private static let browserToolbarItem = NSToolbarItem.Identifier("browser")
     private static let sidebarToolbarItem = NSToolbarItem.Identifier("sidebar")
-    private static let branchToolbarItem = NSToolbarItem.Identifier("branch")
 
     init(store: WorkspaceStore) {
         let chat = ChatViewController()
@@ -39,6 +46,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let pullRequests = PullRequestStore()
         let deskActions = DeskActions()
         let catchUp = CatchUpStore()
+        let status = StatusBarModel()
 
         let files = FilesModel()
         let sidebar = PaneHost(rootView: SidebarView(store: store, activity: activity, files: files) { title, command, directory in
@@ -56,13 +64,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             store: catchUp, activity: activity,
             open: { deskActions.open?($0) }, rebase: { deskActions.rebase?($0) }, refresh: { deskActions.refresh?() }
         ))
-        let fileViewer = FileViewController()
+        let reader = ReaderViewController()
         let team = TeamStore()
         let teamScreen = PaneHost(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
         let homeRepo = PaneHost(rootView: HomeView(store: store))
-        let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer, .homeRepo: homeRepo, .team: teamScreen])
-        let contentItem = NSSplitViewItem(viewController: content)
-        contentItem.minimumThickness = 380
+        let main = MainAreaViewController(reader: reader, chat: chat, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .team: teamScreen])
+        let mainItem = NSSplitViewItem(viewController: main)
+        // One pane's worth: with less room than the reader and the conversation need side by side, one shows at a time.
+        mainItem.minimumThickness = Metric.paneMinWidth
 
         let pins = PinStore()
         let pinned = NSHostingController(rootView: PinnedList(
@@ -80,17 +89,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         split.splitView = FlatSplitView()
         split.splitView.isVertical = true
         split.splitView.dividerStyle = .thin
-        split.splitViewItems = [sidebarItem, contentItem, browserItem]
+        split.splitViewItems = [sidebarItem, mainItem, browserItem]
         split.splitView.autosaveName = "initd.split"
 
-        let window = NSWindow(contentViewController: split)
-        // Flat black chrome: one title bar strip in the sidebar colour across the whole window.
+        let root = WindowRootViewController(split: split, status: status)
+        let window = NSWindow(contentViewController: root)
+        // Flat black chrome: one quiet title strip in the sidebar colour. The title stays out of the strip so the
+        // toolbar never moves; the repo or screen name is in the sidebar and the window menu.
         window.appearance = Theme.appearance
         window.titlebarAppearsTransparent = true
         window.backgroundColor = Theme.side
-        window.toolbarStyle = .unified
+        window.toolbarStyle = .unifiedCompact
+        window.titleVisibility = .hidden
         window.title = "initd"
-        window.minSize = NSSize(width: 860, height: 480)
+        window.subtitle = ""
+        window.minSize = Metric.windowMin
         if !window.setFrameUsingName("initd.window") {
             window.setContentSize(NSSize(width: 1280, height: 800))
             window.center()
@@ -102,13 +115,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.browser = browser
         self.browserItem = browserItem
         self.sidebarItem = sidebarItem
-        self.content = content
+        self.main = main
+        self.reader = reader
+        self.root = root
+        self.status = status
         self.runs = runs
         self.activity = activity
         self.pullRequests = pullRequests
         self.deskActions = deskActions
         self.catchUp = catchUp
-        self.fileViewer = fileViewer
         self.files = files
         self.team = team
         self.pins = pins
@@ -118,6 +133,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
+        root.showsStatusBar = Self.statusBarWanted
 
         // `-browserURL http://localhost:5173` opens the pane on launch; otherwise it starts closed.
         if let url = UserDefaults.standard.string(forKey: "browserURL") {
@@ -129,6 +145,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         pendingPrompt = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["initialPrompt"] as? String
 
         wire()
+        wireReader()
+        wireStatusBar()
         applyLaunchOptions()
 
         // ⌃⌥Space from anywhere: bring initd forward with search-or-ask open.
@@ -153,22 +171,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     private func wire() {
         deskActions.discuss = { [weak self] request in self?.discuss(request) }
-        // Clicking a file in the sidebar shows it in the middle pane.
-        NotificationCenter.default.addObserver(forName: .openFile, object: nil, queue: .main) { [weak self] note in
-            guard let self, let file = note.object as? URL else { return }
-            self.fileViewer.show(file, in: self.store.activeRepo)
-            let root = self.store.activeRepo?.url.path ?? ""
-            self.files.openPath = file.path.hasPrefix(root + "/") ? String(file.path.dropFirst(root.count + 1)) : nil
-            self.content.show(.file)
-            self.window?.subtitle = file.lastPathComponent
-        }
-        NotificationCenter.default.addObserver(forName: .openDiff, object: nil, queue: .main) { [weak self] note in
-            guard let self, let path = note.object as? String, let repo = self.store.activeRepo else { return }
-            self.fileViewer.showDiff(of: path, in: repo)
-            self.files.openPath = "diff:" + path
-            self.content.show(.file)
-            self.window?.subtitle = "Changes in " + (path as NSString).lastPathComponent
-        }
         NotificationCenter.default.addObserver(forName: .askClaude, object: nil, queue: .main) { [weak self] note in
             guard let prompt = note.object as? String else { return }
             self?.ask(prompt, remote: note.userInfo?["remote"] as? Bool ?? false)
@@ -185,19 +187,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                 self.chat.send(message)
             }
         }
-        fileViewer.onPin = { [weak self] file in self?.pin(Pin(kind: .file, title: file.lastPathComponent, value: file.path)) }
         browser.onPin = { [weak self] address, title in self?.pin(Pin(kind: .page, title: title, value: address)) }
-        fileViewer.onClose = { [weak self] in
-            self?.files.openPath = nil
-            self?.showSelection()
-        }
-        fileViewer.onAsk = { [weak self] path in
-            guard let self else { return }
-            if self.store.selected == nil, let repo = self.store.activeRepo { self.store.selectedID = repo.id }
-            self.showSelection()
-            self.chat.previewComposer("About \(path): ")
-            self.chat.focusComposer()
-        }
         deskActions.openBranch = { [weak self] item in
             guard let self else { return }
             self.store.selectedID = item.repo.id
@@ -215,15 +205,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             }
         }
 
-        chat.onStatus = { [weak self] status in
-            guard let self, let repo = self.store.selected else { return }
-            self.window?.subtitle = status.isEmpty ? repo.branch ?? "" : status
-        }
+        // What Claude is doing is shown by the status bar and, while the conversation is out of view, by the
+        // reader's chip; no longer in the window subtitle.
+        chat.onStatus = { [weak self] _ in self?.updateConversationChip() }
         chat.onActivity = { [weak self] in
             self?.activityChanged()
+            self?.updateConversationChip()
             self?.refreshChanges() // Claude may have edited files
         }
-        runs.onChange = { [weak self] in self?.refreshChanges() }
         store.$mode.receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshChanges() }.store(in: &bag)
         chat.onAttention = { [weak self] title, body, id, isPermission in
             self?.attention.notify(title: title, body: body, conversationID: id, isPermission: isPermission)
@@ -257,57 +246,55 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
     }
 
-    /// Launch options for scripts and tests: `-sidebar files`, `-open palette[:query]`, `-open prs`, `-open branches`, `-open "run:path args"`.
     func showSelection() {
         if store.selectedID == WorkspaceStore.homeScreenID {
-            content.show(.homeRepo)
-            window?.title = "Home"
-            window?.subtitle = store.home?.name ?? ""
-            branches.show(nil)
+            showOverview(.homeRepo, title: "Home")
             return
         }
         if store.selectedID == WorkspaceStore.teamID {
-            content.show(.team)
-            window?.title = "Team"
-            window?.subtitle = "branches by other people"
-            branches.show(nil)
+            showOverview(.team, title: "Team")
             let repos = store.repos
             Task { await team.load(repos) }
             return
         }
         if store.showingCatchUp {
-            content.show(.home)
-            window?.title = "Catch-up"
-            window?.subtitle = store.root?.lastPathComponent ?? ""
-            branches.show(nil)
+            showOverview(.home, title: "Catch-up")
             loadCatchUp(fetch: catchUp.checked == nil)
             return
         }
         if store.showingPullRequests {
-            content.show(.desk)
-            window?.title = "Pull requests"
-            window?.subtitle = "across your repos"
-            branches.show(nil)
+            showOverview(.desk, title: "Pull requests")
             return
         }
-        content.show(nil)
         let repo = store.selected
         window?.title = repo?.name ?? "initd"
         branches.show(repo)
+        reader.show(repo: repo)
+        main.show(nil)
         refreshChanges()
         chat.show(repo.map { ChatTarget(repo: $0, home: store.home?.url) })
         pins.activeKey = chat.current?.target.id
+        syncOpenPath()
+        updateFileStatus()
         if repo != nil, let prompt = pendingPrompt {
             pendingPrompt = nil
             chat.send(prompt)
         }
     }
 
+    /// An overview screen takes the whole main area; the repo's reader and conversation wait behind it.
+    private func showOverview(_ overlay: MainAreaViewController.Overlay, title: String) {
+        main.show(overlay)
+        window?.title = title
+        branches.show(nil)
+        updateFileStatus()
+    }
+
     /// Sends a prompt to Claude in the active repo and brings that conversation forward.
     func ask(_ prompt: String, remote: Bool = false) {
         guard let repo = store.activeRepo else { return }
-        files.openPath = nil
         if store.selectedID != repo.id { store.selectedID = repo.id }
+        main.reveal(.conversation)
         DispatchQueue.main.async {
             self.showSelection()
             self.chat.send(prompt, remote: remote)
@@ -330,7 +317,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     func refreshChanges() {
         let repo = store.activeRepo
-        Task { await files.refresh(repo) }
+        Task { @MainActor in
+            await files.refresh(repo)
+            // A new repo's refresh forgets the open path; the reader still knows it.
+            self.syncOpenPath()
+            self.reader.refreshDecorations()
+            self.status.behind = await Self.behind(repo)
+        }
+    }
+
+    /// Commits on the remote branch that are not here yet.
+    private static func behind(_ repo: Repo?) async -> Int {
+        guard let repo else { return 0 }
+        let result = await Shell.run("git", ["rev-list", "--count", "HEAD..@{upstream}"], in: repo.url)
+        return result.ok ? Int(result.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
     }
 
     func loadCatchUp(fetch: Bool) {
@@ -342,6 +342,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         guard let target = chat.target(for: id) else { return }
         window?.makeKeyAndOrderFront(nil)
         store.selectedID = target.repo.id
+        main.reveal(.conversation)
         DispatchQueue.main.async { self.chat.show(target) }
     }
 
@@ -351,6 +352,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             return
         }
         store.selectedID = repo.id
+        main.reveal(.conversation)
         DispatchQueue.main.async {
             self.chat.send("Look at pull request #\(request.number) (\(request.title)) with gh. Tell me what it changes, any risks, and what I should check before it merges.")
         }
@@ -369,8 +371,136 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func shutdown() {
+        reader.saveNow()
         chat.terminateAll()
         runs.stopAll()
+    }
+
+    // MARK: Reader
+
+    private func wireReader() {
+        NotificationCenter.default.addObserver(forName: .openFile, object: nil, queue: .main) { [weak self] note in
+            guard let self, let file = note.object as? URL else { return }
+            let info = note.userInfo ?? [:]
+            self.openInReader(.file, path: file.path, keep: info["keep"] as? Bool ?? false, line: info["line"] as? Int, anchor: info["anchor"] as? String)
+        }
+        // Diffs come with a path inside the active repo.
+        NotificationCenter.default.addObserver(forName: .openDiff, object: nil, queue: .main) { [weak self] note in
+            guard let self, let path = note.object as? String, let repo = self.store.activeRepo else { return }
+            self.openInReader(.diff, path: repo.url.appendingPathComponent(path).path, keep: note.userInfo?["keep"] as? Bool ?? false)
+        }
+        NotificationCenter.default.addObserver(forName: .revealInFiles, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.store.mode = .files
+            if self.sidebarItem.isCollapsed { self.sidebarItem.animator().isCollapsed = false }
+            self.syncOpenPath()
+        }
+        reader.onChange = { [weak self] in
+            self?.main.update()
+            self?.syncOpenPath()
+        }
+        main.onVisibilityChange = { [weak self] in
+            self?.updateConversationChip()
+            self?.updateFileStatus()
+        }
+        reader.onStatus = { [weak self] selection, language in
+            self?.readerSelection = selection
+            self?.readerLanguage = language
+            self?.updateFileStatus()
+        }
+        reader.onAsk = { [weak self] prefix in
+            guard let self else { return }
+            if self.store.selected == nil, let repo = self.store.activeRepo { self.store.selectedID = repo.id }
+            self.main.reveal(.conversation)
+            self.chat.previewComposer(prefix)
+            self.chat.focusComposer()
+        }
+        reader.onPin = { [weak self] file in self?.pin(Pin(kind: .file, title: file.lastPathComponent, value: file.path)) }
+        reader.onShowConversation = { [weak self] in
+            self?.main.reveal(.conversation)
+            self?.chat.focusComposer()
+        }
+        reader.gitLetter = { [weak self] path in self?.files.status(of: path)?.status }
+    }
+
+    /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from Home or a pin
+    /// may live in another one). A file in no repo opens among the active repo's tabs.
+    func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil) {
+        let path = ReaderPaths.normal(path)
+        let roots = store.repos.map { (root: ReaderPaths.normal($0.url.path), repo: $0) }
+        let owner = ReaderPaths.owner(of: path, among: roots.map(\.root)).flatMap { root in roots.first { $0.root == root }?.repo }
+        guard let repo = owner ?? store.activeRepo else { return }
+        if store.selectedID != repo.id { store.selectedID = repo.id }
+        main.reveal(.reader)
+        reader.open(kind, path: path, in: repo, keep: keep, line: line, anchor: anchor)
+    }
+
+    /// The tree and the changes list highlight what the reader has in front.
+    private func syncOpenPath() {
+        guard let tab = reader.active, let repo = reader.repo, repo.id == store.activeRepo?.id, let root = reader.rootPath,
+              let inside = ReaderPaths.relative(tab.path, to: root)
+        else {
+            if files.openPath != nil { files.openPath = nil }
+            return
+        }
+        let path = tab.kind == .diff ? "diff:" + inside : inside
+        if files.openPath != path { files.openPath = path }
+    }
+
+    /// While the conversation is out of view, the reader's chip says what Claude is doing.
+    func updateConversationChip() {
+        guard main.conversationHidden else {
+            reader.chip = nil
+            return
+        }
+        let current = chat.current
+        reader.chip = current?.pending != nil ? .waiting : current?.isRunning == true ? .working : .idle
+    }
+
+    /// The file side of the status bar speaks for the reader only while it is in view.
+    private func updateFileStatus() {
+        let showing = main.overlay == nil && main.visible.reader
+        status.selection = showing ? readerSelection : nil
+        status.language = showing ? readerLanguage : nil
+    }
+
+    // MARK: Status bar
+
+    /// `-statusBar NO` hides the bar for one launch; View ▸ Show Status Bar keeps the choice.
+    private static var statusBarWanted: Bool {
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        if let value = arguments["statusBar"] { return (value as? String).map { $0 != "NO" && $0 != "0" && $0.lowercased() != "false" } ?? (value as? Bool ?? true) }
+        return UserDefaults.standard.object(forKey: "showStatusBar") as? Bool ?? true
+    }
+
+    private func wireStatusBar() {
+        branches.onChange = { [weak self] in
+            guard let self else { return }
+            self.status.branch = self.branches.title
+            self.status.branchIsReadOnly = self.branches.isViewingReadOnly
+        }
+        status.onBranch = { [weak self] view in self?.branches.popUp(above: view) }
+        status.onChanges = { [weak self] in self?.showChanges() }
+        status.onRuns = { [weak self] view in
+            let menu = NSMenu()
+            let stop = menu.addItem(withTitle: "Stop Running Scripts", action: #selector(MainWindowController.stopRuns(_:)), keyEquivalent: "")
+            stop.target = self
+            menu.popUp(above: view)
+        }
+        files.$changes.receive(on: RunLoop.main).sink { [weak self] in self?.status.changes = $0.count }.store(in: &bag)
+        files.$unpushed.receive(on: RunLoop.main).sink { [weak self] in self?.status.ahead = $0 }.store(in: &bag)
+        files.$hasUpstream.receive(on: RunLoop.main).sink { [weak self] in self?.status.hasUpstream = $0 }.store(in: &bag)
+        runs.onChange = { [weak self] in
+            guard let self else { return }
+            self.status.running = self.runs.runningCount
+            self.refreshChanges()
+        }
+    }
+
+    /// The changes live at the top of the Files sidebar.
+    private func showChanges() {
+        store.mode = .files
+        if sidebarItem.isCollapsed { sidebarItem.animator().isCollapsed = false }
     }
 
     // MARK: Actions (reached through the responder chain from menus and toolbar)
@@ -414,11 +544,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         browser.reload()
     }
 
+    /// Session ▸ Message Claude (⌘L). With lines of code selected in the reader, the message starts by pointing
+    /// at them ("About `src/cart.ts:4-7`: "), so Claude gets the exact place rather than pasted text.
     @objc func focusComposer(_ sender: Any?) {
+        let prefix = reader.messagePrefix()
+        main.reveal(.conversation)
+        if let prefix { chat.previewComposer(prefix) }
         chat.focusComposer()
     }
 
     @objc func newSession(_ sender: Any?) {
+        main.reveal(.conversation)
         chat.newSession()
     }
 
@@ -432,8 +568,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     // MARK: Toolbar
 
+    /// The sidebar toggle at the leading end and the right-pane toggle at the trailing end, on every screen.
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.sidebarToolbarItem, Self.branchToolbarItem, .flexibleSpace, Self.browserToolbarItem]
+        [Self.sidebarToolbarItem, .flexibleSpace, Self.browserToolbarItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -441,14 +578,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        if id == Self.branchToolbarItem { return branches.toolbarItem }
         let item = NSToolbarItem(itemIdentifier: id)
         item.isBordered = false
         item.target = self
         switch id {
         case Self.browserToolbarItem:
             item.label = "Browser"
-            item.toolTip = "Show or hide the browser (⇧⌘B)"
+            item.toolTip = "Show or hide pins and the browser (⇧⌘B)"
             item.image = NSImage(systemSymbolName: "sidebar.trailing", accessibilityDescription: "Browser")
             item.action = #selector(toggleBrowser(_:))
         case Self.sidebarToolbarItem:
@@ -474,44 +610,4 @@ final class DeskActions {
     var rebase: ((RepoNews) -> Void)?
     var refresh: (() -> Void)?
     var openBranch: ((TeamBranch) -> Void)?
-}
-
-/// The middle pane: the conversation, with the catch-up or the pull request desk laid over it.
-final class ContentViewController: NSViewController {
-    enum Overlay: Hashable { case desk, home, file, homeRepo, team }
-
-    private let chat: ChatViewController
-    private let overlays: [Overlay: NSViewController]
-
-    init(chat: ChatViewController, overlays: [Overlay: NSViewController]) {
-        self.chat = chat
-        self.overlays = overlays
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func loadView() {
-        let root = NSView()
-        for child in [chat] + Array(overlays.values) {
-            addChild(child)
-            child.view.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(child.view)
-            NSLayoutConstraint.activate([
-                child.view.topAnchor.constraint(equalTo: root.topAnchor),
-                child.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-                child.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-                child.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            ])
-        }
-        overlays.values.forEach { $0.view.isHidden = true }
-        view = root
-    }
-
-    func show(_ overlay: Overlay?) {
-        loadViewIfNeeded()
-        for (kind, controller) in overlays { controller.view.isHidden = kind != overlay }
-        chat.view.isHidden = overlay != nil
-    }
 }

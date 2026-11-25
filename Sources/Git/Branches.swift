@@ -16,14 +16,16 @@ struct Branch: Hashable {
     var shortName: String { isRemote ? name.split(separator: "/", maxSplits: 1).dropFirst().joined(separator: "/") : name }
 }
 
-/// The branch dropdown in the toolbar: your branches on top, colleagues' below as read-only.
+/// The branch menu, opened from the status bar: your branches on top, colleagues' below as read-only.
 @MainActor
 final class BranchController: NSObject, NSMenuDelegate {
     var onSwitched: (() -> Void)?
     var onViewReadOnly: ((Branch) -> Void)?
     var onViewOwn: (() -> Void)?
+    /// The branch on show changed, or you started or stopped looking at a colleague's: the status bar redraws.
+    var onChange: (() -> Void)?
 
-    let toolbarItem: NSMenuToolbarItem
+    let menu = NSMenu()
     private var repo: Repo?
     private var mine: [Branch] = []
     private var theirs: [Branch] = []
@@ -31,19 +33,14 @@ final class BranchController: NSObject, NSMenuDelegate {
     /// Written summaries of colleagues' branches, by ref, for the repo on show.
     private var summaries: [String: String] = [:]
 
-    init(identifier: NSToolbarItem.Identifier) {
-        toolbarItem = NSMenuToolbarItem(itemIdentifier: identifier)
+    /// What the status bar shows: the colleague's branch you are looking at, else the repo's own; nil without a repo.
+    var title: String? { viewing?.shortName ?? repo?.branch }
+    var isViewingReadOnly: Bool { viewing != nil }
+
+    override init() {
         super.init()
-        toolbarItem.label = "Branch"
-        toolbarItem.toolTip = "Switch branch, or look at a colleague's"
-        toolbarItem.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Branch")
-        toolbarItem.showsIndicator = true
-        toolbarItem.isBordered = false
-        let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
-        toolbarItem.menu = menu
-        updateTitle()
     }
 
     func show(_ repo: Repo?) {
@@ -64,14 +61,21 @@ final class BranchController: NSObject, NSMenuDelegate {
     }
 
     private func updateTitle() {
-        toolbarItem.title = viewing?.shortName ?? repo?.branch ?? "No branch"
-        toolbarItem.image = NSImage(systemSymbolName: viewing == nil ? "arrow.triangle.branch" : "lock", accessibilityDescription: nil)
-        toolbarItem.isEnabled = repo != nil
+        onChange?()
     }
 
+    /// Opens the menu above a status bar item.
+    func popUp(above view: NSView) {
+        guard repo != nil else { return }
+        rebuild()
+        menu.popUp(above: view)
+    }
+
+    /// Opens the menu near the bottom left of the window, where the status bar's branch item is.
     func popUp(in window: NSWindow?) {
-        guard let view = window?.contentView else { return }
-        toolbarItem.menu.popUp(positioning: nil, at: NSPoint(x: 250, y: view.bounds.height - 44), in: view)
+        guard repo != nil, let view = window?.contentView else { return }
+        rebuild()
+        menu.popUp(positioning: nil, at: NSPoint(x: Space.m, y: Metric.statusBar + menu.size.height), in: view)
     }
 
     // MARK: Loading
@@ -120,7 +124,6 @@ final class BranchController: NSObject, NSMenuDelegate {
     }
 
     private func rebuild() {
-        let menu = toolbarItem.menu
         menu.removeAllItems()
 
         menu.addItem(.sectionHeader(title: "Yours"))
@@ -157,7 +160,7 @@ final class BranchController: NSObject, NSMenuDelegate {
 
     /// Picks a branch by name, as if chosen from the menu (launch option `-open switch:<branch>`).
     func pick(named name: String) {
-        guard let item = toolbarItem.menu.items.first(where: { ($0.representedObject as? Branch)?.shortName == name }), let action = item.action else { return }
+        guard let item = menu.items.first(where: { ($0.representedObject as? Branch)?.shortName == name }), let action = item.action else { return }
         NSApp.sendAction(action, to: self, from: item)
     }
 

@@ -1,0 +1,217 @@
+import AppKit
+import SwiftUI
+
+/// What the status bar shows. Every slot is optional: a slot with no value shows nothing, never a placeholder.
+///
+/// The window fills the repo side (branch, sync, changes), the running scripts and the open file's side
+/// (position, language). Claude's slots are for the packages that know them: set them on
+/// `MainWindowController.status` and the bar follows.
+///
+///     controller.status.claude = .working(since: turnStart)   // .waiting, .ready, or nil to hide
+///     controller.status.model = "Opus"
+///     controller.status.context = 0.62                       // the share of the context window in use
+///     controller.status.permissionMode = "Plan"
+///     controller.status.onModel = { anchor in … }            // optional: makes the slot a button; pop a menu from `anchor`
+///
+/// The accent appears in the bar only for `.waiting`.
+final class StatusBarModel: ObservableObject {
+    enum ClaudeState: Equatable {
+        case ready
+        case working(since: Date?)
+        case waiting
+    }
+
+    // Repo
+    @Published var branch: String?
+    @Published var branchIsReadOnly = false
+    @Published var ahead = 0
+    @Published var behind = 0
+    @Published var hasUpstream = true
+    @Published var changes = 0
+
+    // Claude (set by other packages)
+    @Published var claude: ClaudeState?
+    @Published var model: String?
+    @Published var context: Double?
+    @Published var permissionMode: String?
+
+    // Running scripts
+    @Published var running = 0
+    /// The script's name when exactly one runs and it is known.
+    @Published var runTitle: String?
+
+    // The open file
+    @Published var selection: TextSelection?
+    @Published var language: String?
+
+    /// Actions. A slot whose action is nil is plain text. Each receives a view to hang a menu from.
+    var onBranch: ((NSView) -> Void)?
+    var onChanges: (() -> Void)?
+    var onRuns: ((NSView) -> Void)?
+    var onClaude: ((NSView) -> Void)?
+    var onModel: ((NSView) -> Void)?
+    var onContext: ((NSView) -> Void)?
+    var onPermissionMode: ((NSView) -> Void)?
+}
+
+/// The 22 pt bar across the bottom of the window, VS Code style: `callout` text with tabular digits in `muted`,
+/// `text` and a `hover` fill under the pointer. Left, the repo: branch, sync, changes. Right, Claude, then what
+/// is running, then the open file.
+struct StatusBarView: View {
+    @ObservedObject var model: StatusBarModel
+
+    var body: some View {
+        HStack(spacing: Space.xxs) {
+            if let branch = model.branch {
+                StatusItem(
+                    symbol: model.branchIsReadOnly ? "lock" : "arrow.triangle.branch",
+                    text: model.branchIsReadOnly ? "\(branch) · read-only" : branch,
+                    help: model.branchIsReadOnly ? "Viewing a colleague's branch, read-only. Switch branch" : "Switch branch, or look at a colleague's",
+                    label: "Branch \(branch)" + (model.branchIsReadOnly ? ", read-only" : ""),
+                    mono: true, maxWidth: Metric.statusBranchMax, action: model.onBranch
+                )
+            }
+            if model.branch != nil, let sync = StatusText.sync(ahead: model.ahead, behind: model.behind) {
+                let help = StatusText.syncHelp(ahead: model.ahead, behind: model.behind, hasUpstream: model.hasUpstream)
+                StatusItem(text: sync, help: help, label: help)
+            }
+            if model.branch != nil, let changes = StatusText.changes(model.changes) {
+                StatusItem(dot: .themeModified, text: changes, help: "Uncommitted changes. Show them", label: "\(changes) files", action: model.onChanges.map { open in { _ in open() } })
+            }
+            Spacer(minLength: Space.m)
+            claude
+            if let name = model.model {
+                StatusItem(text: name, help: "Model", label: "Model \(name)", action: model.onModel)
+            }
+            if let context = model.context {
+                let text = StatusText.context(context)
+                StatusItem(symbol: "circle.dashed", text: text, help: "Context window in use", label: "Context \(text) used", action: model.onContext)
+            }
+            if let mode = model.permissionMode {
+                StatusItem(text: mode, help: "Permission mode", label: "Permission mode \(mode)", action: model.onPermissionMode)
+            }
+            if model.running > 0 {
+                let text = model.running == 1 ? (model.runTitle ?? "1 running") : "\(model.running) running"
+                StatusItem(symbol: "play.fill", text: text, help: "Scripts running. Stop them", label: model.running == 1 ? "Running \(model.runTitle ?? "a script")" : "\(model.running) scripts running", action: model.onRuns)
+            }
+            if let selection = model.selection {
+                StatusItem(text: StatusText.position(selection), help: "Line and column in the open file", label: StatusText.positionLabel(selection))
+            }
+            if let language = model.language {
+                StatusItem(text: language, help: "Language of the open file", label: "Language \(language)")
+            }
+        }
+        .padding(.horizontal, Space.m)
+        .frame(height: Metric.statusBar)
+        .frame(maxWidth: .infinity)
+        .background(Color.themeSide)
+        .overlay(alignment: .top) { Hairline() }
+    }
+
+    @ViewBuilder private var claude: some View {
+        switch model.claude {
+        case .waiting:
+            StatusItem(state: .waiting, text: "Waiting for you", help: "Claude is waiting for your answer", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
+        case .working(let since):
+            if let since {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    StatusItem(state: .working, text: "Working · " + StatusText.elapsed(Int(context.date.timeIntervalSince(since))), help: "Claude is working", label: "Claude is working", action: model.onClaude)
+                }
+            } else {
+                StatusItem(state: .working, text: "Working", help: "Claude is working", label: "Claude is working", action: model.onClaude)
+            }
+        case .ready:
+            StatusItem(text: "Ready", help: "Claude is ready", label: "Claude is ready", action: model.onClaude)
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
+/// One item: an optional glyph, dot or state mark, then the text. A button with a hover fill when it has an
+/// action; plain otherwise. Either way it carries a tooltip and an accessibility label.
+private struct StatusItem: View {
+    var symbol: String?
+    var dot: Color?
+    var state: StatusDot.State?
+    let text: String
+    let help: String
+    let label: String
+    var tint: Color?
+    var mono = false
+    var maxWidth: CGFloat?
+    var action: ((NSView) -> Void)?
+
+    @State private var hovering = false
+    @State private var anchor = AnchorBox()
+
+    var body: some View {
+        if let action {
+            Button { if let view = anchor.view { action(view) } } label: { content(interactive: true) }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .help(help)
+                .accessibilityLabel(label)
+        } else {
+            content(interactive: false)
+                .help(help)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+        }
+    }
+
+    private func content(interactive: Bool) -> some View {
+        let colour = tint ?? (hovering && interactive ? Color.themeText : .themeMuted)
+        return HStack(spacing: Space.xs) {
+            if let state {
+                StatusDot(state: state).accessibilityHidden(true)
+            } else if let dot {
+                Circle().fill(dot).frame(width: IconSize.dot, height: IconSize.dot)
+            } else if let symbol {
+                Image(systemName: symbol).font(.system(size: IconSize.status))
+            }
+            Text(text)
+                .font(.token(mono ? TextStyle.mono : TextStyle.callout))
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                // As wide as the text, up to `maxWidth`, where it truncates in the middle.
+                .frame(maxWidth: maxWidth, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .foregroundStyle(colour)
+        .padding(.horizontal, Space.s)
+        .frame(height: Metric.statusBar)
+        .background(hovering && interactive ? Color.themeHover : Color.clear)
+        .background(MenuAnchor(box: anchor))
+        .contentShape(Rectangle())
+    }
+}
+
+/// Holds the AppKit view behind a status item, so a menu can be popped up from exactly there.
+final class AnchorBox {
+    weak var view: NSView?
+}
+
+private struct MenuAnchor: NSViewRepresentable {
+    let box: AnchorBox
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        box.view = view
+    }
+}
+
+extension NSMenu {
+    /// Opens the menu just above a view in the status bar, its bottom edge on the view's top edge. Fill the menu
+    /// first: its height decides where it goes.
+    func popUp(above view: NSView) {
+        let top = view.isFlipped ? 0 : view.bounds.maxY
+        popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? top - size.height : top + size.height), in: view)
+    }
+}

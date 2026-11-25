@@ -1,198 +1,328 @@
 import AppKit
+import SwiftUI
 
 extension Notification.Name {
-    /// Posted by the file list with the file's URL as the object.
+    /// Open a file in the reader. The object is the file's URL. Optional `userInfo`:
+    /// - `"keep"`: Bool. True opens an ordinary tab; without it the file replaces the preview tab, as a single click
+    ///   in the tree does. Send it for a double click in the tree, and from ⌘K.
+    /// - `"line"`: Int, 1-based. Scrolls to that line and marks it briefly. In markdown, the heading above that
+    ///   source line.
+    /// - `"anchor"`: String. A markdown heading to scroll to, by its title or its slug ("seed-data").
     static let openFile = Notification.Name("initd.openFile")
 }
 
-/// Read-only view of one file. Markdown is rendered; everything else is shown as monospaced text.
-final class FileViewController: NSViewController {
-    /// Back to the conversation.
-    var onClose: (() -> Void)?
-    /// Start a message about this file: receives its path relative to the repo.
-    var onAsk: ((String) -> Void)?
-    /// Keep this file beside the conversation: receives its full path.
-    var onPin: ((URL) -> Void)?
-    private var currentFile: URL?
+/// The reader's document: one file's text, a rendered markdown file, a diff, an image, or a short message.
+/// The tab strip and the breadcrumb above it belong to `ReaderViewController`; this view only shows and scrolls.
+final class FileViewController: NSViewController, NSTextViewDelegate {
+    /// The caret or selection moved in code (nil for prose, images and messages): for the status bar.
+    var onSelection: ((TextSelection?) -> Void)?
+    /// The document scrolled: the reader updates the heading in the breadcrumb.
+    var onScroll: (() -> Void)?
+    /// A link was clicked. Return true when it was handled (a file in the repo, a heading here).
+    var onLink: ((URL) -> Bool)?
+    /// "Open in Default App" on a file the reader cannot show.
+    var onOpenExternally: (() -> Void)?
 
     private let scrollView = NSTextView.scrollableTextView()
     private var textView: NSTextView { scrollView.documentView as! NSTextView }
-    private let pathLabel = NSTextField(labelWithString: "")
-    private var relativePath = ""
-    private var isProse = false
+    private let imageView = NSImageView()
+    private let imageArea = FlatView(Theme.background)
+    private var message: NSView?
+    private var markToken = 0
 
-    private static let columnWidth: CGFloat = 760
-    private static let maxBytes = 1_500_000
+    private(set) var isProse = false
+    private(set) var isCode = false
+    private(set) var headings: [MarkdownHeading] = []
+    private(set) var headingOffsets: [Int?] = []
 
     override func loadView() {
         let root = FlatView(Theme.background)
 
-        pathLabel.font = .systemFont(ofSize: 12)
-        pathLabel.textColor = Theme.muted
-        pathLabel.lineBreakMode = .byTruncatingMiddle
-        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let ask = NSButton(title: "Ask Claude", target: self, action: #selector(askPressed(_:)))
-        ask.bezelStyle = .accessoryBarAction
-        ask.toolTip = "Start a message about this file"
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")!, target: self, action: #selector(closePressed(_:)))
-        close.isBordered = false
-        close.contentTintColor = Theme.muted
-        close.keyEquivalent = "\u{1b}"
-        close.toolTip = "Back to the conversation (Esc)"
-
-        let bar = NSStackView()
-        bar.orientation = .horizontal
-        bar.spacing = 10
-        bar.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 12)
-        bar.setViews([pathLabel], in: .leading)
-        let pin = NSButton(image: NSImage(systemSymbolName: "pin", accessibilityDescription: "Pin")!, target: self, action: #selector(pinPressed(_:)))
-        pin.isBordered = false
-        pin.contentTintColor = Theme.muted
-        pin.toolTip = "Pin this file beside the conversation"
-        bar.setViews([pin, ask, close], in: .trailing)
-
-        let rule = RuleView()
-
-        textView.textContainer?.replaceLayoutManager(LineBackgroundLayoutManager()) // full-width diff colours
+        textView.textContainer?.replaceLayoutManager(BlockLayoutManager()) // full-width diff bands, markdown blocks and rules
+        textView.layoutManager?.allowsNonContiguousLayout = true
         textView.isEditable = false
         textView.isSelectable = true
+        textView.isRichText = true
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
+        textView.drawsBackground = true
         textView.backgroundColor = Theme.background
-        textView.textContainerInset = NSSize(width: 24, height: 20)
-        textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+        textView.delegate = self
+        Theme.style(textView)
+        scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
-        scrollView.verticalRulerView = LineNumberRuler(textView: textView, scrollView: scrollView)
+        scrollView.autohidesScrollers = true
+        let ruler = LineNumberRuler(textView: textView, scrollView: scrollView)
+        // The ruler draws past its own edge unless clipped: that was the stray line through the breadcrumb.
+        ruler.clipsToBounds = true
+        scrollView.verticalRulerView = ruler
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = false
+        scrollView.clipsToBounds = true
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.scrollView.verticalRulerView?.needsDisplay = true
+            self.onScroll?()
+        }
+        // New text, or the same text wrapping differently: the numbers must follow.
+        textView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: textView, queue: .main) { [weak self] _ in
             self?.scrollView.verticalRulerView?.needsDisplay = true
         }
 
-        for v in [bar, rule, scrollView] as [NSView] {
+        imageView.imageScaling = .scaleProportionallyDown // fit, never enlarge
+        imageView.imageAlignment = .alignCenter
+        imageView.imageFrameStyle = .none
+        imageArea.isHidden = true
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        // The pane decides the size; a big picture must not push the window wider.
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            imageView.setContentCompressionResistancePriority(.fittingSizeCompression, for: axis)
+            imageView.setContentHuggingPriority(.fittingSizeCompression, for: axis)
+        }
+
+        for v in [scrollView, imageArea] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
+            NSLayoutConstraint.activate([
+                v.topAnchor.constraint(equalTo: root.topAnchor),
+                v.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+                v.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                v.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            ])
         }
+        imageArea.addSubview(imageView)
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: root.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 32),
-            rule.topAnchor.constraint(equalTo: bar.bottomAnchor),
-            rule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            rule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: rule.bottomAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            imageView.topAnchor.constraint(equalTo: imageArea.topAnchor, constant: Space.x3),
+            imageView.bottomAnchor.constraint(equalTo: imageArea.bottomAnchor, constant: -Space.x3),
+            imageView.leadingAnchor.constraint(equalTo: imageArea.leadingAnchor, constant: Space.x3),
+            imageView.trailingAnchor.constraint(equalTo: imageArea.trailingAnchor, constant: -Space.x3),
         ])
         view = root
     }
 
-    /// Rendered prose sits in a centred column; code uses the full width.
+    /// Prose sits in a centred reading column; code starts `Metric.gutterGap` from its line numbers.
     override func viewDidLayout() {
         super.viewDidLayout()
-        let inset = isProse ? max(24, floor((scrollView.contentSize.width - Self.columnWidth) / 2)) : 24
-        if textView.textContainerInset.width != inset {
-            textView.textContainerInset = NSSize(width: inset, height: 20)
-        }
+        updateInsets()
     }
 
-    func show(_ file: URL, in repo: Repo?) {
-        loadViewIfNeeded()
-        currentFile = file
-        let root = repo?.url.path ?? file.deletingLastPathComponent().path
-        relativePath = file.path.hasPrefix(root + "/") ? String(file.path.dropFirst(root.count + 1)) : file.lastPathComponent
-        pathLabel.stringValue = ([repo?.name].compactMap { $0 } + relativePath.split(separator: "/").map(String.init)).joined(separator: "  ›  ")
-
-        let content: NSAttributedString
-        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if size > Self.maxBytes {
-            isProse = true
-            content = NSAttributedString(string: "This file is too large to show here (\(size / 1_000_000) MB).", attributes: ChatStyle.note)
-        } else if let text = try? String(contentsOf: file, encoding: .utf8) {
-            isProse = ["md", "markdown"].contains(file.pathExtension.lowercased())
-            if isProse {
-                content = ChatStyle.markdown(text)
-            } else {
-                let code = NSMutableAttributedString(string: text, attributes: Self.code)
-                Highlighter.highlight(code, fileName: file.lastPathComponent)
-                content = code
-            }
+    private func updateInsets() {
+        let width: CGFloat
+        if isProse {
+            width = max(Space.x3, floor((scrollView.contentSize.width - Metric.readingWidth) / 2))
+        } else if isCode {
+            // The ruler draws its numbers half a gutter in from its edge; the other half is this inset.
+            width = Metric.gutterGap / 2
         } else {
-            isProse = true
-            content = NSAttributedString(string: "This file is not text, so there is nothing to show.", attributes: ChatStyle.note)
+            width = Space.xl
         }
-        textView.textStorage?.setAttributedString(content)
-        scrollView.rulersVisible = !isProse
-        textView.scroll(.zero)
+        let size = NSSize(width: width, height: Space.xl)
+        if textView.textContainerInset != size { textView.textContainerInset = size }
+    }
+
+    // MARK: Showing
+
+    /// Replaces what is shown. `topLine` puts that line at the top; nil keeps the place when the same file reloads.
+    func show(_ document: ReaderDocument, topLine: Int?) {
+        loadViewIfNeeded()
+        let keepY = topLine == nil ? scrollView.contentView.bounds.origin.y : nil
+        let keepLine = topLine == nil && isCode ? self.topLine : nil
+        message?.removeFromSuperview()
+        message = nil
+        markToken += 1
+
+        switch document {
+        case .text(let text, let prose, _, let headings, let offsets):
+            showText(text, prose: prose, code: !prose)
+            self.headings = headings
+            headingOffsets = offsets
+        case .diff(let text):
+            showText(text, prose: false, code: false)
+        case .image(let image, _, _):
+            showImage(image)
+        case .tooLarge(let bytes):
+            showMessage(EmptyState(symbol: "doc", title: "This file is too large to show here", detail: StatusText.bytes(bytes), action: openAction))
+        case .notText:
+            showMessage(EmptyState(symbol: "doc.questionmark", title: "No preview", detail: "This file is not text, so there is nothing to show here.", action: openAction))
+        case .missing:
+            showMessage(EmptyState(symbol: "trash", title: "This file was deleted", detail: "It is no longer on disk."))
+        }
+
+        guard !scrollView.isHidden else { return }
+        if let topLine {
+            scroll(toLine: topLine, placement: .top)
+        } else if let keepLine {
+            scroll(toLine: keepLine, placement: .top)
+        } else if let keepY {
+            scrollTo(y: keepY)
+        }
+        reportSelection()
+    }
+
+    private var openAction: EmptyState.Action {
+        EmptyState.Action(title: "Open in Default App") { [weak self] in self?.onOpenExternally?() }
+    }
+
+    private func showText(_ text: NSAttributedString, prose: Bool, code: Bool) {
+        isProse = prose
+        isCode = code
+        headings = []
+        headingOffsets = []
+        scrollView.isHidden = false
+        imageArea.isHidden = true
+        textView.textContainer?.lineFragmentPadding = 0
+        updateInsets()
+        textView.textStorage?.setAttributedString(text)
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        scrollView.rulersVisible = code
+        scrollView.verticalRulerView?.needsDisplay = true
         view.needsLayout = true
     }
 
-    /// Shows what changed in one file since the last commit, as a coloured unified diff.
-    func showDiff(of path: String, in repo: Repo) {
-        loadViewIfNeeded()
-        relativePath = path
-        currentFile = repo.url.appendingPathComponent(path)
+    private func showImage(_ image: NSImage) {
         isProse = false
-        scrollView.rulersVisible = false
-        pathLabel.stringValue = ([repo.name] + path.split(separator: "/").map(String.init)).joined(separator: "  ›  ") + "   ·   changes"
-        textView.textStorage?.setAttributedString(NSAttributedString(string: "", attributes: Self.code))
-        Task { @MainActor in
-            var result = await Shell.run("git", ["diff", "HEAD", "--", path], in: repo.url)
-            if result.output.isEmpty { // untracked: show the whole file as added
-                result = await Shell.run("git", ["diff", "--no-index", "--", "/dev/null", path], in: repo.url)
-            }
-            guard self.relativePath == path else { return }
-            self.textView.textStorage?.setAttributedString(Self.render(diff: result.output))
-            self.textView.scroll(.zero)
-            self.view.needsLayout = true
+        isCode = false
+        headings = []
+        headingOffsets = []
+        textView.textStorage?.setAttributedString(NSAttributedString())
+        imageView.image = image
+        imageView.setAccessibilityLabel("Image")
+        scrollView.isHidden = true
+        imageArea.isHidden = false
+    }
+
+    private func showMessage(_ state: EmptyState) {
+        isProse = false
+        isCode = false
+        headings = []
+        headingOffsets = []
+        textView.textStorage?.setAttributedString(NSAttributedString())
+        scrollView.isHidden = true
+        imageArea.isHidden = true
+        let host = NSHostingView(rootView: state)
+        host.sizingOptions = []
+        host.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: view.topAnchor),
+            host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        message = host
+    }
+
+    // MARK: Where we are
+
+    /// The line (as shown, 1-based) at the top of the view.
+    var topLine: Int {
+        guard !scrollView.isHidden, let text = textView.textStorage?.string as NSString?, text.length > 0 else { return 1 }
+        return TextSelection(in: text, location: topCharacter, length: 0).line
+    }
+
+    /// The first character at the top of the view.
+    var topCharacter: Int {
+        guard let manager = textView.layoutManager, let container = textView.textContainer, textView.textStorage?.length ?? 0 > 0 else { return 0 }
+        let origin = textView.textContainerOrigin
+        let point = NSPoint(x: 0, y: max(0, scrollView.contentView.bounds.minY - origin.y + 1))
+        let glyph = manager.glyphIndex(for: point, in: container)
+        return manager.characterIndexForGlyph(at: glyph)
+    }
+
+    /// The selected lines of code, for "About `path:4-7`".
+    var selectedLines: ClosedRange<Int>? {
+        guard isCode, let text = textView.textStorage?.string as NSString? else { return nil }
+        let range = textView.selectedRange()
+        guard range.length > 0 else { return nil }
+        let selection = TextSelection(in: text, location: range.location, length: range.length)
+        return selection.line...selection.endLine
+    }
+
+    /// True while the document's text has keyboard focus.
+    var hasFocus: Bool { view.window?.firstResponder === textView }
+
+    // MARK: Scrolling
+
+    enum Placement { case top, third }
+
+    func scroll(toLine line: Int, placement: Placement, mark: Bool = false) {
+        guard let text = textView.textStorage?.string as NSString? else { return }
+        scroll(toCharacter: Self.start(ofLine: line, in: text), placement: placement, mark: mark)
+    }
+
+    func scroll(toHeading index: Int, mark: Bool) {
+        guard headingOffsets.indices.contains(index), let offset = headingOffsets[index] else { return }
+        scroll(toCharacter: offset, placement: .top, mark: mark)
+    }
+
+    func scroll(toCharacter character: Int, placement: Placement, mark: Bool) {
+        guard let manager = textView.layoutManager, let storage = textView.textStorage, storage.length > 0 else { return }
+        let index = min(max(0, character), storage.length - 1)
+        let glyph = manager.glyphIndexForCharacter(at: index)
+        manager.ensureLayout(forGlyphRange: NSRange(location: 0, length: glyph + 1))
+        let rect = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        var y = rect.minY + textView.textContainerOrigin.y
+        if character == 0 { y = 0 }
+        if placement == .third { y -= scrollView.contentSize.height / 3 }
+        scrollTo(y: y)
+        if isCode { textView.setSelectedRange(NSRange(location: index, length: 0)) }
+        if mark { self.mark((storage.string as NSString).paragraphRange(for: NSRange(location: index, length: 0))) }
+    }
+
+    /// Scrolls to a height in the text, kept inside what can be scrolled. The line numbers sit over the left of
+    /// the clip view (its left content inset), so the resting x is minus that inset, not zero.
+    private func scrollTo(y: CGFloat) {
+        let clip = scrollView.contentView
+        let wanted = NSRect(origin: NSPoint(x: -clip.contentInsets.left, y: y), size: clip.bounds.size)
+        clip.scroll(to: clip.constrainBoundsRect(wanted).origin)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    /// Marks a line for a moment, so the eye finds where a jump landed. It goes without fading.
+    private func mark(_ range: NSRange) {
+        guard let storage = textView.textStorage else { return }
+        storage.addAttribute(.lineBand, value: Theme.selection, range: range)
+        markToken += 1
+        let token = markToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + Motion.lineMark) { [weak self] in
+            guard let self, self.markToken == token, let storage = self.textView.textStorage, NSMaxRange(range) <= storage.length else { return }
+            storage.removeAttribute(.lineBand, range: range)
         }
     }
 
-    private static func render(diff: String) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let added = Theme.added, removed = Theme.removed
-        var inHunk = false
-        for line in diff.components(separatedBy: "\n") {
-            var attributes = code
-            if line.hasPrefix("@@") {
-                inHunk = true
-                attributes[.foregroundColor] = Theme.faint
-            } else if !inHunk {
-                continue // file headers: the path bar already says which file this is
-            } else if line.hasPrefix("+") {
-                attributes[.foregroundColor] = added
-                attributes[.lineBackground] = added.withAlphaComponent(0.13)
-            } else if line.hasPrefix("-") {
-                attributes[.foregroundColor] = removed
-                attributes[.lineBackground] = removed.withAlphaComponent(0.13)
-            }
-            out.append(NSAttributedString(string: line + "\n", attributes: attributes))
+    /// UTF-16 offset where a 1-based line starts.
+    static func start(ofLine line: Int, in text: NSString) -> Int {
+        var index = 0, current = 1
+        while current < line, index < text.length {
+            let found = text.range(of: "\n", options: .literal, range: NSRange(location: index, length: text.length - index))
+            guard found.location != NSNotFound else { break }
+            index = found.location + 1
+            current += 1
         }
-        if out.length == 0 { return NSAttributedString(string: "No changes since the last commit.", attributes: ChatStyle.note) }
-        return out
+        return min(index, text.length)
     }
 
-    private static var code: [NSAttributedString.Key: Any] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 2
-        paragraph.tabStops = (1...40).map { NSTextTab(textAlignment: .left, location: CGFloat($0) * 30) }
-        return [.font: ChatStyle.codeFont, .foregroundColor: Theme.text, .paragraphStyle: paragraph]
+    // MARK: Text view
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        reportSelection()
     }
 
-    @objc private func pinPressed(_ sender: Any?) {
-        if let currentFile { onPin?(currentFile) }
+    private func reportSelection() {
+        guard isCode, !scrollView.isHidden, let text = textView.textStorage?.string as NSString? else {
+            onSelection?(nil)
+            return
+        }
+        let range = textView.selectedRange()
+        onSelection?(TextSelection(in: text, location: range.location, length: range.length))
     }
 
-    @objc private func askPressed(_ sender: Any?) {
-        onAsk?(relativePath)
-    }
-
-    @objc private func closePressed(_ sender: Any?) {
-        onClose?()
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
+        guard let url else { return false }
+        return onLink?(url) ?? false
     }
 }

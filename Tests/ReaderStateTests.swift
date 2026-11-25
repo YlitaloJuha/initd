@@ -205,6 +205,11 @@ final class ReaderPathsTests: XCTestCase {
         XCTAssertNil(ReaderPaths.owner(of: "/elsewhere/a.ts", among: roots))
     }
 
+    func testNormalPathsCompareEqual() {
+        XCTAssertEqual(ReaderPaths.normal("/var/folders/T//fixture/demo/./src/../a.ts"), "/var/folders/T/fixture/demo/a.ts")
+        XCTAssertEqual(ReaderPaths.normal("/ws/demo/"), "/ws/demo")
+    }
+
     func testRelative() {
         XCTAssertEqual(ReaderPaths.relative("/ws/demo/src/a.ts", to: "/ws/demo"), "src/a.ts")
         XCTAssertEqual(ReaderPaths.relative("/ws/demo/src/a.ts", to: "/ws/demo/"), "src/a.ts")

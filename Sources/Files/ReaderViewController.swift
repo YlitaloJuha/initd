@@ -1,0 +1,563 @@
+import AppKit
+
+extension Notification.Name {
+    /// Show a file in the file tree: the object is its URL. The reader posts it from a tab's menu ("Reveal in
+    /// Files"); the window switches the sidebar to Files and the tree can expand to the file and select it.
+    static let revealInFiles = Notification.Name("initd.revealInFiles")
+    /// Files Claude has just changed: the object is `[URL]`. Their open tabs get the changed dot until looked at,
+    /// and the tab in front reloads. Post it from wherever Claude's edits are known.
+    static let claudeChangedFiles = Notification.Name("initd.claudeChangedFiles")
+}
+
+/// The reader: tabs, a breadcrumb and the document, beside the conversation. Each repo has its own tabs and
+/// history (`ReaderState`), saved as it changes and restored on relaunch; only the tab in front is loaded.
+/// Open files are watched, so what Claude writes shows at once, in place.
+final class ReaderViewController: NSViewController {
+    /// Tabs opened, closed or switched: the window lays itself out again and updates the tree and menus.
+    var onChange: (() -> Void)?
+    /// "Ask Claude" on a file: receives the text to start the message with.
+    var onAsk: ((String) -> Void)?
+    var onPin: ((URL) -> Void)?
+    var onShowConversation: (() -> Void)?
+    /// The caret in code and the open file's language, for the status bar (both nil when nothing is open).
+    var onStatus: ((TextSelection?, String?) -> Void)?
+    /// The git letter (M, A, U, D, R) of a path inside the repo, if it has uncommitted changes.
+    var gitLetter: ((String) -> String?)?
+
+    private(set) var repo: Repo?
+    /// The repo's folder, spelt as the tabs' paths are (`ReaderPaths.normal`).
+    var rootPath: String? { repo.map { ReaderPaths.normal($0.url.path) } }
+    private var states: [Repo.ID: ReaderState] = [:]
+    /// Tabs whose file changed since they were last in front, by tab id.
+    private var changed = Set<String>()
+    /// Paths found missing on disk.
+    private var deleted = Set<String>()
+    /// When each file was last modified as of the last time it was shown, by path.
+    private var seen: [String: Date] = [:]
+
+    private let strip = TabStripView()
+    private let crumbs = BreadcrumbBar()
+    let document = FileViewController()
+    private let watcher = FileWatcher()
+
+    /// What is on screen, by tab id.
+    private var loaded: (id: String, document: ReaderDocument)?
+    /// The tab being loaded or shown: a switch made while a load is under way must not wait for the old one.
+    private var requested: String?
+    /// Loaded files, by tab id, with the modification date they were read at. Switching back to a tab is instant.
+    private var cache: [String: (date: Date?, document: ReaderDocument)] = [:]
+    private var cacheOrder: [String] = []
+    private static let cacheLimit = 8
+    private var loadToken = 0
+    /// Where to scroll once the tab in front has loaded: a line or a heading asked for by whoever opened it.
+    private var target: (id: String, line: Int?, anchor: String?)?
+    private var lastHeadingPath: [String] = []
+    private var saveWork: DispatchWorkItem?
+
+    // MARK: View
+
+    override func loadView() {
+        let root = FlatView(Theme.background)
+        addChild(document)
+        for v in [strip, crumbs, document.view] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            strip.topAnchor.constraint(equalTo: root.topAnchor),
+            strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            strip.heightAnchor.constraint(equalToConstant: Metric.tabStrip),
+            crumbs.topAnchor.constraint(equalTo: strip.bottomAnchor),
+            crumbs.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            crumbs.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            crumbs.heightAnchor.constraint(equalToConstant: Metric.breadcrumb),
+            document.view.topAnchor.constraint(equalTo: crumbs.bottomAnchor),
+            document.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            document.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            document.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        view = root
+
+        strip.onSelect = { [weak self] index in self?.mutate { $0.activate(index) } }
+        strip.onClose = { [weak self] index in self?.mutate { $0.close(index) } }
+        strip.onKeep = { [weak self] index in self?.mutate { $0.activate(index); $0.keep(index) } }
+        strip.onMenu = { [weak self] index in self?.menu(forTab: index) }
+        strip.onAsk = { [weak self] in self?.askAboutActive() }
+        strip.onPin = { [weak self] in
+            guard let self, let tab = self.state.active else { return }
+            self.onPin?(URL(fileURLWithPath: tab.path))
+        }
+        strip.onShowConversation = { [weak self] in self?.onShowConversation?() }
+        crumbs.onCrumb = { [weak self] index, anchor in self?.showFolderMenu(crumb: index, from: anchor) }
+        crumbs.onHeading = { [weak self] anchor in self?.showHeadingMenu(from: anchor) }
+
+        document.onSelection = { [weak self] selection in
+            guard let self else { return }
+            let language = self.state.active.flatMap { FileKind.language(of: $0.name) }
+            self.onStatus?(selection, language)
+        }
+        document.onScroll = { [weak self] in
+            self?.updateHeadingPath()
+            self?.scheduleSave()
+        }
+        document.onLink = { [weak self] url in self?.follow(url) ?? false }
+        document.onOpenExternally = { [weak self] in
+            guard let tab = self?.state.active else { return }
+            NSWorkspace.shared.open(URL(fileURLWithPath: tab.path))
+        }
+        watcher.onChange = { [weak self] path in self?.fileChanged(path) }
+        NotificationCenter.default.addObserver(forName: .claudeChangedFiles, object: nil, queue: .main) { [weak self] note in
+            guard let self, let urls = note.object as? [URL] else { return }
+            urls.forEach { self.fileChanged(ReaderPaths.normal($0.path), byClaude: true) }
+        }
+    }
+
+    // MARK: State
+
+    private var state: ReaderState {
+        get { repo.flatMap { states[$0.id] } ?? ReaderState() }
+        set {
+            guard let repo else { return }
+            states[repo.id] = newValue
+        }
+    }
+
+    var hasTabs: Bool { !state.isEmpty }
+    var active: ReaderTab? { state.active }
+    var canGoBack: Bool { state.canGoBack }
+    var canGoForward: Bool { state.canGoForward }
+    var canReopen: Bool { state.canReopen }
+    var tabCount: Int { state.tabs.count }
+
+    /// Changes the tabs, remembering first where the tab in front was scrolled to, then shows the result.
+    private func mutate(_ change: (inout ReaderState) -> Void) {
+        loadViewIfNeeded()
+        var next = state
+        if let loaded, loaded.id == next.active?.id { next.setTopLine(document.topLine) }
+        change(&next)
+        state = next
+        scheduleSave()
+        render()
+    }
+
+    /// Shows this repo's tabs. A repo seen for the first time gets its saved tabs back, without the files that
+    /// have gone. Overview screens pass nil and leave the reader as it was.
+    func show(repo: Repo?) {
+        loadViewIfNeeded()
+        guard let repo, repo.id != self.repo?.id else { return }
+        if let loaded, loaded.id == state.active?.id { var current = state; current.setTopLine(document.topLine); state = current }
+        saveNow()
+        self.repo = repo
+        if states[repo.id] == nil {
+            var restored = Self.restore(repo)
+            restored.removeMissing { FileManager.default.fileExists(atPath: $0) }
+            states[repo.id] = restored
+        }
+        render()
+    }
+
+    /// Opens a file or a diff in a repo (the repo whose tree the file is in).
+    func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil) {
+        show(repo: repo)
+        if line != nil || anchor != nil { target = (ReaderTab.id(kind, path), line, anchor) }
+        let wasActive = state.active?.id == ReaderTab.id(kind, path)
+        mutate { $0.open(kind, path: path, keep: keep) }
+        // Already in front and loaded: the jump happens now rather than after a load.
+        if wasActive, let loaded, loaded.id == ReaderTab.id(kind, path) { applyTarget() }
+        if kind == .file { deleted.remove(path) }
+    }
+
+    // MARK: Commands (menus and keys)
+
+    func closeActive() { if let index = state.activeIndex { mutate { $0.close(index) } } }
+    func closeAll() { mutate { $0.closeAll() } }
+    func closeOthers() { if let index = state.activeIndex { mutate { $0.closeOthers(than: index) } } }
+    func keepActive() { if let index = state.activeIndex { mutate { $0.keep(index) } } }
+    func cycle(by step: Int) { mutate { $0.cycle(by: step) } }
+    func reopenClosed() { mutate { $0.reopenClosed() } }
+
+    func goBack() { navigate { $0.goBack() } }
+    func goForward() { navigate { $0.goForward() } }
+
+    private func navigate(_ step: (inout ReaderState) -> ReaderLocation?) {
+        var location: ReaderLocation?
+        let before = state.active?.id
+        mutate { location = step(&$0) }
+        // Back within the same file: the tab does not reload, so scroll here.
+        if let location, location.id == before, loaded?.id == location.id {
+            document.scroll(toLine: location.line, placement: .top)
+        }
+    }
+
+    var activeIsPreview: Bool { state.active?.isPreview ?? false }
+
+    /// "About `src/cart.ts:4-7`: " when lines of code are selected in the reader and it has focus; else nil.
+    func messagePrefix() -> String? {
+        guard document.hasFocus, let tab = state.active, tab.kind == .file, let lines = document.selectedLines else { return nil }
+        let where_ = lines.count == 1 ? "\(lines.lowerBound)" : "\(lines.lowerBound)-\(lines.upperBound)"
+        return "About `\(relativePath(tab.path)):\(where_)`: "
+    }
+
+    // MARK: Showing
+
+    private func render() {
+        let current = state
+        strip.update(current.tabs.map { item($0) }, active: current.activeIndex)
+        watcher.watch(current.tabs.map(\.path))
+        guard let tab = current.active else {
+            loaded = nil
+            requested = nil
+            loadToken += 1
+            crumbs.update(crumbs: [], headings: [], summary: nil, gitLetter: nil)
+            onStatus?(nil, nil)
+            onChange?()
+            return
+        }
+        if requested != tab.id {
+            load(tab, topLine: tab.topLine)
+        } else {
+            updateCrumbs()
+        }
+        onChange?()
+    }
+
+    /// Loads the tab in front, from the cache when its file has not changed since.
+    private func load(_ tab: ReaderTab, topLine: Int?) {
+        requested = tab.id
+        loadToken += 1
+        let token = loadToken
+        if tab.kind == .file, let cached = cache[tab.id], cached.date == Self.modified(tab.path) {
+            display(cached.document, for: tab, topLine: topLine)
+            return
+        }
+        let root = repo?.url
+        Task { @MainActor in
+            let result = await ReaderDocument.load(tab, root: root)
+            guard token == self.loadToken else { return }
+            if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: Self.modified(tab.path)) }
+            self.display(result, for: tab, topLine: topLine)
+        }
+    }
+
+    private func display(_ result: ReaderDocument, for tab: ReaderTab, topLine: Int?) {
+        let wanted = target?.id == tab.id
+        document.show(result, topLine: wanted ? 1 : topLine)
+        loaded = (tab.id, result)
+        changed.remove(tab.id)
+        seen[tab.path] = Self.modified(tab.path)
+        if result.isMissing { deleted.insert(tab.path) } else { deleted.remove(tab.path) }
+        lastHeadingPath = []
+        if wanted { applyTarget() }
+        strip.update(state.tabs.map { item($0) }, active: state.activeIndex)
+        updateCrumbs()
+        if !document.isCode { onStatus?(nil, FileKind.language(of: tab.name)) }
+    }
+
+    /// Scrolls to the line or heading that came with the open, marks it, and leaves a step in the history.
+    private func applyTarget() {
+        guard let target, let loaded, target.id == loaded.id else { return }
+        self.target = nil
+        jump {
+            if let anchor = target.anchor, let index = MarkdownOutline.index(ofAnchor: anchor, in: document.headings) {
+                document.scroll(toHeading: index, mark: true)
+            } else if let line = target.line, document.isProse {
+                if let index = MarkdownOutline.index(containingLine: line, in: document.headings) { document.scroll(toHeading: index, mark: true) }
+            } else if let line = target.line, document.isCode {
+                document.scroll(toLine: line, placement: .third, mark: true)
+            }
+        }
+    }
+
+    /// A move within the tab in front (to a line or a heading): a long one is a step in the history.
+    private func jump(_ move: () -> Void) {
+        var current = state
+        if loaded?.id == current.active?.id { current.setTopLine(document.topLine) } // where we were
+        move()
+        current.jump(to: document.topLine)
+        state = current
+        scheduleSave()
+        updateHeadingPath()
+    }
+
+    private func updateCrumbs() {
+        guard let tab = state.active else { return }
+        let summary = loaded?.id == tab.id ? loaded?.document.summary : nil
+        let letter = rootPath.flatMap { ReaderPaths.relative(tab.path, to: $0) }.flatMap { gitLetter?($0) }
+        let headings = document.isProse ? lastHeadingPath : []
+        crumbs.update(crumbs: ReaderPaths.crumbs(for: tab.path, root: rootPath), headings: headings, summary: summary, gitLetter: letter)
+    }
+
+    /// The breadcrumb follows the reading: the heading at the top of a markdown document.
+    private func updateHeadingPath() {
+        guard document.isProse else { return }
+        let path = MarkdownOutline.path(at: document.topCharacter, headings: document.headings, offsets: document.headingOffsets).map(\.title)
+        guard path != lastHeadingPath else { return }
+        lastHeadingPath = path
+        updateCrumbs()
+    }
+
+    /// The git letters may change after a refresh of the changes list.
+    func refreshDecorations() {
+        updateCrumbs()
+    }
+
+    private func item(_ tab: ReaderTab) -> TabStripItem {
+        let symbol = tab.kind == .diff ? "plusminus" : FileKind.of(tab.name) == .image ? "photo" : "doc"
+        return TabStripItem(
+            id: tab.id, title: tab.name, suffix: tab.kind == .diff ? "diff" : nil,
+            tooltip: ReaderPaths.display(tab.path, root: rootPath) + (tab.kind == .diff ? " · changes since the last commit" : ""),
+            symbol: symbol, isPreview: tab.isPreview, changed: changed.contains(tab.id), deleted: tab.kind == .file && deleted.contains(tab.path)
+        )
+    }
+
+    // MARK: Files changing on disk
+
+    /// A watched file changed (or Claude says it did). The tab in front reloads where it is; others get the dot.
+    private func fileChanged(_ path: String, byClaude: Bool = false) {
+        let date = Self.modified(path)
+        // Reading a file, or git looking at it, can raise an event without a change: compare with what was shown.
+        if !byClaude, let date, seen[path] == date { return }
+        cache[ReaderTab.id(.file, path)] = nil
+        let exists = FileManager.default.fileExists(atPath: path)
+        if exists { deleted.remove(path) } else { deleted.insert(path) }
+        for (repoID, tabs) in states.mapValues(\.tabs) {
+            for tab in tabs where tab.path == path {
+                if repoID == repo?.id, tab.id == state.active?.id, tab.id == requested {
+                    reload(tab)
+                } else {
+                    changed.insert(tab.id)
+                }
+            }
+        }
+        strip.update(state.tabs.map { item($0) }, active: state.activeIndex)
+    }
+
+    private func reload(_ tab: ReaderTab) {
+        loadToken += 1
+        let token = loadToken
+        let root = repo?.url
+        Task { @MainActor in
+            let result = await ReaderDocument.load(tab, root: root)
+            guard token == self.loadToken, self.requested == tab.id else { return }
+            if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: Self.modified(tab.path)) }
+            self.document.show(result, topLine: nil) // keep the place
+            self.loaded = (tab.id, result)
+            self.seen[tab.path] = Self.modified(tab.path)
+            if result.isMissing { self.deleted.insert(tab.path) } else { self.deleted.remove(tab.path) }
+            self.strip.update(self.state.tabs.map { self.item($0) }, active: self.state.activeIndex)
+            self.updateCrumbs()
+            self.updateHeadingPath()
+        }
+    }
+
+    private func remember(_ id: String, _ result: ReaderDocument, date: Date?) {
+        cache[id] = (date, result)
+        cacheOrder.removeAll { $0 == id }
+        cacheOrder.append(id)
+        while cacheOrder.count > Self.cacheLimit { cache[cacheOrder.removeFirst()] = nil }
+    }
+
+    private static func modified(_ path: String) -> Date? {
+        (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    // MARK: Links
+
+    /// Relative links open in the reader (as a preview, at their heading); `#heading` scrolls here. Web links
+    /// are left to the system.
+    private func follow(_ url: URL) -> Bool {
+        if url.scheme == nil || url.scheme == "file", let tab = state.active {
+            let fragment = url.fragment
+            if url.path.isEmpty, let fragment, let index = MarkdownOutline.index(ofAnchor: fragment, in: document.headings) {
+                jump { document.scroll(toHeading: index, mark: true) }
+                return true
+            }
+            let base = URL(fileURLWithPath: tab.path).deletingLastPathComponent()
+            let file = url.scheme == "file" ? url : URL(fileURLWithPath: url.path, relativeTo: base).standardizedFileURL
+            guard FileManager.default.fileExists(atPath: file.path) else { return false }
+            var info: [String: Any] = [:]
+            if let fragment { info["anchor"] = fragment }
+            NotificationCenter.default.post(name: .openFile, object: URL(fileURLWithPath: ReaderPaths.normal(file.path)), userInfo: info)
+            return true
+        }
+        return false
+    }
+
+    // MARK: Menus
+
+    private func menu(forTab index: Int) -> NSMenu? {
+        guard state.tabs.indices.contains(index) else { return nil }
+        let tab = state.tabs[index]
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, enabled: Bool = true, _ perform: @escaping () -> Void) {
+            let item = menu.addItem(withTitle: title, action: #selector(MenuAction.perform(_:)), keyEquivalent: "")
+            let action = MenuAction(perform)
+            item.target = action
+            item.representedObject = action
+            item.isEnabled = enabled
+        }
+        add("Close") { [weak self] in self?.mutate { $0.close(index) } }
+        add("Close Others", enabled: state.tabs.count > 1) { [weak self] in self?.mutate { $0.closeOthers(than: index) } }
+        add("Close Tabs to the Right", enabled: index < state.tabs.count - 1) { [weak self] in self?.mutate { $0.closeToTheRight(of: index) } }
+        add("Keep Open", enabled: tab.isPreview) { [weak self] in self?.mutate { $0.keep(index) } }
+        menu.addItem(.separator())
+        add("Copy Path") { Self.copy(tab.path) }
+        add("Copy Relative Path") { [weak self] in Self.copy(self?.relativePath(tab.path) ?? tab.path) }
+        add("Reveal in Files") { NotificationCenter.default.post(name: .revealInFiles, object: URL(fileURLWithPath: tab.path)) }
+        add("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tab.path)]) }
+        menu.addItem(.separator())
+        add("Ask Claude About This File") { [weak self] in self?.onAsk?("About `\(self?.relativePath(tab.path) ?? tab.name)`: ") }
+        return menu
+    }
+
+    private func askAboutActive() {
+        guard let tab = state.active else { return }
+        onAsk?(messagePrefix() ?? "About `\(relativePath(tab.path))`: ")
+    }
+
+    func relativePath(_ path: String) -> String {
+        rootPath.flatMap { ReaderPaths.relative(path, to: $0) } ?? (path as NSString).lastPathComponent
+    }
+
+    private static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// A segment of the breadcrumb lists its folder: folders first (each opens as a submenu), then files.
+    private func showFolderMenu(crumb index: Int, from anchor: NSView) {
+        guard let tab = state.active else { return }
+        let all = ReaderPaths.crumbs(for: tab.path, root: rootPath)
+        guard all.indices.contains(index) else { return }
+        let crumb = all[index]
+        let folder = crumb.isFile ? (crumb.path as NSString).deletingLastPathComponent : crumb.path
+        let menu = FolderMenu(folder: URL(fileURLWithPath: folder), current: tab.path)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.maxY : 0), in: anchor)
+    }
+
+    /// The headings of the markdown document, indented by level; choosing one scrolls to it.
+    private func showHeadingMenu(from anchor: NSView) {
+        let menu = NSMenu()
+        for (index, heading) in document.headings.enumerated() where document.headingOffsets.indices.contains(index) && document.headingOffsets[index] != nil {
+            let action = MenuAction { [weak self] in
+                guard let self else { return }
+                self.jump { self.document.scroll(toHeading: index, mark: true) }
+            }
+            let item = menu.addItem(withTitle: heading.title, action: #selector(MenuAction.perform(_:)), keyEquivalent: "")
+            item.target = action
+            item.representedObject = action
+            item.indentationLevel = heading.level - 1
+            item.state = lastHeadingPath.last == heading.title ? .on : .off
+        }
+        guard !menu.items.isEmpty else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.maxY : 0), in: anchor)
+    }
+
+    // MARK: Saving
+
+    private func scheduleSave() {
+        saveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveNow() }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.saveDelay, execute: work)
+    }
+
+    /// Saved soon after each change, not only at quit: scripts end the app without asking it to quit.
+    private static let saveDelay: TimeInterval = 0.4
+
+    func saveNow() {
+        saveWork?.cancel()
+        guard let repo, var current = states[repo.id] else { return }
+        if let loaded, loaded.id == current.active?.id { current.setTopLine(document.topLine) }
+        states[repo.id] = current
+        if let data = try? JSONEncoder().encode(current) { UserDefaults.standard.set(data, forKey: Self.key(repo)) }
+    }
+
+    private static func key(_ repo: Repo) -> String { "reader:" + repo.id }
+
+    private static func restore(_ repo: Repo) -> ReaderState {
+        guard let data = UserDefaults.standard.data(forKey: key(repo)), let state = try? JSONDecoder().decode(ReaderState.self, from: data) else { return ReaderState() }
+        return state
+    }
+
+    // MARK: Conversation chip
+
+    /// Shown at the end of the tab strip while the conversation is out of view; nil hides it.
+    var chip: ConversationChip? {
+        get { strip.chip }
+        set { loadViewIfNeeded(); strip.chip = newValue }
+    }
+}
+
+/// A closure as a menu item's target.
+final class MenuAction: NSObject {
+    private let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func perform(_ sender: Any?) { action() }
+}
+
+/// A folder's entries as a menu: folders first, then files, alphabetical; folders open as submenus listed when
+/// they open. Skips what the file tree skips (unless the tree shows everything).
+private final class FolderMenu: NSMenu, NSMenuDelegate {
+    private let folder: URL
+    private let current: String?
+
+    /// The same folders the file tree leaves out.
+    private static let skipped: Set<String> = [".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", "DerivedData", ".DS_Store", ".next", "target"]
+
+    private var filled = false
+
+    /// A submenu is listed only when it opens, so a deep tree is never walked ahead of time.
+    init(folder: URL, current: String?, now: Bool = true) {
+        self.folder = folder
+        self.current = current
+        super.init(title: folder.lastPathComponent)
+        delegate = self
+        if now {
+            fill()
+        } else {
+            let placeholder = NSMenuItem(title: "…", action: nil, keyEquivalent: "")
+            placeholder.isEnabled = false
+            addItem(placeholder)
+        }
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if !filled { fill() }
+    }
+
+    private func fill() {
+        filled = true
+        removeAllItems()
+        let showAll = UserDefaults.standard.bool(forKey: "showIgnoredFiles")
+        let entries = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
+            .filter { showAll || !Self.skipped.contains($0.lastPathComponent) }
+            .map { ($0, (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false) }
+            .sorted { ($0.1 ? 0 : 1, $0.0.lastPathComponent.lowercased()) < ($1.1 ? 0 : 1, $1.0.lastPathComponent.lowercased()) }
+        for (url, isFolder) in entries {
+            let item = NSMenuItem(title: url.lastPathComponent, action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: isFolder ? "folder" : "doc", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: IconSize.status, weight: .regular))
+            if isFolder {
+                item.submenu = FolderMenu(folder: url, current: current, now: false)
+            } else {
+                let action = MenuAction { NotificationCenter.default.post(name: .openFile, object: url) }
+                item.action = #selector(MenuAction.perform(_:))
+                item.target = action
+                item.representedObject = action
+                item.state = ReaderPaths.normal(url.path) == current ? .on : .off
+            }
+            addItem(item)
+        }
+        if items.isEmpty {
+            let empty = NSMenuItem(title: "Empty folder", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            addItem(empty)
+        }
+    }
+}

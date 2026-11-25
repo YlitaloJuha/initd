@@ -111,6 +111,8 @@ Start with the [architecture](architecture.md), then read `src/cart.ts`.
 EOF
 print "# demo\n\nA small shop back end.\n\n- Test: \`make test\`\n- Run: \`make dev\`\n- Totals are rounded per line, never per order." > CLAUDE.md
 print -n "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" | base64 -d > docs/diagram.png
+# A picture big enough to see in the reader: a system icon as PNG (left out if this Mac lacks it).
+sips -s format png -Z 512 /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns --out docs/folder.png >/dev/null 2>&1 || true
 mkdir -p data; print "order,customer,region,total" > data/orders.csv
 for i in {1..4000}; do print "$i,acme-$((i % 37)),eu,$((i * 7 % 500)).00"; done >> data/orders.csv
 git add -A; as Tess commit -q -m "Add a guide, the instruction file and sample orders"

@@ -5,7 +5,7 @@ extension MainWindowController {
     func paletteItems() -> [PaletteItem] {
         var items: [PaletteItem] = []
         do {
-            for item in branches.toolbarItem.menu.items where item.action != nil {
+            for item in branches.menu.items where item.action != nil {
                 guard let branch = item.representedObject as? Branch else { continue }
                 items.append(PaletteItem(kind: "branch", title: branch.shortName, subtitle: item.subtitle ?? "") {
                     _ = item.target?.perform(item.action, with: item)

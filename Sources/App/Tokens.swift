@@ -73,6 +73,14 @@ enum Metric {
     static let breadcrumb: CGFloat = 22
     /// The viewer header when there are no tabs, and the browser address bar.
     static let viewerBar: CGFloat = 32
+    /// Reader tabs: the narrowest and widest a tab gets, and the close slot at its end.
+    static let tabMinWidth: CGFloat = 80
+    static let tabMaxWidth: CGFloat = 200
+    static let tabCloseSlot: CGFloat = 28
+    /// The reader and the conversation each keep at least this width; with less room for both, one shows at a time.
+    static let paneMinWidth: CGFloat = 360
+    /// The widest the branch name in the status bar runs before it truncates in the middle.
+    static let statusBranchMax: CGFloat = 220
 
     /// Leading and trailing inset of every sidebar and pane row and header.
     static let sidebarInset: CGFloat = 12
@@ -267,6 +275,8 @@ enum Motion {
     static let pulse = 2.0
     /// The "Working" sweep: linear, looping.
     static let shimmer = 2.0
+    /// How long the line you jumped to stays marked in the reader. It goes at once, without fading.
+    static let lineMark = 1.5
     /// How far a card rises as it appears.
     static let rise: CGFloat = 8
     /// The scale an overlay starts from.

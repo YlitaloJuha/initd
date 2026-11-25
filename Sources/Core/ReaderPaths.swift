@@ -10,6 +10,12 @@ struct Crumb: Equatable {
 
 /// Paths in the reader: which repo holds a file, its path inside the repo, and the breadcrumb.
 enum ReaderPaths {
+    /// One spelling for a path, so the same file always compares equal: no `//`, `.` or `..`, and no `/private`
+    /// before `/var` or `/tmp` (a workspace under `$TMPDIR` arrives as `…/T//initd-fixture/…`).
+    static func normal(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+
     /// The repo that holds a file: the longest root that contains it as whole path components, so
     /// `/ws/demo-2/a.txt` belongs to `/ws/demo-2`, never to `/ws/demo`.
     static func owner(of path: String, among roots: [String]) -> String? {
