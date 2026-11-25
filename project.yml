@@ -36,8 +36,9 @@ targets:
   initdTests:
     type: bundle.unit-test
     platform: macOS
-    # Logic tests only: they compile the files under test directly, so the app never launches.
-    sources: [Tests, Sources/Git/GitPolicy.swift]
+    # Logic tests only: they compile Sources/Core directly, so the app never launches.
+    # Sources/Core holds rules and parsing that need only Foundation: no AppKit, no SwiftUI.
+    sources: [Tests, Sources/Core]
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

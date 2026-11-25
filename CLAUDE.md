@@ -21,10 +21,11 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process and its stream-json protocol; `Shell.run` |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, saved conversations |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
-| `Sources/Git` | Branch menu, summaries cache, `GitPolicy` (what runs without asking) |
+| `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI): `GitPolicy` (what runs without asking). The tests compile this folder. Put logic here so it can be tested |
+| `Sources/Git` | Branch menu, summaries cache |
 | `Sources/Workspace` | Repo scan, sidebar, catch-up, home repo, team |
 | `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
-| `Tests` | Logic tests; they compile the files under test directly, the app never launches |
+| `Tests` | Logic tests; they compile `Sources/Core` directly, the app never launches |
 | `scripts` | Build, fixture workspace, screenshots, pressing controls |
 | `design-board` | Old web mock-ups. Reference only; do not build on it |
 
