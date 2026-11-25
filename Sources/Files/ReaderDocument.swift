@@ -62,7 +62,7 @@ enum ReaderDocument {
     private static func readFile(_ url: URL, attributes: [NSAttributedString.Key: Any]) -> Read {
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]), values.isDirectory != true else { return .done(.missing) }
         let bytes = values.fileSize ?? 0
-        let kind = FileKind.of(url.lastPathComponent)
+        let kind = DocumentKind.of(url.lastPathComponent)
         if kind == .image {
             guard bytes <= maxImageBytes else { return .done(.tooLarge(bytes: bytes)) }
             guard let image = NSImage(contentsOf: url) else { return .done(.notText) }

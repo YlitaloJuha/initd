@@ -45,6 +45,9 @@ var seen = 0
 while !queue.isEmpty, seen < 20000 {
     let element = queue.removeFirst()
     seen += 1
+    // A second guard: whatever the system hands back, menus are never walked or pressed.
+    let role = text(element, kAXRoleAttribute as String) ?? ""
+    if role.hasPrefix("AXMenu") || role == "AXApplication" { continue }
     queue.append(contentsOf: children(element))
     guard canPress(element) else { continue }
     let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXIdentifierAttribute, kAXHelpAttribute]

@@ -94,7 +94,7 @@ final class ReaderViewController: NSViewController {
 
         document.onSelection = { [weak self] selection in
             guard let self else { return }
-            let language = self.state.active.flatMap { FileKind.language(of: $0.name) }
+            let language = self.state.active.flatMap { DocumentKind.language(of: $0.name) }
             self.onStatus?(selection, language)
         }
         document.onScroll = { [weak self] in
@@ -251,7 +251,7 @@ final class ReaderViewController: NSViewController {
         if wanted { applyTarget() }
         strip.update(state.tabs.map { item($0) }, active: state.activeIndex)
         updateCrumbs()
-        if !document.isCode { onStatus?(nil, FileKind.language(of: tab.name)) }
+        if !document.isCode { onStatus?(nil, DocumentKind.language(of: tab.name)) }
     }
 
     /// Scrolls to the line or heading that came with the open, marks it, and leaves a step in the history.
@@ -303,7 +303,7 @@ final class ReaderViewController: NSViewController {
     }
 
     private func item(_ tab: ReaderTab) -> TabStripItem {
-        let symbol = tab.kind == .diff ? "plusminus" : FileKind.of(tab.name) == .image ? "photo" : "doc"
+        let symbol = tab.kind == .diff ? "plusminus" : DocumentKind.of(tab.name) == .image ? "photo" : "doc"
         return TabStripItem(
             id: tab.id, title: tab.name, suffix: tab.kind == .diff ? "diff" : nil,
             tooltip: ReaderPaths.display(tab.path, root: rootPath) + (tab.kind == .diff ? " · changes since the last commit" : ""),

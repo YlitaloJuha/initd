@@ -326,12 +326,12 @@ final class StatusTextTests: XCTestCase {
     }
 
     func testFileKindsAndLanguages() {
-        XCTAssertEqual(FileKind.of("diagram.PNG"), .image)
-        XCTAssertEqual(FileKind.of("README.md"), .markdown)
-        XCTAssertEqual(FileKind.of("cart.ts"), .text)
-        XCTAssertEqual(FileKind.language(of: "src/cart.ts"), "TypeScript")
-        XCTAssertEqual(FileKind.language(of: "Makefile"), "Makefile")
-        XCTAssertEqual(FileKind.language(of: "seed_db.py"), "Python")
-        XCTAssertNil(FileKind.language(of: "LICENSE"))
+        XCTAssertEqual(DocumentKind.of("diagram.PNG"), .image)
+        XCTAssertEqual(DocumentKind.of("README.md"), .markdown)
+        XCTAssertEqual(DocumentKind.of("cart.ts"), .text)
+        XCTAssertEqual(DocumentKind.language(of: "src/cart.ts"), "TypeScript")
+        XCTAssertEqual(DocumentKind.language(of: "Makefile"), "Makefile")
+        XCTAssertEqual(DocumentKind.language(of: "seed_db.py"), "Python")
+        XCTAssertNil(DocumentKind.language(of: "LICENSE"))
     }
 }

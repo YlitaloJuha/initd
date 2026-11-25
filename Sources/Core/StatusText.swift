@@ -110,12 +110,12 @@ struct TextSelection: Equatable {
 }
 
 /// What kind of document a file is, and the name of its language for the status bar.
-enum FileKind: Equatable {
+enum DocumentKind: Equatable {
     case text, markdown, image
 
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "bmp", "ico"]
 
-    static func of(_ fileName: String) -> FileKind {
+    static func of(_ fileName: String) -> DocumentKind {
         let ext = (fileName as NSString).pathExtension.lowercased()
         if imageExtensions.contains(ext) { return .image }
         if ["md", "markdown", "mdx"].contains(ext) { return .markdown }
