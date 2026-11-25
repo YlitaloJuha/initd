@@ -78,6 +78,9 @@ shares settings or saved conversations with an installed copy.
 - **Verify before you report.** Build, run the tests, and look at a screenshot of what you changed (Read the PNG).
   Say plainly what you did not verify. Partly done work is reported as partly done.
 - **When a state is hard to reach in a screenshot, add a launch option** in `applyLaunchOptions` instead of guessing.
+- **Change files with the Edit tool, not with shell or Python scripts.** An edit shows as a diff the owner can read and
+  fails cleanly when the text is not there; a script hides the change and breaks on quoting. Scripts are for mechanical
+  changes across many files, such as a rename.
 - **Privacy:** nothing about the owner, their repos or this project goes into a web search or any outside request.
 - **Text:** interface copy is short, plain and in sentence case; British spelling. Comments explain why, in plain words.
 - **Accessibility is the test surface:** give every clickable row or icon a label and an action, so VoiceOver and
