@@ -17,11 +17,11 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 
 | Path | What lives there |
 | --- | --- |
-| `Sources/App` | Window, split panes, menus, toolbar, `Theme`, settings, Cmd-K palette, launch options (`applyLaunchOptions`) |
+| `Sources/App` | Window, split panes, menus, toolbar, settings, Cmd-K palette, launch options. Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `BlockLayoutManager.swift` (bands and blocks in text views) |
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process and its stream-json protocol; `Shell.run` |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, saved conversations |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
-| `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI): `GitPolicy` (what runs without asking). The tests compile this folder. Put logic here so it can be tested |
+| `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `Swatch` and `Contrast` (colour values and their contrast tests). Put logic here so it can be tested |
 | `Sources/Git` | Branch menu, summaries cache |
 | `Sources/Workspace` | Repo scan, sidebar, catch-up, home repo, team |
 | `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
@@ -36,6 +36,9 @@ Conventions that keep parallel work from colliding:
 - **Logic lives in `Sources/Core`** (Foundation only) with tests in `Tests/`. Views stay thin.
 - **`MainWindowController` is split by area**: `MainWindowController+Chat.swift`, `+Files.swift`, `+Reader.swift`, `+Git.swift`,
   `+Overview.swift`, `+Palette.swift`, `+Health.swift`. Put an area's actions and its launch actions in its own file.
+- **Interface values come from `Tokens`, colours from `Theme`, controls from `Components`.** No literal sizes, colours
+  or one-off button styles in views. Orange is only for Claude and for what needs the user.
+- **Menu item enabling** is decided in one place: `validateMenuItem` in `MainWindowController+Git.swift`. Extend it.
 - **Launch actions** (`-open "name:argument;name"`) are how a state gets shown for a screenshot. Add a `case` to your
   area's `…LaunchAction` function; several can be chained with `;`. `-windowSize 1100x720` sets the window size.
 
