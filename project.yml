@@ -27,6 +27,10 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: NO
         ENABLE_APP_SANDBOX: NO
+      configs:
+        # The Debug build is a separate app as far as macOS is concerned: own settings, own data folder.
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: dev.initd.app.debug
     scheme:
       testTargets: [initdTests]
   initdTests:

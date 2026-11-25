@@ -210,14 +210,49 @@ struct FilesView: View {
         return node.url.path.hasPrefix(root + "/") ? String(node.url.path.dropFirst(root.count + 1)) : node.name
     }
 
-    var body: some View {
-        let root = FileNode(url: repo.url, isDirectory: true, showAll: showAll)
-        List(root.children ?? [], children: \.children) { node in
-            FileRow(node: node, repo: repo, change: files.status(of: relative(node)), folderChanged: node.isDirectory && files.folderHasChanges(relative(node)), isOpen: files.openPath == relative(node), run: run)
+    /// Open folders, by path. Remembered per repo.
+    @State private var expanded: Set<String> = []
+    private var expandedKey: String { "expanded:" + repo.id }
+
+    private struct Entry: Identifiable {
+        let node: FileNode
+        let depth: Int
+        var id: String { node.id }
+    }
+
+    /// The tree as the rows now showing: each open folder is followed by its children, one level deeper.
+    private func entries() -> [Entry] {
+        var rows: [Entry] = []
+        func walk(_ nodes: [FileNode], _ depth: Int) {
+            for node in nodes {
+                rows.append(Entry(node: node, depth: depth))
+                if node.isDirectory, expanded.contains(node.id) { walk(node.children ?? [], depth + 1) }
+            }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 24)
+        walk(FileNode(url: repo.url, isDirectory: true, showAll: showAll).children ?? [], 0)
+        return rows
+    }
+
+    private func toggle(_ node: FileNode) {
+        if expanded.contains(node.id) { expanded.remove(node.id) } else { expanded.insert(node.id) }
+        UserDefaults.standard.set(Array(expanded), forKey: expandedKey)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(entries()) { entry in
+                    let node = entry.node
+                    FileRow(
+                        node: node, repo: repo, depth: entry.depth, isExpanded: expanded.contains(node.id),
+                        change: files.status(of: relative(node)), folderChanged: node.isDirectory && files.folderHasChanges(relative(node)),
+                        isOpen: files.openPath == relative(node), run: run, toggle: { toggle(node) }
+                    )
+                }
+            }
+            .padding(.bottom, 6)
+        }
+        .onAppear { expanded = Set(UserDefaults.standard.stringArray(forKey: expandedKey) ?? []) }
         .id(repo.id + (showAll ? "+all" : ""))
     }
 }
@@ -225,21 +260,36 @@ struct FilesView: View {
 private struct FileRow: View {
     let node: FileNode
     let repo: Repo
+    let depth: Int
+    let isExpanded: Bool
     let change: Change?
     let folderChanged: Bool
     let isOpen: Bool
     var run: (String, [String], URL) -> Void
+    var toggle: () -> Void
 
     @State private var hovering = false
     @State private var showingForm = false
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: node.isDirectory ? "folder" : "doc")
+            // The whole row opens a folder, not only this arrow.
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color.themeMuted)
+                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                .animation(.easeOut(duration: 0.12), value: isExpanded)
+                .opacity(node.isDirectory ? 1 : 0)
+                .frame(width: 10)
+                .padding(.leading, CGFloat(depth) * 12)
+            Image(systemName: node.isDirectory ? (isExpanded ? "folder.fill" : "folder") : "doc")
                 .foregroundStyle(.tertiary)
                 .frame(width: 16)
             Text(node.name).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(change?.color ?? (isOpen ? Color(nsColor: Theme.strong) : Color.themeText))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(node.isDirectory ? (isExpanded ? "Closes the folder" : "Opens the folder") : "Opens the file")
+                .accessibilityAction { activate() }
             Spacer(minLength: 2)
             if folderChanged {
                 Circle().fill(Change.modified).frame(width: 6, height: 6).help("Contains uncommitted changes")
@@ -265,16 +315,20 @@ private struct FileRow: View {
                 }
             }
         }
-        .onHover { hovering = $0 }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if !node.isDirectory { NotificationCenter.default.post(name: .openFile, object: node.url) }
-        }
         .font(.system(size: 13))
         .foregroundStyle(Color.themeText)
-        .listRowSeparator(.hidden)
-        .listRowBackground(isOpen ? Color.themeSelection : Color.clear)
-        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 10))
+        .padding(.leading, 10)
+        .padding(.trailing, 10)
+        .frame(height: 22)
+        .background(isOpen ? Color.themeSelection : hovering ? Color.themeSelection.opacity(0.5) : Color.clear)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { activate() }
+    }
+
+    /// A click anywhere on the row: folders open or close, files show in the viewer.
+    private func activate() {
+        if node.isDirectory { toggle() } else { NotificationCenter.default.post(name: .openFile, object: node.url) }
     }
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {

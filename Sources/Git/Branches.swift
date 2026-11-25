@@ -262,7 +262,7 @@ final class SummaryCache {
     private let url: URL
 
     private init() {
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("initd")
+        let folder = AppSupport.folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         url = folder.appendingPathComponent("summaries.json")
         values = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))) ?? [:]

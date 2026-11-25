@@ -24,7 +24,7 @@ final class PinStore: ObservableObject {
     private let url: URL
 
     init() {
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("initd")
+        let folder = AppSupport.folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         url = folder.appendingPathComponent("pins.json")
         all = (try? JSONDecoder().decode([String: [Pin]].self, from: Data(contentsOf: url))) ?? [:]

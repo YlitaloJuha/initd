@@ -1,0 +1,62 @@
+# initd
+
+A native macOS app: a calm, files-first front end for the Claude Code CLI across all of a developer's repos.
+The human reads (files, diffs, rendered markdown) and Claude writes. It is not an editor and has no terminal emulator.
+
+## Principles: decide by these
+
+1. Each piece of information lives in one place.
+2. Summaries before detail.
+3. Quiet until something needs you.
+4. Fast and light: native AppKit and SwiftUI, nothing blocks the main thread, no web views for interface.
+5. It looks like a flat black code editor (VS Code's dark theme). Colours come only from `Theme`; no translucency,
+   no system accent. The orange accent is reserved for Claude and for things that need the user.
+6. Deterministic where it can be: rules that must hold are code (for example `GitPolicy`), not prompt text.
+
+## Map
+
+| Path | What lives there |
+| --- | --- |
+| `Sources/App` | Window, split panes, menus, toolbar, `Theme`, settings, Cmd-K palette, launch options (`applyLaunchOptions`) |
+| `Sources/Claude` | `ClaudeSession`: the long-lived CLI process and its stream-json protocol; `Shell.run` |
+| `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, saved conversations |
+| `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
+| `Sources/Git` | Branch menu, summaries cache, `GitPolicy` (what runs without asking) |
+| `Sources/Workspace` | Repo scan, sidebar, catch-up, home repo, team |
+| `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
+| `Tests` | Logic tests; they compile the files under test directly, the app never launches |
+| `scripts` | Build, fixture workspace, screenshots, pressing controls |
+| `design-board` | Old web mock-ups. Reference only; do not build on it |
+
+`initd.xcodeproj` is generated from `project.yml` and ignored by git. New files under `Sources/` are picked up automatically.
+
+## Commands
+
+```bash
+scripts/build.sh            # Debug build (runs xcodegen first)
+scripts/build.sh test       # unit tests
+scripts/shot.sh /tmp/x 4 -repo demo -sidebar files     # launch in the background on a fixture workspace, save /tmp/x-1.png, quit
+swift scripts/press.swift <pid> "<label>"              # press a control by its accessibility label (use KEEP=1 with shot.sh)
+scripts/fixture.sh <dir>    # (re)create the fixture workspace: a home repo and a demo repo with branches and changes
+```
+
+The Debug build is its own app (`dev.initd.app.debug`, data in `~/Library/Application Support/initd-debug`), so it never
+shares settings or saved conversations with an installed copy.
+
+## Rules
+
+- **Git:** commit your work on the current branch without asking, with clear messages and no attribution or co-author
+  lines. Never push, open or change pull requests, force-push, `reset --hard` or delete branches unless the user asks.
+- **The installed app is the owner's working tool.** Never kill, replace or relaunch `/Applications/initd.app`.
+  `scripts/build.sh install` runs only when the user asks for it.
+- **Launch the app only through `scripts/shot.sh`**: it stays in the background and never takes keyboard focus.
+  Never post synthetic mouse or key events.
+- **Real Claude turns in tests cost money and can raise prompts:** keep them few, and always pass
+  `-model haiku -ownPermissionPrompts YES`. Prefer the preview launch options (`-open permission`, `-open steps`, …).
+- **Verify before you report.** Build, run the tests, and look at a screenshot of what you changed (Read the PNG).
+  Say plainly what you did not verify. Partly done work is reported as partly done.
+- **When a state is hard to reach in a screenshot, add a launch option** in `applyLaunchOptions` instead of guessing.
+- **Privacy:** nothing about the owner, their repos or this project goes into a web search or any outside request.
+- **Text:** interface copy is short, plain and in sentence case; British spelling. Comments explain why, in plain words.
+- **Accessibility is the test surface:** give every clickable row or icon a label and an action, so VoiceOver and
+  `scripts/press.swift` can both use it.

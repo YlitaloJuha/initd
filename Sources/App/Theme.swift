@@ -123,3 +123,27 @@ final class FlatView: NSView {
         bounds.fill()
     }
 }
+
+/// Hosts a SwiftUI pane. The window decides the pane's size, and a click acts at once even when the window
+/// is not in front: opening a file from another app's window takes one click, not two.
+final class PaneHost<Content: View>: NSViewController {
+    private final class HostingView: NSHostingView<Content> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    private let rootView: Content
+
+    init(rootView: Content) {
+        self.rootView = rootView
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func loadView() {
+        let host = HostingView(rootView: rootView)
+        host.sizingOptions = []
+        view = host
+    }
+}

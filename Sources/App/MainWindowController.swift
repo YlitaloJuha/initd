@@ -41,10 +41,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let catchUp = CatchUpStore()
 
         let files = FilesModel()
-        let sidebar = NSHostingController(rootView: SidebarView(store: store, activity: activity, files: files) { title, command, directory in
+        let sidebar = PaneHost(rootView: SidebarView(store: store, activity: activity, files: files) { title, command, directory in
             runs.run(title: title, command: command, in: directory)
         })
-        sidebar.sizingOptions = [] // the window decides its size, not the SwiftUI content
         // A plain pane, not a system sidebar: no translucency, no wallpaper tint.
         let sidebarItem = NSSplitViewItem(viewController: sidebar)
         sidebarItem.minimumThickness = 220
@@ -52,19 +51,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         sidebarItem.canCollapse = true
         sidebarItem.holdingPriority = .defaultLow + 1
 
-        let desk = NSHostingController(rootView: PullRequestDesk(store: pullRequests) { deskActions.discuss?($0) })
-        desk.sizingOptions = []
-        let home = NSHostingController(rootView: CatchUpView(
+        let desk = PaneHost(rootView: PullRequestDesk(store: pullRequests) { deskActions.discuss?($0) })
+        let home = PaneHost(rootView: CatchUpView(
             store: catchUp, activity: activity,
             open: { deskActions.open?($0) }, rebase: { deskActions.rebase?($0) }, refresh: { deskActions.refresh?() }
         ))
-        home.sizingOptions = []
         let fileViewer = FileViewController()
         let team = TeamStore()
-        let teamScreen = NSHostingController(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
-        teamScreen.sizingOptions = []
-        let homeRepo = NSHostingController(rootView: HomeView(store: store))
-        homeRepo.sizingOptions = []
+        let teamScreen = PaneHost(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
+        let homeRepo = PaneHost(rootView: HomeView(store: store))
         let content = ContentViewController(chat: chat, overlays: [.desk: desk, .home: home, .file: fileViewer, .homeRepo: homeRepo, .team: teamScreen])
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 380

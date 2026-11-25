@@ -387,7 +387,7 @@ final class ChatViewController: NSViewController {
     /// Each conversation is stored as rich text plus the id of its Claude session, so reopening the app
     /// shows the history and the next message continues the same session.
     private static let storeFolder: URL = {
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("initd/conversations")
+        let folder = AppSupport.folder.appendingPathComponent("conversations")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }()
