@@ -161,11 +161,14 @@ struct PullRequestDesk: View {
                         .foregroundStyle(Color.themeMuted)
                     if store.isLoading { ProgressView().controlSize(.mini) }
                     Spacer()
-                    Button("Refresh") { Task { await store.load() } }
-                        .buttonStyle(.flat(.ghost, .compact))
-                        .disabled(store.isLoading)
-                        .padding(.trailing, -Metric.buttonPadCompact) // the label, not the fill, sits on the column edge
+                    if store.problem == nil { // a problem offers "Try again" instead
+                        Button("Refresh") { Task { await store.load() } }
+                            .buttonStyle(.flat(.ghost, .compact))
+                            .disabled(store.isLoading)
+                            .padding(.trailing, -Metric.buttonPadCompact) // the label, not the fill, sits on the column edge
+                    }
                 }
+                .frame(minHeight: Metric.buttonCompact)
                 ScreenHeader(headline, subtitle: subtitle)
                     .padding(.top, Space.xs)
 
@@ -344,19 +347,21 @@ struct PullRequestDesk: View {
     }
 
     /// Checks, review state and conflicts, then the size; each fact in its own colour, words always present.
+    /// Spaces inside a fact do not break, so a line wraps only between facts.
     private func facts(_ row: PRDesk.Row) -> Text {
         let request = row.request
+        func unbroken(_ text: String) -> String { text.replacingOccurrences(of: " ", with: "\u{00A0}") }
         var parts: [Text] = row.facts.map { fact in
             let colour = colour(fact.tone)
-            let words = Text(fact.text).foregroundStyle(colour)
+            let words = Text(verbatim: unbroken(fact.text)).foregroundStyle(colour)
             guard let mark = fact.mark else { return words }
-            return Text(Image(systemName: symbol(mark))).foregroundStyle(colour) + Text(verbatim: " ") + words
+            return Text(Image(systemName: symbol(mark))).foregroundStyle(colour) + Text(verbatim: "\u{00A0}") + words
         }
         parts.append(
             Text(verbatim: "+" + PRPaths.count(request.additions)).foregroundStyle(Color.themeAdded)
-                + Text(verbatim: " −" + PRPaths.count(request.deletions)).foregroundStyle(Color.themeRemoved)
-                + Text(verbatim: " · \(PRPaths.count(request.changedFiles)) \(request.changedFiles == 1 ? "file" : "files")").foregroundStyle(Color.themeMuted)
+                + Text(verbatim: "\u{00A0}−" + PRPaths.count(request.deletions)).foregroundStyle(Color.themeRemoved)
         )
+        parts.append(Text(verbatim: unbroken("\(PRPaths.count(request.changedFiles)) \(request.changedFiles == 1 ? "file" : "files")")).foregroundStyle(Color.themeMuted))
         let separator = Text(verbatim: " · ").foregroundStyle(Color.themeMuted)
         return parts.dropFirst().reduce(parts[0]) { $0 + separator + $1 }
     }

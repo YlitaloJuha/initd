@@ -156,7 +156,7 @@ enum PRDesk {
         let mine = request.isMine(viewer)
         if !mine, place.section == .waitingOnYou, let reviewer = viewerRequest(request, viewer: viewer) {
             let who = reviewer.isTeam ? "\(reviewer.name) (your team)" : "you"
-            let since = place.waitingSince.map { " · waiting \(PRAge.long(from: $0, to: now))" } ?? ""
+            let since = place.waitingSince.map { " \(PRAge.long(from: $0, to: now)) ago" } ?? ""
             return Fact(text: "review requested from \(who)\(since)", tone: .strong)
         }
         switch request.reviewDecision {
@@ -167,7 +167,7 @@ enum PRDesk {
         if !request.requested.isEmpty {
             let since = mine ? requestedSince(request, of: Set(request.requested)) : nil
             let names = PRPaths.list(request.requested.map(\.name), showing: 3)
-            return Fact(text: "waiting on \(names)" + (since.map { " · \(PRAge.long(from: $0, to: now))" } ?? ""))
+            return Fact(text: "waiting on \(names)" + (since.map { " for \(PRAge.long(from: $0, to: now))" } ?? ""))
         }
         if request.reviewDecision == .reviewRequired {
             return Fact(text: mine ? "review required, no reviewer requested" : "review required", tone: mine ? .strong : .neutral)
