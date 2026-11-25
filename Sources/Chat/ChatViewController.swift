@@ -58,7 +58,7 @@ final class Conversation {
 }
 
 final class ChatViewController: NSViewController {
-    /// Short text for the window subtitle: the branch, or what Claude is doing.
+    /// Short text for the window subtitle: what Claude is doing, or empty when idle on your own branch.
     var onStatus: ((String) -> Void)?
     /// Called whenever any conversation starts, stops or begins waiting.
     var onActivity: (() -> Void)?
@@ -191,7 +191,10 @@ final class ChatViewController: NSViewController {
             refresh()
             return
         }
-        if current?.target.id == target.id { return }
+        if current?.target.id == target.id {
+            refresh() // the repo may have changed branch underneath the same conversation
+            return
+        }
         let conversation = conversations[target.id] ?? makeConversation(target)
         current = conversation
         textView.layoutManager?.replaceTextStorage(conversation.storage)
@@ -504,7 +507,7 @@ final class ChatViewController: NSViewController {
             emptyLabel.stringValue = "Ask Claude about \(current.target.repo.name)"
             emptyLabel.isHidden = current.storage.length > 0
             let waiting = current.pending != nil
-            onStatus?(waiting ? "Waiting for you" : running ? "Claude is working…" : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? current.target.repo.branch ?? ""))
+            onStatus?(waiting ? "Waiting for you" : running ? "Claude is working…" : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? ""))
         } else {
             composer.placeholder = "Message Claude…"
             emptyLabel.stringValue = "Choose a repo to start"

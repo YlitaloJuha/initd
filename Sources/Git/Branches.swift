@@ -150,6 +150,12 @@ final class BranchController: NSObject, NSMenuDelegate {
         return item
     }
 
+    /// Picks a branch by name, as if chosen from the menu (launch option `-open switch:<branch>`).
+    func pick(named name: String) {
+        guard let item = toolbarItem.menu.items.first(where: { ($0.representedObject as? Branch)?.shortName == name }), let action = item.action else { return }
+        NSApp.sendAction(action, to: self, from: item)
+    }
+
     @objc private func pickOwn(_ sender: NSMenuItem) {
         guard let branch = sender.representedObject as? Branch, let repo else { return }
         if branch.isCurrent {

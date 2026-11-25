@@ -221,8 +221,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
 
         chat.onStatus = { [weak self] status in
-            guard let self, self.store.selected != nil else { return }
-            self.window?.subtitle = status
+            guard let self, let repo = self.store.selected else { return }
+            self.window?.subtitle = status.isEmpty ? repo.branch ?? "" : status
         }
         chat.onActivity = { [weak self] in
             self?.activityChanged()
@@ -275,6 +275,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             case "prs": self.showPullRequests(nil)
             case "commit": self.commitChanges(nil)
             case "push": self.pushBranch(nil)
+            case "switch": self.branches.pick(named: parts.count > 1 ? parts[1] : "")
             case "branches": self.branches.popUp(in: self.window)
             case "screen":
                 self.store.selectedID = parts.count > 1 && parts[1] == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
