@@ -3,9 +3,9 @@ import AppKit
 // The palette's views, drawn from tokens only: rows, section labels, the footer and the panel's card.
 
 enum PaletteIcons {
-    /// The icon of a file row. The orchestrator will point this at FileIcon.image(for:isDirectory:isExpanded:size:).
+    /// The icon of a file row: the same one the file tree shows.
     static func file(_ path: String) -> NSImage? {
-        NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+        FileIcon.image(for: URL(fileURLWithPath: path), isDirectory: false)
     }
 
     static func image(_ icon: PaletteIcon) -> NSImage? {

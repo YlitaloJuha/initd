@@ -8,7 +8,7 @@ import AppKit
 /// tab strip carries a chip that stands in for the conversation. View ▸ Reader Only hides the conversation on
 /// purpose. The divider is the user's: its position is kept as a share of the width.
 final class MainAreaViewController: NSViewController, NSSplitViewDelegate {
-    enum Overlay: Hashable { case desk, home, homeRepo, team }
+    enum Overlay: Hashable { case desk, home, homeRepo, team, health }
 
     let reader: ReaderViewController
     let chat: ChatViewController

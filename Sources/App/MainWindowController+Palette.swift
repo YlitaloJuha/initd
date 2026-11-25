@@ -13,7 +13,7 @@ extension MainWindowController: PaletteHost {
     func paletteSources() -> [PaletteSource] {
         [
             FileSource(),
-            PullRequestSource(requests: pullRequests.requests) { [weak self] _ in self?.showPullRequests(nil) },
+            PullRequestSource(requests: pullRequests.groups.flatMap(\.rows).map(\.request)) { [weak self] _ in self?.showPullRequests(nil) },
         ]
     }
 
@@ -69,6 +69,7 @@ extension MainWindowController: PaletteHost {
             })
         }
 
+        items += healthPaletteItems()
         items += commands()
         return items
     }

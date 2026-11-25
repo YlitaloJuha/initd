@@ -97,6 +97,7 @@ struct SidebarView: View {
                                 .help("Home repo: its house rules go to every session")
                         }
                         Text(repo.name).lineLimit(1)
+                        SecretMark(repo: repo, workspace: store, claudeRunning: activity.repos[repo.id] != nil)
                         if let waiting = activity.repos[repo.id] {
                             Circle()
                                 .strokeBorder(Color.themeAccent, lineWidth: waiting ? 1.5 : 0)
@@ -114,6 +115,7 @@ struct SidebarView: View {
                                 .frame(maxWidth: 96, alignment: .trailing)
                         }
                     }
+                    .contextMenu { Button("Health") { MainWindowController.owning(workspace: store)?.showHealth(of: repo) } }
                 }
             }
             .padding(.bottom, 8)

@@ -5,9 +5,8 @@ import Quartz
 // clicks, keys and menus go to `FileTreeController`.
 
 /// The icon in front of a row.
-/// The orchestrator points this at `FileIcon.image(for:isDirectory:isExpanded:size:)` during the merge.
 private func icon(for url: URL, isDirectory: Bool, isExpanded: Bool) -> NSImage {
-    isDirectory ? FileTreeSymbols.folder : FileTreeSymbols.file
+    FileIcon.image(for: url, isDirectory: isDirectory, isExpanded: isExpanded)
 }
 
 private enum FileTreeSymbols {

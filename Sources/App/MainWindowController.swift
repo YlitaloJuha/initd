@@ -68,7 +68,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let team = TeamStore()
         let teamScreen = PaneHost(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
         let homeRepo = PaneHost(rootView: HomeView(store: store))
-        let main = MainAreaViewController(reader: reader, chat: chat, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .team: teamScreen])
+        let main = MainAreaViewController(reader: reader, chat: chat, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .team: teamScreen, .health: Self.makeHealthPane(workspace: store, activity: activity)])
         let mainItem = NSSplitViewItem(viewController: main)
         // One pane's worth: with less room than the reader and the conversation need side by side, one shows at a time.
         mainItem.minimumThickness = Metric.paneMinWidth

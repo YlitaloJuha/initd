@@ -317,7 +317,7 @@ struct PullRequestDesk: View {
                     Text(row.depth.tier.rawValue)
                         .textStyle(TextStyle.callout.weight(.medium))
                         .foregroundStyle(row.depth.tier == .careful ? Color.themeModified : Color.themeMuted)
-                    WhyButton(expanded: open) {
+                    PRWhyButton(expanded: open) {
                         if open { explained.remove(row.id) } else { explained.insert(row.id) }
                     }
                     .help("Why \(row.depth.tier.rawValue.lowercased()) for \(request.repoName)#\(request.number)")
@@ -414,7 +414,7 @@ struct PullRequestDesk: View {
 
 /// "Why?" as a quiet text button: `callout` in `muted`, `text` under the pointer.
 /// Replace with the shared teaching component (`WhyDisclosure`) once it lands.
-private struct WhyButton: View {
+private struct PRWhyButton: View {
     let expanded: Bool
     let action: () -> Void
     @State private var hovering = false
@@ -434,7 +434,7 @@ private struct WhyButton: View {
 }
 
 /// The reasons behind a review depth, inline under the row. Private on purpose: the shared "Why?" disclosure
-/// (`WhyDisclosure(depth.explanation, source:)`) should replace this view and `WhyButton` once it lands.
+/// (`WhyDisclosure(depth.explanation, source:)`) should replace this view and `PRWhyButton` once it lands.
 private struct ReviewDepthWhy: View {
     let depth: ReviewDepth
 
