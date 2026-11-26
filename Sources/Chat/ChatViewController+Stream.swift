@@ -21,7 +21,10 @@ extension ChatViewController {
     }
 
     func handle(_ event: StreamEvent, in conversation: Conversation) {
-        defer { observeUsage(event, in: conversation) } // model, context, usage: ChatViewController+Usage.swift
+        defer {
+            observeUsage(event, in: conversation) // model, context, usage: ChatViewController+Usage.swift
+            observeWatcher(event, in: conversation) // the model watcher: ChatViewController+Watcher.swift
+        }
         switch event {
         case .initialized(let info):
             conversation.sessionInfo = info

@@ -294,6 +294,14 @@ enum Settings {
     static let model = "model" // empty means Claude Code's own default
     /// When true, sessions started by initd ignore Claude Code hooks, so only initd answers permission prompts.
     static let ownPrompts = "ownPermissionPrompts"
+    /// The model watcher: off by default, because its check is a model call that costs tokens.
+    static let watcher = "modelWatcher"
+    /// Context tokens from which the watcher counts a session as under pressure; 0 or unset means the default.
+    static let watcherContextTokens = "modelWatcherContextTokens"
+    /// When true, the focused compact goes without asking once the check agrees.
+    static let watcherAutoCompact = "modelWatcherAutoCompact"
+    /// Signal kinds the user marked not useful (`DriftSignal.Kind` raw values).
+    static let watcherMuted = "modelWatcherMuted"
 }
 
 /// Every `Theme` colour for SwiftUI: `Theme.<name>` is `Color.theme<Name>`. What each is for is documented in `Swatch`.

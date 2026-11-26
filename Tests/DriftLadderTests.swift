@@ -193,6 +193,56 @@ final class DriftLadderTests: XCTestCase {
         XCTAssertFalse(ladder.showsDrifting)
     }
 
+    // MARK: The recorded drifting session, end to end
+
+    /// scripts/fixtures/stream/drift.jsonl and scripts/fixtures/judge/looping.json, as the app plays them with the
+    /// fake CLI: the loop trips, the judge agrees, the compact is offered and done, and the signals coming back lead
+    /// to the suggestions.
+    func testTheRecordedDriftingSessionClimbsTheLadder() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let stream = try String(contentsOf: root.appendingPathComponent("scripts/fixtures/stream/drift.jsonl"), encoding: .utf8)
+        let parts = stream.components(separatedBy: #"{"fake":"await"}"#)
+        XCTAssertEqual(parts.count, 3, "turn, compact, turn")
+        var parser = StreamParser()
+        func events(_ part: String) -> [StreamEvent] { part.split(separator: "\n").flatMap { parser.parse(String($0)) } }
+
+        var watch = DriftWatch()
+        var ladder = DriftLadder()
+        watch.userMessage("Fix the rounding bug in the cart total")
+        events(parts[0]).forEach { watch.observe($0) }
+        let first = watch.reading()
+        XCTAssertEqual(first.reasons, [
+            "read cart.ts 6 times without changing it",
+            "npm test failed 3 times, nothing changed between",
+            "context 82 %",
+        ])
+        guard case .runJudge(let asked)? = ladder.turnEnded(first, enabled: true, autoCompact: false).first else { return XCTFail("no check") }
+
+        let digest = DriftDigest.build(watch, reading: asked)
+        let answer = try Data(contentsOf: root.appendingPathComponent("scripts/fixtures/judge/looping.json"))
+        let reply = try OneShot.parse(answer).get()
+        let verdict = try XCTUnwrap(DriftJudge.verdict(reply.object, digest: digest, costUSD: reply.costUSD))
+        XCTAssertTrue(verdict.degrading, "the recorded answer's evidence is found in the digest")
+        XCTAssertEqual(verdict.evidence.count, 2)
+        XCTAssertEqual(ladder.judged(verdict, autoCompact: false), [])
+        guard case .sendCompact(let command)? = ladder.acceptCompact().first else { return XCTFail("no compact") }
+        XCTAssertTrue(command.hasPrefix("/compact Keep: Goal: line totals in the cart round half-even; "))
+        ladder.compactSent()
+
+        watch.userMessage(command) // a slash command: not a turn
+        for event in events(parts[1]) {
+            watch.observe(event)
+            if case .compacted = event { XCTAssertEqual(ladder.compacted(), [.resetSignals]); watch.resetSignals() }
+        }
+        XCTAssertFalse(watch.reading().triggers, "counting starts again after the compact")
+
+        watch.userMessage("Try once more, and look at the tax rounding too")
+        events(parts[2]).forEach { watch.observe($0) }
+        XCTAssertEqual(ladder.turnEnded(watch.reading(), enabled: true, autoCompact: false), [])
+        XCTAssertEqual(ladder.stage, .suggesting(watch.reading(), verdict))
+        XCTAssertEqual(ladder.judgeCalls, 1)
+    }
+
     // MARK: Suggestions
 
     func testSuggestionsFollowWhatTheJudgeSaw() {

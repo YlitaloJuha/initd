@@ -6,7 +6,8 @@
 # INITD_FAKE_STREAM  a .jsonl file of lines the real CLI printed (scripts/fixtures/stream/). The fake reads the first line
 #                    the app writes (its first message), then prints the fixture one line every 30 ms. Two kinds of
 #                    fixture line are instructions instead:
-#                      {"fake":"await"}           wait for the app's next line (an answer, an interrupt, a message)
+#                      {"fake":"await"}           wait for the app's next line (an answer, an interrupt, a message),
+#                                                 passing over the get_context_usage request sent after each turn
 #                      {"fake":"sleep","s":2}     pause that many seconds
 #                      {"fake":"rewrite-root"}    from here on, print /Users/dev/demo as the folder the fake runs in
 #                      {"fake":"sh","cmd":"…"}    run a shell command in that folder (no double quotes or
@@ -52,13 +53,21 @@ take() { # read one line from the app into the log; fails when the app has close
   IFS= read -r line || return 1
   print -r -- "in: $line" >> "$log"
   answer "$line"
+  last=$line
+}
+
+await_line() { # the app's next line, passing over the context-usage question it asks after every turn
+  while take; do
+    [[ $last == *'"subtype":"get_context_usage"'* ]] || return 0
+  done
+  return 1
 }
 
 take || exit 0
 exec 3< "$stream"
 while IFS= read -r -u 3 out || [[ -n $out ]]; do
   case $out in
-    *'"fake":"await"'*) take || exit 0 ;;
+    *'"fake":"await"'*) await_line || exit 0 ;;
     *'"fake":"sleep"'*) s=${out##*\"s\":}; sleep ${s%%[,\}]*} ;;
     *'"fake":"rewrite-root"'*) rewrite=1 ;;
     *'"fake":"sh"'*) cmd=${out#*\"cmd\":\"}; eval "${cmd%\"\}}" ;;

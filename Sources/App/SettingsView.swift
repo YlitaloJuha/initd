@@ -12,6 +12,10 @@ struct SettingsView: View {
     @AppStorage(Settings.model) private var model = ""
     @AppStorage(Settings.effort) private var effort = ""
     @AppStorage(Settings.ownPrompts) private var ownPrompts = false
+    @AppStorage(Settings.watcher) private var watcher = false
+    @AppStorage(Settings.watcherContextTokens) private var watcherContext = 0
+    @AppStorage(Settings.watcherAutoCompact) private var watcherAutoCompact = false
+    @AppStorage(Settings.watcherMuted) private var watcherMuted = ""
     @AppStorage(HomeSettings.shared) private var homeShared = false
     @AppStorage(TeachingSettings.underlineTerms) private var underlineTerms = true
     @AppStorage(TeachingSettings.showWhy) private var showWhy = true
@@ -50,6 +54,23 @@ struct SettingsView: View {
                 rule
                 check("Only initd answers permission prompts", isOn: $ownPrompts,
                       note: "Turns off Claude Code hooks for sessions started here. Leave it off if another tool, such as a permission hook, should keep approving requests for you.")
+            }
+            section("Model watcher") {
+                check("Watch sessions for signs of drift", isOn: $watcher, note: WatcherCopy.toggleNote)
+                rule
+                row("Context counts as full from", note: "With a full context, fewer signs are enough to ask for a check. A full context alone never is.") {
+                    SettingsMenu(selection: $watcherContext, options: WatcherCopy.contextOptions)
+                        .accessibilityLabel("Context counts as full from")
+                }
+                .disabled(!watcher)
+                rule
+                row("Focused compact", note: "A compact summarises older messages and can't be undone.") {
+                    SettingsMenu(selection: $watcherAutoCompact, options: [(false, "Ask first"), (true, "Automatically")])
+                        .accessibilityLabel("Focused compact")
+                }
+                .disabled(!watcher)
+                rule
+                mutedSignals
             }
             section("Workspace") {
                 row("Repos folder") {
@@ -115,6 +136,31 @@ struct SettingsView: View {
                 }
             }
         )
+    }
+
+    /// Signals marked "Not useful" on the watcher's card, with a way back.
+    @ViewBuilder private var mutedSignals: some View {
+        let muted = DriftSignal.Kind.allCases.filter(WatcherSettings.parse(watcherMuted).contains)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text("Signals not counted").textStyle(TextStyle.body).foregroundStyle(Color.themeText)
+            if muted.isEmpty {
+                Text("None. A signal you mark Not useful on the watcher's card is listed here.")
+                    .textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(muted, id: \.self) { kind in
+                HStack(spacing: Space.s) {
+                    Text(kind.title).textStyle(TextStyle.body).foregroundStyle(Color.themeText)
+                    Spacer(minLength: Space.s)
+                    Button("Count again") { WatcherSettings.setMuted(kind, false) }
+                        .buttonStyle(.flat(.ghost, .compact))
+                        .padding(.trailing, -Metric.buttonPadCompact)
+                        .accessibilityLabel("Count \(kind.title.lowercased()) again")
+                }
+                .frame(minHeight: Metric.rowDense)
+            }
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.s)
     }
 
     /// Checks marked "Not useful" in Health, per repo, with a way back.
@@ -235,6 +281,19 @@ struct SettingsMenu<Value: Hashable>: View {
 extension Settings {
     /// low, medium, high, xhigh or max; empty means Claude Code's own default.
     static let effort = "effort"
+}
+
+/// The model watcher's words in Settings. They claim no more than it can know: it counts symptoms.
+enum WatcherCopy {
+    static let toggleNote = "Counts symptoms that often come with a struggling session, such as reading the same file again and again "
+        + "or repeating a failing command. When they pile up, one check on Opus 5.5 reads a short digest of the session "
+        + "(a few cents, at most \(DriftLimits.judgeCalls) per conversation) and may offer a focused compact. "
+        + "It can't measure the quality of answers. Off: no extra calls, nothing shown."
+
+    /// 0 stands for the default, so a later change of the default reaches everyone who never chose.
+    static let contextOptions: [(Int, String)] = [
+        (0, "800,000 tokens (default)"), (200_000, "200,000 tokens"), (400_000, "400,000 tokens"), (600_000, "600,000 tokens"),
+    ]
 }
 
 extension SettingsView {

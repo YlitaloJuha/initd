@@ -39,6 +39,7 @@ extension ChatViewController {
         // A slash command goes out alone; what was pinned waits for the next real message.
         let outgoing = prompt.hasPrefix("/") ? nil : outgoingContext(for: conversation)
         append(prompt + "\n", ChatStyle.prompt, to: conversation, forceScroll: true)
+        watcherUserMessage(prompt, in: conversation)
         if let outgoing, !outgoing.summary.isEmpty {
             append("Sent with it: " + outgoing.summary.joined(separator: " · ") + "\n", ChatStyle.note, to: conversation, forceScroll: true)
         }

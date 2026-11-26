@@ -162,6 +162,7 @@ extension ChatViewController {
             }
             self.add(.note(kind: .info, text: TurnUndo.note(plan)), to: conversation, forceScroll: conversation === self.current)
             conversation.undoContext = TurnUndo.contextLine(plan)
+            conversation.watch.turnUndone() // the model watcher counts it as steering
             if refill, conversation === self.current, self.composer.text.isEmpty, let prompt = self.prompt(before: record.id, in: conversation) {
                 self.composer.text = prompt
             }
