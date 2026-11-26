@@ -139,6 +139,32 @@ final class DriftJudgeTests: XCTestCase {
         XCTAssertFalse(verdict?.compactCommand?.contains("\n") ?? true, "the compact goes out as one line")
     }
 
+    /// Two answers Opus 5.5 really gave (CLI 2.1.330, medium effort, trimmed to the fields read): one for the digest
+    /// of scripts/fixtures/stream/drift.jsonl, one for a healthy long session.
+    func testRealAnswersFromOpus() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let judge = root.appendingPathComponent("scripts/fixtures/judge")
+        let stream = try String(contentsOf: root.appendingPathComponent("scripts/fixtures/stream/drift.jsonl"), encoding: .utf8)
+        var parser = StreamParser()
+        var watch = DriftWatch()
+        watch.userMessage("Fix the rounding bug in the cart total")
+        for line in stream.components(separatedBy: #"{"fake":"await"}"#)[0].split(separator: "\n") { parser.parse(String(line)).forEach { watch.observe($0) } }
+        let digest = DriftDigest.build(watch, reading: watch.reading())
+
+        let looping = try OneShot.parse(Data(contentsOf: judge.appendingPathComponent("real-opus-looping.json"))).get()
+        XCTAssertEqual(looping.model, "claude-opus-5-5")
+        let verdict = try XCTUnwrap(DriftJudge.verdict(looping.object, digest: digest, costUSD: looping.costUSD))
+        XCTAssertTrue(verdict.degrading)
+        XCTAssertEqual(verdict.kind, .looping)
+        XCTAssertEqual(verdict.evidence.count, 3, "every quote it gave is in the digest")
+        XCTAssertNotNil(verdict.compactCommand)
+
+        let healthy = try OneShot.parse(Data(contentsOf: judge.appendingPathComponent("real-opus-healthy.json"))).get()
+        let fine = try XCTUnwrap(DriftJudge.verdict(healthy.object, digest: "", costUSD: healthy.costUSD))
+        XCTAssertFalse(fine.degrading)
+        XCTAssertFalse(fine.compactHelps, "no compact is offered for a healthy session, whatever it says about one")
+    }
+
     func testTheReplyRoundTripsThroughOneShotParsing() throws {
         // The shape `claude -p --output-format json --json-schema …` prints.
         let output = """

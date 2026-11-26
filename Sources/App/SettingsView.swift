@@ -287,7 +287,7 @@ extension Settings {
 enum WatcherCopy {
     static let toggleNote = "Counts symptoms that often come with a struggling session, such as reading the same file again and again "
         + "or repeating a failing command. When they pile up, one check on Opus 5.5 reads a short digest of the session "
-        + "(a few cents, at most \(DriftLimits.judgeCalls) per conversation) and may offer a focused compact. "
+        + "(about $0.03 each, at most \(DriftLimits.judgeCalls) per conversation) and may offer a focused compact. "
         + "It can't measure the quality of answers. Off: no extra calls, nothing shown."
 
     /// 0 stands for the default, so a later change of the default reaches everyone who never chose.

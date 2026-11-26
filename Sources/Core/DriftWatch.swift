@@ -140,6 +140,18 @@ struct DriftSignal: Equatable {
         case .deniedRetry: return "retried a refused action \(count) " + (count == 1 ? "time" : "times") + (subject.map { " (\($0))" } ?? "")
         }
     }
+
+    /// The same in a few words, for the status bar: "cart.ts read 6×".
+    var short: String {
+        switch kind {
+        case .rereads: return "\(subject ?? "a file") read \(count)×"
+        case .repeatedFailure: return "\(subject ?? "a call") failed \(count)×"
+        case .failureStreak: return "\(count) failures in a row"
+        case .revertedEdit: return count == 1 ? "an edit put back" : "\(count) edits put back"
+        case .steering: return "\(count) corrections"
+        case .deniedRetry: return "refused action retried"
+        }
+    }
 }
 
 /// The signals at one moment, with the context they were counted in.

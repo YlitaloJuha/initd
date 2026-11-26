@@ -41,7 +41,7 @@ final class DriftLadderTests: XCTestCase {
         XCTAssertEqual(ladder.statusText, "Checking for drift")
         XCTAssertEqual(ladder.judged(agreeing, autoCompact: false), [])
         XCTAssertEqual(ladder.stage, .offerCompact(tripping, agreeing))
-        XCTAssertEqual(ladder.statusText, "Drifting? · read cart.ts 6 times without changing it")
+        XCTAssertEqual(ladder.statusText, "Drifting? · cart.ts read 6×")
         XCTAssertEqual(ladder.judgeCostUSD, 0.04, accuracy: 0.0001)
 
         // Another turn while the card waits changes nothing; the card stays until answered.
@@ -202,7 +202,7 @@ final class DriftLadderTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let stream = try String(contentsOf: root.appendingPathComponent("scripts/fixtures/stream/drift.jsonl"), encoding: .utf8)
         let parts = stream.components(separatedBy: #"{"fake":"await"}"#)
-        XCTAssertEqual(parts.count, 3, "turn, compact, turn")
+        XCTAssertEqual(parts.count, 4, "turn, compact, turn, and the handoff turn if it is chosen")
         var parser = StreamParser()
         func events(_ part: String) -> [StreamEvent] { part.split(separator: "\n").flatMap { parser.parse(String($0)) } }
 

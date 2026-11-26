@@ -174,12 +174,13 @@ struct DriftLadder: Equatable {
     /// The quiet "drifting" state in the status bar and on Glim.
     var showsDrifting: Bool { reading != nil }
 
-    /// The status bar's words: "Checking for drift", or the first reason.
+    /// The status bar's words: "Checking for drift", or the first sign in short ("Drifting? · cart.ts read 6×").
+    /// The full reasons are in its tooltip and menu.
     var statusText: String? {
         switch stage {
         case .judging: return "Checking for drift"
         case .compacting: return "Compacting"
-        default: return reading.map { "Drifting? · " + ($0.reasons.first ?? "signs") }
+        default: return reading.map { "Drifting? · " + ($0.signals.first?.short ?? "signs") }
         }
     }
 

@@ -69,6 +69,8 @@ extension MainWindowController {
         case "driftaccept": chat.acceptDriftCompactWhenOffered()
         // "driftsend:<text>": the next message, once the watcher's compact has finished.
         case "driftsend": chat.sendAfterDriftCompact(argument)
+        // "driftsuggest:<title>": chooses that suggestion once the card shows it ("driftsuggest:Start fresh with a handoff").
+        case "driftsuggest": chat.chooseDriftSuggestionWhenOffered(argument)
         // "driftreport:<seconds>|<file>": what the watcher holds and shows, written that many seconds later.
         case "driftreport":
             let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)

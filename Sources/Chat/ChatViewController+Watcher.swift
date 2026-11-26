@@ -44,7 +44,9 @@ extension ChatViewController {
             watcherChanged(conversation)
         case .turnDone(let result):
             if let command = result.localCommand {
-                if command == "compact", result.isError {
+                // The compaction line comes before the result; a compact that ends while the ladder still waits for
+                // it failed or found nothing to compact.
+                if command == "compact", case .compacting(_, _, true) = conversation.ladder.stage {
                     conversation.ladder.compactFailed()
                     watcherChanged(conversation)
                 }
@@ -176,7 +178,10 @@ extension ChatViewController {
             return
         }
         if WatcherSettings.enabled { sendCompactIfIdle(conversation) }
+        let wasHidden = driftCard.isHidden
         driftCard.show(driftCardContent(for: conversation))
+        // The card takes room from the transcript: keep the turn it is about in view.
+        if wasHidden, !driftCard.isHidden { scrollToEndSoon(conversation) }
     }
 
     func performDrift(_ action: DriftCardAction) {
@@ -290,6 +295,17 @@ extension ChatViewController {
         }
         guard tries > 0 else { return NSLog("initd: the compact did not finish") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.sendAfterDriftCompact(text, tries: tries - 1) }
+    }
+
+    /// For launch actions: once the card suggests, chooses the suggestion with this title, as its button would.
+    func chooseDriftSuggestionWhenOffered(_ title: String, tries: Int = 120) {
+        if let conversation = current, !conversation.isRunning,
+           let suggestion = driftCardContent(for: conversation)?.suggestions.first(where: { $0.title == title }) {
+            performDrift(.suggestion(suggestion))
+            return
+        }
+        guard tries > 0 else { return NSLog("initd: no suggestion %@", title) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.chooseDriftSuggestionWhenOffered(title, tries: tries - 1) }
     }
 
     /// What the watcher holds for the conversation in front, as text (`driftreport:<file>`).
