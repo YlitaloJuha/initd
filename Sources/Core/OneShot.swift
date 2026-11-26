@@ -16,6 +16,19 @@ enum OneShot {
     /// bump this only when answers made before a change must not be reused (for example after changing `trimmed`).
     static let keyVersion = "1"
 
+    /// What a job pins: model, effort, spending ceiling, system prompt and how long it may take. Summaries use
+    /// `summaries` (Haiku, low effort); a job that needs judgement, such as the model watcher's check, names its own.
+    struct Options: Equatable {
+        /// A full model id, never an alias.
+        var model: String
+        var effort: String
+        var budgetUSD: String
+        var system: String
+        var timeout: TimeInterval
+
+        static let summaries = Options(model: OneShot.model, effort: OneShot.effort, budgetUSD: OneShot.budgetUSD, system: OneShot.system, timeout: OneShot.timeout)
+    }
+
     /// What each flag is for (checked with CLI 2.1.330 on this machine):
     /// - `--safe-mode`: the user's CLAUDE.md, auto memory, skills, plugins and MCP servers stay out. Without it a
     ///   canary CLAUDE.md in the working folder changed the answer; with it the debug log says project memory is off.
@@ -25,12 +38,12 @@ enum OneShot {
     /// - `--no-session-persistence`: no transcript is left under ~/.claude/projects.
     /// - `--json-schema`: the CLI checks the answer against the schema and returns it in `structured_output`.
     /// - `--system-prompt`: replaces Claude Code's own coding-agent prompt.
-    static func arguments(schema: String) -> [String] {
+    static func arguments(schema: String, options: Options = .summaries) -> [String] {
         [
-            "-p", "--output-format", "json", "--model", model, "--effort", effort,
+            "-p", "--output-format", "json", "--model", options.model, "--effort", options.effort,
             "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
-            "--safe-mode", "--settings", #"{"disableAllHooks":true}"#, "--max-budget-usd", budgetUSD,
-            "--json-schema", schema, "--system-prompt", system,
+            "--safe-mode", "--settings", #"{"disableAllHooks":true}"#, "--max-budget-usd", options.budgetUSD,
+            "--json-schema", schema, "--system-prompt", options.system,
         ]
     }
 
@@ -40,8 +53,8 @@ enum OneShot {
 
     /// The cache key for an answer: a SHA-256 over the call's flags (model, effort, system prompt and schema included)
     /// and its input. Two calls with the same key would be asked exactly the same thing.
-    static func key(schema: String, input: [String]) -> String {
-        digest(["initd-oneshot", keyVersion] + arguments(schema: schema) + input)
+    static func key(schema: String, input: [String], options: Options = .summaries) -> String {
+        digest(["initd-oneshot", keyVersion] + arguments(schema: schema, options: options) + input)
     }
 
     /// SHA-256 in hex over the parts, each prefixed with its length so that no two lists of parts can collide.
@@ -124,14 +137,17 @@ struct OneShotRequest: Equatable {
     let job: String
     let prompt: String
     let schema: String
+    /// Model, effort and the rest; the summaries' Haiku at low effort unless a job asks for more.
+    var options = OneShot.Options.summaries
 
-    var key: String { OneShot.key(schema: schema, input: [job, prompt]) }
-    var arguments: [String] { OneShot.arguments(schema: schema) }
+    var key: String { OneShot.key(schema: schema, input: [job, prompt], options: options) }
+    var arguments: [String] { OneShot.arguments(schema: schema, options: options) }
 }
 
 /// JSON schemas as text. Keys are sorted, so the same schema always gives the same text (and the same cache key).
 enum JSONSchema {
     static let string: [String: Any] = ["type": "string"]
+    static let boolean: [String: Any] = ["type": "boolean"]
 
     static func string(oneOf values: [String]) -> [String: Any] { ["type": "string", "enum": values] }
 
