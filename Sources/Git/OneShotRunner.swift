@@ -62,7 +62,7 @@ enum OneShotRunner {
                     return
                 }
                 let timedOut = TimeoutFlag()
-                DispatchQueue.global().asyncAfter(deadline: .now() + OneShot.timeout) {
+                DispatchQueue.global().asyncAfter(deadline: .now() + request.options.timeout) {
                     if process.isRunning {
                         timedOut.set()
                         process.terminate()

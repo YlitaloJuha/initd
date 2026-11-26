@@ -7,9 +7,10 @@ import Foundation
 /// This file holds the drawings as data, one character per pixel, so they can be read here and checked by tests.
 /// `Sources/App/Glim.swift` turns them into images; `scripts/glim-icon.sh` renders the app icon from the same rows.
 enum Glim {
-    /// What Glim can show. Five, because a failed turn must not look like a finished one.
+    /// What Glim can show. A failed turn must not look like a finished one; drifting is the model watcher's quiet
+    /// state, shown only in the status bar of the conversation in front.
     enum State: String, CaseIterable {
-        case quiet, working, needsYou, ready, failed
+        case quiet, working, needsYou, ready, failed, drifting
 
         /// The words for VoiceOver and for launch actions' reports.
         var label: String {
@@ -19,6 +20,7 @@ enum Glim {
             case .needsYou: return "Needs you"
             case .ready: return "Ready for review"
             case .failed: return "Stopped with an error"
+            case .drifting: return "Signs of drift"
             }
         }
     }
@@ -105,6 +107,7 @@ enum Glim {
         case .needsYou: return [needsYou]
         case .ready: return [ready]
         case .failed: return [failed]
+        case .drifting: return [drifting]
         }
     }
 
@@ -233,6 +236,27 @@ enum Glim {
         "..##########..#.",
         "..##########..#.",
         "..##..##..#####.",
+        "..##########..#.",
+        "..##########..#.",
+        "..##########..#.",
+        "..##########..#.",
+        "................",
+    ])
+
+    /// Signs of drift: the eyes glance aside and the lamp, dimmed, has swung off to the left on its hook. Quiet, no
+    /// accent: it is a note to read when convenient, not a call.
+    static let drifting = Drawing(rows: [
+        "..........####..",
+        "..........#...#.",
+        "........MMM...#.",
+        "........MMM...#.",
+        "........MMM...#.",
+        "..............#.",
+        "....######....#.",
+        "...########...#.",
+        "..##########..#.",
+        "..#.##.#####..#.",
+        "..#.##.########.",
         "..##########..#.",
         "..##########..#.",
         "..##########..#.",

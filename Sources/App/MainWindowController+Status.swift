@@ -31,6 +31,7 @@ extension MainWindowController {
         status.onModel = { [weak self] anchor in self?.popModelMenu(above: anchor) }
         status.onContext = { [weak self] anchor in self?.popContextMenu(above: anchor) }
         status.onUsage = { [weak self] anchor in self?.popUsageMenu(above: anchor) }
+        status.onDrift = { [weak self] anchor in self?.popDriftMenu(above: anchor) } // MainWindowController+Watcher.swift
     }
 
     /// Puts the conversation in front's model, context and usage into the status bar. Quiet: nothing shows until the
