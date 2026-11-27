@@ -51,7 +51,7 @@ extension ChatViewController {
         let transcript = conversation.transcript
         guard let entry = transcript.entry(index) else { return NSAttributedString() }
         var context = TranscriptRenderer.Context(
-            root: conversation.target.repo.url,
+            root: conversation.target.workingCopy,
             expanded: transcript.expanded,
             openSteps: transcript.openSteps,
             settled: transcript.openReply == index ? transcript.replySettled : nil

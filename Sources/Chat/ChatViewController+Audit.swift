@@ -33,7 +33,7 @@ extension ChatViewController {
         guard let conversation = current else { return nil }
         let stem = auditStem(conversation)
         let page = AuditPage.markdown(title: conversation.target.title, records: Self.auditLog.records(stem: stem),
-                                     root: conversation.target.repo.url.path)
+                                     root: conversation.target.workingCopy.path)
         let url = Self.auditLog.folder.appendingPathComponent(stem + ".md")
         try? FileManager.default.createDirectory(at: Self.auditLog.folder, withIntermediateDirectories: true)
         guard (try? page.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
@@ -48,7 +48,7 @@ extension ChatViewController {
         }
         audit(request("a1", "Bash", ["command": .string("git status && git log --oneline | head -5")]), allowed: true,
               by: .gitPolicy(rule: AuditRecord.gitRule("git status && git log --oneline | head -5")), in: conversation)
-        audit(request("a2", "Edit", ["file_path": .string(conversation.target.repo.url.appendingPathComponent("src/cart.ts").path)]),
+        audit(request("a2", "Edit", ["file_path": .string(conversation.target.workingCopy.appendingPathComponent("src/cart.ts").path)]),
               allowed: true, by: .user, in: conversation)
         audit(request("a3", "Bash", ["command": .string("npm test")]), allowed: true, by: .allowSimilar(rules: ["Bash(npm test:*)"]), in: conversation)
         audit(request("a4", "Bash", ["command": .string("rm -rf build && npm run build")]), allowed: false, by: .user,

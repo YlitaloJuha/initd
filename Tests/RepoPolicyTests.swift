@@ -82,6 +82,27 @@ final class RepoPolicyTests: XCTestCase {
         XCTAssertNil(SessionAssembler.launch(SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", homePath: nil, readOnly: nil)).settingsJSON)
     }
 
+    /// The one-click home repo starts with rules that read: commit summaries on, the wiki folder, all skills.
+    func testTheTemplateHomeRepoStartsWithWorkingRules() throws {
+        let file = try XCTUnwrap(HomeSetup.files.first { $0.path == RepoPolicy.fileName })
+        let policy = RepoPolicy.load(Data(file.text.utf8), repo: "any")
+        XCTAssertTrue(policy.commitSummaries)
+        XCTAssertEqual(policy.wiki, "wiki")
+        XCTAssertTrue(policy.keepWikiUp)
+        XCTAssertNil(policy.skills)
+        XCTAssertEqual(policy.forbiddenFiles, [])
+    }
+
+    func testBranchCommitsParse() {
+        let output = "a1b2c3d\u{1f}Round cart totals per line\u{1f}Totals no longer drift by a cent.\n\u{1e}\n"
+            + "e4f5a6b\u{1f}Fix typo\u{1f}\u{1e}\n"
+        XCTAssertEqual(BranchCommits.parse(output), [
+            BranchCommit(hash: "a1b2c3d", subject: "Round cart totals per line", body: "Totals no longer drift by a cent."),
+            BranchCommit(hash: "e4f5a6b", subject: "Fix typo", body: ""),
+        ])
+        XCTAssertEqual(BranchCommits.parse(""), [])
+    }
+
     func testCommitMessages() {
         XCTAssertEqual(CommitMessageCheck.problems("Round cart totals per line\n\nTotals no longer drift by a cent on long carts."), [])
         XCTAssertEqual(CommitMessageCheck.problems("Fix"), ["no sentences on what changed and why"])

@@ -312,7 +312,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         composer.isEnabled = current != nil
         sendButton.isEnabled = current != nil
 
-        answerCard.show(current?.pendingAnswer, root: current?.target.repo.url.path)
+        answerCard.show(current?.pendingAnswer, root: current?.target.workingCopy.path)
         refreshQueue() // a row's action follows whether Claude is working
         // Nothing to plan in a read-only conversation, and nothing to toggle while a card waits for an answer.
         composer.planFirstAvailable = current.map { !$0.target.isReadOnly && $0.pendingAnswer == nil } ?? false

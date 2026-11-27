@@ -15,7 +15,7 @@ extension ChatViewController {
             send(nil)
             return
         }
-        let root = conversation.target.repo.url
+        let root = conversation.target.workingCopy
         Task { @MainActor in
             let snapshot = await Self.withinWait { TurnGit.snapshot(root) }
             send(snapshot)
@@ -34,7 +34,7 @@ extension ChatViewController {
     func recordTurn(in conversation: Conversation, durationMs: Int?) {
         guard let recording = conversation.recording else { return }
         conversation.recording = nil
-        let root = conversation.target.repo.url
+        let root = conversation.target.workingCopy
         var inputs = TurnBuilder.Inputs(id: recording.id, started: recording.started, ended: Date(), durationMs: durationMs, root: root.path)
         inputs.start = recording.snapshot
         inputs.calls = conversation.turnCalls
@@ -51,9 +51,34 @@ extension ChatViewController {
             // A new message went out meanwhile (unlikely: this takes milliseconds): the block would land in its turn.
             guard !conversation.isRunning, conversation.prompts.last?.uuid == built.id else { return }
             self.links.turnRecorded?(built, conversation.target.repo.id)
+            self.checkCommitMessages(built.commits, in: conversation)
             guard built.isWorthShowing else { return }
             self.add(.review(built), to: conversation)
             self.save(conversation)
+        }
+    }
+
+    /// The commit-summaries rule, checked: when the turn's newest commit is still the branch's last, isn't pushed and
+    /// its message breaks the rule, Claude is asked once to reword it. Older commits are left as they are.
+    func checkCommitMessages(_ commits: [String], in conversation: Conversation) {
+        guard conversation.policy.commitSummaries, !conversation.target.isReadOnly,
+              let newest = commits.first?.split(separator: "\t").first.map(String.init),
+              !conversation.rewordAsked.contains(newest) else { return }
+        let folder = conversation.target.workingCopy
+        Task { @MainActor [weak self, weak conversation] in
+            async let message = Shell.run("git", ["log", "-1", "--format=%B", newest], in: folder)
+            async let head = Shell.run("git", ["rev-parse", "HEAD"], in: folder)
+            async let remote = Shell.run("git", ["branch", "-r", "--contains", newest], in: folder)
+            let (text, top, pushed) = await (message, head, remote)
+            guard let self, let conversation, text.ok, top.output.hasPrefix(newest),
+                  pushed.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let problems = CommitMessageCheck.problems(text.output)
+            guard !problems.isEmpty else { return }
+            conversation.rewordAsked.insert(newest)
+            self.add(.note(kind: .info, text: "The last commit's message doesn't follow the commit-summaries rule (\(problems.joined(separator: "; "))). Claude is asked to reword it."),
+                     to: conversation, forceScroll: conversation === self.current)
+            let ask = CommitMessageCheck.reword(newest, problems: problems)
+            if conversation.isRunning { self.enqueue(ask, remote: false, in: conversation) } else { self.send(ask, in: conversation) }
         }
     }
 
@@ -117,7 +142,7 @@ extension ChatViewController {
                 self.inform("Can't undo this turn", preview.error ?? "Claude Code has no checkpoint for this turn.")
                 return
             }
-            let plan = TurnUndo.plan(record, preview: preview, root: conversation.target.repo.url.path)
+            let plan = TurnUndo.plan(record, preview: preview, root: conversation.target.workingCopy.path)
             guard confirm else {
                 self.rewind(record, plan: plan, refill: true, in: conversation)
                 return
@@ -165,7 +190,7 @@ extension ChatViewController {
             if refill, conversation === self.current, self.composer.text.isEmpty, let prompt = self.prompt(before: record.id, in: conversation) {
                 self.composer.text = prompt
             }
-            let root = conversation.target.repo.url
+            let root = conversation.target.workingCopy
             NotificationCenter.default.post(name: .claudeChangedFiles, object: plan.restore.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : root.appendingPathComponent($0) })
             self.links.statusChanged?()
             self.save(conversation)

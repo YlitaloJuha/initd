@@ -47,6 +47,13 @@ final class FilesModel: ObservableObject {
     @Published private(set) var unpushed = 0
     /// False when the branch has never been pushed.
     @Published private(set) var hasUpstream = true
+    /// What this branch did, in its commits' own words: its commits beyond the base branch, or, on the base branch
+    /// itself, the last few (`commitsAreRecent`).
+    @Published private(set) var commits: [BranchCommit] = []
+    @Published private(set) var commitsAreRecent = false
+    /// How many commits the list shows at most.
+    static let commitLimit = 20
+    static let recentLimit = 5
     private(set) var repo: Repo?
     private var byPath: [String: Change] = [:]
     private var changedFolders = Set<String>()
@@ -101,6 +108,19 @@ final class FilesModel: ObservableObject {
             hasUpstream = false
             unpushed = Int(beyond.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         }
+        await loadCommits(repo)
+    }
+
+    /// The branch's own commits beyond the base branch; on the base branch, the last few.
+    @MainActor
+    private func loadCommits(_ repo: Repo) async {
+        let base = await BranchController.baseBranch(of: repo)
+        let onBase = repo.branch.map { base == $0 || base.hasSuffix("/" + $0) } ?? false
+        let range = onBase ? ["-\(Self.recentLimit)"] : ["-\(Self.commitLimit)", "\(base)..HEAD"]
+        let log = await Shell.run("git", ["log", BranchCommits.format] + range, in: repo.url)
+        guard repo.id == self.repo?.id else { return }
+        commits = log.ok ? BranchCommits.parse(log.output) : []
+        commitsAreRecent = onBase
     }
 
     // MARK: Actions (plain git commands)
@@ -118,14 +138,55 @@ final class FilesModel: ObservableObject {
     }
 }
 
-/// What sits above the file tree: uncommitted changes, then commits waiting to be pushed.
+/// What sits above the file tree: what this branch did, in its commits' words, then the uncommitted work as one
+/// line (its files fold out), then commits waiting to be pushed.
 struct ChangesList: View {
     @ObservedObject var files: FilesModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            BranchCommitList(files: files)
             ChangedFiles(files: files)
             UnpushedRow(files: files)
+        }
+    }
+}
+
+/// The branch's commits as summaries: the subject, then the message's plain words underneath. Files are left to
+/// the diff, which is what the commit-summaries rule asks of the messages.
+private struct BranchCommitList: View {
+    @ObservedObject var files: FilesModel
+    @AppStorage("showBranchCommits") private var expanded = true
+    @State private var showAll = false
+    /// Commits shown before "Show all", so the tree stays in view.
+    private static let shown = 6
+
+    var body: some View {
+        if !files.commits.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionHeader(files.commitsAreRecent ? "Recent commits" : "On this branch", count: files.commits.count, isExpanded: $expanded)
+                if expanded {
+                    ForEach(showAll ? files.commits : Array(files.commits.prefix(Self.shown))) { commit in
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text(commit.subject).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(2)
+                            if !commit.body.isEmpty {
+                                Text(commit.body).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(3)
+                            }
+                        }
+                        .padding(.horizontal, Metric.sidebarInset)
+                        .padding(.vertical, Space.xs)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .tip(commit.hash)
+                        .accessibilityElement(children: .combine)
+                    }
+                    if files.commits.count > Self.shown {
+                        Button(showAll ? "Show fewer" : "Show all \(files.commits.count)") { showAll.toggle() }
+                            .buttonStyle(.flat(.ghost, .compact))
+                            .padding(.leading, Metric.sidebarInset - Metric.buttonPadCompact)
+                    }
+                }
+                Hairline().padding(.top, Space.xs)
+            }
         }
     }
 }
@@ -209,6 +270,8 @@ private struct PushButton: View {
 private struct ChangedFiles: View {
     @ObservedObject var files: FilesModel
     @State private var toDiscard: Change?
+    /// The file list folds out on request; folded, uncommitted work is one line with its count.
+    @AppStorage("showUncommittedFiles") private var showFiles = false
     /// Rows shown before the list scrolls, so a large change set never pushes the tree out of the sidebar.
     private static let visibleRows: CGFloat = 8
 
@@ -216,7 +279,9 @@ private struct ChangedFiles: View {
         if !files.changes.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
-                    SectionHeader("Changes", count: files.changes.count)
+                    // Uncommitted work is one line until you want its files; the commits above say what was done.
+                    SectionHeader("Changes", count: files.changes.count, isExpanded: $showFiles)
+                        .padding(.trailing, -Metric.sidebarInset) // the Commit button brings its own inset
                     // Committing is Claude's job: one click hands it over, no form to fill in.
                     Button { NotificationCenter.default.post(name: .askClaude, object: GitPolicy.commit) } label: {
                         HStack(spacing: Space.xs) {
@@ -231,14 +296,16 @@ private struct ChangedFiles: View {
                     .padding(.trailing, Metric.sidebarInset - Metric.buttonPadCompact)
                 }
                 .frame(height: Metric.sectionHeader)
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(files.changes) { change in
-                            ChangeRow(change: change, repo: files.repo, selected: files.openPath == "diff:" + change.path) { toDiscard = change }
+                if showFiles {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(files.changes) { change in
+                                ChangeRow(change: change, repo: files.repo, selected: files.openPath == "diff:" + change.path) { toDiscard = change }
+                            }
                         }
                     }
+                    .frame(maxHeight: min(CGFloat(files.changes.count), Self.visibleRows) * Metric.rowDense)
                 }
-                .frame(maxHeight: min(CGFloat(files.changes.count), Self.visibleRows) * Metric.rowDense)
                 Hairline().padding(.top, Space.xs)
             }
             .confirmationDialog(

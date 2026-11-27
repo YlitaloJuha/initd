@@ -44,6 +44,8 @@ final class Conversation {
     var onRecordChange: ((Conversation) -> Void)?
     /// When it last came to the front; idle processes of the sessions shown least recently end first.
     var lastShown = Date()
+    /// Commits Claude was asked to reword (the commit-summaries rule): once each, never in a loop.
+    var rewordAsked: Set<String> = []
     let storage = NSTextStorage()
     /// The conversation as entries (prompts, steps, replies, notes); `storage` is their rendering.
     let transcript = Transcript()

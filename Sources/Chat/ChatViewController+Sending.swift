@@ -133,7 +133,7 @@ extension ChatViewController {
             }
         }
         let pinKeys = Set(pins(of: conversation).map(\.contextItem.key))
-        let block = TurnContext.render(added: added, removed: removed, repoRoot: conversation.target.repo.url.path)
+        let block = TurnContext.render(added: added, removed: removed, repoRoot: conversation.target.workingCopy.path)
         let summary = sources.map { describe($0, in: conversation) }
         return (block, summary, pinKeys)
     }
@@ -220,8 +220,8 @@ extension ChatViewController {
         case .attachment(let index):
             let item = conversation.attachments[index]
             let kind: ComposerView.Chip.Kind = item.kind == .file ? .file : item.kind == .page ? .page : .quote
-            let what = item.lines.map { "Lines \(TurnContext.lines($0)) of \(TurnContext.path(item.value, root: conversation.target.repo.url.path))" }
-                ?? TurnContext.path(item.value, root: conversation.target.repo.url.path)
+            let what = item.lines.map { "Lines \(TurnContext.lines($0)) of \(TurnContext.path(item.value, root: conversation.target.workingCopy.path))" }
+                ?? TurnContext.path(item.value, root: conversation.target.workingCopy.path)
             return ComposerView.Chip(kind: kind, title: item.chipText, help: what + ", sent with the next message by path")
         case .unpinned(let key):
             return ComposerView.Chip(kind: .unpinned, title: Self.unpinnedName(key), help: "Unpinned: the next message tells Claude")

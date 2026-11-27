@@ -26,13 +26,14 @@ struct SettingsView: View {
 
     /// The parts of Settings, listed on the left; the one shown is remembered.
     enum Pane: String, CaseIterable, Identifiable {
-        case look, agents, workspace, teaching
+        case look, agents, workspace, repos, teaching
         var id: String { rawValue }
         var title: String {
             switch self {
             case .look: return "Look"
             case .agents: return "Agents"
             case .workspace: return "Workspace"
+            case .repos: return "Repos"
             case .teaching: return "Teaching"
             }
         }
@@ -41,6 +42,7 @@ struct SettingsView: View {
             case .look: return "eye"
             case .agents: return "text.bubble"
             case .workspace: return "folder"
+            case .repos: return "lock"
             case .teaching: return "info.circle"
             }
         }
@@ -82,6 +84,7 @@ struct SettingsView: View {
             case .look: lookSection
             case .agents: agentsSection
             case .workspace: workspaceSection
+            case .repos: RepoRulesSettings(store: store)
             case .teaching: teachingSection
             }
         }

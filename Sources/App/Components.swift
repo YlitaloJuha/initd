@@ -217,7 +217,7 @@ struct SectionHeader<Actions: View>: View {
                     .animation(.token(Motion.easeOut, Motion.disclosure), value: isExpanded.wrappedValue)
                     .frame(width: IconSize.small)
             }
-            Text(title).textStyle(TextStyle.label).foregroundStyle(Color.themeText).lineLimit(1)
+            Text(title).textStyle(TextStyle.label).foregroundStyle(Color.themeText).lineLimit(1).layoutPriority(1)
             if let count { CountBadge(count: count) }
             if let detail { Text(detail).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1) }
             Spacer(minLength: Space.s)

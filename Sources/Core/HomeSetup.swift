@@ -21,14 +21,30 @@ enum HomeSetup {
             # Home
 
             The home repo holds what is yours rather than a project's. initd gives `house-rules.md` to every Claude \
-            session, `projects/<repo>.md` to sessions in that repo, and lists the skills in `.claude/skills`. \
-            `wiki/learned.md` keeps the lessons you chose to remember until you review them. Keep the rules short: one \
-            line per rule, only what Claude can't learn from the code. Rules that must always hold belong in hooks or \
-            deny rules. It is an ordinary git repo, so you can share it with your team.
+            session, `projects/<repo>.md` to sessions in that repo, and lists the skills in `skills/`; skills in \
+            `.claude/skills` reach every session through Claude Code itself. `initd.json` holds the rules for your \
+            repos: files no session may create, which skills each repo uses, its wiki folder, and whether commit \
+            messages must be short summaries (edit it in initd's Settings ▸ Repos). `wiki/learned.md` keeps the \
+            lessons you chose to remember until you review them. Keep the rules short: one line per rule, only what \
+            Claude can't learn from the code. It is an ordinary git repo, so you can share it with your team.
 
             """),
         ("house-rules.md", "# House rules\n\n- \n"),
+        ("initd.json", """
+            {
+              "defaults" : {
+                "commitSummaries" : true,
+                "forbiddenFiles" : [],
+                "keepWikiUp" : true,
+                "skills" : null,
+                "wiki" : "wiki"
+              },
+              "repos" : {}
+            }
+
+            """),
         ("projects/.gitkeep", ""),
+        ("skills/.gitkeep", ""),
         (".claude/skills/.gitkeep", ""),
         ("wiki/learned.md", "# Lessons\n\n## To review\n"),
     ]
