@@ -30,12 +30,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// initd ▸ Settings…
     @objc func showSettings(_ sender: Any?) {
         if settingsWindow == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store)))
+            let host = NSHostingController(rootView: SettingsView(store: store))
+            host.sizingOptions = [] // the window's size is the user's, not the content's
+            let window = NSWindow(contentViewController: host)
             window.title = "Settings"
-            window.styleMask = [.titled, .closable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.isReleasedWhenClosed = false
             window.appearance = Theme.appearance
-            window.center()
+            window.contentMinSize = NSSize(width: Metric.settingsMinWidth, height: Metric.settingsMinHeight)
+            // A third of the screen's width and two thirds of its height the first time; after that, as left.
+            if !window.setFrameUsingName("initd.settings"), let screen = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame {
+                let size = NSSize(width: max(screen.width / 3, Metric.settingsMinWidth), height: max(screen.height * 2 / 3, Metric.settingsMinHeight))
+                window.setFrame(NSRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height), display: false)
+            }
+            window.setFrameAutosaveName("initd.settings")
             settingsWindow = window
         }
         settingsWindow?.makeKeyAndOrderFront(nil)

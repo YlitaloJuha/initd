@@ -29,7 +29,9 @@ extension MainWindowController {
 
     /// The first area that knows the action takes it.
     private func runLaunchAction(_ name: String, _ argument: String) {
+        // "settings", or "settings:<pane>" (look, agents, workspace, teaching, repos) to open on that pane.
         if name == "settings" {
+            if !argument.isEmpty { UserDefaults.standard.set(argument, forKey: Settings.pane) }
             NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
             return
         }

@@ -158,6 +158,11 @@ enum Metric {
     static let paletteWidth: CGFloat = 600
     /// Sheets over the window (the new-session sheet).
     static let sheetWidth: CGFloat = 520
+    /// The Settings window: its list of panes, and the smallest it can be made. It opens at a third of the screen's
+    /// width and two thirds of its height (`AppDelegate.showSettings`), then keeps the size you give it.
+    static let settingsList: CGFloat = 180
+    static let settingsMinWidth: CGFloat = 480
+    static let settingsMinHeight: CGFloat = 400
     static let paletteField: CGFloat = 48
     static let paletteMaxRows = 9
     static let windowMin = CGSize(width: 720, height: 480)

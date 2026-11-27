@@ -24,7 +24,70 @@ struct SettingsView: View {
         return font.isFixedPitch
     }
 
+    /// The parts of Settings, listed on the left; the one shown is remembered.
+    enum Pane: String, CaseIterable, Identifiable {
+        case look, agents, workspace, teaching
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .look: return "Look"
+            case .agents: return "Agents"
+            case .workspace: return "Workspace"
+            case .teaching: return "Teaching"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .look: return "eye"
+            case .agents: return "text.bubble"
+            case .workspace: return "folder"
+            case .teaching: return "info.circle"
+            }
+        }
+    }
+
+    @AppStorage(Settings.pane) private var paneName = Pane.look.rawValue
+    private var pane: Pane { Pane(rawValue: paneName) ?? .look }
+
     var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Pane.allCases) { item in
+                    SidebarRow(selected: pane == item) { paneName = item.rawValue } content: {
+                        Icon(item.symbol).foregroundStyle(Color.themeMuted)
+                        Text(item.title)
+                    }
+                }
+            }
+            .padding(.vertical, Space.m)
+            .frame(width: Metric.settingsList)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color.themeSide)
+            ScrollView {
+                content(pane)
+                    .padding(Space.x3)
+                    .frame(maxWidth: Metric.readingWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(Color.themeBackground)
+        }
+        .frame(minWidth: Metric.settingsMinWidth, maxWidth: .infinity, minHeight: Metric.settingsMinHeight, maxHeight: .infinity)
+        .background(WindowSurface())
+        .tint(Color.themeText)
+    }
+
+    @ViewBuilder private func content(_ pane: Pane) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch pane {
+            case .look: lookSection
+            case .agents: agentsSection
+            case .workspace: workspaceSection
+            case .teaching: teachingSection
+            }
+        }
+    }
+
+    private var lookSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             section("Look") {
                 row("Appearance") {
@@ -39,8 +102,13 @@ struct SettingsView: View {
                     SettingsMenu(selection: $serifReplies, options: [(false, "Sans-serif"), (true, "Serif")])
                 }
             }
-            section("Claude") {
-                row("Default model", note: "For new conversations; each conversation can choose its own under the message box. Summaries always use a small model.") {
+        }
+    }
+
+    private var agentsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            section("Claude Code") {
+                row("Default model", note: "For new sessions; each session can choose its own when it starts or under the message box. Summaries always use a small model.") {
                     SettingsMenu(selection: $model, options: modelOptions)
                 }
                 rule
@@ -51,6 +119,11 @@ struct SettingsView: View {
                 check("Only initd answers permission prompts", isOn: $ownPrompts,
                       note: "Turns off Claude Code hooks for sessions started here. Leave it off if another tool, such as a permission hook, should keep approving requests for you.")
             }
+        }
+    }
+
+    private var workspaceSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             section("Workspace") {
                 row("Repos folder") {
                     HStack(spacing: Space.s) {
@@ -74,6 +147,11 @@ struct SettingsView: View {
                         .accessibilityLabel("Home repo is")
                 }
             }
+        }
+    }
+
+    private var teachingSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             section("Teaching") {
                 check("Underline terms that have explanations", isOn: $underlineTerms,
                       note: "A dotted underline marks a term the app can explain; click it for one sentence and a source.")
@@ -95,12 +173,6 @@ struct SettingsView: View {
                 hiddenChecks
             }
         }
-        .padding(Space.x3)
-        .frame(width: Metric.paletteWidth)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Color.themeBackground)
-        .background(WindowSurface())
-        .tint(Color.themeText)
     }
 
     /// The home repo as a menu choice; picking one runs the same toggle as File ▸ Use Selected Repo as Home.
@@ -235,6 +307,8 @@ struct SettingsMenu<Value: Hashable>: View {
 extension Settings {
     /// low, medium, high, xhigh or max; empty means Claude Code's own default.
     static let effort = "effort"
+    /// The Settings pane shown last (`SettingsView.Pane`).
+    static let pane = "settingsPane"
 }
 
 extension SettingsView {
