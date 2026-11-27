@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// One-shot model calls: one prompt in, one schema-checked JSON object out, nothing else.
-/// Branch summaries, pull request summaries and the review story all go through here, so every such call uses the same
+/// Branch summaries, pull request drafts and the review story all go through here, so every such call uses the same
 /// pinned model and effort, cannot use tools, and is cached by everything that decides its answer.
 enum OneShot {
     /// A full model id, not an alias: an alias moves to a newer model over time and would change every answer.
@@ -139,7 +139,7 @@ enum OneShot {
 
 /// One call: what goes on stdin and the schema the answer must match.
 struct OneShotRequest: Equatable {
-    /// Which job this is ("branches", "pull-requests"): part of the key, and written in the call log.
+    /// Which job this is ("branches", "pull-request-draft"): part of the key, and written in the call log.
     let job: String
     let prompt: String
     let schema: String

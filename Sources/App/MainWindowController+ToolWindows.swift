@@ -4,7 +4,8 @@ import Carbon.HIToolbox
 /// The JetBrains-style frame around the editor: tool windows and their strips, the main toolbar's widgets, ⇧⇧ for
 /// search everywhere, and the run widget. The rules for which tool window shows are `ToolWindowLayout` (Core).
 ///
-///   -open tool:<name>          show a tool window (files, changes, sessions, chat, pins, browser, run, problems)
+///   -open tool:<name>          show a tool window (files, changes, sessions, branches, pullRequests, editor, pins,
+///                              browser, run, problems)
 ///   -open hidetool:<side>      hide a side (left, right, bottom)
 ///   -open searchfield          press the toolbar's search field (opens the palette)
 ///   -open doubleshift          tap Shift twice, as the key monitor would see it
@@ -14,7 +15,6 @@ extension MainWindowController {
     func wireToolWindows() {
         tools.onChange = { [weak self] layout in self?.applyToolWindows(layout, animate: true) }
         stripActions.toggle = { [weak self] tool in self?.toggleTool(tool) }
-        stripActions.pullRequests = { [weak self] in self?.togglePullRequests() }
 
         // The conversation is the centre; code opens in the editor tool window on the right.
         main.editorShown = { [weak self] in self?.tools.layout.isShown(.editor) ?? false }
@@ -27,7 +27,6 @@ extension MainWindowController {
             guard let self, self.tools.layout[.left] != Self.tool(for: mode) else { return }
             self.tools.layout.show(Self.tool(for: mode))
         }.store(in: &bag)
-        store.$selectedID.sink { [weak self] id in self?.tools.showingPullRequests = id == WorkspaceStore.pullRequestsID }.store(in: &bag)
 
         runOutput.onStop = { [weak self] in self?.runs.stopAll() }
         wireToolbar()
@@ -45,15 +44,6 @@ extension MainWindowController {
     /// A strip button: shows the tool, or hides its side when it already shows.
     func toggleTool(_ tool: ToolWindow) {
         tools.layout.toggle(tool)
-    }
-
-    /// The strip's pull requests button: the PR screen in the editor island, or back to the repo.
-    private func togglePullRequests() {
-        if store.showingPullRequests, let repo = store.activeRepo {
-            store.selectedID = repo.id
-        } else {
-            showPullRequests(nil)
-        }
     }
 
     static func tool(for mode: WorkspaceStore.SidebarMode) -> ToolWindow {

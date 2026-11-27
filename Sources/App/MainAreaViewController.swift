@@ -1,14 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// The centre island, JetBrains Air style: the conversation, or an overview screen over it (the welcome before there
-/// are repos, pull requests). Code is not here: the reader lives in the editor tool window on the right (`EditorViewController`),
-/// which opens when a file or diff opens and folds away when its last tab closes.
+/// The centre island, JetBrains Air style: the conversation, or the welcome over it before there are repos. Code is
+/// not here: the reader lives in the editor tool window on the right (`EditorViewController`), which opens when a
+/// file or diff opens and folds away when its last tab closes. Pull requests are a tool window of their own.
 ///
 /// This keeps the reader-and-conversation vocabulary the rest of the window speaks (`reveal(.reader)`, `visible`,
 /// Reader Only) and passes the editor's part to the window through `editorShown` and `showEditor`.
 final class MainAreaViewController: NSViewController {
-    enum Overlay: Hashable { case desk, welcome }
+    enum Overlay: Hashable { case welcome }
 
     let reader: ReaderViewController
     private let conversation: NSViewController

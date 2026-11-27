@@ -67,6 +67,8 @@ enum ReaderDocument {
             return Loaded(document: .missing)
         case .diff:
             return Loaded(document: await diff(tab.path, root: root))
+        case .compare:
+            return Loaded(document: await compare(tab, root: root))
         case .file:
             let url = URL(fileURLWithPath: tab.path)
             let attributes = codeAttributes
@@ -177,8 +179,25 @@ enum ReaderDocument {
         return .diff(render(diff: result.output))
     }
 
+    /// One file as a pull request changes it: `git diff base...head`, between the commits the tab names.
     @MainActor
-    private static func render(diff: String) -> NSAttributedString {
+    private static func compare(_ tab: ReaderTab, root: URL?) async -> ReaderDocument {
+        guard let compare = tab.compare, let root else {
+            return .diff(note("Open this file again from the Pull Requests tool window to see its changes."))
+        }
+        let relative = ReaderPaths.relative(tab.path, to: ReaderPaths.normal(root.path)) ?? tab.name
+        let result = await Shell.run("git", PRGit.diff(base: compare.base, head: compare.head, path: relative), in: root)
+        guard result.ok else { return .diff(note("git couldn't show this pull request's changes: \(result.error.trimmingCharacters(in: .whitespacesAndNewlines))")) }
+        return .diff(render(diff: result.output, empty: "No changes to this file in the pull request."))
+    }
+
+    @MainActor
+    private static func note(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: Theme.attributes(TextStyle.body, color: Theme.muted))
+    }
+
+    @MainActor
+    private static func render(diff: String, empty: String = "No changes since the last commit.") -> NSAttributedString {
         let out = NSMutableAttributedString()
         let code = codeAttributes
         var inHunk = false
@@ -198,7 +217,7 @@ enum ReaderDocument {
             }
             out.append(NSAttributedString(string: line + "\n", attributes: attributes))
         }
-        if out.length == 0 { return NSAttributedString(string: "No changes since the last commit.", attributes: Theme.attributes(TextStyle.body, color: Theme.muted)) }
+        if out.length == 0 { return note(empty) }
         return out
     }
 }

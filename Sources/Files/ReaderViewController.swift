@@ -225,12 +225,14 @@ final class ReaderViewController: NSViewController {
         restoreBackups(in: repo)
     }
 
-    /// Opens a file or a diff in a repo (the repo whose tree the file is in).
-    func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil) {
+    /// Opens a file or a diff in a repo (the repo whose tree the file is in). A pull request's file (`compare`) open
+    /// already for another pull request is pointed at this one and loads again.
+    func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil, compare: ReaderCompare? = nil) {
         show(repo: repo)
         if line != nil || anchor != nil { target = (ReaderTab.id(kind, path), line, anchor) }
         let wasActive = state.active?.id == ReaderTab.id(kind, path)
-        mutate { $0.open(kind, path: path, keep: keep) }
+        if let compare, let index = state.index(of: kind, path: path), state.tabs[index].compare != compare { requested = nil }
+        mutate { $0.open(kind, path: path, keep: keep, compare: compare) }
         // Already in front and loaded: the jump happens now rather than after a load.
         if wasActive, let loaded, loaded.id == ReaderTab.id(kind, path) { applyTarget() }
         if kind == .file { deleted.remove(path) }
@@ -278,7 +280,8 @@ final class ReaderViewController: NSViewController {
         let current = state
         pruneBuffers()
         strip.update(current.tabs.map { item($0) }, active: current.activeIndex)
-        watcher.watch(current.tabs.filter { $0.kind != .review }.map(\.path)) // a review is its repo folder, not a file
+        // A review is its repo folder, not a file; a pull request's file is two commits, which never change.
+        watcher.watch(current.tabs.filter { $0.kind == .file || $0.kind == .diff }.map(\.path))
         updateDiskBar()
         guard let tab = current.active else {
             loaded = nil
@@ -472,6 +475,11 @@ final class ReaderViewController: NSViewController {
             let scope = repo.flatMap { reviews[$0.id]?.scope } ?? .uncommitted
             return TabStripItem(id: tab.id, title: "Review", suffix: scope.title.lowercased(), tooltip: "What changed: \(scope.title.lowercased())",
                                 symbol: "checklist", isPreview: false, changed: false, deleted: false)
+        }
+        if tab.kind == .compare {
+            return TabStripItem(id: tab.id, title: tab.name, suffix: tab.compare?.label ?? "diff",
+                                tooltip: ReaderPaths.display(tab.path, root: rootPath) + " · " + (tab.compare?.detail ?? "a pull request's changes"),
+                                symbol: "arrow.triangle.pull", isPreview: tab.isPreview, changed: false, deleted: false)
         }
         let symbol = tab.kind == .diff ? "plusminus" : DocumentKind.of(tab.name) == .image ? "photo" : "doc"
         return TabStripItem(

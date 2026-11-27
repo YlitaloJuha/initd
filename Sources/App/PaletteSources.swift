@@ -160,7 +160,8 @@ struct FixedSource: PaletteSource {
     func items(for text: String, in context: PaletteContext) async -> [PaletteItem] { rows }
 }
 
-/// Pull requests the desk has already loaded (⌘K never calls GitHub itself).
+/// Open pull requests the Pull Requests tool window has already read (⌘K never calls GitHub itself). Return shows
+/// one's details there.
 struct PullRequestSource: PaletteSource {
     let requests: [PullRequest]
     let open: (PullRequest) -> Void
