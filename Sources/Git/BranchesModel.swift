@@ -87,7 +87,9 @@ final class BranchesModel: ObservableObject {
     func reload() async {
         guard let place else {
             refs = []
+            remotes = []
             worktrees = []
+            details = [:]
             loaded = false
             return
         }

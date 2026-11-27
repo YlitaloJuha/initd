@@ -102,6 +102,10 @@ extension MainWindowController {
                 try? model.report().write(toFile: argument, atomically: true, encoding: .utf8)
             }
         case "branchsession": previewBranchSession(argument)
+        case "branchwait": // "branchwait:<seconds>": the next branch action waits, for another area's action to finish
+            let model = BranchesModel.of(store)
+            let seconds = Double(argument) ?? 1
+            model.enqueue { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
         case "branchworking": // as if a turn ran in the repo, until the next conversation event: what waits says why
             let model = BranchesModel.of(store)
             model.enqueue {
