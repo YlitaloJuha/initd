@@ -13,9 +13,11 @@ extension ChatViewController {
         }
     }
 
-    /// `remote` marks a turn the user started with the Push or Pull Request button.
-    func send(_ text: String, remote: Bool = false) {
-        guard let conversation = current else { return }
+    /// `remote` marks a turn the user started with the Push or Pull Request button. While Claude works the message
+    /// is queued instead (ChatViewController+Queue.swift). `conversation` is the one in front unless given: a queued
+    /// message goes out in its own conversation, which may be in the background by then.
+    func send(_ text: String, remote: Bool = false, in target: Conversation? = nil) {
+        guard let conversation = target ?? current else { return }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         // Commands the app answers itself never reach the CLI.
@@ -33,7 +35,7 @@ extension ChatViewController {
             break
         }
         guard !conversation.isRunning else {
-            composer.text = text // keep what was typed; one turn at a time for now
+            enqueue(prompt, remote: remote, in: conversation)
             return
         }
         // A slash command goes out alone; what was pinned waits for the next real message.
@@ -174,6 +176,7 @@ extension ChatViewController {
         composer.onModelChange = { [weak self] id in self?.chooseModel(id) }
         composer.onEffortChange = { [weak self] level in self?.chooseEffort(level) }
         composer.onRemoveChip = { [weak self] index in self?.removeChip(index) }
+        wireQueue()
     }
 
     /// Puts the conversation in front's model, effort, chips and commands into the composer.
@@ -190,6 +193,7 @@ extension ChatViewController {
         composer.skills = conversation.sessionInfo?.skills ?? []
         let sources = chipSources(for: conversation)
         composer.chips = sources.map { chip(for: $0, in: conversation) }
+        refreshQueue()
     }
 
     private func chip(for source: ChipSource, in conversation: Conversation) -> ComposerView.Chip {

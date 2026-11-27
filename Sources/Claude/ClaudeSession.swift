@@ -95,9 +95,8 @@ final class ClaudeSession {
     /// Sends a message. Returns the uuid it is stored under: Claude Code echoes it back and later accepts it to rewind
     /// to this point. Nil when the process could not start.
     @discardableResult
-    func send(_ prompt: String) -> String? {
+    func send(_ prompt: String, uuid: String = UUID().uuidString.lowercased()) -> String? {
         guard launchIfNeeded() else { return nil }
-        let uuid = UUID().uuidString.lowercased()
         let message: [String: Any] = ["type": "user", "uuid": uuid, "message": ["role": "user", "content": prompt]]
         if !sawInit { unconfirmed.append(message) }
         turnOpen = true
@@ -266,6 +265,10 @@ final class ClaudeSession {
                 if !info.sessionID.isEmpty { sessionID = info.sessionID }
             case .turnDone:
                 turnOpen = false
+            case .commandLifecycle(_, "started"):
+                // A message written mid-turn that the CLI runs as its own turn after the result: open again, so
+                // Stop still interrupts it.
+                turnOpen = true
             case .controlResponse(let reply):
                 replies.removeValue(forKey: reply.requestID)?(reply)
             case .controlRequest(let id, let subtype):

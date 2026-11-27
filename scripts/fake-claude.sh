@@ -9,6 +9,9 @@
 #                      {"fake":"await"}           wait for the app's next line (an answer, an interrupt, a message),
 #                                                 passing over the get_context_usage request sent after each turn
 #                      {"fake":"sleep","s":2}     pause that many seconds
+#                      {"fake":"take-in"}         the message the last await read is taken into the turn, as
+#                                                 the CLI does with a message sent mid-turn: its command_lifecycle
+#                                                 queued and started lines and its replayed echo, under its uuid
 #                      {"fake":"rewrite-root"}    from here on, print /Users/dev/demo as the folder the fake runs in
 #                      {"fake":"sh","cmd":"…"}    run a shell command in that folder (no double quotes or
 #                                                 backslashes in it), so a tool call really changes files
@@ -69,6 +72,15 @@ while IFS= read -r -u 3 out || [[ -n $out ]]; do
   case $out in
     *'"fake":"await"'*) await_line || exit 0 ;;
     *'"fake":"sleep"'*) s=${out##*\"s\":}; sleep ${s%%[,\}]*} ;;
+    *'"fake":"take-in"'*)
+      id=''; content=''
+      [[ $last =~ '"uuid":"([^"]*)"' ]] && id=$match[1]
+      [[ $last =~ '"content":"(([^"\\]|\\.)*)"' ]] && content=$match[1]
+      for state in queued started; do
+        print -r -- "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$id\",\"state\":\"$state\",\"uuid\":\"00000000-0000-4000-8000-0000000000f$#state\",\"session_id\":\"fake\"}"
+      done
+      print -r -- "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$content\"},\"session_id\":\"fake\",\"parent_tool_use_id\":null,\"uuid\":\"$id\",\"isReplay\":true}"
+      ;;
     *'"fake":"rewrite-root"'*) rewrite=1 ;;
     *'"fake":"sh"'*) cmd=${out#*\"cmd\":\"}; eval "${cmd%\"\}}" ;;
     *'"fake":"rewind-dry"'*) r=${out#*\"response\":}; r=${r%\}}; rewind_dry=${r//\/Users\/dev\/demo/$PWD} ;;

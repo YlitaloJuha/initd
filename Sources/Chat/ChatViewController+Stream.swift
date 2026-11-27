@@ -15,6 +15,7 @@ extension ChatViewController {
 
         case .exited(let message):
             if conversation.isRunning || message != nil { finish(conversation, error: message, footer: nil) }
+            queueProcessEnded(conversation)
             conversation.recording = nil // the process ended mid-turn: no record, and its checkpoints are gone
             if let latest = conversation.transcript.latestReview?.index { redraw(latest, in: conversation) }
         }
@@ -76,7 +77,10 @@ extension ChatViewController {
         case .usage(let usage):
             conversation.contextTokens = usage.contextTokens
 
-        case .task, .controlRequest, .controlResponse, .commandLifecycle:
+        case .commandLifecycle(let uuid, let state):
+            queueLifecycle(uuid, state: state, in: conversation) // a steered message: ChatViewController+Queue.swift
+
+        case .task, .controlRequest, .controlResponse:
             break // the session answers control requests; tasks show through their tool calls
 
         case .permissionRequest(let request):
@@ -114,6 +118,7 @@ extension ChatViewController {
 
         case .userEcho(let uuid, let text):
             conversation.confirmPrompt(uuid: uuid, text: text)
+            queueLifecycle(uuid, state: "started", in: conversation) // the echo can come before the lifecycle line
 
         case .turnDone(let result):
             turnDone(result, in: conversation)
@@ -148,7 +153,9 @@ extension ChatViewController {
         )
         finish(conversation, error: error, footer: footer)
         if footer != nil { recordTurn(in: conversation, durationMs: footer?.durationMs) } // ChatViewController+Review.swift
-        if !result.isError && result.localCommand == nil {
+        // A queued message going out next means the work is not done yet: no "done" notice.
+        let continues = queueAfterTurn(stopped ? .stopped : (result.isError || error != nil) ? .failed : .succeeded, in: conversation)
+        if !result.isError && result.localCommand == nil && !continues {
             onAttention?("\(conversation.target.repo.name) is done", lastLine(of: conversation), conversation.target.id, false)
         }
     }

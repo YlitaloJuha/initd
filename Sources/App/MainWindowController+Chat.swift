@@ -41,7 +41,8 @@ extension MainWindowController {
         case "permission": chat.previewPermission(argument) // "permission", or "permission:risky|fetch|edit|long"
         case "steps": chat.previewSteps()
         case "compose": chat.previewComposer(argument)
-        case "send": chat.send(argument) // a second message after -initialPrompt, e.g. with a fake CLI: -open "send:/compact"
+        case "send": chat.send(argument) // a second message after -initialPrompt, e.g. with a fake CLI: -open "send:/compact"; queued while a turn runs
+        case "steer": chat.previewSteer() // steers the first queued message, as its Steer button
         case "newSession": chat.newSession() // as File ▸ New Session, also while a turn runs
         case "readonly": // "readonly:<ref>|<question>"
             guard !argument.isEmpty, let repo = store.selected else { break }
