@@ -15,7 +15,7 @@ extension ChatViewController {
     }
 
     func save(_ conversation: Conversation) {
-        guard !Self.startsFresh, !conversation.transcript.entries.isEmpty, let data = conversation.transcript.encoded() else { return }
+        guard !Self.startsFresh, !conversation.transcript.entries.isEmpty, let saved = conversation.transcript.saved() else { return }
         var record = conversation.record
         // Until a split-off session's own id arrives, its process holds the parent's: that one is not this session's.
         if let id = conversation.session.sessionID, id != record.forkFrom {
@@ -24,7 +24,7 @@ extension ChatViewController {
         }
         // A session with only notes in it (a push, a preview) has nothing of its own to keep.
         guard !record.isEmpty else { return }
-        sessions.update(record, transcript: data)
+        sessions.update(record, transcript: saved.json, pictures: saved.pictures)
         conversation.record = record
         // What the session started with, so a later restore can say if the house rules changed.
         PromptLedger.save(conversation.launch.prompt, to: sessions.store.promptURL(record.id))

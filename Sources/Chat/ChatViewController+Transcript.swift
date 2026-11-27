@@ -80,12 +80,14 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         return text
     }
 
-    /// A turn's pictures, loaded once: from the bytes the tool returned, else from the file.
+    /// A turn's pictures, loaded once: from the bytes the tool returned, else the copy kept in the session's folder,
+    /// else the file it showed.
     private func pictures(_ index: Int, in conversation: Conversation) -> [NSImage?] {
         if let known = conversation.rows.pictures[index] { return known }
         guard case .images(let images) = conversation.transcript.entry(index) else { return [] }
         let loaded = images.map { image -> NSImage? in
             if let data = image.data, let picture = NSImage(data: data) { return picture }
+            if let kept = keptPicture(image, of: conversation), let picture = NSImage(contentsOf: kept) { return picture }
             return image.path.flatMap { NSImage(contentsOfFile: $0) }
         }
         conversation.rows.pictures[index] = loaded
@@ -289,15 +291,26 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         addImages(images, to: conversation)
     }
 
-    /// Opens a picture in the reader: its file, or the bytes written to a file of their own first.
+    /// The picture's copy in the session's folder, when it has one on disk.
+    private func keptPicture(_ image: TranscriptImage, of conversation: Conversation) -> URL? {
+        guard let name = image.file, let url = sessions.store.pictureURL(conversation.target.id, name),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
+
+    /// Opens a picture in the reader: its file, else its copy in the session's folder, written there first when the
+    /// conversation has not been saved since (the same file the save will refer to).
     func openImage(_ image: TranscriptImage, in conversation: Conversation) {
-        var path = image.path.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+        var path = image.path.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? keptPicture(image, of: conversation)?.path
         if path == nil, let data = image.data {
-            let folder = AppSupport.folder.appendingPathComponent("pictures", isDirectory: true)
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let ext = image.mediaType.flatMap { $0.split(separator: "/").last.map(String.init) } ?? "png"
-            let file = folder.appendingPathComponent("\(conversation.target.id)-\(abs(data.hashValue)).\(ext)")
-            if (try? data.write(to: file)) != nil { path = file.path }
+            let name = PictureFile.name(for: data, mediaType: image.mediaType)
+            if Self.startsFresh {
+                // Nothing is saved in this mode, so the picture goes to a temporary folder rather than the store.
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                if (try? data.write(to: file, options: .atomic)) != nil { path = file.path }
+            } else if (try? sessions.store.writePictures([name: data], of: conversation.target.id)) != nil {
+                path = sessions.store.pictureURL(conversation.target.id, name)?.path
+            }
         }
         guard let path else { return }
         (view.window?.windowController as? MainWindowController)?.openInReader(.file, path: path, keep: false)

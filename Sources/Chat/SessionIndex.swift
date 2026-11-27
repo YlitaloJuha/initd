@@ -24,8 +24,9 @@ final class SessionIndex: ObservableObject {
         records.first { $0.id == id }
     }
 
-    /// Takes in a changed record, and writes it unless it is a draft. `transcript` goes with it when given.
-    func update(_ record: SessionRecord, transcript: Data? = nil) {
+    /// Takes in a changed record, and writes it unless it is a draft. `transcript` (and the picture files it refers
+    /// to) go with it when given.
+    func update(_ record: SessionRecord, transcript: Data? = nil, pictures: [String: Data] = [:]) {
         if let index = records.firstIndex(where: { $0.id == record.id }) {
             if records[index] == record, transcript == nil { return } // nothing new to write
             records[index] = record
@@ -33,7 +34,7 @@ final class SessionIndex: ObservableObject {
             records.append(record)
         }
         guard !isFresh, !record.isEmpty else { return }
-        store.save(record, transcript: transcript)
+        store.save(record, transcript: transcript, pictures: pictures)
     }
 
     /// Forgets a draft that was never sent to (it has nothing on disk).

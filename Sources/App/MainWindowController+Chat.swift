@@ -104,6 +104,7 @@ extension MainWindowController {
         case "scrollto": chat.previewScroll(to: Double(argument) ?? 0.5) // "scrollto:0.5": halfway down the conversation
         case "longtranscript": chat.previewLongTranscript(argument) // "longtranscript:<fixture.jsonl>|<turns>": a recorded stream, many times
         case "measurescroll": chat.measureScrolling(to: argument) // "measurescroll:<file>": time scrolling top to bottom, written as text
+        case "measureopen": chat.measureOpen(to: argument) // "measureopen:<file>": time decoding and first paint of the conversation, as text
         case "fulltranscript": chat.openFullTranscript() // the whole conversation, every step's input and output, in the reader
         case "rememberselection": chat.previewRememberSelection(argument) // selects the text, then the menu's Remember…
         // Turn review and undo. With the fake CLI and scripts/fixtures/stream/turn-review.jsonl the turn really edits

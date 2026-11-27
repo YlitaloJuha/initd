@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A picture in the conversation: something a tool returned, an image file Claude wrote, or an image in its reply.
@@ -9,16 +10,58 @@ struct TranscriptImage: Codable, Equatable {
     /// The file, when the picture is one: what Read looked at, what Write made, what the reply pointed to.
     var path: String?
     var mediaType: String?
-    /// The bytes, when there is no file to read them from again (a screenshot tool). Saved as base64.
+    /// The bytes, when there is no file to read them from again (a screenshot tool). In memory while the turn is
+    /// live; saved into the session's folder as `file`.
     var data: Data?
+    /// The kept copy of `data` in the session's folder (`PictureFile.name`), once the conversation was saved.
+    var file: String?
     /// The file name, the reply's alt text, or the tool that returned it.
     var caption: String
+
+    init(origin: Origin, path: String? = nil, mediaType: String? = nil, data: Data? = nil, file: String? = nil, caption: String) {
+        self.origin = origin
+        self.path = path
+        self.mediaType = mediaType
+        self.data = data
+        self.file = file
+        self.caption = caption
+    }
 
     /// The same file, or the same bytes. Paths are compared standardised: one may say /private/tmp, the other /tmp.
     func isSamePicture(as other: TranscriptImage) -> Bool {
         if let path, let otherPath = other.path { return (path as NSString).standardizingPath == (otherPath as NSString).standardizingPath }
         if let data, let otherData = other.data { return data == otherData }
+        if let file, let otherFile = other.file { return file == otherFile }
         return false
+    }
+}
+
+/// Picture bytes kept as files in a session's folder, named by their content: the same picture is one file however
+/// often it is saved, and a name says nothing about the conversation.
+enum PictureFile {
+    /// "<sha256 hex>.<extension>", the extension from the media type ("png" when it says nothing known).
+    static func name(for data: Data, mediaType: String?) -> String {
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return "\(hash).\(fileExtension(mediaType))"
+    }
+
+    static func fileExtension(_ mediaType: String?) -> String {
+        switch mediaType?.lowercased() {
+        case "image/jpeg", "image/jpg": "jpg"
+        case "image/gif": "gif"
+        case "image/webp": "webp"
+        case "image/tiff": "tiff"
+        case "image/bmp": "bmp"
+        case "image/heic": "heic"
+        default: "png"
+        }
+    }
+
+    /// Only names this app makes: a saved transcript is read from disk, and a name must not reach outside the folder.
+    static func isPlain(_ name: String) -> Bool {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].count == 64, !parts[1].isEmpty, parts[1].count <= 5 else { return false }
+        return parts[0].allSatisfy(\.isHexDigit) && parts[1].allSatisfy { $0.isLetter && $0.isASCII }
     }
 }
 

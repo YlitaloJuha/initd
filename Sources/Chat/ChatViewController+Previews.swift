@@ -202,6 +202,27 @@ extension ChatViewController {
         NSLog("initd: long transcript of %d turns (%d rows) built in %.0f ms", times, current?.transcript.entries.count ?? 0, Date().timeIntervalSince(started) * 1000)
     }
 
+    /// Times opening the conversation in front the way a restore does: its saved form decoded, then shown from
+    /// nothing (no rendered rows, no heights) at its end and drawn once. Written to `file`.
+    func measureOpen(to file: String) {
+        guard let conversation = current, let data = conversation.transcript.encoded() else { return }
+        let started = Date()
+        let entries = Transcript.decode(data) ?? []
+        let decoded = Date()
+        conversation.rows.forgetAll()
+        table.reloadData()
+        view.layoutSubtreeIfNeeded()
+        scrollToEnd()
+        view.window?.displayIfNeeded()
+        let painted = Date()
+        let report = """
+        rows: \(entries.count), saved: \(data.count / 1024) KB
+        decode ms: \(String(format: "%.1f", decoded.timeIntervalSince(started) * 1000))
+        first paint ms: \(String(format: "%.1f", painted.timeIntervalSince(decoded) * 1000)) (reload, layout, scroll to end, draw)
+        """
+        try? report.write(toFile: file, atomically: true, encoding: .utf8)
+    }
+
     /// Writes how long scrolling through the whole conversation takes, row by row from the top, to `file`: a rough
     /// measure of how smoothly a long conversation scrolls (each step lays out the rows that come into view).
     func measureScrolling(to file: String) {

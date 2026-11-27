@@ -310,9 +310,15 @@ final class Transcript {
 
     // MARK: Saving
 
+    /// The saved form. `entries` holds only the kinds every build since sessions can read; a turn's pictures sit
+    /// beside them in `pictures`, each group with the place it takes in the conversation. A decoder skips a field
+    /// it does not know, so a build without pictures still reads everything else, and the version stays 1 (a higher
+    /// one would make those builds refuse the whole file). Without pictures the field is left out, so the file is
+    /// byte for byte what earlier builds wrote.
     private struct Saved: Codable {
         var version: Int
         var entries: [TranscriptEntry]
+        var pictures: [PlacedPictures]?
     }
 
     static let formatVersion = 1
@@ -321,19 +327,72 @@ final class Transcript {
         Self.encode(entries)
     }
 
-    static func encode(_ entries: [TranscriptEntry]) -> Data? {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return try? encoder.encode(Saved(version: formatVersion, entries: entries))
+    /// The saved form for the session's folder: picture bytes become files named by their content.
+    func saved() -> SavedTranscript? {
+        Self.saved(entries)
     }
 
-    /// Nil when the data is not a transcript this build can read.
+    /// The saved form in one piece: picture bytes, if any, stay inside it (base64). For copies with no folder.
+    static func encode(_ entries: [TranscriptEntry]) -> Data? {
+        pack(entries, bytesAsFiles: false)?.json
+    }
+
+    /// The saved form, with each picture's bytes given back as a file to write beside it (`PictureFile.name`), so
+    /// the JSON only refers to them.
+    static func saved(_ entries: [TranscriptEntry]) -> SavedTranscript? {
+        pack(entries, bytesAsFiles: true)
+    }
+
+    private static func pack(_ entries: [TranscriptEntry], bytesAsFiles: Bool) -> SavedTranscript? {
+        var kept: [TranscriptEntry] = []
+        var placed: [PlacedPictures] = []
+        var files: [String: Data] = [:]
+        for (index, entry) in entries.enumerated() {
+            guard case .images(let images) = entry else {
+                kept.append(entry)
+                continue
+            }
+            let stored = images.map { image -> TranscriptImage in
+                guard bytesAsFiles, let data = image.data else { return image }
+                var image = image
+                let name = PictureFile.name(for: data, mediaType: image.mediaType)
+                files[name] = data
+                image.file = name
+                image.data = nil
+                return image
+            }
+            placed.append(PlacedPictures(at: index, images: stored))
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let saved = Saved(version: formatVersion, entries: kept, pictures: placed.isEmpty ? nil : placed)
+        return (try? encoder.encode(saved)).map { SavedTranscript(json: $0, pictures: files) }
+    }
+
+    /// Nil when the data is not a transcript this build can read. Pictures go back to their places; a file saved by
+    /// the rows spike, with pictures inside `entries`, reads too.
     static func decode(_ data: Data) -> [TranscriptEntry]? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let saved = try? decoder.decode(Saved.self, from: data), saved.version <= formatVersion else { return nil }
-        return saved.entries
+        var entries = saved.entries
+        for group in (saved.pictures ?? []).sorted(by: { $0.at < $1.at }) {
+            entries.insert(.images(group.images), at: min(max(0, group.at), entries.count))
+        }
+        return entries
     }
+}
+
+/// A turn's pictures in the saved form, and their index in the whole conversation.
+struct PlacedPictures: Codable, Equatable {
+    var at: Int
+    var images: [TranscriptImage]
+}
+
+/// What saving a transcript into a session's folder writes: its JSON, and picture files by name.
+struct SavedTranscript: Equatable {
+    var json: Data
+    var pictures: [String: Data]
 }
 
 // MARK: - Text
