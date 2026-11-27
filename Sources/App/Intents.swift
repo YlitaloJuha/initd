@@ -28,10 +28,10 @@ struct AskClaudeIntent: AppIntent {
     }
 }
 
-/// Shortcuts and Spotlight: "Open Catch-up".
+/// Shortcuts and Spotlight: "Open Home" (what needs you, and every repo).
 struct OpenCatchUpIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open Catch-up"
-    static var description = IntentDescription("Shows what changed in your repos while you were away.")
+    static var title: LocalizedStringResource = "Open Home"
+    static var description = IntentDescription("Shows what needs you and what changed in your repos while you were away.")
     static var openAppWhenRun = true
 
     @MainActor
@@ -44,7 +44,7 @@ struct OpenCatchUpIntent: AppIntent {
 
 struct InitdShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: OpenCatchUpIntent(), phrases: ["Catch me up in \(.applicationName)"], shortTitle: "Catch-up", systemImageName: "sun.horizon")
+        AppShortcut(intent: OpenCatchUpIntent(), phrases: ["Catch me up in \(.applicationName)"], shortTitle: "Home", systemImageName: "house")
         AppShortcut(intent: AskClaudeIntent(), phrases: ["Ask Claude in \(.applicationName)"], shortTitle: "Ask Claude", systemImageName: "text.bubble")
     }
 }

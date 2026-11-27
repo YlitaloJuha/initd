@@ -7,7 +7,7 @@
 #
 # Useful app arguments (see applyLaunchOptions in Sources/App/MainWindowController.swift):
 #   -repo demo  -sidebar files  -appearance light  -open file:README.md  -open diff:README.md
-#   -open palette  -open prs  -open screen:home  -open settings  -open permission  -open steps
+#   -open palette  -open prs  -open screen:home (screen:homerepo)  -open settings  -open permission  -open steps
 #   -initialPrompt "…"  (starts a real Claude turn: add  -model haiku -ownPermissionPrompts YES)
 # Environment: INITD_WS=<folder> to use another workspace; KEEP=1 to leave the app running (it prints the pid:
 # press controls with scripts/press.swift, picture the result with scripts/snap.sh, then kill that pid yourself).

@@ -67,7 +67,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let desk = PaneHost(rootView: PullRequestDesk(store: pullRequests) { deskActions.discuss?($0) })
         // Before there are repos, catch-up's place shows first launch or "no repos" (WorkspaceGate, FirstLaunch.swift).
         let home = PaneHost(rootView: WorkspaceGate(workspace: store) {
-            CatchUpView(store: catchUp, act: { deskActions.triage?($0) }, refresh: { deskActions.refresh?() })
+            CatchUpView(store: catchUp, workspace: store, sessions: chat.sessions, activity: activity,
+                        act: { deskActions.triage?($0) }, refresh: { deskActions.refresh?() }, openRepo: { deskActions.open?($0) })
         })
         let reader = ReaderViewController()
         let homeRepo = PaneHost(rootView: HomeView(store: store))
@@ -251,11 +252,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             return
         }
         if store.selectedID == WorkspaceStore.homeScreenID {
-            showOverview(.homeRepo, title: "Home")
+            showOverview(.homeRepo, title: "Home repo")
             return
         }
         if store.showingCatchUp {
-            showOverview(.home, title: "Catch-up")
+            showOverview(.home, title: "Home")
             loadCatchUp(fetch: catchUp.checked == nil)
             return
         }

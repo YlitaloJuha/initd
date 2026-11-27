@@ -115,6 +115,9 @@ enum Metric {
     static let iconGap: CGFloat = 6
     /// Width of the reading column: chat, markdown, Catch-up, pull requests, Home.
     static let readingWidth: CGFloat = 720
+    /// Repo cards on Home: the narrowest a card gets in the grid, and its least height (name, branch, two facts).
+    static let repoCardMin: CGFloat = 220
+    static let repoCardHeight: CGFloat = 104
     /// Minimum space either side of the reading column.
     static let readingMinSide: CGFloat = 24
     /// The name column of a two-column overview row (Catch-up: repo name, then what changed).

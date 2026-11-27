@@ -111,12 +111,19 @@ final class CatchUpStore: ObservableObject {
     }
 }
 
-/// Catch-up as triage: "Needs you" first, numbered, each row with what, why and one action; then what is moving and
-/// what is done, without buttons that compete; repos with nothing to say collapse into one line.
+/// Home, mission control for every repo: "Needs you" first, numbered, each row with what, why and one action; then a
+/// card per repo (its sessions and their state, its branch, what is new); then what is moving and what is done,
+/// without buttons that compete. The home repo (rules, lessons, skills) is one link away at the foot, or one click
+/// to create when there is none.
 struct CatchUpView: View {
     @ObservedObject var store: CatchUpStore
+    @ObservedObject var workspace: WorkspaceStore
+    @ObservedObject var sessions: SessionIndex
+    @ObservedObject var activity: ActivityModel
+    @ObservedObject private var health = HealthStore.shared
     var act: (Triage.Action) -> Void
     var refresh: () -> Void
+    var openRepo: (Repo) -> Void
     @State private var showAll = false
     @State private var showQuiet = false
 
@@ -147,7 +154,10 @@ struct CatchUpView: View {
 
                 if let screen {
                     sections(screen).padding(.top, Space.xxl)
+                } else {
+                    repoCards.padding(.top, Space.xxl)
                 }
+                homeRepoFooter.padding(.top, Space.x4)
             }
             .frame(maxWidth: Metric.readingWidth, alignment: .leading)
             .padding(.horizontal, Metric.readingMinSide)
@@ -179,6 +189,7 @@ struct CatchUpView: View {
                     }
                 }
             }
+            repoCards
             if !screen.moving.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     SectionHeader("Moving", inset: 0)
@@ -208,6 +219,51 @@ struct CatchUpView: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: Repos
+
+    /// One card per repo, the home repo first, then those with something going on, then by name.
+    private var repoCards: some View {
+        let repos = workspace.repos.sorted { a, b in
+            let rank: (Repo) -> Int = { repo in
+                if repo.id == workspace.home?.id { return 0 }
+                return activity.states[repo.id].map { $0.state.needsYou ? 1 : 2 } ?? 3
+            }
+            return (rank(a), a.name.lowercased()) < (rank(b), b.name.lowercased())
+        }
+        return VStack(alignment: .leading, spacing: Space.m) {
+            SectionHeader("Repos", count: repos.count, inset: 0)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: Metric.repoCardMin), spacing: Space.m, alignment: .top)], alignment: .leading, spacing: Space.m) {
+                ForEach(repos) { repo in
+                    RepoCard(repo: repo, isHome: repo.id == workspace.home?.id, news: store.news.first { $0.repo.id == repo.id },
+                             sessions: SessionOrder.live(sessions.records, repo: repo.id).map(\.record),
+                             states: activity.conversations, alarm: health.alarms[repo.id]) { openRepo(repo) }
+                }
+            }
+        }
+    }
+
+    /// The home repo one link away, or, with none, the one-click set-up.
+    @ViewBuilder private var homeRepoFooter: some View {
+        if workspace.home != nil {
+            Button { workspace.selectedID = WorkspaceStore.homeScreenID } label: {
+                HStack(spacing: Space.s) {
+                    Icon("house").foregroundStyle(Color.themeMuted)
+                    Text("Home repo: house rules, lessons, skills and notes").textStyle(TextStyle.body)
+                    Icon("chevron.right", size: IconSize.small).foregroundStyle(Color.themeMuted)
+                }
+                .foregroundStyle(Color.themeText)
+                .padding(.vertical, Space.s)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .tip("Open the home repo", action: #selector(MainWindowController.showHomeScreen(_:)))
+        } else {
+            HomeSetupView(workspace: workspace)
+                .padding(Space.xl)
+                .background(RoundedRectangle(cornerRadius: Radius.island).fill(Color.themeSide))
         }
     }
 
@@ -293,5 +349,79 @@ struct CatchUpView: View {
             }
         }
         .padding(.vertical, Space.l)
+    }
+}
+
+/// A repo on Home: its name and branch, its sessions and what they are doing, what is new, and a secret alarm.
+/// Glim shows the most urgent state; the accent only when a session needs you. A click opens the repo.
+struct RepoCard: View {
+    let repo: Repo
+    let isHome: Bool
+    let news: RepoNews?
+    let sessions: [SessionRecord]
+    let states: [NeedsYou.Entry]
+    let alarm: String?
+    let open: () -> Void
+
+    private var mine: [NeedsYou.Entry] { states.filter { $0.repoID == repo.id && $0.state != .idle } }
+    private var urgent: NeedsYou.State? { mine.min { $0.state.rank < $1.state.rank }?.state }
+
+    /// "3 sessions · 1 working · 1 needs you". A session not yet sent to counts once it is doing something.
+    private var sessionLine: String {
+        let count = Set(sessions.map(\.id) + mine.map(\.id)).count
+        var parts = [count == 0 ? "No sessions" : count == 1 ? "1 session" : "\(count) sessions"]
+        let working = mine.filter { if case .working = $0.state { return true } else { return false } }.count
+        let waiting = mine.filter(\.state.needsYou).count
+        if working > 0 { parts.append("\(working) working") }
+        if waiting > 0 { parts.append(waiting == 1 ? "1 needs you" : "\(waiting) need you") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "3 new on main · 2 behind · 4 uncommitted", or nil when there is nothing to say.
+    private var newsLine: String? {
+        guard let news else { return nil }
+        var parts: [String] = []
+        if news.newOnBase > 0 { parts.append("\(news.newOnBase) new on \(news.base.split(separator: "/").last.map(String.init) ?? news.base)") }
+        if news.needsRebase { parts.append("\(news.behind) behind") }
+        if news.ahead > 0 { parts.append("\(news.ahead) to push") }
+        if news.uncommitted > 0 { parts.append("\(news.uncommitted) uncommitted") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Metric.iconGap) {
+                    Icon(isHome ? "house" : "folder").foregroundStyle(Color.themeMuted)
+                    Text(repo.name).textStyle(TextStyle.body.weight(.semibold)).foregroundStyle(Color.themeStrong).lineLimit(1)
+                    Spacer(minLength: Space.xs)
+                    if let urgent, urgent != .idle, urgent != .stopped { GlimView(state: Glim.state(urgent)) }
+                }
+                if let branch = repo.branch {
+                    Text(branch).textStyle(TextStyle.mono).foregroundStyle(Color.themeFaint).lineLimit(1).truncationMode(.middle)
+                }
+                Text(sessionLine).textStyle(TextStyle.callout).foregroundStyle(urgent?.needsYou == true ? Color.themeText : Color.themeMuted)
+                if let newsLine {
+                    Text(newsLine).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(1)
+                }
+                if let alarm {
+                    HStack(spacing: Space.xs) {
+                        Icon("exclamationmark.triangle.fill", size: IconSize.small).foregroundStyle(Color.themeRemoved)
+                        Text("A secret may be committed (\(alarm))").textStyle(TextStyle.caption).foregroundStyle(Color.themeRemoved).lineLimit(1)
+                    }
+                }
+            }
+            .padding(Space.l)
+            .frame(maxWidth: .infinity, minHeight: Metric.repoCardHeight, alignment: .topLeading)
+            .flatRow(radius: Radius.island)
+            .overlay(RoundedRectangle(cornerRadius: Radius.island).strokeBorder(Color.themeBorder, lineWidth: Stroke.hairline))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.island))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Repo \(repo.name), \(sessionLine)" + (newsLine.map { ", \($0)" } ?? "") + (alarm == nil ? "" : ", a secret may be committed"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { open() }
+        .tip("Open \(repo.name)")
     }
 }

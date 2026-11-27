@@ -9,7 +9,8 @@ extension MainWindowController {
         // (written by scripts/fixture.sh) and never calls gh; `-prFixture loading|empty|signedOut|missing|error`
         // shows that state; `-prState closed` lists recently closed PRs instead.
         case "prs": showPullRequests(nil)
-        case "screen": store.selectedID = WorkspaceStore.homeScreenID
+        // "screen:home" is Home (what needs you, every repo); "screen:homerepo" the home repo's page.
+        case "screen": store.selectedID = argument == "homerepo" ? WorkspaceStore.homeScreenID : WorkspaceStore.catchUpID
         // "remember:<text>" opens the Remember sheet with that text, for the repo shown (`-repo demo`).
         case "remember": showRemember(argument)
         // "retro": Home, with the retro run for the repo shown (`-repo demo`). With `-retroFixture <folder>` it reads

@@ -69,21 +69,18 @@ struct SidebarView: View {
     private var sessionList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // Always shown: without a home repo, Home is where you set one up.
-                SidebarRow(selected: store.selectedID == WorkspaceStore.homeScreenID) { store.selectedID = WorkspaceStore.homeScreenID } content: {
+                // Home: what needs you and every repo at a glance. Its home-repo page counts as Home too.
+                SidebarRow(selected: store.showingCatchUp || store.selectedID == WorkspaceStore.homeScreenID) {
+                    store.selectedID = WorkspaceStore.catchUpID
+                } content: {
                     Icon("house").foregroundStyle(Color.themeMuted)
                     Text("Home")
-                }
-                .tip("Home", action: #selector(MainWindowController.showHomeScreen(_:)))
-                SidebarRow(selected: store.showingCatchUp) { store.selectedID = WorkspaceStore.catchUpID } content: {
-                    Icon("sun.horizon").foregroundStyle(Color.themeMuted)
-                    Text("Catch-up")
                     Spacer(minLength: Space.xs)
-                    // The only place the needs-you count shows outside catch-up itself.
+                    // The only place the needs-you count shows outside Home itself.
                     CountBadge(count: activity.catchUpCount, tone: .attention)
                         .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
                 }
-                .tip("What happened while you were away", action: #selector(MainWindowController.showCatchUp(_:)))
+                .tip("What needs you, and every repo", action: #selector(MainWindowController.showCatchUp(_:)))
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
                     Icon("arrow.triangle.pull").foregroundStyle(Color.themeMuted)
                     Text("Pull requests")

@@ -59,7 +59,11 @@ final class WorkspaceStore: ObservableObject {
         homeID = home?.id == repo.id ? "" : repo.id
         UserDefaults.standard.set(homeID, forKey: "homeRepo")
     }
-    private(set) var lastRepoID: Repo.ID?
+    /// The repo picked last, kept between launches, so the picker and the session list have a repo before one is
+    /// picked again.
+    private(set) var lastRepoID: Repo.ID? = UserDefaults.standard.string(forKey: "lastRepo") {
+        didSet { UserDefaults.standard.set(lastRepoID, forKey: "lastRepo") }
+    }
 
     enum SidebarMode: Hashable { case repos, files }
 

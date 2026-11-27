@@ -77,7 +77,7 @@ struct HomeView: View {
         let wiki = HomeRepo.entries(in: home.appendingPathComponent("wiki")).filter { $0.pathExtension == "md" && $0.lastPathComponent != "learned.md" }
 
         VStack(alignment: .leading, spacing: 0) {
-            ScreenHeader("Home", subtitle: "What every Claude session in your repos is given, and what it can look up.")
+            ScreenHeader("Home repo", subtitle: "What every Claude session in your repos is given, and what it can look up.")
 
             HomeStartsWith(home: home, repos: sessionRepos,
                            seenBy: Binding(get: { seenBy ?? defaultSeenBy }, set: { seenBy = $0 }))
