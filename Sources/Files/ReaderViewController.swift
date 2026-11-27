@@ -83,17 +83,27 @@ final class ReaderViewController: NSViewController {
     let commentBar = CommentBar()
     var commentBarHeight: NSLayoutConstraint?
 
+    // Editing (ReaderViewController+Editing.swift).
+    /// Files open for editing, by path: each tab's text, undo history and unsaved state while it is open.
+    var buffers: [String: EditBuffer] = [:]
+    /// "Changed on disk" above the document, while the file in front has unsaved edits and changed on disk.
+    let diskBar = DiskChangeBar()
+    var diskBarHeight: NSLayoutConstraint?
+    var headingWork: DispatchWorkItem?
+
     // MARK: View
 
     override func loadView() {
         let root = FlatView(Theme.background)
         addChild(document)
-        for v in [strip, crumbs, document.view, commentBar] {
+        for v in [strip, crumbs, diskBar, document.view, commentBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
         let barHeight = commentBar.heightAnchor.constraint(equalToConstant: 0)
         commentBarHeight = barHeight
+        let diskHeight = diskBar.heightAnchor.constraint(equalToConstant: 0)
+        diskBarHeight = diskHeight
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -103,7 +113,11 @@ final class ReaderViewController: NSViewController {
             crumbs.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             crumbs.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             crumbs.heightAnchor.constraint(equalToConstant: Metric.breadcrumb),
-            document.view.topAnchor.constraint(equalTo: crumbs.bottomAnchor),
+            diskBar.topAnchor.constraint(equalTo: crumbs.bottomAnchor),
+            diskBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            diskBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            diskHeight,
+            document.view.topAnchor.constraint(equalTo: diskBar.bottomAnchor),
             document.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             document.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             document.view.bottomAnchor.constraint(equalTo: commentBar.topAnchor),
@@ -114,9 +128,10 @@ final class ReaderViewController: NSViewController {
         ])
         view = root
         wireReview()
+        wireEditing()
 
         strip.onSelect = { [weak self] index in self?.mutate { $0.activate(index) } }
-        strip.onClose = { [weak self] index in self?.mutate { $0.close(index) } }
+        strip.onClose = { [weak self] index in self?.close { $0.close(index) } }
         strip.onKeep = { [weak self] index in self?.mutate { $0.activate(index); $0.keep(index) } }
         strip.onMenu = { [weak self] index in self?.menu(forTab: index) }
         strip.onMove = { [weak self] from, to in self?.mutate { $0.move(from: from, to: to) } }
@@ -174,7 +189,7 @@ final class ReaderViewController: NSViewController {
     var tabCount: Int { state.tabs.count }
 
     /// Changes the tabs, remembering first where the tab in front was scrolled to, then shows the result.
-    private func mutate(_ change: (inout ReaderState) -> Void) {
+    func mutate(_ change: (inout ReaderState) -> Void) {
         loadViewIfNeeded()
         var next = state
         if let loaded, loaded.id == next.active?.id { next.setTopLine(document.topLine) }
@@ -213,9 +228,9 @@ final class ReaderViewController: NSViewController {
 
     // MARK: Commands (menus and keys)
 
-    func closeActive() { if let index = state.activeIndex { mutate { $0.close(index) } } }
-    func closeAll() { mutate { $0.closeAll() } }
-    func closeOthers() { if let index = state.activeIndex { mutate { $0.closeOthers(than: index) } } }
+    func closeActive() { if let index = state.activeIndex { close { $0.close(index) } } }
+    func closeAll() { close { $0.closeAll() } }
+    func closeOthers() { if let index = state.activeIndex { close { $0.closeOthers(than: index) } } }
     func keepActive() { if let index = state.activeIndex { mutate { $0.keep(index) } } }
     func cycle(by step: Int) { mutate { $0.cycle(by: step) } }
     func moveActive(by step: Int) { mutate { $0.moveActive(by: step) } }
@@ -251,8 +266,10 @@ final class ReaderViewController: NSViewController {
 
     private func render() {
         let current = state
+        pruneBuffers()
         strip.update(current.tabs.map { item($0) }, active: current.activeIndex)
         watcher.watch(current.tabs.filter { $0.kind != .review }.map(\.path)) // a review is its repo folder, not a file
+        updateDiskBar()
         guard let tab = current.active else {
             loaded = nil
             requested = nil
@@ -306,7 +323,8 @@ final class ReaderViewController: NSViewController {
 
     private func display(_ result: ReaderDocument, for tab: ReaderTab, topLine: Int?) {
         let wanted = target?.id == tab.id
-        document.show(result, topLine: wanted ? 1 : topLine)
+        document.show(result, topLine: wanted ? 1 : topLine, buffer: editBuffer(for: tab, result))
+        updateDiskBar()
         loaded = (tab.id, result)
         changed.remove(tab.id)
         seen[tab.path] = Self.modified(tab.path)
@@ -389,13 +407,40 @@ final class ReaderViewController: NSViewController {
     /// True while a markdown file is in front.
     var showsMarkdown: Bool { loaded?.id == state.active?.id && document.isMarkdown }
 
-    /// Preview | Source for the markdown file in front.
+    /// Preview | Source for the markdown file in front. With unsaved edits, the Preview shows the edited text.
     func setMarkdownMode(_ mode: MarkdownMode) {
         guard showsMarkdown else { return }
+        if mode == .preview, let tab = state.active, let buffer = buffers[tab.path], buffer.isDirty {
+            let text = buffer.storage.string
+            let root = repo?.url
+            Task { @MainActor in
+                let rendered = await ReaderDocument.markdown(text, file: URL(fileURLWithPath: tab.path), root: root)
+                guard self.state.active?.id == tab.id, self.showsMarkdown else { return }
+                self.document.setMarkdownMode(mode, rendered: rendered)
+                self.lastHeadingPath = []
+                self.updateHeadingPath()
+                self.updateCrumbs()
+            }
+            return
+        }
         document.setMarkdownMode(mode)
         lastHeadingPath = []
         updateHeadingPath()
         updateCrumbs()
+    }
+
+    /// After edits to a markdown file's Source, its headings (and the breadcrumb's) follow, a moment later.
+    func headingsEdited() {
+        guard document.isMarkdown else { return }
+        headingWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.document.refreshHeadings()
+            self.lastHeadingPath = []
+            self.updateHeadingPath()
+        }
+        headingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     /// The breadcrumb follows the reading: the heading at the top of a markdown document.
@@ -422,14 +467,33 @@ final class ReaderViewController: NSViewController {
         return TabStripItem(
             id: tab.id, title: tab.name, suffix: tab.kind == .diff ? "diff" : nil,
             tooltip: ReaderPaths.display(tab.path, root: rootPath) + (tab.kind == .diff ? " · changes since the last commit" : ""),
-            symbol: symbol, isPreview: tab.isPreview, changed: changed.contains(tab.id), deleted: tab.kind == .file && deleted.contains(tab.path)
+            symbol: symbol, isPreview: tab.isPreview, changed: changed.contains(tab.id), deleted: tab.kind == .file && deleted.contains(tab.path),
+            unsaved: tab.kind == .file && buffers[tab.path]?.isDirty == true
         )
+    }
+
+    /// The tab strip again: a dot came or went.
+    func refreshTabs() {
+        strip.update(state.tabs.map { item($0) }, active: state.activeIndex)
+    }
+
+    /// Every file tab's path, in every repo's tabs.
+    var openFilePaths: Set<String> {
+        Set(states.values.flatMap { $0.tabs.filter { $0.kind == .file }.map(\.path) })
+    }
+
+    /// Forgets that a tab's file was read: its next load comes from disk.
+    func forgetLoaded(_ path: String) {
+        cache[ReaderTab.id(.file, path)] = nil
+        seen[path] = Self.modified(path)
     }
 
     // MARK: Files changing on disk
 
     /// A watched file changed (or Claude says it did). The tab in front reloads where it is; others get the dot.
-    private func fileChanged(_ path: String, byClaude: Bool = false) {
+    /// A file with unsaved edits is never reloaded over them: the bar asks (`diskChanged`).
+    func fileChanged(_ path: String, byClaude: Bool = false) {
+        if !diskChanged(path) { return }
         let date = Self.modified(path)
         // Reading a file, or git looking at it, can raise an event without a change: compare with what was shown.
         if !byClaude, let date, seen[path] == date { return }
@@ -448,7 +512,7 @@ final class ReaderViewController: NSViewController {
         strip.update(state.tabs.map { item($0) }, active: state.activeIndex)
     }
 
-    private func reload(_ tab: ReaderTab) {
+    func reload(_ tab: ReaderTab) {
         loadToken += 1
         let token = loadToken
         let root = repo?.url
@@ -458,7 +522,8 @@ final class ReaderViewController: NSViewController {
             guard token == self.loadToken, self.requested == tab.id else { return }
             let date = Self.modified(tab.path)
             if tab.kind == .file, !result.isMissing { self.remember(tab.id, result, date: date) }
-            self.document.show(result, topLine: nil) // keep the place
+            self.document.show(result, topLine: nil, buffer: self.editBuffer(for: tab, result)) // keep the place
+            self.updateDiskBar()
             self.loaded = (tab.id, result)
             self.finishColouring(loaded, for: tab, date: date)
             self.seen[tab.path] = Self.modified(tab.path)
@@ -537,9 +602,9 @@ final class ReaderViewController: NSViewController {
             item.representedObject = action
             item.isEnabled = enabled
         }
-        add("Close") { [weak self] in self?.mutate { $0.close(index) } }
-        add("Close Others", enabled: state.tabs.count > 1) { [weak self] in self?.mutate { $0.closeOthers(than: index) } }
-        add("Close Tabs to the Right", enabled: index < state.tabs.count - 1) { [weak self] in self?.mutate { $0.closeToTheRight(of: index) } }
+        add("Close") { [weak self] in self?.close { $0.close(index) } }
+        add("Close Others", enabled: state.tabs.count > 1) { [weak self] in self?.close { $0.closeOthers(than: index) } }
+        add("Close Tabs to the Right", enabled: index < state.tabs.count - 1) { [weak self] in self?.close { $0.closeToTheRight(of: index) } }
         add("Keep Open", enabled: tab.isPreview) { [weak self] in self?.mutate { $0.keep(index) } }
         menu.addItem(.separator())
         add("Copy Path") { Self.copy(tab.path) }

@@ -23,6 +23,16 @@ extension MainWindowController {
     /// File ▸ Keep Tab Open: the preview tab stays when the next file opens.
     @objc func keepReaderTabOpen(_ sender: Any?) { reader.keepActive() }
 
+    /// File ▸ Save (⌘S): the file in front, if it has unsaved edits.
+    @objc func saveReaderTab(_ sender: Any?) { reader.saveActive() }
+
+    /// Before quitting: Save / Don't Save / Cancel when files have unsaved edits. `reply(true)` lets the app quit.
+    func confirmQuit(_ reply: @escaping (Bool) -> Void) {
+        let unsaved = reader.unsavedBuffers
+        guard !unsaved.isEmpty else { return reply(true) }
+        reader.askToSave(unsaved, done: reply)
+    }
+
     @objc func goBackInReader(_ sender: Any?) {
         main.reveal(.reader)
         reader.goBack()
@@ -94,6 +104,8 @@ extension MainWindowController {
             return main.overlay == nil && store.selected != nil && reader.canReopen
         case #selector(keepReaderTabOpen(_:)):
             return readerInView && reader.activeIsPreview
+        case #selector(saveReaderTab(_:)):
+            return readerInView && reader.canSaveActive
         case #selector(goBackInReader(_:)):
             return readerHasTabs && reader.canGoBack
         case #selector(goForwardInReader(_:)):
@@ -231,8 +243,214 @@ extension MainWindowController {
         case "link": // "link:<href>": what clicking that link in the markdown file in front does
             guard let url = URL(string: argument) else { break }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in _ = self?.reader.follow(url) }
+        default: return editingLaunchAction(name, argument)
+        }
+        return true
+    }
+
+    // MARK: Editing launch actions
+
+    /// Steps on the file being edited, run one after another in the order given, each once the file in front can
+    /// be edited (it may still be loading) and a moment after the step before:
+    /// `type:<text>` types as the keyboard would (`\n` is Return, `\t` Tab, `\b` ⇧Tab); `caret:<line>[:<column>]`;
+    /// `save`; `editundo`; `editredo`; `editclose` (File ▸ Close Tab, asking about unsaved edits); `quit`; `wait:<seconds>`;
+    /// `diskchange:<path>` (another program, as Claude would, rewrites the file with a line added); `editfind` and
+    /// `editreplace` (the find bar, and with Replace); `editpress:<label>` (`press`, in turn); `editreport:<file>`
+    /// (the buffer's state as text);
+    /// `typebench:<file>` (types 200 characters into the middle of the file in front and writes the timings).
+    private func editingLaunchAction(_ name: String, _ argument: String) -> Bool {
+        let text = reader.document.textView
+        switch name {
+        case "type": queueEditStep { [weak self] in self?.typeForLaunch(argument) }
+        case "caret":
+            queueEditStep {
+                let parts = argument.split(separator: ":").compactMap { Int($0) }
+                guard let line = parts.first else { return }
+                let string = text.string as NSString
+                let start = FileViewController.start(ofLine: line, in: string)
+                var contentEnd = 0
+                string.getLineStart(nil, end: nil, contentsEnd: &contentEnd, for: NSRange(location: start, length: 0))
+                let location = min(start + max(0, (parts.count > 1 ? parts[1] : 1) - 1), contentEnd)
+                text.setSelectedRange(NSRange(location: min(location, string.length), length: 0))
+                text.scrollRangeToVisible(text.selectedRange())
+            }
+        case "save": queueEditStep { [weak self] in self?.saveReaderTab(nil) }
+        // Up the responder chain from the text, as Edit ▸ Undo goes when the text has focus.
+        case "editundo": queueEditStep { _ = text.tryToPerform(Selector(("undo:")), with: nil) }
+        case "editredo": queueEditStep { _ = text.tryToPerform(Selector(("redo:")), with: nil) }
+        case "editclose": queueEditStep(needsFile: false) { [weak self] in self?.reader.closeActive() }
+        case "quit": queueEditStep(needsFile: false) { NSApp.terminate(nil) }
+        case "wait": queueEditStep(needsFile: false, after: Double(argument) ?? 1) {}
+        case "diskchange":
+            queueEditStep(needsFile: false) { [weak self] in
+                guard let file = self?.store.activeWorkingCopy?.url.appendingPathComponent(argument),
+                      let old = try? Data(contentsOf: file) else { return }
+                // A new file renamed over the old one, as Claude's edits and most editors save.
+                try? (old + Data("// Changed on disk by another program\n".utf8)).write(to: file, options: .atomic)
+            }
+        case "editfind", "editreplace":
+            queueEditStep { [weak self] in
+                self?.window?.makeFirstResponder(text)
+                let item = NSMenuItem()
+                item.tag = (name == "editfind" ? NSTextFinder.Action.showFindInterface : .showReplaceInterface).rawValue
+                text.performFindPanelAction(item)
+            }
+        case "editreport": queueEditStep(needsFile: false) { [weak self] in self?.writeEditReport(to: argument) }
+        case "editpress": queueEditStep(needsFile: false) { [weak self] in _ = self?.readerLaunchAction("press", argument) } // `press`, in turn
+        case "typebench": queueEditStep { [weak self] in self?.typeBenchmark(to: argument) }
         default: return false
         }
         return true
     }
+
+    private func queueEditStep(needsFile: Bool = true, after pause: TimeInterval = 0.4, _ step: @escaping () -> Void) {
+        EditSteps.queue.append((needsFile, pause, step))
+        runEditSteps()
+    }
+
+    private func runEditSteps(waited: TimeInterval = 0) {
+        guard !EditSteps.running, let next = EditSteps.queue.first else { return }
+        // The file may still be loading: wait for it (up to ten seconds), then go on regardless.
+        let editing = reader.document.buffer.map { $0.path == reader.active?.path } ?? false
+        if next.needsFile, !editing, waited < 10 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.runEditSteps(waited: waited + 0.2) }
+            return
+        }
+        EditSteps.queue.removeFirst()
+        EditSteps.running = true
+        next.step()
+        DispatchQueue.main.asyncAfter(deadline: .now() + next.pause) { [weak self] in
+            EditSteps.running = false
+            self?.runEditSteps()
+        }
+    }
+
+    /// Types into the file in front through the text view's own input path, so undo, colours and indentation
+    /// behave as with the keyboard.
+    private func typeForLaunch(_ input: String) {
+        let text = reader.document.textView
+        window?.makeFirstResponder(text)
+        var characters = Array(input)[...]
+        while let character = characters.popFirst() {
+            if character == "\\", let code = characters.first, let command = Self.typedCommands[code] {
+                characters.removeFirst()
+                text.doCommand(by: command)
+            } else {
+                text.insertText(String(character), replacementRange: text.selectedRange())
+            }
+        }
+    }
+
+    private static let typedCommands: [Character: Selector] = [
+        "n": #selector(NSResponder.insertNewline(_:)), "t": #selector(NSResponder.insertTab(_:)), "b": #selector(NSResponder.insertBacktab(_:)),
+    ]
+
+    /// What the file in front holds now, as text: for checking edits, saves and undo without a picture.
+    private func writeEditReport(to path: String) {
+        let tab = reader.active
+        let buffer = tab.flatMap { reader.buffers[$0.path] }
+        var lines = ["tab: \(tab?.name ?? "none")", "editable: \(reader.document.buffer != nil)"]
+        let view = reader.document.textView
+        if let container = view.textContainer {
+            lines.append("layout: container \(Int(min(container.size.width, 99_999))) wide, tracks \(container.widthTracksTextView), "
+                + "view \(Int(view.frame.width)) wide, resizes \(view.isHorizontallyResizable), wraps setting \(CodeLayout.wrapsCode)")
+        }
+        if let buffer {
+            lines += [
+                "unsaved: \(buffer.isDirty)", "conflict: \(buffer.conflict.map { "\($0)" } ?? "none")",
+                "undo: \(buffer.undo.canUndo), redo: \(buffer.undo.canRedo)",
+                "indent: \(buffer.indent.usesTabs ? "tabs" : "\(buffer.indent.width) spaces"), line ending: \(buffer.format.lineEnding), "
+                    + "final line break: \(buffer.format.endsWithLineBreak)",
+                "--- editor (first 12 lines)", buffer.storage.string.components(separatedBy: "\n").prefix(12).joined(separator: "\n"),
+            ]
+        }
+        if let tab, let disk = try? String(contentsOfFile: tab.path, encoding: .utf8) {
+            lines += ["--- disk (first 12 lines)", disk.components(separatedBy: "\n").prefix(12).joined(separator: "\n")]
+        }
+        lines.append("--- tabs: " + reader.state.tabs.map(\.name).joined(separator: ", "))
+        try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    /// Types 200 characters (a Return every 40) into the middle of the file in front, one per run of the main
+    /// loop, and writes how long each took: the edit with layout and drawing, and the whole turn of the loop with
+    /// the work queued behind it (line numbers, the unsaved check). Then times one full colour pass of the file.
+    private func typeBenchmark(to path: String) {
+        let text = reader.document.textView
+        guard let buffer = reader.document.buffer else { return }
+        window?.makeFirstResponder(text)
+        let string = text.string as NSString
+        let middle = string.lineRange(for: NSRange(location: string.length / 2, length: 0))
+        text.setSelectedRange(NSRange(location: NSMaxRange(middle) - 1, length: 0))
+        text.scrollRangeToVisible(text.selectedRange())
+        var edits: [Double] = []
+        var turns: [Double] = []
+        var turnStart = CACurrentMediaTime()
+        func step(_ index: Int) {
+            let now = CACurrentMediaTime()
+            if index > 0 { turns.append(now - turnStart) }
+            turnStart = now
+            guard index < 200 else { return finish() }
+            if index % 40 == 39 { text.doCommand(by: #selector(NSResponder.insertNewline(_:))) } else { text.insertText("x", replacementRange: text.selectedRange()) }
+            text.displayIfNeeded()
+            text.enclosingScrollView?.verticalRulerView?.displayIfNeeded()
+            edits.append(CACurrentMediaTime() - now)
+            DispatchQueue.main.async { step(index + 1) }
+        }
+        func finish() {
+            let snapshot = (buffer.storage.string as NSString).copy() as! NSString
+            let start = CACurrentMediaTime()
+            let tokens = buffer.language.map { Tokenizer.tokens(in: snapshot, language: $0) } ?? []
+            let pass = CACurrentMediaTime() - start
+            // What opening the tab costs the main thread for the buffer: reading the format, indentation, the copy.
+            let data = (try? Data(contentsOf: URL(fileURLWithPath: buffer.path))) ?? Data()
+            let opening = CACurrentMediaTime()
+            _ = EditBuffer(path: buffer.path, data: data, shown: buffer.storage, attributes: ReaderDocument.codeAttributes)
+            let open = CACurrentMediaTime() - opening
+            // The parts, each averaged over ten runs, to see where a keystroke and an open go.
+            func average(_ work: () -> Void) -> String {
+                let start = CACurrentMediaTime()
+                for _ in 0..<10 { work() }
+                return String(format: "%.2f", (CACurrentMediaTime() - start) * 100)
+            }
+            let caret = text.selectedRange().location
+            let string = buffer.storage.string as NSString
+            let index = LineIndex(string as String)
+            let parts = [
+                "status bar line and column, from the line index: " + average { _ = TextSelection(in: string, lines: index, location: caret, length: 0) },
+                "line numbers after one typed character: " + average {
+                    var lines = index
+                    lines.update(edited: NSRange(location: caret, length: 1), changeInLength: 0, in: string)
+                },
+                "(before: line numbers read again in full: " + average { _ = LineIndex(string as String) } + ")",
+                "insert one character, no drawing: " + average { text.insertText("y", replacementRange: text.selectedRange()) },
+                "insert one character and draw: " + average {
+                    text.insertText("z", replacementRange: text.selectedRange())
+                    text.displayIfNeeded()
+                },
+                "read the file's format: " + average { _ = TextFileFormat.read(data) },
+                "copy the coloured text into a storage: " + average { _ = NSTextStorage(attributedString: buffer.storage) },
+            ]
+            func ms(_ values: [Double], _ quantile: Double) -> String {
+                let sorted = values.sorted()
+                guard !sorted.isEmpty else { return "-" }
+                return String(format: "%.2f", sorted[min(sorted.count - 1, Int(Double(sorted.count) * quantile))] * 1000)
+            }
+            let report = [
+                "file: \(reader.active?.name ?? "?"), \(snapshot.length) UTF-16 units, \(LineIndex(snapshot as String).lineCount(length: snapshot.length)) lines, \(tokens.count) tokens",
+                "edit + layout + draw (ms): median \(ms(edits, 0.5)), p95 \(ms(edits, 0.95)), max \(ms(edits, 1))",
+                "whole main-loop turn (ms): median \(ms(turns, 0.5)), p95 \(ms(turns, 0.95)), max \(ms(turns, 1))",
+                String(format: "full colour pass, off the main thread (ms): %.1f", pass * 1000),
+                String(format: "making the edit buffer when the tab opens, main thread (ms): %.1f", open * 1000),
+                "parts (ms each):",
+            ] + parts.map { "  " + $0 }
+            try? report.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        step(0)
+    }
+}
+
+/// The queue behind the editing launch actions.
+private enum EditSteps {
+    static var queue: [(needsFile: Bool, pause: TimeInterval, step: () -> Void)] = []
+    static var running = false
 }

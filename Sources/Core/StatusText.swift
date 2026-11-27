@@ -101,6 +101,20 @@ struct TextSelection: Equatable {
         return (count, last)
     }
 
+    /// The same, from the text's line index: a binary search instead of counting line breaks from the top, so the
+    /// status bar keeps up with typing in a long file.
+    init(in text: NSString, lines: LineIndex, location: Int, length: Int) {
+        let start = min(max(location, 0), text.length)
+        let end = min(start + max(length, 0), text.length)
+        let first = lines.line(containing: start)
+        line = first + 1
+        column = start - lines.starts[first] + 1
+        // A selection that stops just after a newline ends on the line before it, as in an editor.
+        let last = end > start && text.character(at: end - 1) == 0x0A ? end - 1 : end
+        endLine = max(line, lines.line(containing: last) + 1)
+        self.length = end - start
+    }
+
     init(line: Int, column: Int, endLine: Int? = nil, length: Int = 0) {
         self.line = line
         self.column = column
