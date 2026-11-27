@@ -46,11 +46,19 @@ extension SessionAssembler {
     static func settingsJSON(_ inputs: SessionInputs, _ options: LaunchOptions) -> String? {
         var settings: [String: Any] = [:]
         if options.disableAllHooks { settings["disableAllHooks"] = true }
+        var deny: [String] = []
         if options.protectHome, let home = inputs.homePath, !inputs.isHome {
             // Claude Code reads a rule path starting with "//" as absolute from the filesystem root.
             let root = "/" + home
-            settings["permissions"] = ["deny": ["Edit(\(root)/**)", "Write(\(root)/**)"]]
+            deny += ["Edit(\(root)/**)", "Write(\(root)/**)"]
         }
+        // The repo's forbidden files, refused by the CLI itself, so they hold in every permission mode (checked against
+        // 2.1.332: `Write(**/AGENTS.md)` stops a write in accept-edits mode). A name matches in any folder.
+        for rule in inputs.policy.forbiddenFiles where inputs.readOnly == nil {
+            let pattern = rule.contains("/") ? rule : "**/" + rule
+            deny += ["Edit(\(pattern))", "Write(\(pattern))"]
+        }
+        if !deny.isEmpty { settings["permissions"] = ["deny": deny] }
         guard !settings.isEmpty,
               let data = try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
         else { return nil }

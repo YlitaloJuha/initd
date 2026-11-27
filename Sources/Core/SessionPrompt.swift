@@ -44,6 +44,8 @@ struct SessionInputs: Equatable {
     /// checked for repeated rules, never added to the prompt.
     var loadedByClaudeCode: [PromptSource] = []
     var readOnly: ReadOnlyBranch?
+    /// What the home repo's `initd.json` sets for this repo (defaults when there is no file).
+    var policy = RepoPolicy()
 
     var isHome: Bool { homePath != nil && homePath == repoPath }
 }
@@ -51,7 +53,7 @@ struct SessionInputs: Equatable {
 /// One piece of the appended prompt, as sent.
 struct PromptPart: Equatable {
     enum Kind: String, CaseIterable {
-        case gitPolicy, houseRules, projectNotes, skills, readOnly
+        case gitPolicy, houseRules, projectNotes, skills, repoRules, readOnly
     }
 
     let kind: Kind
@@ -124,9 +126,10 @@ enum SessionAssembler {
         var notes: [String] = []
 
         if inputs.readOnly == nil {
-            let text = "# Git in this app\n" + GitPolicy.instruction
-            parts.append(PromptPart(kind: .gitPolicy, title: "Git policy", source: builtIn, path: nil, text: text,
-                                    lines: lineCount(GitPolicy.instruction), warnings: []))
+            // Commit summaries are the default; the home repo can turn them off per repo.
+            let git = GitPolicy.instruction + (inputs.policy.commitSummaries ? "\n" + CommitMessageCheck.instruction : "")
+            parts.append(PromptPart(kind: .gitPolicy, title: "Git policy", source: builtIn, path: nil, text: "# Git in this app\n" + git,
+                                    lines: lineCount(git), warnings: []))
         }
 
         if let rules = inputs.houseRules, let home = inputs.homePath {
@@ -163,6 +166,23 @@ enum SessionAssembler {
                 .joined(separator: "\n")
             parts.append(PromptPart(kind: .skills, title: "Skills", source: "skills/", path: home + "/skills",
                                     text: text, lines: list.count, warnings: []))
+        }
+
+        if inputs.readOnly == nil, let home = inputs.homePath, !inputs.policy.forbiddenFiles.isEmpty || inputs.policy.wiki != nil {
+            var lines = ["# This repo's rules", "From the user's home repo (\(RepoPolicy.fileName))."]
+            if !inputs.policy.forbiddenFiles.isEmpty {
+                lines.append("- Don't create or edit these files: \(inputs.policy.forbiddenFiles.joined(separator: ", ")). initd refuses it.")
+            }
+            if let wiki = inputs.policy.wiki {
+                let folder = (home as NSString).appendingPathComponent(wiki)
+                lines.append("- The wiki for this repo is \(folder). Read the pages that touch your task before you start.")
+                if inputs.policy.keepWikiUp {
+                    lines.append("- When you learn something about this repo that will still hold next month, add it to the wiki in a line or two.")
+                }
+            }
+            parts.append(PromptPart(kind: .repoRules, title: "Repo rules", source: RepoPolicy.fileName,
+                                    path: (home as NSString).appendingPathComponent(RepoPolicy.fileName),
+                                    text: lines.joined(separator: "\n"), lines: lines.count - 2, warnings: []))
         }
 
         if let branch = inputs.readOnly {

@@ -40,7 +40,24 @@ final class SessionPromptTests: XCTestCase {
         try assertGolden("writable", prompt)
         XCTAssertEqual(prompt.parts.map(\.kind), [.gitPolicy, .houseRules, .projectNotes, .skills])
         // Pinned, so a change in hashing (not only in text) is noticed: stored hashes would all look changed.
-        XCTAssertEqual(prompt.sha256, "d75e60da5c19efe58f053f0c093100537acc3468697971a5b2ea552f4cce5071")
+        XCTAssertEqual(prompt.sha256, "e396af4a1d1b14c4810a3d0d44fb192f3ca9815bbc323344d7acba2ff411f9f5")
+    }
+
+    /// The home repo's rules for the repo: forbidden files and its wiki go in their own part; turning commit summaries
+    /// off takes that line out of the git part.
+    func testRepoRulesFromTheHomeRepo() throws {
+        var withRules = inputs()
+        withRules.policy = RepoPolicy(forbiddenFiles: ["AGENTS.md"], commitSummaries: true, skills: nil, wiki: "wiki/demo", keepWikiUp: true)
+        let prompt = SessionAssembler.prompt(withRules)
+        try assertGolden("repo-rules", prompt)
+        XCTAssertEqual(prompt.parts.map(\.kind), [.gitPolicy, .houseRules, .projectNotes, .skills, .repoRules])
+        XCTAssertTrue(prompt.text.contains("/Users/dev/home/wiki/demo"))
+
+        var plain = inputs()
+        plain.policy.commitSummaries = false
+        XCTAssertFalse(SessionAssembler.prompt(plain).text.contains("Commit messages:"))
+        XCTAssertTrue(SessionAssembler.prompt(inputs()).text.contains("Commit messages:"), "on by default")
+        XCTAssertFalse(SessionAssembler.prompt(inputs()).parts.contains { $0.kind == .repoRules }, "no rules, no part")
     }
 
     func testReadOnlySession() throws {

@@ -98,6 +98,8 @@ final class Conversation {
     let launch: SessionLaunch
     /// What the prompt was assembled from, read once, so a relaunch gives Claude the same prompt (and keeps the cache).
     private let inputs: SessionInputs
+    /// What the home repo's rules say for this repo, read when the session started.
+    var policy: RepoPolicy { inputs.policy }
 
     // Composer controls and status.
     /// The model and effort chosen for this conversation, kept in its session record; nil follows Settings.

@@ -22,6 +22,11 @@ extension ChatViewController {
         case _ where conversation.target.isReadOnly:
             session.deny(request, message: "This conversation is read-only: the user is looking at someone else's branch, and initd does not allow \(request.toolName) here. Answer from what you can read.")
             audit(request, allowed: false, by: .readOnly, in: conversation)
+        case _ where forbiddenByRepo(request, in: conversation) != nil:
+            // The home repo's rules for this repo: a file it may not have is refused, never asked about.
+            let rule = forbiddenByRepo(request, in: conversation) ?? ""
+            session.deny(request, message: RepoPolicy.refusal(rule))
+            audit(request, allowed: false, by: .repoRule(rule: rule), in: conversation)
         case "Bash" where conversation.record.hasOwnWorkingCopy
             && request.input["command"]?.string.map({ SessionWorktree.leavesBranch($0, branch: conversation.record.branch) }) == true:
             // A session on its own branch stays on it: its worktree is that branch.
@@ -33,6 +38,22 @@ extension ChatViewController {
             audit(request, allowed: true, by: .gitPolicy(rule: AuditRecord.gitRule(request.input["command"]?.string ?? "")), in: conversation)
         default:
             wait(for: PendingAnswer(request), in: conversation)
+        }
+    }
+
+    /// The home repo's rule a request breaks by writing a file this repo may not have, or nil.
+    private func forbiddenByRepo(_ request: PermissionRequest, in conversation: Conversation) -> String? {
+        let policy = conversation.policy
+        guard !policy.forbiddenFiles.isEmpty else { return nil }
+        let root = conversation.target.workingCopy.path
+        switch request.toolName {
+        case "Write", "Edit", "MultiEdit", "NotebookEdit":
+            let path = request.input["file_path"]?.string ?? request.input["notebook_path"]?.string ?? ""
+            return path.isEmpty ? nil : policy.forbidden(path, root: root)
+        case "Bash":
+            return request.input["command"]?.string.flatMap { policy.forbiddenWrite(in: $0, root: root) }
+        default:
+            return nil
         }
     }
 

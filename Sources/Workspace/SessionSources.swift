@@ -10,7 +10,10 @@ enum SessionSources {
             if let file = HouseRules.file(in: home) { inputs.houseRules = read(file, label: file.lastPathComponent) }
             let notes = HomeRepo.projectNotes(in: home, for: repo.lastPathComponent)
             if home != repo { inputs.projectNotes = read(notes, label: "projects/\(repo.lastPathComponent).md") }
-            inputs.skills = HomeRepo.skills(in: home).map { skill(named: $0.name, $0.file) }
+            inputs.policy = RepoPolicy.load(try? Data(contentsOf: home.appendingPathComponent(RepoPolicy.fileName)), repo: repo.lastPathComponent)
+            // The home repo can pick which of its skills a repo's sessions are told about; none picked is all.
+            let chosen = inputs.policy.skills.map(Set.init)
+            inputs.skills = HomeRepo.skills(in: home).filter { chosen?.contains($0.name) ?? true }.map { skill(named: $0.name, $0.file) }
             inputs.nativeSkills = HomeRepo.entries(in: home.appendingPathComponent(".claude/skills")).compactMap { folder in
                 let file = folder.appendingPathComponent("SKILL.md")
                 return FileManager.default.fileExists(atPath: file.path) ? skill(named: folder.lastPathComponent, file) : nil
