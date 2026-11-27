@@ -156,11 +156,17 @@ extension ChatViewController {
     /// Selects `text` in the transcript and chooses "Remember…" from the transcript's own context menu, as a
     /// right-click would, so the whole path from the menu to the Remember sheet runs.
     func previewRememberSelection(_ text: String) {
-        let range = (textView.string as NSString).range(of: text)
-        guard range.location != NSNotFound else {
+        guard let conversation = current,
+              let row = conversation.transcript.entries.indices.last(where: { conversation.transcript.entries[$0].plainText.contains(text) })
+        else {
             appendNote("Nothing in the transcript reads “\(text)”")
             return
         }
+        table.scrollRowToVisible(row)
+        guard let textView = (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TranscriptTextCell)?.textView else { return }
+        let range = (textView.string as NSString).range(of: text)
+        guard range.location != NSNotFound else { return }
+        view.window?.makeFirstResponder(textView)
         textView.setSelectedRange(range)
         let menu = transcriptMenu(NSMenu())
         guard let item = menu.items.first(where: { $0.title == "Remember…" }), let action = item.action else { return }
@@ -169,6 +175,58 @@ extension ChatViewController {
 
     /// Scrolls the transcript to its top, to picture the start of a long conversation.
     func previewScrollToTop() {
-        textView.scroll(.zero)
+        table.scrollRowToVisible(0)
+    }
+
+    /// Scrolls to a fraction of the way down (0…1), to picture the middle of a long conversation.
+    func previewScroll(to fraction: Double) {
+        view.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        let y = (table.frame.height - clip.bounds.height) * CGFloat(min(1, max(0, fraction)))
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    /// A long conversation without a model: a recorded stream played `times` times, each as its own turn.
+    /// `argument`: "<path>|<times>".
+    func previewLongTranscript(_ argument: String) {
+        let parts = argument.split(separator: "|").map(String.init)
+        guard let path = parts.first else { return }
+        let times = parts.count > 1 ? Int(parts[1]) ?? 20 : 20
+        let started = Date()
+        for turn in 1...max(1, times) {
+            previewTranscript("\(path)|Turn \(turn): run it again and tell me what happened.")
+            guard let conversation = current, conversation.isRunning else { continue }
+            handle(StreamEvent.turnDone(TurnResult(subtype: "success", isError: false, durationMs: 4_200, totalCostUSD: nil)), in: conversation)
+        }
+        NSLog("initd: long transcript of %d turns (%d rows) built in %.0f ms", times, current?.transcript.entries.count ?? 0, Date().timeIntervalSince(started) * 1000)
+    }
+
+    /// Writes how long scrolling through the whole conversation takes, row by row from the top, to `file`: a rough
+    /// measure of how smoothly a long conversation scrolls (each step lays out the rows that come into view).
+    func measureScrolling(to file: String) {
+        view.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        let step = max(1, clip.bounds.height / 4)
+        var y: CGFloat = 0
+        var frames: [Double] = []
+        let end = table.frame.height - clip.bounds.height
+        while y < end {
+            let start = Date()
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            scrollView.reflectScrolledClipView(clip)
+            table.displayIfNeeded()
+            view.window?.displayIfNeeded()
+            frames.append(Date().timeIntervalSince(start) * 1000)
+            y += step
+        }
+        let sorted = frames.sorted()
+        let report = """
+        rows: \(table.numberOfRows), height: \(Int(table.frame.height)) pt, steps of \(Int(step)) pt: \(frames.count)
+        per step ms: median \(String(format: "%.2f", sorted.isEmpty ? 0 : sorted[sorted.count / 2])), \
+        p95 \(String(format: "%.2f", sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, sorted.count * 95 / 100)])), \
+        max \(String(format: "%.2f", sorted.last ?? 0))
+        """
+        try? report.write(toFile: file, atomically: true, encoding: .utf8)
     }
 }

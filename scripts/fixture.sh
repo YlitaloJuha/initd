@@ -14,6 +14,8 @@ rm -rf "$ws"; mkdir -p "$ws"; ws=$(cd "$ws" && pwd)
 # What `-prFixture YES` shows instead of asking GitHub: a `gh api graphql` answer for the user "tess". Copied before
 # any `cd`, while a relative path to this script still resolves.
 cp "${0:a:h}/fixture-prs.json" "$ws/prs.json"
+# The bar chart Claude reads in the image-read stream, taken from that recording, so the file it names exists.
+chart=$(grep -o '"data":"[^"]*"' "${0:a:h}/fixtures/stream/image-read.jsonl" | head -1 | cut -d'"' -f4)
 
 as() { # as <name> <git arguments…>: commit as that person, at a fixed moment so runs are identical
   local who=$1; shift
@@ -165,6 +167,7 @@ See [the release skill](../.claude/skills/release/SKILL.md) or [a page that is n
 EOF
 print "# demo\n\nA small shop back end.\n\n- Test: \`make test\`\n- Run: \`make dev\`\n- Totals are rounded per line, never per order." > CLAUDE.md
 print -n "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" | base64 -d > docs/diagram.png
+[ -n "$chart" ] && print -n "$chart" | base64 -d > docs/chart.png
 # A picture big enough to see in the reader: a system icon as PNG (left out if this Mac lacks it).
 sips -s format png -Z 512 /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns --out docs/folder.png >/dev/null 2>&1 || true
 mkdir -p data; print "order,customer,region,total" > data/orders.csv

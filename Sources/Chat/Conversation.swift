@@ -35,7 +35,7 @@ extension ChatTarget {
     }
 }
 
-/// One conversation per session. Each owns its text storage and its `claude` process, so a session
+/// One conversation per session. Each owns its transcript, its rows' cache and its `claude` process, so a session
 /// keeps streaming while you look elsewhere and is simply there when you come back.
 final class Conversation {
     let target: ChatTarget
@@ -46,9 +46,12 @@ final class Conversation {
     var lastShown = Date()
     /// Commits Claude was asked to reword (the commit-summaries rule): once each, never in a loop.
     var rewordAsked: Set<String> = []
-    let storage = NSTextStorage()
-    /// The conversation as entries (prompts, steps, replies, notes); `storage` is their rendering.
+    /// The conversation as entries (prompts, steps, replies, notes, pictures); each is one row in the table.
     let transcript = Transcript()
+    /// The rows' rendered text, heights and pictures, kept while the conversation lives.
+    let rows = TranscriptRowCache()
+    /// The running turn's tool calls by id, so a result can be matched to the file its call read or wrote.
+    var turnToolCalls: [String: ToolCall] = [:]
     let session: ClaudeSession
     var isRunning = false
     /// What waits for the user right now: a tool to allow, a question to answer or a plan to approve. The one place

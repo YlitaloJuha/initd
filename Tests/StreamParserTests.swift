@@ -180,6 +180,32 @@ final class StreamParserTests: XCTestCase {
         XCTAssertTrue(finished[0].excerpt.hasPrefix("Exit code 1"), finished[0].excerpt)
     }
 
+    func testReadOnAPictureCarriesTheImage() throws {
+        // Recorded with Haiku reading docs/chart.png (a 320 × 180 PNG of 2,032 bytes).
+        let events = try events("image-read")
+        let started = events.compactMap { if case .toolStarted(let call) = $0 { return call } else { return nil } }
+        XCTAssertEqual(started.map(\.name), ["Read"])
+        XCTAssertEqual(started[0].input["file_path"], .string("/Users/dev/demo/docs/chart.png"))
+        let finished = events.compactMap { if case .toolFinished(let outcome) = $0 { return outcome } else { return nil } }
+        XCTAssertEqual(finished.count, 1)
+        XCTAssertEqual(finished[0].toolUseID, started[0].id)
+        XCTAssertEqual(finished[0].excerpt, "", "an image result has no text")
+        XCTAssertEqual(finished[0].images.count, 1)
+        XCTAssertEqual(finished[0].images[0].mediaType, "image/png")
+        XCTAssertEqual(finished[0].images[0].data.count, 2032)
+        XCTAssertEqual(Array(finished[0].images[0].data.prefix(4)), [0x89, 0x50, 0x4E, 0x47], "PNG signature")
+        let text = events.compactMap { if case .text(let text) = $0 { return text } else { return nil } }.joined()
+        XCTAssertTrue(text.hasSuffix("![Chart](docs/chart.png)"), text)
+    }
+
+    func testImageBlocksNextToTextAndOtherSources() {
+        let png = Data([0x89, 0x50, 0x4E, 0x47]).base64EncodedString()
+        let events = parse(#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"t1","type":"tool_result","content":[{"type":"text","text":"Screenshot taken"},{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"\#(png)"}},{"type":"image","source":{"type":"url","url":"https://example.com/a.png"}}]}]},"parent_tool_use_id":null}"#)
+        guard case .toolFinished(let outcome) = events.first else { return XCTFail("no result: \(events)") }
+        XCTAssertEqual(outcome.excerpt, "Screenshot taken")
+        XCTAssertEqual(outcome.images, [ToolImage(mediaType: "image/jpeg", data: Data([0x89, 0x50, 0x4E, 0x47]))], "a URL source is never fetched")
+    }
+
     func testStreamedTextIsNotRepeatedByTheWholeMessage() throws {
         let events = try events("tool-error")
         let text = events.compactMap { if case .text(let text) = $0 { return text } else { return nil } }.joined()
@@ -340,7 +366,9 @@ final class StreamParserTests: XCTestCase {
         case .cliMessage(let text, let isError): return "cliMessage error=\(isError) \(q(text))"
         case .commandOutput(let text): return "commandOutput \(q(text))"
         case .toolStarted(let c): return "toolStarted \(c.name) id=\(c.id) parent=\(c.parentToolUseID ?? "-") input=\(j(c.input))"
-        case .toolFinished(let o): return "toolFinished id=\(o.toolUseID) error=\(o.isError) parent=\(o.parentToolUseID ?? "-") \(q(o.excerpt))"
+        case .toolFinished(let o):
+            let images = o.images.isEmpty ? "" : " images=" + o.images.map { "\($0.mediaType):\($0.data.count)" }.joined(separator: ",")
+            return "toolFinished id=\(o.toolUseID) error=\(o.isError) parent=\(o.parentToolUseID ?? "-") \(q(o.excerpt))\(images)"
         case .usage(let u): return "usage input=\(u.inputTokens) cacheCreation=\(u.cacheCreationTokens) cacheRead=\(u.cacheReadTokens) output=\(u.outputTokens)"
         case .task(let t): return "task \(t.kind) id=\(t.taskID) tool=\(t.toolUseID ?? "-") status=\(t.status ?? "-") \(q(t.description))"
         case .permissionRequest(let p):

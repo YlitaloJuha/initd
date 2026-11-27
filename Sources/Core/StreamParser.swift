@@ -227,13 +227,23 @@ struct StreamParser {
             guard block["type"]?.string == "tool_result" else { return nil }
             let output = block["content"]
             let text = output?.string ?? (output?.array ?? []).compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }.joined(separator: "\n")
+            let images = (output?.array ?? []).compactMap(Self.image)
             return .toolFinished(ToolOutcome(
                 toolUseID: block["tool_use_id"]?.string ?? "",
                 isError: block["is_error"]?.bool == true,
                 excerpt: String(text.prefix(2000)),
-                parentToolUseID: parent
+                parentToolUseID: parent,
+                images: images
             ))
         }
+    }
+
+    /// An image block in a tool result. Only base64 sources carry the picture; a URL source would need a fetch.
+    private static func image(_ block: JSONValue) -> ToolImage? {
+        guard block["type"]?.string == "image", let source = block["source"], source["type"]?.string == "base64",
+              let encoded = source["data"]?.string, let data = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)
+        else { return nil }
+        return ToolImage(mediaType: source["media_type"]?.string ?? "image/png", data: data)
     }
 
     private mutating func commandOutput(_ text: String) -> [StreamEvent] {

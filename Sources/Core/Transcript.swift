@@ -77,8 +77,10 @@ enum TranscriptEntry: Codable, Equatable {
     case review(TurnRecord)
     /// A conversation saved by an earlier build as rich text, kept as it was.
     case legacy(rtf: Data)
+    /// Pictures the turn produced or looked at: tool results, image files it wrote, images in its reply.
+    case images([TranscriptImage])
 
-    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, review, legacy }
+    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, review, legacy, images }
 
     var kind: Kind {
         switch self {
@@ -91,6 +93,7 @@ enum TranscriptEntry: Codable, Equatable {
         case .turnEnd: .turnEnd
         case .review: .review
         case .legacy: .legacy
+        case .images: .images
         }
     }
 
@@ -99,6 +102,7 @@ enum TranscriptEntry: Codable, Equatable {
         switch self {
         case .prompt(let text, _), .reply(let text), .note(_, let text), .output(let text), .command(let text), .error(let text): text
         case .steps(let group): group.steps.map(\.title).joined(separator: "\n")
+        case .images(let images): images.map(\.caption).joined(separator: "\n")
         case .turnEnd, .review, .legacy: ""
         }
     }
@@ -138,6 +142,8 @@ final class Transcript {
     var replySettled = 0
     /// A retry note, replaced in place while it is still the last entry.
     private(set) var retryNote: Int?
+    /// The running turn's pictures: one entry that grows as tool results, written files and reply images arrive.
+    private(set) var turnImages: Int?
     /// Groups opened into their list, and steps opened to their input and output ("group/step"). Not saved.
     var expanded = Set<Int>()
     var openSteps = Set<String>()
@@ -162,6 +168,7 @@ final class Transcript {
         if case .prompt = entry {
             turnSteps = nil
             openReply = nil
+            turnImages = nil
         }
         entries.append(entry)
         return entries.count - 1
@@ -177,8 +184,28 @@ final class Transcript {
         turnSteps = nil
         openReply = nil
         retryNote = nil
+        turnImages = nil
         expanded = []
         openSteps = []
+    }
+
+    // MARK: Pictures
+
+    /// Adds pictures to the running turn's images entry, creating it where the first one arrives. A picture already
+    /// shown in this turn (same file, or same bytes) is not added twice. Nil when nothing new was added.
+    func addImages(_ images: [TranscriptImage]) -> (index: Int, isNew: Bool)? {
+        var existing: [TranscriptImage] = []
+        if let index = turnImages, case .images(let shown) = entries[index] { existing = shown }
+        var added = existing
+        for image in images where !added.contains(where: { $0.isSamePicture(as: image) }) { added.append(image) }
+        guard added.count > existing.count else { return nil }
+        if let index = turnImages {
+            entries[index] = .images(added)
+            return (index, false)
+        }
+        let index = append(.images(added))
+        turnImages = index
+        return (index, true)
     }
 
     // MARK: Steps
@@ -243,6 +270,7 @@ final class Transcript {
         turnSteps = nil
         openReply = nil
         retryNote = nil
+        turnImages = nil
         return (changed, footer.map { append(.turnEnd($0)) })
     }
 
@@ -365,6 +393,40 @@ enum TranscriptText {
         return "\(head) · \(summary(counted))" + failed + elapsed
     }
 
+    /// The folded line of the row view: "12 steps · 4 files · 1 failed · 14 s" once done. While running it names the
+    /// latest step instead ("3 steps · Bash · go test"), so there is something moving to read.
+    static func foldedLine(_ group: StepGroup) -> String {
+        let top = group.steps.filter { !$0.subagent }
+        let counted = top.isEmpty ? group.steps : top
+        guard let latest = group.steps.last else { return "Steps" }
+        let head = counted.count == 1 ? "1 step" : "\(counted.count) steps"
+        let failures = group.steps.filter(\.failed).count
+        var parts = [head]
+        if group.state == .running {
+            parts.append(latest.title)
+        } else {
+            let files = filesTouched(group.steps)
+            if files > 0 { parts.append(files == 1 ? "1 file" : "\(files) files") }
+        }
+        if failures > 0 { parts.append("\(failures) failed") }
+        if group.state != .running, let ended = group.ended {
+            let ms = Int(ended.timeIntervalSince(group.started) * 1000)
+            if ms >= 1000 { parts.append(duration(ms: ms)) }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// How many different files the steps read or changed.
+    static func filesTouched(_ steps: [TranscriptStep]) -> Int {
+        let fileTools: Set<String> = ["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"]
+        let paths = steps.filter { fileTools.contains($0.tool) }.map { step -> String in
+            // The input starts with the full path for these tools; the detail is only its last part.
+            let first = step.input.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? step.detail
+            return first.components(separatedBy: " · ").first ?? first
+        }
+        return Set(paths.filter { !$0.isEmpty }).count
+    }
+
     /// The mark before the steps line. A turn that ended well is a tick even if a step failed on the way (Claude
     /// recovered), unless every step failed.
     static func mark(_ group: StepGroup) -> StepGroup.State {
@@ -466,6 +528,14 @@ enum StepDetail {
             break
         }
         return json(input)
+    }
+
+    /// The first line of what a step returned, short, for its line in the opened list. Empty while it runs or when
+    /// it said nothing.
+    static func outputLine(_ step: TranscriptStep) -> String {
+        guard let output = step.output else { return "" }
+        let line = output.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        return line.count > 90 ? String(line.prefix(89)) + "…" : line
     }
 
     /// At most `limit` lines, each with `prefix`, and a count of what was left out.

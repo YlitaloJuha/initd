@@ -170,6 +170,10 @@ enum Metric {
     static let field: CGFloat = 24
     /// The tallest an image pin's preview grows.
     static let pinImage: CGFloat = 120
+    /// The tallest a picture on a turn's images card is shown; click it for the whole picture.
+    static let turnImage: CGFloat = 180
+    /// Within a pixel of the end counts as at the end: streaming keeps following the reader.
+    static let pinnedSlack: CGFloat = 24
     /// The widest an empty state's explanation runs.
     static let emptyStateWidth: CGFloat = 360
     /// The first-launch block and the home repo set-up: a short column, centred.
