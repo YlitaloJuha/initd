@@ -40,8 +40,10 @@ extension MainWindowController {
         let facts = chat.conversations.values.map { conversation -> NeedsYou.Facts in
             let target = conversation.target
             let step = conversation.activity ?? (conversation.latestStep.isEmpty ? nil : conversation.latestStep)
+            // "demo · Fix the cart rounding": the repo first (Triage groups by it), then which of its sessions.
+            let named = !conversation.record.title.isEmpty || target.isReadOnly
             return NeedsYou.Facts(
-                id: target.id, repoID: target.repo.id, title: target.readOnlyRef.map { "\(target.repo.name) · \($0)" } ?? target.repo.name,
+                id: target.id, repoID: target.repo.id, title: named ? "\(target.repo.name) · \(conversation.record.displayTitle)" : target.repo.name,
                 isRunning: conversation.isRunning, pending: conversation.pendingAnswer, stopRequested: conversation.stopRequested,
                 result: conversation.lastResult, step: step, inFront: target.id == front
             )
@@ -152,10 +154,12 @@ extension MainWindowController {
             let count = taken[repo.id, default: 0]
             taken[repo.id] = count + 1
             // A second state in the same repo goes to a read-only branch conversation of it.
-            let target = count == 0 ? ChatTarget(repo: repo, home: store.home?.url)
-                : ChatTarget(repo: repo, readOnlyRef: "review/\(parts[0])", author: "aiko", home: store.home?.url)
-            chat.show(target)
-            guard let conversation = chat.conversations[target.id] else { continue }
+            if count == 0 {
+                chat.showRepo(repo, home: store.home?.url)
+            } else {
+                chat.showReadOnly(repo, ref: "review/\(parts[0])", author: "aiko", home: store.home?.url)
+            }
+            guard let conversation = chat.current else { continue }
             fake(parts[0], in: conversation)
         }
         holdFront = false

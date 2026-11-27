@@ -9,12 +9,12 @@ extension MainWindowController {
     /// in code: no Claude turn, no permission prompt. The outcome is a note in the repo's conversation.
     @objc func pushBranch(_ sender: Any?) {
         guard let repo = store.activeRepo else { return }
-        let target = ChatTarget(repo: repo, home: store.home?.url)
         // Bring the repo's conversation forward, as the other git actions do, so the note is seen where it lands.
         files.openPath = nil
         if store.selectedID != repo.id { store.selectedID = repo.id }
         DispatchQueue.main.async {
             self.showSelection()
+            guard let target = self.chat.current?.target else { return }
             guard !self.isClaudeWorking(in: repo) else {
                 self.note("Not pushed: Claude is working in this repo. Push when it has finished.", in: target)
                 return
@@ -82,6 +82,7 @@ extension MainWindowController: NSMenuItemValidation {
         }
         // Undo Last Turn: only the latest turn, not while one runs, and only while its Claude session is open.
         if item.action == #selector(undoLastTurn(_:)) { return main.overlay == nil && chat.canUndoLastTurn }
+        if item.action == #selector(archiveSession(_:)) { return main.overlay == nil && chat.current.map { !$0.record.isEmpty } == true }
         if item.action == #selector(reviewLastTurn(_:)) || item.action == #selector(showDecisions(_:)) { return main.overlay == nil && chat.current != nil }
         guard item.action == #selector(pushBranch(_:)) else { return true }
         guard let repo = store.activeRepo else { return false }

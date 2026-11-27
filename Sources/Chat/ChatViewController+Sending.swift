@@ -41,6 +41,12 @@ extension ChatViewController {
         // A slash command goes out alone; what was pinned waits for the next real message.
         let outgoing = prompt.hasPrefix("/") ? nil : outgoingContext(for: conversation)
         append(prompt + "\n", ChatStyle.prompt, to: conversation, forceScroll: true)
+        // The first real message names the session and makes it more than a draft; saved at once, so the session
+        // is on disk even if the app quits mid-turn.
+        if !prompt.hasPrefix("/") || !conversation.record.isEmpty {
+            conversation.record.noteSent(prompt)
+            save(conversation)
+        }
         if let outgoing, !outgoing.summary.isEmpty {
             append("Sent with it: " + outgoing.summary.joined(separator: " · ") + "\n", ChatStyle.note, to: conversation, forceScroll: true)
         }

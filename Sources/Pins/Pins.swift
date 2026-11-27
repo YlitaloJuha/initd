@@ -72,6 +72,16 @@ final class PinStore: ObservableObject {
         announcedAll[key] = keys.isEmpty ? nil : keys
         if let data = try? JSONEncoder().encode(announcedAll) { try? data.write(to: announcedURL, options: .atomic) }
     }
+
+    /// Gives a conversation brought over into a session the same pins, and what its Claude session was told. The
+    /// old key keeps its own, for a build from before sessions.
+    func copy(from old: String, to new: String) {
+        if let pins = all[old], all[new] == nil {
+            all[new] = pins
+            save()
+        }
+        if let told = announcedAll[old], announcedAll[new] == nil { setAnnounced(told, for: new) }
+    }
 }
 
 extension Pin {

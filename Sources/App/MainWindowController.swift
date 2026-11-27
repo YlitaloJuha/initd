@@ -216,11 +216,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         branches.onSwitched = { [weak self] in self?.store.refresh() }
         branches.onViewOwn = { [weak self] in
             guard let self, let repo = self.store.selected else { return }
-            self.chat.show(ChatTarget(repo: repo, home: self.store.home?.url))
+            self.chat.showRepo(repo, home: self.store.home?.url)
         }
         branches.onViewReadOnly = { [weak self] branch in
             guard let self, let repo = self.store.selected else { return }
-            self.chat.show(ChatTarget(repo: repo, readOnlyRef: branch.name, author: branch.author, home: self.store.home?.url))
+            self.chat.showReadOnly(repo, ref: branch.name, author: branch.author, home: self.store.home?.url)
         }
 
         runs.onOutput = { [weak self] line in self?.chat.appendNote(line, monospaced: true) }
@@ -258,13 +258,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             showOverview(.desk, title: "Pull requests")
             return
         }
+        // Conversations saved before sessions come over once the repos are known (a no-op after the first time).
+        chat.migrateSessions(repos: store.repos, pins: pins)
         let repo = store.selected
         window?.title = repo?.name ?? "initd"
         branches.show(repo)
         reader.show(repo: repo)
         main.show(nil)
         refreshChanges()
-        chat.show(repo.map { ChatTarget(repo: $0, home: store.home?.url) })
+        if let repo { chat.showRepo(repo, home: store.home?.url) } else { chat.showNothing() }
         pins.activeKey = chat.current?.target.id
         syncOpenPath()
         updateFileStatus()
@@ -333,11 +335,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func open(conversation id: String) {
-        guard let target = chat.target(for: id) else { return }
+        guard let record = chat.sessions.record(id), let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
         window?.makeKeyAndOrderFront(nil)
-        store.selectedID = target.repo.id
+        store.selectedID = repo.id
         main.reveal(.conversation)
-        DispatchQueue.main.async { self.chat.show(target) }
+        DispatchQueue.main.async { self.chat.show(session: record, repo: repo, home: self.store.home?.url) }
     }
 
     func discuss(_ request: PullRequest) {
@@ -535,6 +537,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     @objc func newSession(_ sender: Any?) {
         main.reveal(.conversation)
         chat.newSession()
+    }
+
+    /// Session ▸ Archive Session: puts the session in front aside, under Earlier Sessions.
+    @objc func archiveSession(_ sender: Any?) {
+        chat.archiveCurrent()
     }
 
     @objc func stopSession(_ sender: Any?) {

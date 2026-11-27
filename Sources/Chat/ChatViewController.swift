@@ -21,6 +21,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
     private(set) var conversations: [String: Conversation] = [:]
     private(set) var current: Conversation?
+    /// Every session, saved and draft: what the sidebar lists.
+    let sessions = SessionIndex(fresh: ChatViewController.startsFresh)
     private let placeholderStorage = NSTextStorage()
 
     private let scrollView = NSTextView.scrollableTextView()
@@ -151,33 +153,75 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
     // MARK: Switching
 
-    func show(_ target: ChatTarget?) {
+    /// Nothing to show: no repo is picked.
+    func showNothing() {
         loadViewIfNeeded()
-        guard let target else {
-            current = nil
-            textView.layoutManager?.replaceTextStorage(placeholderStorage)
-            refresh()
-            return
-        }
-        if current?.target.id == target.id {
+        current = nil
+        textView.layoutManager?.replaceTextStorage(placeholderStorage)
+        refresh()
+    }
+
+    /// Brings a session forward, making its conversation (and restoring what it said) the first time.
+    func show(session record: SessionRecord, repo: Repo, home: URL?) {
+        loadViewIfNeeded()
+        if current?.target.id == record.id {
             refresh() // the repo may have changed branch underneath the same conversation
             return
         }
-        let conversation = conversations[target.id] ?? makeConversation(target)
+        let conversation = conversations[record.id] ?? makeConversation(ChatTarget(repo: repo, session: record, home: home), record: record)
         current = conversation
+        conversation.lastShown = Date()
         textView.layoutManager?.replaceTextStorage(conversation.storage)
         textView.scrollToEndOfDocument(nil)
         refresh()
         emptyModel.loadFacts(for: conversation.target.repo)
+        endIdleProcesses()
+    }
+
+    /// Ends the agent processes of idle sessions shown least recently, beyond `SessionOrder.idleProcessLimit`. The
+    /// session stays; its next message resumes it.
+    private func endIdleProcesses() {
+        let idle = conversations.values.filter { $0 !== current && $0.session.isLaunched && !$0.isRunning && $0.pendingAnswer == nil }
+        for id in SessionOrder.idleToEnd(idle.map { ($0.target.id, $0.lastShown) }) {
+            conversations[id]?.session.terminate()
+        }
+    }
+
+    /// The session a repo shows when it is picked: the one in front if it is this repo's own, else the repo's most
+    /// recently used one, else a new draft.
+    func showRepo(_ repo: Repo, home: URL?) {
+        if let current, current.target.repo.id == repo.id, !current.target.isReadOnly {
+            refresh()
+            return
+        }
+        show(session: SessionOrder.latest(sessions.records, repo: repo.id) ?? draft(in: repo), repo: repo, home: home)
+    }
+
+    /// The session about someone else's branch, read-only: the latest one, else a new draft.
+    func showReadOnly(_ repo: Repo, ref: String, author: String?, home: URL?) {
+        let existing = sessions.records.filter { $0.repo == repo.id && !$0.archived && $0.readOnlyRef == ref }
+            .sorted(by: SessionOrder.newestFirst).first
+        show(session: existing ?? draft(in: repo, readOnly: (ref, author)), repo: repo, home: home)
+    }
+
+    /// The repo's empty session, if one waits already, else a new one. Drafts are not written until a message is sent.
+    func draft(in repo: Repo, readOnly: (ref: String, author: String?)? = nil) -> SessionRecord {
+        if let waiting = sessions.records.first(where: { $0.repo == repo.id && $0.isEmpty && !$0.archived && $0.readOnlyRef == readOnly?.ref }) {
+            return waiting
+        }
+        let record = SessionRecord(repo: repo.id, readOnlyRef: readOnly?.ref, author: readOnly?.author)
+        sessions.update(record)
+        return record
     }
 
     func target(for id: String) -> ChatTarget? {
         conversations[id]?.target
     }
 
-    private func makeConversation(_ target: ChatTarget) -> Conversation {
-        let conversation = Conversation(target: target)
+    private func makeConversation(_ target: ChatTarget, record: SessionRecord) -> Conversation {
+        let conversation = Conversation(target: target, record: record)
         conversations[target.id] = conversation
+        conversation.onRecordChange = { [weak self] conversation in self?.sessions.update(conversation.record) }
         conversation.session.onEvent = { [weak self, weak conversation] event in
             guard let self, let conversation else { return }
             self.handle(event, in: conversation)
@@ -253,7 +297,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         emptyView.isHidden = !empty
         guard empty else { return }
         emptyModel.show(current, notes: introNotes(current))
-        let earlier = archive(for: current.target).list()
+        let earlier = earlierConversations
         if emptyModel.earlier != earlier { emptyModel.earlier = earlier }
     }
 

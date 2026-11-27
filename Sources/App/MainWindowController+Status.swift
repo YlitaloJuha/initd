@@ -73,7 +73,7 @@ extension MainWindowController {
         for part in conversation.claudeStatus.contextHelp.components(separatedBy: " · ") { addInfo(to: menu, part) }
         menu.addItem(.separator())
         addAction(to: menu, "Compact now") { [weak self] in self?.chat.send("/compact") }.isEnabled = !conversation.isRunning
-        addAction(to: menu, "New conversation") { [weak self] in self?.newSession(nil) }
+        addAction(to: menu, "New session") { [weak self] in self?.newSession(nil) }
         menu.popUp(above: anchor)
     }
 

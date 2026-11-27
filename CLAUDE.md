@@ -19,7 +19,7 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 | --- | --- |
 | `Sources/App` | Window, split panes, menus, toolbar, settings, Cmd-K palette, launch options. Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `BlockLayoutManager.swift` (bands and blocks in text views) |
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run` |
-| `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, saved conversations |
+| `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; records, order and storage in `Core/SessionRecord.swift`, `SessionStore.swift`) |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
 | `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `StreamParser` / `StreamEvent` (everything the CLI says, as typed events), `Swatch` and `Contrast` (colour values and their contrast tests). Put logic here so it can be tested |
 | `Sources/Git` | Branch menu, summaries cache |

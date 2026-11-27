@@ -3,7 +3,7 @@ import AppKit
 /// Session ▸ Earlier Conversations: every conversation put aside for the repo in front, filled in as the menu opens.
 final class EarlierConversationsMenu: NSMenu, NSMenuDelegate {
     init() {
-        super.init(title: "Earlier Conversations")
+        super.init(title: "Earlier Sessions")
         delegate = self
         autoenablesItems = false
     }
@@ -22,7 +22,7 @@ final class EarlierConversationsMenu: NSMenu, NSMenuDelegate {
             return
         }
         for item in list {
-            let row = addItem(withTitle: item.title, action: #selector(reopen(_:)), keyEquivalent: "")
+            let row = addItem(withTitle: item.displayTitle, action: #selector(reopen(_:)), keyEquivalent: "")
             row.subtitle = item.detail()
             row.target = self
             row.representedObject = item.id

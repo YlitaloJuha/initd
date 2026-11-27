@@ -1,21 +1,13 @@
 import AppKit
 
-/// Keeping conversations between launches.
+/// Keeping sessions between launches.
 ///
-/// Each conversation is stored as its transcript entries (JSON) plus the id of its Claude session, so reopening the
-/// app renders the same document and the next message continues the same session. Conversations saved as rich text
-/// by earlier builds still open: their text becomes one entry, kept as it was, with new turns added below it.
+/// Each session is stored as its record, its transcript entries (JSON) and the prompt record it ran with, in its own
+/// folder (`SessionStore`), so reopening the app renders the same document and the next message continues the same
+/// Claude session. Conversations saved by builds before sessions are brought over once (`SessionMigration`).
 extension ChatViewController {
-    static let storeFolder: URL = {
-        let folder = AppSupport.folder.appendingPathComponent("conversations")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }()
-
-    func storeURL(_ target: ChatTarget, _ suffix: String) -> URL {
-        // A short stable name derived from the repo path and branch; the audit log uses the same one.
-        Self.storeFolder.appendingPathComponent(ConversationStem.name(repoName: target.repo.name, id: target.id) + "." + suffix)
-    }
+    /// Where builds before sessions kept conversations; read only to bring them over.
+    static let legacyConversationsFolder = AppSupport.folder.appendingPathComponent("conversations")
 
     /// `-freshConversation YES` opens every conversation empty and leaves what was saved alone, for screenshots.
     static var startsFresh: Bool {
@@ -24,43 +16,47 @@ extension ChatViewController {
 
     func save(_ conversation: Conversation) {
         guard !Self.startsFresh, !conversation.transcript.entries.isEmpty, let data = conversation.transcript.encoded() else { return }
-        try? data.write(to: storeURL(conversation.target, "transcript.json"), options: .atomic)
-        // The rich text of an older build now lives inside the transcript.
-        try? FileManager.default.removeItem(at: storeURL(conversation.target, "rtf"))
-        if let id = conversation.session.sessionID {
-            try? id.write(to: storeURL(conversation.target, "session"), atomically: true, encoding: .utf8)
-        }
+        var record = conversation.record
+        if let id = conversation.session.sessionID { record.cliSessionID = id }
+        // A session with only notes in it (a push, a preview) has nothing of its own to keep.
+        guard !record.isEmpty else { return }
+        sessions.update(record, transcript: data)
+        conversation.record = record
         // What the session started with, so a later restore can say if the house rules changed.
-        PromptLedger.save(conversation.launch.prompt, to: storeURL(conversation.target, "prompt"))
+        PromptLedger.save(conversation.launch.prompt, to: sessions.store.promptURL(record.id))
     }
 
     func restore(_ conversation: Conversation) -> Bool {
-        guard !Self.startsFresh, let entries = savedEntries(conversation.target), !entries.isEmpty else { return false }
+        let id = conversation.record.id
+        guard !Self.startsFresh, let data = sessions.store.transcript(id), let entries = Transcript.decode(data), !entries.isEmpty else { return false }
         for entry in entries { conversation.transcript.append(entry) }
         renderAll(conversation)
-        if let note = PromptLedger.noteOnRestore(conversation.launch.prompt, storedAt: storeURL(conversation.target, "prompt")) {
+        if let note = PromptLedger.noteOnRestore(conversation.launch.prompt, storedAt: sessions.store.promptURL(id)) {
             add(.note(kind: .houseRules, text: note), to: conversation)
         }
-        if let id = try? String(contentsOf: storeURL(conversation.target, "session"), encoding: .utf8), !id.isEmpty {
-            conversation.session.resume(id.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let session = conversation.record.cliSessionID, !session.isEmpty {
+            conversation.session.resume(session)
         }
         return true
     }
 
-    /// The saved transcript, or an older build's rich text as a single entry.
-    private func savedEntries(_ target: ChatTarget) -> [TranscriptEntry]? {
-        if let data = try? Data(contentsOf: storeURL(target, "transcript.json")), let entries = Transcript.decode(data) { return entries }
-        guard let rtf = try? Data(contentsOf: storeURL(target, "rtf")), let text = NSAttributedString(rtf: rtf, documentAttributes: nil), text.length > 0 else { return nil }
-        return [.legacy(rtf: rtf)]
-    }
-
-    func forget(_ conversation: Conversation) {
-        guard !Self.startsFresh else { return }
-        for suffix in ["transcript.json", "rtf", "session", "prompt"] { try? FileManager.default.removeItem(at: storeURL(conversation.target, suffix)) }
-    }
-
     /// Keeps the transcript but not the Claude session it was resuming.
     func forgetSession(of conversation: Conversation) {
-        try? FileManager.default.removeItem(at: storeURL(conversation.target, "session"))
+        conversation.record.cliSessionID = nil
+    }
+
+    /// Brings conversations saved before sessions into the store, for repos not brought over yet; pins follow.
+    /// Returns true when something came over.
+    @discardableResult
+    func migrateSessions(repos: [Repo], pins: PinStore) -> Bool {
+        guard !Self.startsFresh, !repos.isEmpty else { return false }
+        let moved = SessionMigration.run(
+            conversations: Self.legacyConversationsFolder, logs: AppSupport.folder.appendingPathComponent("logs"),
+            into: sessions.store, repos: repos.map { SessionMigration.Repo(name: $0.name, path: $0.id) }
+        )
+        guard !moved.isEmpty else { return false }
+        for (old, new) in moved { pins.copy(from: old, to: new) }
+        sessions.reload()
+        return true
     }
 }

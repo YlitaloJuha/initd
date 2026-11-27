@@ -57,7 +57,7 @@ extension MainWindowController {
         case "readonly": // "readonly:<ref>|<question>"
             guard !argument.isEmpty, let repo = store.selected else { break }
             let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
-            chat.show(ChatTarget(repo: repo, readOnlyRef: bits[0], author: nil, home: store.home?.url))
+            chat.showReadOnly(repo, ref: bits[0], author: nil, home: store.home?.url)
             if bits.count > 1 { chat.send(bits[1]) }
         case "pins":
             pin(Pin(kind: .quote, title: "From house-rules.md", value: "Tests never sleep and never read the wall clock."))

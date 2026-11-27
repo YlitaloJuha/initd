@@ -1,14 +1,28 @@
 import AppKit
 
-/// What a conversation is about: a repo, or one read-only branch of it that belongs to someone else.
+/// Which session a conversation is: its repo, where it runs, and whether it only looks at someone else's branch.
+/// The changing parts of a session (title, turns, model) live in `Conversation.record`.
 struct ChatTarget {
     let repo: Repo
+    /// The session's id (`SessionRecord.id`): the key for its conversation, files, pins and needs-you state.
+    let sessionID: String
     var readOnlyRef: String?
     var author: String?
+    /// Where the agent runs: the repo's folder, or the session's own worktree.
+    let workingCopy: URL
     /// The user's home repo, when there is one: its house rules are given to the session.
     var home: URL?
 
-    var id: String { repo.id + "@" + (readOnlyRef ?? "") }
+    init(repo: Repo, session: SessionRecord, home: URL?) {
+        self.repo = repo
+        sessionID = session.id
+        readOnlyRef = session.readOnlyRef
+        author = session.author
+        workingCopy = URL(fileURLWithPath: session.workingCopy)
+        self.home = home
+    }
+
+    var id: String { sessionID }
     var isReadOnly: Bool { readOnlyRef != nil }
     var title: String { readOnlyRef ?? repo.name }
 }
@@ -21,10 +35,15 @@ extension ChatTarget {
     }
 }
 
-/// One conversation per target. Each owns its text storage and its `claude` process, so a session
+/// One conversation per session. Each owns its text storage and its `claude` process, so a session
 /// keeps streaming while you look elsewhere and is simply there when you come back.
 final class Conversation {
     let target: ChatTarget
+    /// The session as the sidebar lists it; `onRecordChange` keeps the index (and the disk) current.
+    var record: SessionRecord { didSet { if record != oldValue { onRecordChange?(self) } } }
+    var onRecordChange: ((Conversation) -> Void)?
+    /// When it last came to the front; idle processes of the sessions shown least recently end first.
+    var lastShown = Date()
     let storage = NSTextStorage()
     /// The conversation as entries (prompts, steps, replies, notes); `storage` is their rendering.
     let transcript = Transcript()
@@ -81,8 +100,14 @@ final class Conversation {
     private let inputs: SessionInputs
 
     // Composer controls and status.
-    /// The model and effort chosen for this conversation, kept beside its transcript; nil follows Settings.
-    var meta: ConversationMeta { didSet { saveMeta() } }
+    /// The model and effort chosen for this conversation, kept in its session record; nil follows Settings.
+    var meta: ConversationMeta {
+        get { ConversationMeta(model: record.model, effort: record.effort) }
+        set {
+            record.model = newValue.model
+            record.effort = newValue.effort
+        }
+    }
     /// The latest `get_context_usage` reply.
     var contextUsage: ContextUsage?
     /// The CLI's live phrase for the running turn (`system/task_summary`), cleared when it says so.
@@ -101,16 +126,16 @@ final class Conversation {
     /// After an undo: one line of data that goes before the next message, so Claude knows its edits were taken back.
     var undoContext: String?
 
-    init(target: ChatTarget) {
+    init(target: ChatTarget, record: SessionRecord) {
         self.target = target
+        self.record = record
         // Built in one place, `SessionAssembler`, which the Home screen also shows.
         inputs = target.sessionInputs
         launch = SessionAssembler.launch(inputs)
         houseRules = launch.prompt.parts.first { $0.kind == .houseRules }?.source
-        meta = Self.loadMeta(target)
         let inputs = inputs
         var launchOptions: (String) -> LaunchOptions = { _ in LaunchOptions() }
-        session = ClaudeSession(directory: target.repo.url) { mode in SessionAssembler.launch(inputs, launchOptions(mode)) }
+        session = ClaudeSession(directory: target.workingCopy) { mode in SessionAssembler.launch(inputs, launchOptions(mode)) }
         launchOptions = { [weak self] mode in self?.launchOptions(permissionMode: mode) ?? LaunchOptions(permissionMode: mode) }
     }
 
@@ -153,33 +178,6 @@ final class Conversation {
     private static func nonEmpty(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         return text
-    }
-
-    // MARK: Meta
-
-    private static let metaFolder: URL = {
-        let folder = AppSupport.folder.appendingPathComponent("conversations")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }()
-
-    /// Beside the transcript, named the same way (`<repo>-<hash>.meta`).
-    private static func metaURL(_ target: ChatTarget) -> URL {
-        var hash: UInt64 = 5381
-        for byte in target.id.utf8 { hash = hash &* 33 &+ UInt64(byte) }
-        return metaFolder.appendingPathComponent("\(target.repo.name)-\(String(hash, radix: 16)).meta")
-    }
-
-    private static func loadMeta(_ target: ChatTarget) -> ConversationMeta {
-        (try? Data(contentsOf: metaURL(target))).flatMap { try? JSONDecoder().decode(ConversationMeta.self, from: $0) } ?? ConversationMeta()
-    }
-
-    private func saveMeta() {
-        if meta == ConversationMeta() {
-            try? FileManager.default.removeItem(at: Self.metaURL(target))
-        } else if let data = try? JSONEncoder().encode(meta) {
-            try? data.write(to: Self.metaURL(target), options: .atomic)
-        }
     }
 
     /// Matches the CLI's echo of a message to the prompt it belongs to. The CLI keeps the uuid the app sent; should a
