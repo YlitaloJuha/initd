@@ -60,6 +60,8 @@ enum MainMenu {
         add(m, "Reopen Closed Tab", #selector(MainWindowController.reopenClosedReaderTab(_:)), "t", [.command, .shift])
         add(m, "Keep Tab Open", #selector(MainWindowController.keepReaderTabOpen(_:)))
         m.addItem(.separator())
+        add(m, "Save", #selector(MainWindowController.saveReaderTab(_:)), "s")
+        m.addItem(.separator())
         add(m, "Close Tab", #selector(MainWindowController.closeReaderTab(_:)), "w")
         add(m, "Close Other Tabs", #selector(MainWindowController.closeOtherReaderTabs(_:)), "w", [.command, .option])
         add(m, "Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift])
@@ -77,6 +79,7 @@ enum MainMenu {
         // The find bar of whatever has focus: the conversation, a file in the reader. Each item's tag is its action.
         let finds: [(String, NSTextFinder.Action, String, NSEvent.ModifierFlags)] = [
             ("Find…", .showFindInterface, "f", [.command]),
+            ("Find and Replace…", .showReplaceInterface, "f", [.command, .option]), // in a file being edited
             ("Find Next", .nextMatch, "g", [.command]),
             ("Find Previous", .previousMatch, "g", [.command, .shift]),
             ("Use Selection for Find", .setSearchString, "e", [.command]),

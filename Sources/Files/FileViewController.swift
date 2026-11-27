@@ -27,7 +27,9 @@ enum MarkdownMode: String {
 }
 
 /// The reader's document: one file's text, a rendered markdown file, a diff, an image, or a short message.
-/// The tab strip and the breadcrumb above it belong to `ReaderViewController`; this view only shows and scrolls.
+/// The tab strip and the breadcrumb above it belong to `ReaderViewController`; this view shows, scrolls, and lets
+/// a file's text be edited lightly: code and a markdown file's Source, through the tab's `EditBuffer`, whose
+/// storage is put into the text view while the tab is in front. Diffs, reviews and rendered markdown stay read-only.
 final class FileViewController: NSViewController, NSTextViewDelegate {
     /// The caret or selection moved in code (nil for prose, images and messages): for the status bar.
     var onSelection: ((TextSelection?) -> Void)?
@@ -41,7 +43,13 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     var onMenu: ((NSMenu) -> NSMenu)?
 
     private let scrollView = NSTextView.scrollableTextView()
-    private var textView: NSTextView { scrollView.documentView as! NSTextView }
+    var textView: NSTextView { scrollView.documentView as! NSTextView }
+    /// The storage for everything that is not edited (prose, diffs, read-only files). Held here, as each buffer
+    /// is held by its owner: a layout manager does not keep its text storage alive.
+    private var readOnlyStorage: NSTextStorage?
+    /// The edit buffer of the document shown (nil when it cannot be edited); shown while the text is code or
+    /// a markdown file's Source.
+    private var fileBuffer: EditBuffer?
     private let imageView = NSImageView()
     private let imageArea = FlatView(Theme.background)
     private var message: NSView?
@@ -71,6 +79,22 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         textView.isRichText = true
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
+        readOnlyStorage = textView.textStorage
+        // Code is typed as it is: nothing replaced, corrected or completed on the way in.
+        textView.allowsUndo = true
+        textView.smartInsertDeleteEnabled = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        textView.inlinePredictionType = .no
+        textView.usesFontPanel = false
+        textView.insertionPointColor = Theme.text
         textView.drawsBackground = true
         textView.backgroundColor = Theme.background
         textView.delegate = self
@@ -157,7 +181,9 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     // MARK: Showing
 
     /// Replaces what is shown. `topLine` puts that line at the top; nil keeps the place when the same file reloads.
-    func show(_ document: ReaderDocument, topLine: Int?) {
+    /// `buffer` is the file's edit buffer when it can be edited: its text is shown instead of the document's for
+    /// code and markdown Source, with the caret where it was left.
+    func show(_ document: ReaderDocument, topLine: Int?, buffer: EditBuffer? = nil) {
         loadViewIfNeeded()
         let keepY = topLine == nil ? scrollView.contentView.bounds.origin.y : nil
         let keepLine = topLine == nil && isCode ? self.topLine : nil
@@ -165,6 +191,12 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         message = nil
         markToken += 1
         current = document
+        if let leaving = self.buffer {
+            // Typing in the buffer that leaves ends as an undo step, in its own undo history.
+            leaving.selection = textView.selectedRange()
+            textView.breakUndoCoalescing()
+        }
+        fileBuffer = buffer
         setGutterMarks(nil) // the reader works them out again for the new text
         isMarkdown = false
         followsWrapSetting = false
@@ -172,10 +204,11 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         switch document {
         case .text(let text, let prose, _, let headings, let offsets, let source):
             if prose, let source, MarkdownMode.current == .source {
-                showText(source, prose: false, code: true)
-                self.headings = headings
-                let raw = source.string as NSString
-                headingOffsets = headings.map { Self.start(ofLine: $0.line, in: raw) }
+                if let buffer { showBuffer(buffer) } else { showText(source, prose: false, code: true) }
+                refreshHeadings()
+            } else if !prose, let buffer {
+                followsWrapSetting = true
+                showBuffer(buffer)
             } else {
                 followsWrapSetting = !prose
                 showText(text, prose: prose, code: !prose)
@@ -199,21 +232,67 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         }
 
         guard !scrollView.isHidden else { return }
+        // An edited file keeps its caret; scrolling to the place it was read at must not move it.
+        let select = self.buffer == nil
         if let topLine {
-            scroll(toLine: topLine, placement: .top)
+            scroll(toLine: topLine, placement: .top, select: select)
         } else if let keepLine {
-            scroll(toLine: keepLine, placement: .top)
+            scroll(toLine: keepLine, placement: .top, select: select)
         } else if let keepY {
             scrollTo(y: keepY)
         }
         reportSelection()
     }
 
+    /// The edit buffer whose text is on screen, if any.
+    var buffer: EditBuffer? {
+        guard let fileBuffer, textView.textStorage === fileBuffer.storage else { return nil }
+        return fileBuffer
+    }
+
+    /// The headings of a markdown file's Source, from the text as it is now (after edits too).
+    func refreshHeadings() {
+        guard isCode, case .text(_, true, _, _, _, let source?) = current else { return }
+        let raw = (buffer?.storage.string ?? source.string) as NSString
+        headings = MarkdownOutline.headings(in: raw as String)
+        headingOffsets = headings.map { Self.start(ofLine: $0.line, in: raw) }
+    }
+
+    /// Puts a storage into the text view.
+    private func use(_ storage: NSTextStorage?, buffer: EditBuffer?) {
+        guard let storage else { return }
+        if textView.textStorage !== storage {
+            textView.layoutManager?.replaceTextStorage(storage)
+            (scrollView.verticalRulerView as? LineNumberRuler)?.textStorageChanged()
+        }
+        textView.isEditable = buffer != nil
+    }
+
+    /// Code being edited: the buffer's own storage, caret and undo.
+    private func showBuffer(_ buffer: EditBuffer) {
+        isProse = false
+        isCode = true
+        headings = []
+        headingOffsets = []
+        scrollView.isHidden = false
+        imageArea.isHidden = true
+        textView.textContainer?.lineFragmentPadding = 0
+        updateInsets()
+        use(buffer.storage, buffer: buffer)
+        let length = buffer.storage.length
+        let location = min(buffer.selection.location, length)
+        textView.setSelectedRange(NSRange(location: location, length: min(buffer.selection.length, length - location)))
+        scrollView.rulersVisible = true
+        scrollView.verticalRulerView?.needsDisplay = true
+        view.needsLayout = true
+    }
+
     /// Colours that arrived after the code was shown plain: put in place, keeping the scroll and the selection.
     /// Only attributes change, and the place is kept by character, not by height: the layout below the screen is an
     /// estimate, so the same height can be a different line once the text is laid out again.
     func applyColours(_ coloured: NSAttributedString) {
-        guard isCode, !isMarkdown, !scrollView.isHidden, let storage = textView.textStorage,
+        // An edited file colours itself (`EditBuffer`).
+        guard isCode, !isMarkdown, !scrollView.isHidden, buffer == nil, let storage = textView.textStorage,
               storage.length == coloured.length, storage.string == coloured.string
         else { return }
         let top = topCharacter
@@ -237,13 +316,16 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     }
 
     /// Preview | Source for a markdown file: shows the other view at the same heading, and remembers the choice.
-    func setMarkdownMode(_ mode: MarkdownMode) {
+    /// `rendered` is the Preview of the edited text, when it has unsaved edits (the reader renders it).
+    func setMarkdownMode(_ mode: MarkdownMode, rendered: ReaderDocument? = nil) {
         guard isMarkdown, let current, mode != MarkdownMode.current else { return }
         let atTop = topCharacter
-        let heading = MarkdownOutline.path(at: atTop, headings: headings, offsets: headingOffsets).last.flatMap { headings.firstIndex(of: $0) }
+        let heading = MarkdownOutline.path(at: atTop, headings: headings, offsets: headingOffsets).last
         MarkdownMode.current = mode
-        show(current, topLine: 1)
-        if let heading, atTop > 0 { scroll(toHeading: heading, mark: false) }
+        if let buffer { buffer.selection = textView.selectedRange() }
+        show(rendered ?? current, topLine: 1, buffer: fileBuffer)
+        // The same heading by title: after edits its place in the other view is found again.
+        if let heading, atTop > 0, let index = headings.firstIndex(where: { $0.title == heading.title }) { scroll(toHeading: index, mark: false) }
     }
 
     private var openAction: EmptyState.Action {
@@ -259,6 +341,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         imageArea.isHidden = true
         textView.textContainer?.lineFragmentPadding = 0
         updateInsets()
+        use(readOnlyStorage, buffer: nil)
         textView.textStorage?.setAttributedString(text)
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         scrollView.rulersVisible = code
@@ -272,6 +355,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         current = nil
         headings = []
         headingOffsets = []
+        use(readOnlyStorage, buffer: nil)
         textView.textStorage?.setAttributedString(NSAttributedString())
         imageView.image = image
         imageView.setAccessibilityLabel("Image")
@@ -285,6 +369,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         current = nil
         headings = []
         headingOffsets = []
+        use(readOnlyStorage, buffer: nil)
         textView.textStorage?.setAttributedString(NSAttributedString())
         scrollView.isHidden = true
         imageArea.isHidden = true
@@ -334,9 +419,9 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
 
     enum Placement { case top, third }
 
-    func scroll(toLine line: Int, placement: Placement, mark: Bool = false) {
+    func scroll(toLine line: Int, placement: Placement, mark: Bool = false, select: Bool = true) {
         guard let text = textView.textStorage?.string as NSString? else { return }
-        scroll(toCharacter: Self.start(ofLine: line, in: text), placement: placement, mark: mark)
+        scroll(toCharacter: Self.start(ofLine: line, in: text), placement: placement, mark: mark, select: select)
     }
 
     func scroll(toHeading index: Int, mark: Bool) {
@@ -396,6 +481,59 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
 
     func textViewDidChangeSelection(_ notification: Notification) {
         reportSelection()
+    }
+
+    /// Each edited file has its own undo history; everything else uses the window's.
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        buffer?.undo ?? view.window?.undoManager
+    }
+
+    func textDidChange(_ notification: Notification) {
+        buffer?.finishEdit()
+    }
+
+    /// Return keeps the line's indentation; Tab and ⇧Tab indent with the file's own (`IndentStyle`).
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard let buffer, textView.isEditable else { return false }
+        let text = textView.string as NSString
+        let selection = textView.selectedRange()
+        let lineStart = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+        let beforeCaret = text.substring(with: NSRange(location: lineStart, length: selection.location - lineStart))
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            textView.insertText(IndentStyle.newline(beforeCaret: beforeCaret, lineEnding: buffer.format.lineEnding.rawValue), replacementRange: selection)
+        case #selector(NSResponder.insertTab(_:)):
+            let lines = text.lineRange(for: selection)
+            if selection.length > 0, text.substring(with: selection).contains(where: \.isNewline) || selection == lines {
+                shiftLines(in: true, buffer.indent)
+            } else {
+                textView.insertText(buffer.indent.tabInsertion(beforeCaret: beforeCaret), replacementRange: selection)
+            }
+        case #selector(NSResponder.insertBacktab(_:)):
+            shiftLines(in: false, buffer.indent)
+        default:
+            return false
+        }
+        textView.scrollRangeToVisible(textView.selectedRange())
+        return true
+    }
+
+    /// Indents or outdents every line the selection touches by one level, as one undo step, and selects them.
+    private func shiftLines(in inward: Bool, _ style: IndentStyle) {
+        let text = textView.string as NSString
+        let lines = text.lineRange(for: textView.selectedRange())
+        var shifted = ""
+        text.enumerateSubstrings(in: lines, options: [.byLines, .substringNotRequired]) { _, line, enclosing, _ in
+            let content = text.substring(with: line)
+            let ending = text.substring(with: NSRange(location: NSMaxRange(line), length: NSMaxRange(enclosing) - NSMaxRange(line)))
+            shifted += (inward ? style.indented(content) : style.outdented(content)) + ending
+        }
+        guard shifted != text.substring(with: lines), textView.shouldChangeText(in: lines, replacementString: shifted) else { return }
+        textView.textStorage?.replaceCharacters(in: lines, with: shifted)
+        textView.didChangeText()
+        let length = (shifted as NSString).length
+        let trailing = shifted.hasSuffix("\r\n") ? 2 : shifted.hasSuffix("\n") || shifted.hasSuffix("\r") ? 1 : 0
+        textView.setSelectedRange(NSRange(location: lines.location, length: length - trailing))
     }
 
     private func reportSelection() {

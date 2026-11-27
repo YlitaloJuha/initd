@@ -72,12 +72,19 @@ extension ReaderViewController {
             reviewModel = nil
         }
         updateCommentBar()
+        let lines: Int = if case .text(_, _, let count, _, _, _) = result { count } else { 0 }
+        refreshGutter(for: tab, lines: lines)
+    }
+
+    /// The gutter marks of a file against the last commit, worked out off the main thread: when it shows, and after
+    /// it is saved (`lines` counts a new file's lines; nil counts the text shown).
+    func refreshGutter(for tab: ReaderTab, lines: Int? = nil) {
         gutter = nil
         gutterToken += 1
         guard tab.kind == .file, document.isCode, let repo, let relative = rootPath.flatMap({ ReaderPaths.relative(tab.path, to: $0) }) else { return }
         let token = gutterToken
         let untracked = gitLetter?(relative) == "U"
-        let lines: Int = if case .text(_, _, let count, _, _, _) = result { count } else { 0 }
+        let lines = lines ?? LineIndex(document.textView.string).lineCount(length: (document.textView.string as NSString).length)
         let root = repo.url
         Task { @MainActor in
             let marks = await Task.detached(priority: .utility) { untracked ? GutterMarks.allAdded(lines: lines) : TurnGit.gutter(path: relative, root: root) }.value

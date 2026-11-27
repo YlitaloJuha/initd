@@ -121,15 +121,28 @@ enum ReaderDocument {
         guard bytes <= maxBytes else { return .done(.tooLarge(bytes: bytes)) }
         guard let data = try? Data(contentsOf: url) else { return .done(.missing) }
         guard let text = String(data: data, encoding: .utf8), !data.contains(0) else { return .done(.notText) }
-        if kind == .markdown {
-            let rendered = NSMutableAttributedString(attributedString: ReaderMarkdown.render(text, style: style, folder: url.deletingLastPathComponent()))
-            if let root { ChatStyle.linkCodeSpans(rendered, root: root) }
-            let headings = MarkdownOutline.headings(in: text)
-            let source = NSMutableAttributedString(string: text, attributes: attributes)
-            Highlighter.apply(Tokenizer.tokens(in: source.mutableString, language: .markdown), to: source)
-            return .done(.text(rendered, prose: true, lines: lineCount(text), headings: headings, offsets: MarkdownOutline.locate(headings, in: rendered.string), source: source))
-        }
+        if kind == .markdown { return .done(renderMarkdown(text, file: url, attributes: attributes, style: style, root: root)) }
         return .code(text, NSAttributedString(string: text, attributes: attributes), lines: lineCount(text))
+    }
+
+    /// A markdown file's text, rendered for the Preview and coloured for the Source. Runs off the main thread.
+    private static func renderMarkdown(_ text: String, file url: URL, attributes: [NSAttributedString.Key: Any], style: ReaderMarkdownStyle, root: URL?) -> ReaderDocument {
+        let rendered = NSMutableAttributedString(attributedString: ReaderMarkdown.render(text, style: style, folder: url.deletingLastPathComponent()))
+        if let root { ChatStyle.linkCodeSpans(rendered, root: root) }
+        let headings = MarkdownOutline.headings(in: text)
+        let source = NSMutableAttributedString(string: text, attributes: attributes)
+        Highlighter.apply(Tokenizer.tokens(in: source.mutableString, language: .markdown), to: source)
+        return .text(rendered, prose: true, lines: lineCount(text), headings: headings, offsets: MarkdownOutline.locate(headings, in: rendered.string), source: source)
+    }
+
+    /// The Preview of a markdown file's text as edited, before it is saved.
+    @MainActor
+    static func markdown(_ text: String, file url: URL, root: URL?) async -> ReaderDocument {
+        let attributes = codeAttributes
+        let style = ReaderMarkdownStyle.current
+        return await Task.detached(priority: .userInitiated) {
+            Unchecked(renderMarkdown(text, file: url, attributes: attributes, style: style, root: root))
+        }.value.value
     }
 
     /// Lines in the file as an editor counts them: a final newline does not start another line.

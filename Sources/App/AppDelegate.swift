@@ -54,6 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AboutWindow.show()
     }
 
+    /// Files with unsaved edits are asked about first (Save / Don't Save / Cancel).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let controller = windowController, controller.reader.hasUnsavedChanges else { return .terminateNow }
+        controller.confirmQuit { NSApp.reply(toApplicationShouldTerminate: $0) }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         windowController?.shutdown()
     }

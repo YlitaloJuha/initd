@@ -13,6 +13,8 @@ struct TabStripItem: Equatable {
     var changed = false
     /// The file is gone: the title turns `removed`.
     var deleted = false
+    /// Edited and not saved: a dot in the text colour in the close slot (it wins over `changed`).
+    var unsaved = false
 }
 
 /// What the chip at the end of the strip says while the conversation is out of view.
@@ -310,10 +312,11 @@ private final class TabItemView: NSView {
         icon.contentTintColor = isActive ? Theme.text : Theme.muted
         toolTip = item.tooltip
         close.tabActive = isActive
-        close.showsDot = item.changed
+        close.showsDot = item.changed || item.unsaved
+        close.dotColour = item.unsaved ? Theme.text : Theme.modified
         close.setAccessibilityLabel("Close tab \(item.title)")
         setAccessibilityLabel("Tab \(item.title)")
-        setAccessibilityValue(item.isPreview ? "Preview" : nil)
+        setAccessibilityValue(item.unsaved ? "Unsaved" : item.isPreview ? "Preview" : nil)
         setAccessibilitySelected(isActive)
         let natural = Space.s + Space.xs + IconSize.box + Metric.iconGap + ceil(title.size().width) + Metric.tabCloseSlot
         width.constant = min(Metric.tabMaxWidth, max(Metric.tabMinWidth, natural))
@@ -383,13 +386,14 @@ private final class TabItemView: NSView {
     @objc private func closePressed() { onClose?() }
 }
 
-/// The close slot of a tab: an `xmark` on the active tab and on hover, a `modified` dot when the file changed
-/// since you looked (the dot turns back into the `xmark` under the pointer), nothing otherwise. It stays in the
-/// accessibility tree even when it draws nothing.
+/// The close slot of a tab: an `xmark` on the active tab and on hover, a dot when the file has unsaved edits
+/// (text colour) or changed since you looked (`modified`); the dot turns back into the `xmark` under the pointer.
+/// Nothing otherwise. It stays in the accessibility tree even when it draws nothing.
 private final class TabCloseButton: NSButton {
     var tabActive = false { didSet { needsDisplay = true } }
     var tabHovered = false { didSet { needsDisplay = true } }
     var showsDot = false { didSet { needsDisplay = true } }
+    var dotColour = Theme.modified { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
 
     init() {
@@ -415,7 +419,7 @@ private final class TabCloseButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let box = NSRect(x: (bounds.width - Metric.headerAction) / 2, y: (bounds.height - Metric.headerAction) / 2, width: Metric.headerAction, height: Metric.headerAction)
         if showsDot && !hovering {
-            Theme.modified.setFill()
+            dotColour.setFill()
             let dot = IconSize.dot
             NSBezierPath(ovalIn: NSRect(x: box.midX - dot / 2, y: box.midY - dot / 2, width: dot, height: dot)).fill()
             return

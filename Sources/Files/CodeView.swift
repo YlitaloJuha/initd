@@ -52,10 +52,11 @@ final class LineNumberRuler: NSRulerView {
         clipsToBounds = true
         ruleThickness = 32
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: textView.textStorage, queue: nil) { [weak self] note in
-            guard let self, let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
-            self.linesAreCurrent = false
-            self.queueRefresh()
+        // Any storage: the reader swaps in each edited file's own storage (`EditBuffer`), so only the one shown counts.
+        observers.append(center.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: nil, queue: nil) { [weak self] note in
+            guard let self, let storage = note.object as? NSTextStorage, storage === self.textView?.textStorage,
+                  storage.editedMask.contains(.editedCharacters) else { return }
+            self.textStorageChanged()
         })
         observers.append(center.addObserver(forName: NSTextView.didChangeSelectionNotification, object: textView, queue: nil) { [weak self] _ in
             self?.needsDisplay = true
@@ -70,6 +71,12 @@ final class LineNumberRuler: NSRulerView {
     }
 
     override var requiredThickness: CGFloat { ruleThickness }
+
+    /// The text changed, or another storage was put in: the line starts are worked out again.
+    func textStorageChanged() {
+        linesAreCurrent = false
+        queueRefresh()
+    }
 
     /// Only the gutter: no ruler border, nothing outside the bounds.
     override func draw(_ dirtyRect: NSRect) {
@@ -276,7 +283,7 @@ enum Highlighter {
         text.endEditing()
     }
 
-    private static func styled(_ font: NSFont, _ kind: SyntaxKind) -> NSFont? {
+    static func styled(_ font: NSFont, _ kind: SyntaxKind) -> NSFont? {
         let traits: NSFontDescriptor.SymbolicTraits
         switch kind {
         case .heading, .strong: traits = .bold
