@@ -235,8 +235,12 @@ extension MainWindowController {
             let base = "origin/" + form.base
             let log = await Shell.run("git", ["log", "--format=%s%n%n%b", "\(base)..\(form.head)"], in: repo.url)
             let stat = await Shell.run("git", ["diff", "--stat", "\(base)...\(form.head)"], in: repo.url)
-            guard log.ok, !log.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                pullRequests.note = .init(text: "\(form.head) has no commits that \(form.base) lacks.", failed: true)
+            guard log.ok else {
+                pullRequests.note = .init(text: "Couldn't compare \(form.head) with \(base): \(Self.firstLine(log.error))", failed: true)
+                return
+            }
+            guard !log.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                pullRequests.note = .init(text: "\(form.head) has no commits that \(base) lacks.", failed: true)
                 return
             }
             let request = PRCreate.draftRequest(base: form.base, head: form.head, commits: log.output, files: stat.output)
