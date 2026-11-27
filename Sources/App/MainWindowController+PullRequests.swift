@@ -12,6 +12,7 @@ import AppKit
 ///   -open prfile:<file>         that pull request's file as a diff in the editor (fetches what it needs): its path,
 ///                               its name, or its place in the list from 1
 ///   -open prconversation        its conversation as a page in the editor
+///   -open prcheckout            presses Check out (git only: it fetches and switches the repo's branch)
 ///   -open prreview:<text>       type in its review box (nothing is published)
 ///   -open prcreate              the create form; `prdraft` presses ✦ Write with Claude
 ///
@@ -124,13 +125,14 @@ extension MainWindowController {
         for step in PRGit.checkout(number: details.number, head: details.head, crossRepository: details.crossRepository, existsLocally: exists) {
             let result = await Shell.run("git", step, in: repo.url, timeout: 60)
             guard result.ok else {
-                let line = result.error.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
-                pullRequests.note = .init(text: "git \(step.first ?? "") said: \(line ?? "it stopped without saying why")", failed: true)
+                pullRequests.note = .init(text: PRGit.problem(result.error, branch: local), failed: true)
                 return
             }
         }
         pullRequests.note = .init(text: "On \(local) in \(repo.name) now.")
+        // As the branch menu does after a switch: the repo's branches read again, and its conversation shown afresh.
         store.refresh()
+        if store.selected?.id == repo.id { chat.showRepo(repo) }
         refreshChanges()
     }
 
@@ -315,10 +317,11 @@ extension MainWindowController {
                 guard let found = all.first(where: { $0.id == argument || "\($0.repoName)#\($0.number)" == argument }) else { return }
                 self.showPullRequest(found.id)
             }
-        case "prfile", "prconversation", "prreview":
+        case "prfile", "prconversation", "prreview", "prcheckout":
             Task { @MainActor in
                 guard let details = await self.pullRequestInFront() else { return }
                 switch name {
+                case "prcheckout": await self.checkOutPullRequest(details)
                 case "prfile":
                     // A path, a file's name, or its place in the list from 1.
                     let file = details.files.first { $0.path == argument } ?? details.files.first { ($0.path as NSString).lastPathComponent == argument }

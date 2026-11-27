@@ -71,4 +71,21 @@ enum PRGit {
     static func branchExists(_ name: String) -> [String] {
         ["rev-parse", "--verify", "--quiet", "refs/heads/\(name)"]
     }
+
+    /// What went wrong with a step of Check out, in words: the files whose uncommitted changes stand in the way, a
+    /// branch that another worktree has, else git's own first line without its "error:".
+    static func problem(_ error: String, branch: String) -> String {
+        let lines = error.components(separatedBy: "\n")
+        if error.contains("would be overwritten by checkout") {
+            let files = lines.filter { $0.hasPrefix("\t") }.map { $0.trimmingCharacters(in: .whitespaces) }
+            let named = files.isEmpty ? "files here" : PRPaths.list(files)
+            return "Your uncommitted changes to \(named) would be overwritten. Commit them first, then check out again."
+        }
+        if error.contains("is already used by worktree") || error.contains("is already checked out at") {
+            return "\(branch) is checked out in another worktree."
+        }
+        let first = lines.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        let plain = ["error: ", "fatal: "].reduce(first) { $0.hasPrefix($1) ? String($0.dropFirst($1.count)) : $0 }
+        return plain.isEmpty ? "git stopped without saying why." : "git said: \(plain)"
+    }
 }

@@ -221,6 +221,16 @@ final class PRToolWindowTests: XCTestCase {
         }
     }
 
+    func testCheckOutProblemsInWords() {
+        let local = "error: Your local changes to the following files would be overwritten by checkout:\n\tREADME.md\n\tsrc/cart.ts\nPlease commit your changes or stash them before you switch branches.\nAborting\n"
+        XCTAssertEqual(PRGit.problem(local, branch: "chore/ci-cache"),
+                       "Your uncommitted changes to README.md, src/cart.ts would be overwritten. Commit them first, then check out again.")
+        XCTAssertEqual(PRGit.problem("fatal: 'chore/ci-cache' is already used by worktree at '/w/x'\n", branch: "chore/ci-cache"),
+                       "chore/ci-cache is checked out in another worktree.")
+        XCTAssertEqual(PRGit.problem("\nfatal: couldn't find remote ref chore/x\n", branch: "chore/x"), "git said: couldn't find remote ref chore/x")
+        XCTAssertEqual(PRGit.problem("", branch: "x"), "git stopped without saying why.")
+    }
+
     // MARK: What publishes
 
     func testReviewNeedsWordsWhereGitHubDoes() {
