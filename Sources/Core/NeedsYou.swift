@@ -1,8 +1,8 @@
 import Foundation
 
 /// One state per conversation, decided from facts the app already has, and the same state on every surface: the
-/// sidebar's repo rows, the reader's chip, the Dock badge, the menu bar item, notifications and Go ▸ Next That
-/// Needs You. Nothing here guesses: a state follows from whether a turn runs, what waits for an answer,
+/// session tabs, the repo menu, the reader's chip, the Dock badge, the menu bar item, notifications and Go ▸ Next
+/// That Needs You. Nothing here guesses: a state follows from whether a turn runs, what waits for an answer,
 /// how the last turn ended and whether the user has looked since.
 enum NeedsYou {
     /// What a conversation waits for. Only these count as "needs you" (the Dock badge, the accent).

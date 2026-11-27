@@ -30,10 +30,11 @@ import CoreGraphics
 //                island 8 the conversation and tool windows. They are islands on the frame, Metric.islandGap (6)
 //                apart; sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
 //   Layout       JetBrains Air style: main toolbar (repo, branch, search everywhere, run) on the frame; tool-window
-//                strips (Metric.toolStrip) on both edges; the conversation is the centre island, with one tool window
-//                per side around it (sessions, project or commit left; the editor, pins or browser right; run or
-//                problems below). The editor opens with the first file and folds away with the last tab; status bar
-//                along the foot.
+//                strips (Metric.toolStrip) on both edges; the conversation is the centre island, its sessions as tabs
+//                along its top (Metric.tabStrip, the reader's tab strip), with one tool window per side around it
+//                (project, commit, branches or pull requests left; the editor, pins or browser right; run or problems
+//                below). The editor opens with the first file and folds away with the last tab; status bar along the
+//                foot.
 //   Motion       Motion.<duration> with Animation.token(curve, duration). Check reduce motion: fade instead of move.
 //
 // RULES

@@ -36,7 +36,7 @@ extension ChatTarget {
 /// keeps streaming while you look elsewhere and is simply there when you come back.
 final class Conversation {
     let target: ChatTarget
-    /// The session as the sidebar lists it; `onRecordChange` keeps the index (and the disk) current.
+    /// The session as its tab shows it; `onRecordChange` keeps the index (and the disk) current.
     var record: SessionRecord { didSet { if record != oldValue { onRecordChange?(self) } } }
     var onRecordChange: ((Conversation) -> Void)?
     /// When it last came to the front; idle processes of the sessions shown least recently end first.

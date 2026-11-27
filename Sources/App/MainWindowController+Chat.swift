@@ -53,7 +53,7 @@ extension MainWindowController {
         case "steer": chat.previewSteer() // steers the first queued message, as its Steer button
         case "newSession": chat.newSession() // as Session ▸ New Conversation, also while a turn runs: archives this one
         case "history": chat.previewHistory() // three made-up earlier conversations, listed by the empty conversation
-        case "sessions": chat.previewSessions() // a made-up list in the sidebar: a split-off session, a read-only one, two put aside
+        case "sessions": chat.previewSessions() // a made-up list as tabs: a split-off session, one on its own branch, a read-only one, two put aside
         case "sessionsheet": presentNewSession() // the new-session sheet, as ⌘N
         case "splitoff": splitOffSession(nil) // the sheet, split off from the session in front
         case "startsession": // "startsession:<branch>|<message>": starts one as the sheet would; no branch when <branch> is empty
@@ -67,7 +67,33 @@ extension MainWindowController {
                     NSLog("startsession: %@", problem)
                 }
             }
-        case "earlier": sidebarActions.showEarlier = true // unfolds Earlier in the sidebar
+        case "earlier": // "earlier:<file>": the menu at the end of the session tabs (open and put aside) as text; "earlier" opens it
+            syncSessionTabs() // the tabs follow the sessions a moment later; an action chained after `sessions` reads them now
+            if argument.isEmpty {
+                // After the other actions: an open menu holds the main thread until it closes.
+                DispatchQueue.main.async { [weak self] in self?.sessionTabs.onMore?(self?.sessionTabs.more ?? NSView()) }
+            } else {
+                Self.writeMenuReport(sessionsMenu(), to: argument)
+            }
+        case "tabreport": // "tabreport:<file>[|<seconds>]": the session tabs as text (">" the active one, mark, kind, title, tooltip), after a wait if given
+            let parts = argument.split(separator: "|").map(String.init)
+            DispatchQueue.main.asyncAfter(deadline: .now() + (parts.count > 1 ? Double(parts[1]) ?? 0 : 0)) { [weak self] in
+                self?.writeTabReport(to: parts.first ?? argument)
+            }
+        case "tabmenu": // "tabmenu:<n>|<file>": the n-th session tab's right-click menu as text (1 is the first tab)
+            let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            syncSessionTabs()
+            guard bits.count == 2, let n = Int(bits[0]), sessionTabs.tabs.indices.contains(n - 1),
+                  let menu = sessionTabs.onMenu?(sessionTabs.tabs[n - 1].id) else { break }
+            Self.writeMenuReport(menu, to: bits[1])
+        case "closetab": // "closetab:<n>": the n-th session tab's ✕ (1 is the first tab), as clicked
+            syncSessionTabs()
+            guard let n = Int(argument), sessionTabs.tabs.indices.contains(n - 1) else { break }
+            sessionTabs.onClose?(sessionTabs.tabs[n - 1].id)
+        case "selecttab": // "selecttab:<n>": clicks the n-th session tab (1 is the first tab)
+            syncSessionTabs()
+            guard let n = Int(argument), sessionTabs.tabs.indices.contains(n - 1) else { break }
+            sessionTabs.onSelect?(sessionTabs.tabs[n - 1].id)
         case "repomenu": writeRepoMenuReport(to: argument) // "repomenu:<file>": the repo menu's items as text (a menu can't be pictured)
         case "reopen": chat.previewReopen(argument) // "reopen:2": the second most recent earlier conversation
         case "readonly": // "readonly:<ref>|<question>"

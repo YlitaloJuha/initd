@@ -24,7 +24,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     private(set) var current: Conversation? {
         didSet { if sessions.currentID != current?.target.id { sessions.currentID = current?.target.id } }
     }
-    /// Every session, saved and draft: what the sidebar lists.
+    /// Every session, saved and draft: what the session tabs and their menu list.
     let sessions = SessionIndex(fresh: ChatViewController.startsFresh)
 
     let scrollView = TranscriptScrollView()

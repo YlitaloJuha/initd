@@ -11,8 +11,8 @@ servers, completion or multi-cursor, and no terminal emulator.
 2. Summaries before detail.
 3. Quiet until something needs you.
 4. Fast and light: native AppKit and SwiftUI, nothing blocks the main thread, no web views for interface.
-5. It looks like JetBrains Air: the conversation is the centre, with sessions on the left and code opening on the
-   right when you open a file. A main toolbar (repo, branch, search everywhere, run) and tool-window strips sit on a
+5. It looks like JetBrains Air: the conversation is the centre, with its sessions as tabs above it and code opening on
+   the right when you open a file. A main toolbar (repo, branch, search everywhere, run) and tool-window strips sit on a
    grey frame a step lighter than the rounded islands, with Darcula syntax colours. Colours come only from `Theme`;
    no translucency, no system accent. The blue accent is reserved for Claude and for things that need the user (links
    are a cyan-blue so they never read as it). Glim, the mascot, acts out what Claude is doing; motion says something
@@ -23,13 +23,13 @@ servers, completion or multi-cursor, and no terminal emulator.
 
 | Path | What lives there |
 | --- | --- |
-| `Sources/App` | Window, menus, settings, Cmd-K palette, launch options. The IDE frame: `MainToolbar.swift` (repo, branch, search everywhere, run widgets), `ToolWindows.swift` (strips, panel hosts, run output), `MainWindowController+ToolWindows.swift` (which tool window shows, ⇧⇧, the run widget; the rules are `Core/ToolWindowLayout.swift`), `MainAreaViewController.swift` (the centre island with the conversation, the editor tool window, and the window's root). Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views) |
+| `Sources/App` | Window, menus, settings, Cmd-K palette, launch options. The IDE frame: `MainToolbar.swift` (repo, branch, search everywhere, run widgets), `ToolWindows.swift` (strips, panel hosts, run output), `MainWindowController+ToolWindows.swift` (which tool window shows, ⇧⇧, the run widget; the rules are `Core/ToolWindowLayout.swift`), `MainAreaViewController.swift` (the centre island with the session tabs and the conversation, the editor tool window, and the window's root). Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views) |
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run` |
-| `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; records, order and storage in `Core/SessionRecord.swift`, `SessionStore.swift`) |
+| `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; their tabs above the conversation, `SessionTabStrip`, the reader's tab strip with a state mark per tab; which sessions are tabs, their order, marks and tooltips in `Core/SessionTabs.swift`; records and storage in `Core/SessionRecord.swift`, `SessionStore.swift`) |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, light editing (`EditBuffer`: a tab's text, undo and unsaved state; `ReaderViewController+Editing`: save, unsaved prompts, the changed-on-disk bar), syntax colours |
 | `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `StreamParser` / `StreamEvent` (everything the CLI says, as typed events), `Swatch` and `Contrast` (colour values and their contrast tests), `SessionPrompt` (what initd appends to a session's prompt: the git policy or the read-only notice; a repo's own instructions stay in its `CLAUDE.md`), `CommitMessageCheck` (commit messages are reworded once when they break the summary rule), `HealthChecks` (repo checks), `SessionWorktree` (branch sessions), editing rules (`TextFileFormat` keeps a file's encoding and line endings, `DiskChange` and `SaveCheck` never let a disk change and unsaved edits overwrite each other, `FileSave`, `IndentStyle`, `SyntaxRepaint`). Put logic here so it can be tested |
 | `Sources/Git` | Branch menu, summaries cache |
-| `Sources/Workspace` | Repo scan, sidebar, first launch |
+| `Sources/Workspace` | Repo scan, the left tool window (Project, Commit, Branches, Pull Requests), first launch |
 | `Sources/Health` | The repo checks' results and settings, shown in the Problems tool window (`ProblemsPanel` in `ToolWindows.swift`) |
 | `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
 | `Tests` | Logic tests; they compile `Sources/Core` directly, the app never launches |
@@ -69,10 +69,15 @@ More launch options for conversations: `-fakeLog <file>` (what the app wrote to 
 line in both directions), `-open "send:<text>"` (a second message), `-open newSession`. Turn review as a story without a model:
 `-reviewStoryFixture "$PWD/scripts/fixtures/review-story.json"` with the `turn-review.jsonl` stream and `-open "review:turn"`
 (then `reviewby:file`, `reviewunfold:chapter-2`); use a fresh `INITD_WS`, since the fake turn edits the fixture repo.
-First launch: `-noWorkspace YES`. Repo checks: `-open problems` (or `problems:<repo>`, for example `plc-line`). Sessions: `-open sessions` (a made-up list: a split-off session, a read-only one, two put aside),
-`earlier` (unfolds them), `repomenu:<file>` (the repo menu as text), `sessionsheet` (the new-session sheet), `splitoff`,
-`startsession:<branch>|<message>` (starts one as the sheet would: a worktree in `.claude/worktrees/` when a branch is named).
-Tool windows: `tool:<name>` (files, changes, sessions, chat, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
+First launch: `-noWorkspace YES`. Repo checks: `-open problems` (or `problems:<repo>`, for example `plc-line`). Sessions
+are tabs above the conversation: `-open sessions` (a made-up list: a split-off session, one on its own branch, a read-only
+one, two put aside), `tabneeds:unread,working,-,permission,failed` (puts the tabs in those states, in tab order; `-` leaves
+one), `earlier` (opens the menu at the end of the tabs: open and put-aside sessions; `earlier:<file>` writes it as text),
+`tabreport:<file>[|<seconds>]` (the tabs, their marks and tooltips as text), `tabmenu:<n>|<file>` (a tab's right-click menu
+as text), `selecttab:<n>` and `closetab:<n>` (a tab clicked, or its ✕), `repomenu:<file>` (the repo menu as text),
+`sessionsheet` (the new-session sheet), `splitoff`, `startsession:<branch>|<message>` (starts one as the sheet would: a
+worktree in `.claude/worktrees/` when a branch is named).
+Tool windows: `tool:<name>` (files, changes, branches, pullRequests, editor, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
 `searchfield` and `doubleshift` (open the palette as the toolbar field and ⇧⇧ do), `runwidget` (its ▶), `runmenu:<file>`
 and `framereport:<file>` (the run menu and the islands' frames as text). Pictures of things a screenshot can't catch:
 `iconsheet:<file.png>` (every icon), `tipsheet:<file.png>` (tooltips with their keycaps). Fixtures are real recorded lines

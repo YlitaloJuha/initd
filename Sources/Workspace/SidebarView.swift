@@ -1,14 +1,11 @@
 import SwiftUI
 
-/// The left tool window: Project (the repo's scripts and tree), Commit (its changes) or Sessions (the screens above
-/// every repo, then the repo's sessions). Which one shows is `store.mode`; the repo is picked in the toolbar.
+/// The left tool window: Project (the repo's scripts and tree), Commit (its changes), Branches or Pull Requests.
+/// Which one shows is `store.mode`; the repo is picked in the toolbar, and its sessions are tabs above the
+/// conversation (`SessionTabStrip`).
 struct SidebarView: View {
     @ObservedObject var store: WorkspaceStore
-    /// Per-repo and per-session states: what needs you, what works.
-    @ObservedObject var activity: ActivityModel
     @ObservedObject var files: FilesModel
-    let sessions: SessionIndex
-    let actions: SidebarActions
     let runs: RunManager
     var run: (String, [String], URL) -> Void
 
@@ -26,8 +23,6 @@ struct SidebarView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ToolHeader(Self.title(store.mode))
                     switch store.mode {
-                    case .repos:
-                        sessionList
                     case .branches:
                         BranchesPanel(store: store)
                     case .pullRequests:
@@ -60,30 +55,13 @@ struct SidebarView: View {
         switch mode {
         case .files: return ToolWindow.files.title
         case .changes: return ToolWindow.changes.title
-        case .repos: return ToolWindow.sessions.title
         case .branches: return ToolWindow.branches.title
         case .pullRequests: return ToolWindow.pullRequests.title
         }
     }
-
-    private var sessionList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
-                    Icon("arrow.triangle.pull").foregroundStyle(Color.themeMuted)
-                    Text("Pull requests")
-                }
-                .tip("Pull requests that involve you", action: #selector(MainWindowController.showPullRequests(_:)))
-
-                SessionList(sessions: sessions, activity: activity, repo: store.activeRepo, showingRepo: store.selected != nil, actions: actions)
-                    .padding(.top, Space.m)
-            }
-            .padding(.bottom, Space.m)
-        }
-    }
 }
 
-/// A flat, full-width row for a screen (Pull requests) or a choice in a list.
+/// A flat, full-width row for a choice in a list (the settings' panes).
 struct SidebarRow<Content: View>: View {
     let selected: Bool
     let action: () -> Void

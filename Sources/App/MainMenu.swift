@@ -122,7 +122,6 @@ enum MainMenu {
         m.addItem(.separator())
         add(m, "Next That Needs You", #selector(MainWindowController.showNextNeedingYou(_:)), "j") // ⌘J
         m.addItem(.separator())
-        add(m, "Repos", #selector(MainWindowController.showRepos(_:)), "1")
         add(m, "Files", #selector(MainWindowController.focusFileTree(_:)), "2")
         add(m, "Pull Requests", #selector(MainWindowController.showPullRequests(_:)), "p", [.command, .shift])
         add(m, "Problems", #selector(MainWindowController.showProblems(_:)), "h", [.command, .shift])

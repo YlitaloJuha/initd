@@ -1,11 +1,12 @@
 import Foundation
 
-/// The panels around the conversation, JetBrains Air style: the conversation is always the centre, and each tool
-/// window belongs to one side of it. Each side shows at most one at a time; a strip of icons on the window's edge
-/// shows or hides them. Code is a tool window too (the editor, on the right), opened when you open a file.
+/// The panels around the conversation, JetBrains Air style: the conversation is always the centre (its sessions are
+/// tabs above it, not a tool window), and each tool window belongs to one side of it. Each side shows at most one at
+/// a time; a strip of icons on the window's edge shows or hides them. Code is a tool window too (the editor, on the
+/// right), opened when you open a file.
 enum ToolWindow: String, CaseIterable, Codable {
     // Left of the conversation.
-    case sessions, files, changes, branches, pullRequests
+    case files, changes, branches, pullRequests
     // Right of the conversation.
     case editor, pins, browser
     // Below the conversation.
@@ -15,7 +16,7 @@ enum ToolWindow: String, CaseIterable, Codable {
 
     var side: Side {
         switch self {
-        case .files, .changes, .sessions, .branches, .pullRequests: return .left
+        case .files, .changes, .branches, .pullRequests: return .left
         case .editor, .pins, .browser: return .right
         case .run, .problems: return .bottom
         }
@@ -26,7 +27,6 @@ enum ToolWindow: String, CaseIterable, Codable {
         switch self {
         case .files: return "Project"
         case .changes: return "Commit"
-        case .sessions: return "Sessions"
         case .branches: return "Branches"
         case .pullRequests: return "Pull Requests"
         case .editor: return "Editor"
@@ -42,7 +42,6 @@ enum ToolWindow: String, CaseIterable, Codable {
         switch self {
         case .files: return "folder"
         case .changes: return "smallcircle.filled.circle" // a commit on its line (IconArt's commit)
-        case .sessions: return "clock.arrow.circlepath"
         case .branches: return "arrow.triangle.branch"
         case .pullRequests: return "arrow.triangle.pull"
         case .editor: return "doc.text"
@@ -60,10 +59,10 @@ struct ToolWindowLayout: Equatable {
     private var shown: [ToolWindow.Side: ToolWindow]
     private var last: [ToolWindow.Side: ToolWindow]
 
-    /// The layout a window opens with: sessions on the left, nothing on the right until a file opens, nothing below.
-    init(left: ToolWindow? = .sessions, right: ToolWindow? = nil, bottom: ToolWindow? = nil) {
+    /// The layout a window opens with: the project on the left, nothing on the right until a file opens, nothing below.
+    init(left: ToolWindow? = .files, right: ToolWindow? = nil, bottom: ToolWindow? = nil) {
         shown = [:]
-        last = [.left: .sessions, .right: .editor, .bottom: .run]
+        last = [.left: .files, .right: .editor, .bottom: .run]
         for tool in [left, right, bottom].compactMap({ $0 }) { show(tool) }
     }
 

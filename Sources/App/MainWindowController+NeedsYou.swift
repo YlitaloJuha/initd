@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 /// Needs you: one state per conversation (decided by `NeedsYou.Tracker` in Sources/Core) and every surface that shows
-/// it: the sidebar's repo rows, the reader's chip, the Dock badge, the menu bar item, notifications and Go ▸ Next That
+/// it: the session tabs, the repo menu, the reader's chip, the Dock badge, the menu bar item, notifications and Go ▸ Next That
 /// Needs You. Conversations keep running in the background; their states are read from all of them,
 /// not only the one in front.
 extension MainWindowController {
@@ -91,6 +91,9 @@ extension MainWindowController {
         // "needs:permission,question,unread,failed" puts conversations in those states, one per repo (the repo in front
         // first, then by name; "question@plc-line" picks the repo). Also "plan" and "working".
         case "needs": fakeNeeds(argument)
+        // "tabneeds:working,permission,-,unread,failed" puts the session tabs of the repo in front into those states,
+        // in tab order ("-" leaves a tab as it is). The session in front stays in front.
+        case "tabneeds": fakeTabNeeds(argument)
         // "needsreport:<file>" writes what the Dock badge, the menu bar item and Go ▸ Next That Needs You show now.
         case "needsreport": writeNeedsReport(to: argument)
         case "next": showNextNeedingYou(nil)
@@ -123,6 +126,21 @@ extension MainWindowController {
         }
         holdFront = false
         showSelection()
+        activityChanged()
+    }
+
+    private func fakeTabNeeds(_ argument: String) {
+        guard let repo = store.activeRepo else { return }
+        syncSessionTabs()
+        let front = chat.current?.record
+        holdFront = true // nothing counts as seen until it is done
+        for (tab, state) in zip(sessionTabs.tabs, argument.split(separator: ",").map(String.init)) where state != "-" {
+            guard let record = chat.sessions.record(tab.id) else { continue }
+            chat.show(session: record, repo: repo)
+            if let conversation = chat.current, conversation.record.id == record.id { fake(state, in: conversation) }
+        }
+        if let front, front.repo == repo.id { chat.show(session: front, repo: repo) }
+        holdFront = false
         activityChanged()
     }
 

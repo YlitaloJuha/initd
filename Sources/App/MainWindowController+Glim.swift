@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Glim, the app's keeper, on the surfaces the window controller owns: the status bar's Claude slot (the menu bar item
-/// is `Attention`, the sidebar rows read `ActivityModel`). Plus the launch actions that picture every state.
+/// is `Attention`, the session tabs read `ActivityModel`). Plus the launch actions that picture every state.
 extension MainWindowController {
     /// Brings the status bar's Claude slot up to date from the conversation in front. Called from `syncNeedsYou`.
     func updateGlim() {

@@ -15,6 +15,13 @@ struct TabStripItem: Equatable {
     var deleted = false
     /// Edited and not saved: a dot in the text colour in the close slot (it wins over `changed`).
     var unsaved = false
+    /// A session tab's state, drawn in place of the icon (`SessionStateMark`); quiet keeps the icon.
+    var mark: Glim.State = .quiet
+    /// What VoiceOver calls the tab and its close button, when not "Tab <title>" and "Close tab <title>".
+    var accessibilityName: String?
+    var closeName: String?
+    /// A title that is a sentence (a session's first message) loses its end, not its middle as a file name does.
+    var truncatesTail = false
 }
 
 /// What the chip at the end of the strip says while the conversation is out of view.
@@ -24,7 +31,8 @@ enum ConversationChip: Equatable {
 
 /// The reader's tab strip, VS Code style: 32 pt on the pane colour, tabs that connect to the document below
 /// (the active tab has the document's fill and no line under it), italic preview tabs, close buttons on hover,
-/// and at the end the actions for the open file. Overflowing tabs scroll sideways.
+/// and at the end the actions for the open file. Overflowing tabs scroll sideways. The session tabs above the
+/// conversation are the same strip with their own actions at the end (`SessionTabStrip`).
 final class TabStripView: NSView {
     var onSelect: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
@@ -45,6 +53,8 @@ final class TabStripView: NSView {
     private let dropLine = DropLineView()
     /// The tab being dragged and the gap it would drop into (0 before the first tab, `tabs.count` after the last).
     private var drag: (source: Int, gap: Int?)?
+    /// Whether tabs can be dragged (and moved from the accessibility menu) to a new place.
+    private let reorderable: Bool
 
     var chip: ConversationChip? {
         didSet {
@@ -54,7 +64,10 @@ final class TabStripView: NSView {
         }
     }
 
-    init() {
+    /// The reader's strip, or with `actions` another strip's own controls at the end in place of the reader's
+    /// (Ask Claude, pin, the conversation chip). `reorderable: false` keeps the tabs in the order they are given.
+    init(actions custom: [NSView]? = nil, reorderable: Bool = true) {
+        self.reorderable = reorderable
         super.init(frame: .zero)
         row.orientation = .horizontal
         row.spacing = 0
@@ -84,7 +97,7 @@ final class TabStripView: NSView {
         actions.orientation = .horizontal
         actions.spacing = Space.xs
         actions.edgeInsets = NSEdgeInsets(top: 0, left: Space.s, bottom: 0, right: Space.s)
-        actions.setViews([chipButton, ask, pin], in: .trailing)
+        actions.setViews(custom ?? [chipButton, ask, pin], in: .trailing)
         actions.detachesHiddenViews = true
         actions.setHuggingPriority(.required, for: .horizontal)
         actions.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -137,6 +150,7 @@ final class TabStripView: NSView {
                     guard let self, let tab, let index = self.tabs.firstIndex(where: { $0 === tab }) else { return nil }
                     return self.onMenu?(index)
                 }
+                guard reorderable else { return tab }
                 tab.onDrag = { [weak self, weak tab] event in self?.dragged(tab, event) }
                 tab.onDrop = { [weak self] in self?.endDrag(dropping: true) }
                 tab.onStep = { [weak self, weak tab] step in
@@ -154,11 +168,27 @@ final class TabStripView: NSView {
             tab.item = items[index]
             tab.isActive = index == active
         }
+        activeIndex = active
         layoutSubtreeIfNeeded()
-        if let active, tabs.indices.contains(active) {
-            let tab = tabs[active]
-            tab.scrollToVisible(tab.bounds)
-        }
+        revealActive()
+    }
+
+    /// The active tab at the last update, kept in view when the strip's width changes (a tool window opening beside it).
+    private var activeIndex: Int?
+    private var laidOutWidth: CGFloat = 0
+
+    private func revealActive() {
+        guard let activeIndex, tabs.indices.contains(activeIndex) else { return }
+        let tab = tabs[activeIndex]
+        tab.scrollToVisible(tab.bounds)
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width != laidOutWidth else { return }
+        laidOutWidth = bounds.width
+        // Once the scroll view inside has its new width too.
+        DispatchQueue.main.async { [weak self] in self?.revealActive() }
     }
 
     /// Hands a tab's action on with its current index, after the click that caused it has finished.
@@ -258,6 +288,8 @@ private final class TabItemView: NSView {
     private var hovering = false { didSet { if hovering != oldValue { close.tabHovered = hovering } } }
 
     private let icon = NSImageView()
+    /// A session's state in the icon's place (`TabStripItem.mark`).
+    private let mark = SessionStateMark()
     private let label = NSTextField(labelWithString: "")
     private let close = TabCloseButton()
     private var width: NSLayoutConstraint!
@@ -267,10 +299,13 @@ private final class TabItemView: NSView {
         super.init(frame: .zero)
         icon.imageScaling = .scaleProportionallyDown
         label.lineBreakMode = .byTruncatingMiddle
+        // One line whatever the title: a name with spaces would otherwise wrap inside the tab.
+        label.maximumNumberOfLines = 1
+        label.cell?.usesSingleLineMode = true
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         close.target = self
         close.action = #selector(closePressed)
-        for v in [icon, label, close] as [NSView] {
+        for v in [icon, mark, label, close] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -282,6 +317,10 @@ private final class TabItemView: NSView {
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: IconSize.box),
             icon.heightAnchor.constraint(equalToConstant: IconSize.box),
+            mark.centerXAnchor.constraint(equalTo: icon.centerXAnchor),
+            mark.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+            mark.widthAnchor.constraint(equalToConstant: IconSize.box),
+            mark.heightAnchor.constraint(equalToConstant: IconSize.box),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Metric.iconGap),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.trailingAnchor.constraint(equalTo: close.leadingAnchor),
@@ -306,16 +345,22 @@ private final class TabItemView: NSView {
         if let suffix = item.suffix {
             title.append(NSAttributedString(string: " " + suffix, attributes: [.font: Theme.font(TextStyle.caption), .foregroundColor: Theme.muted]))
         }
+        // The cut goes in the attributed text itself: the field's own line break mode does not reach it.
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = item.truncatesTail ? .byTruncatingTail : .byTruncatingMiddle
+        title.addAttribute(.paragraphStyle, value: cut, range: NSRange(location: 0, length: title.length))
         label.attributedStringValue = title
         icon.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: IconSize.glyph, weight: .regular))
         icon.contentTintColor = isActive ? Theme.text : Theme.muted
+        icon.isHidden = item.mark != .quiet
+        mark.state = item.mark
         toolTip = item.tooltip
         close.tabActive = isActive
         close.showsDot = item.changed || item.unsaved
         close.dotColour = item.unsaved ? Theme.text : Theme.modified
-        close.setAccessibilityLabel("Close tab \(item.title)")
-        setAccessibilityLabel("Tab \(item.title)")
+        close.setAccessibilityLabel(item.closeName ?? "Close tab \(item.title)")
+        setAccessibilityLabel(item.accessibilityName ?? "Tab \(item.title)")
         setAccessibilityValue(item.unsaved ? "Unsaved" : item.isPreview ? "Preview" : nil)
         setAccessibilitySelected(isActive)
         let natural = Space.s + Space.xs + IconSize.box + Metric.iconGap + ceil(title.size().width) + Metric.tabCloseSlot
@@ -357,7 +402,8 @@ private final class TabItemView: NSView {
     }
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-        [
+        guard onStep != nil else { return nil } // a strip whose tabs keep their order
+        return [
             NSAccessibilityCustomAction(name: "Move tab left") { [weak self] in self?.onStep?(-1) ?? false },
             NSAccessibilityCustomAction(name: "Move tab right") { [weak self] in self?.onStep?(1) ?? false },
         ]
