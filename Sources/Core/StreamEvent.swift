@@ -109,6 +109,16 @@ struct ToolOutcome: Equatable {
     /// The first 2,000 characters of the output.
     var excerpt: String
     var parentToolUseID: String?
+    /// Pictures the tool returned: Read on an image file, a screenshot from an MCP tool. CLI 2.1.330 sends each as
+    /// `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"…"}}` inside the result's content.
+    var images: [ToolImage] = []
+}
+
+/// A picture in a tool result, decoded from the base64 the CLI sent.
+struct ToolImage: Equatable {
+    /// "image/png", "image/jpeg", …
+    var mediaType: String
+    var data: Data
 }
 
 struct CallUsage: Equatable {

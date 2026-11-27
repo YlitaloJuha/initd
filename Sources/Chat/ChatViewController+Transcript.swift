@@ -1,9 +1,10 @@
 import AppKit
 
-/// The conversation as a document: entries in `conversation.transcript`, rendered into its text storage.
-/// Every change goes through here, so the text and the entries never disagree. Each entry's text carries its index
-/// (`.transcriptEntry`), which is how an entry is found again to be redrawn (a steps line growing, a reply streaming).
-extension ChatViewController {
+/// The conversation as rows: entries in `conversation.transcript`, one row each in the table (TranscriptRows.swift).
+/// Every change goes through here, so the rows and the entries never disagree. Entries are only ever appended or
+/// changed in place, so row `i` is always entry `i`: a change redraws that one row, a new entry inserts one at the end.
+/// A conversation that is not in front only forgets its cached rows; the table reloads when it comes forward.
+extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
     // MARK: Adding and redrawing
 
     /// Adds an entry at the end and shows it.
@@ -14,42 +15,59 @@ extension ChatViewController {
         return index
     }
 
-    /// Draws an entry that was just appended to the transcript.
+    /// Shows an entry that was just appended to the transcript.
     func insertRendered(_ index: Int, in conversation: Conversation, forceScroll: Bool = false) {
-        let text = rendered(index, in: conversation)
-        insertText(text, at: conversation.storage.length, in: conversation, forceScroll: forceScroll)
+        conversation.rows.forget(index)
+        guard conversation === current else { return }
+        let pinned = forceScroll || isScrolledToEnd
+        if table.numberOfRows == index, index == conversation.transcript.entries.count - 1 {
+            table.insertRows(at: IndexSet(integer: index), withAnimation: [])
+        } else {
+            table.reloadData()
+        }
+        updateEmptyState()
+        if pinned { scrollToEnd() }
     }
 
     /// Draws an entry again in place, after it changed.
     func redraw(_ index: Int, in conversation: Conversation) {
-        guard let range = range(of: index, in: conversation.storage) else {
+        conversation.rows.forget(index)
+        guard conversation === current else { return }
+        guard index < table.numberOfRows else {
             insertRendered(index, in: conversation)
             return
         }
-        let visible = conversation === current
-        let pinned = visible && isScrolledToEnd
-        conversation.storage.replaceCharacters(in: range, with: rendered(index, in: conversation))
-        repaint(conversation)
-        if pinned { textView.scrollToEndOfDocument(nil) }
+        let pinned = isScrolledToEnd
+        table.reloadData(forRowIndexes: IndexSet(integer: index), columnIndexes: IndexSet(integer: 0))
+        noteHeight(of: index)
+        if pinned { scrollToEnd() }
     }
 
-    /// The text view redraws only the lines that changed, across the text column; prompt fills reach past the
-    /// column, so redraw the full width of what is in view.
+    /// The text of the rows changed under them (the look changed): render and measure every row again.
     func repaint(_ conversation: Conversation) {
+        conversation.rows.forgetAll()
         guard conversation === current else { return }
-        textView.setNeedsDisplay(textView.visibleRect)
+        table.reloadData()
     }
 
-    /// Renders every entry again: after a restore, or when the look changed.
+    /// After a restore: nothing is rendered until its row scrolls into view.
     func renderAll(_ conversation: Conversation) {
-        let text = NSMutableAttributedString()
-        for index in conversation.transcript.entries.indices { text.append(rendered(index, in: conversation)) }
-        conversation.storage.setAttributedString(text)
+        repaint(conversation)
     }
 
-    private func rendered(_ index: Int, in conversation: Conversation) -> NSAttributedString {
+    /// A row's height changed: the table moves the rows below, without animation.
+    private func noteHeight(of index: Int) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: index))
+        }
+    }
+
+    /// An entry's text, rendered once and kept until it changes.
+    private func renderedText(_ index: Int, in conversation: Conversation) -> NSMutableAttributedString {
+        if let known = conversation.rows.rendered[index] { return known }
         let transcript = conversation.transcript
-        guard let entry = transcript.entry(index) else { return NSAttributedString() }
+        guard let entry = transcript.entry(index) else { return NSMutableAttributedString() }
         var context = TranscriptRenderer.Context(
             root: conversation.target.workingCopy,
             expanded: transcript.expanded,
@@ -57,31 +75,76 @@ extension ChatViewController {
             settled: transcript.openReply == index ? transcript.replySettled : nil
         )
         if case .review(let record) = entry { context.undo = undoAvailability(record, at: index, in: conversation) }
-        return TranscriptRenderer.render(entry, index: index, previous: transcript.entry(index - 1)?.kind, context: context)
+        let text = NSMutableAttributedString(attributedString: TranscriptRenderer.render(entry, index: index, previous: transcript.entry(index - 1)?.kind, context: context))
+        conversation.rows.rendered[index] = text
+        return text
     }
 
-    private func insertText(_ text: NSAttributedString, at location: Int, in conversation: Conversation, forceScroll: Bool) {
-        let visible = conversation === current
-        let pinned = visible && (forceScroll || isScrolledToEnd)
-        conversation.storage.insert(text, at: location)
-        repaint(conversation)
-        if visible { updateEmptyState() }
-        if pinned { textView.scrollToEndOfDocument(nil) }
-    }
-
-    /// Where an entry's text is now. Entries near the end are found quickly: the search walks back from the end.
-    func range(of index: Int, in storage: NSTextStorage) -> NSRange? {
-        var location = storage.length - 1
-        while location >= 0 {
-            var run = NSRange()
-            let value = storage.attribute(.transcriptEntry, at: location, longestEffectiveRange: &run, in: NSRange(location: 0, length: location + 1))
-            if let found = value as? Int {
-                if found == index { return run }
-                if found < index { return nil }
-            }
-            location = run.location - 1
+    /// A turn's pictures, loaded once: from the bytes the tool returned, else from the file.
+    private func pictures(_ index: Int, in conversation: Conversation) -> [NSImage?] {
+        if let known = conversation.rows.pictures[index] { return known }
+        guard case .images(let images) = conversation.transcript.entry(index) else { return [] }
+        let loaded = images.map { image -> NSImage? in
+            if let data = image.data, let picture = NSImage(data: data) { return picture }
+            return image.path.flatMap { NSImage(contentsOfFile: $0) }
         }
-        return nil
+        conversation.rows.pictures[index] = loaded
+        return loaded
+    }
+
+    private func gapAbove(_ index: Int, in conversation: Conversation) -> CGFloat {
+        guard let entry = conversation.transcript.entry(index) else { return 0 }
+        return TranscriptRenderer.gap(after: conversation.transcript.entry(index - 1)?.kind, before: entry.kind)
+    }
+
+    // MARK: Table
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        current?.transcript.entries.count ?? 0
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard let conversation = current else { return 1 }
+        let width = TranscriptColumn.textWidth(for: tableView.bounds.width > 0 ? tableView.bounds.width : scrollView.contentView.bounds.width)
+        let height = conversation.rows.height(row, width: width) {
+            if case .images = conversation.transcript.entry(row) {
+                let sizes = pictures(row, in: conversation).map { $0?.size ?? .zero }
+                return TranscriptImagesCell.height(sizes, width: tableView.bounds.width, gap: gapAbove(row, in: conversation))
+            }
+            return TranscriptTextCell.height(of: renderedText(row, in: conversation), width: width)
+        }
+        return max(1, height)
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let conversation = current, let entry = conversation.transcript.entry(row) else { return nil }
+        if case .images(let images) = entry {
+            let cell = tableView.makeView(withIdentifier: TranscriptImagesCell.identifier, owner: self) as? TranscriptImagesCell ?? TranscriptImagesCell()
+            cell.show(images, pictures: pictures(row, in: conversation), gap: gapAbove(row, in: conversation))
+            cell.onOpen = { [weak self, weak conversation] position in
+                guard let self, let conversation, case .images(let images)? = conversation.transcript.entry(row), images.indices.contains(position) else { return }
+                self.openImage(images[position], in: conversation)
+            }
+            return cell
+        }
+        let cell = tableView.makeView(withIdentifier: TranscriptTextCell.identifier, owner: self) as? TranscriptTextCell ?? TranscriptTextCell(delegate: self)
+        cell.show(renderedText(row, in: conversation))
+        return cell
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+    /// The row views draw nothing of their own: the table's background shows through.
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = NSTableRowView()
+        view.backgroundColor = Theme.background
+        return view
+    }
+
+    /// The text view showing a row, when that row is in view.
+    private func visibleTextView(_ row: Int) -> NSTextView? {
+        guard row < table.numberOfRows else { return nil }
+        return (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? TranscriptTextCell)?.textView
     }
 
     // MARK: Text appended with a ChatStyle
@@ -126,6 +189,7 @@ extension ChatViewController {
             }
         }
         conversation.transcript.turnStarted = Date()
+        conversation.turnToolCalls = [:]
         let previousReview = conversation.transcript.latestReview?.index
         add(.prompt(text: prompt, date: Date()), to: conversation, forceScroll: forceScroll)
         // That turn is no longer the latest, so its "Undo turn" goes quiet.
@@ -151,7 +215,7 @@ extension ChatViewController {
         DispatchQueue.main.async { [weak self] in
             guard let self, conversation === self.current else { return }
             self.view.layoutSubtreeIfNeeded()
-            self.textView.scrollToEndOfDocument(nil)
+            self.scrollToEnd()
         }
     }
 
@@ -172,25 +236,77 @@ extension ChatViewController {
             if isNew { insertRendered(index, in: conversation) } else { redraw(index, in: conversation) }
             return
         }
-        // The paragraph still arriving: add the new text before the entry's last newline, plain.
-        guard let range = range(of: index, in: conversation.storage) else { return }
-        // The entry's last newline carries the look of the text still arriving, and the entry's index.
-        let attributes = conversation.storage.attributes(at: NSMaxRange(range) - 1, effectiveRange: nil)
-        let visible = conversation === current
-        let pinned = visible && isScrolledToEnd
-        conversation.storage.insert(NSAttributedString(string: text, attributes: attributes), at: NSMaxRange(range) - 1)
-        repaint(conversation)
-        if pinned { textView.scrollToEndOfDocument(nil) }
+        // The paragraph still arriving: add the new text before the row's last newline, plain, in the kept text and
+        // in the row's own text view if it is in view, then let the row grow.
+        guard let kept = conversation.rows.rendered[index], kept.length > 0 else {
+            redraw(index, in: conversation)
+            return
+        }
+        // The last newline carries the look of the text still arriving.
+        let attributes = kept.attributes(at: kept.length - 1, effectiveRange: nil)
+        let piece = NSAttributedString(string: text, attributes: attributes)
+        kept.insert(piece, at: kept.length - 1)
+        conversation.rows.forgetHeight(index)
+        guard conversation === current else { return }
+        let pinned = isScrolledToEnd
+        // The row shows its text without the final newline, so there the new text goes at the very end.
+        if let textView = visibleTextView(index), let storage = textView.textStorage {
+            storage.append(piece)
+        }
+        noteHeight(of: index)
+        if pinned { scrollToEnd() }
     }
 
     func replyEnded(in conversation: Conversation) {
         guard let index = conversation.transcript.endReply() else { return }
         redraw(index, in: conversation)
+        // Pictures the reply points to join the turn's images card, so they show once, as pictures.
+        if case .reply(let markdown) = conversation.transcript.entry(index) {
+            let found = ProducedImages.inReply(markdown, root: conversation.target.workingCopy.path)
+                .filter { $0.path.map(FileManager.default.fileExists(atPath:)) ?? false }
+            addImages(found, to: conversation)
+        }
+    }
+
+    // MARK: Pictures
+
+    func addImages(_ images: [TranscriptImage], to conversation: Conversation) {
+        guard !images.isEmpty, let (index, isNew) = conversation.transcript.addImages(images) else { return }
+        if isNew { insertRendered(index, in: conversation) } else { redraw(index, in: conversation) }
+    }
+
+    /// What a finished tool call produced or looked at: the pictures in its result, or the picture it wrote.
+    func collectImages(_ outcome: ToolOutcome, in conversation: Conversation) {
+        let call = conversation.turnToolCalls[outcome.toolUseID]
+        var images: [TranscriptImage] = []
+        if !outcome.images.isEmpty {
+            images += ProducedImages.fromTool(outcome.images, tool: call?.name ?? "Tool", path: call?.input["file_path"]?.string)
+        }
+        if let call, !outcome.isError, let written = ProducedImages.written(tool: call.name, input: call.input),
+           written.path.map(FileManager.default.fileExists(atPath:)) ?? false {
+            images.append(written)
+        }
+        addImages(images, to: conversation)
+    }
+
+    /// Opens a picture in the reader: its file, or the bytes written to a file of their own first.
+    func openImage(_ image: TranscriptImage, in conversation: Conversation) {
+        var path = image.path.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+        if path == nil, let data = image.data {
+            let folder = AppSupport.folder.appendingPathComponent("pictures", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let ext = image.mediaType.flatMap { $0.split(separator: "/").last.map(String.init) } ?? "png"
+            let file = folder.appendingPathComponent("\(conversation.target.id)-\(abs(data.hashValue)).\(ext)")
+            if (try? data.write(to: file)) != nil { path = file.path }
+        }
+        guard let path else { return }
+        (view.window?.windowController as? MainWindowController)?.openInReader(.file, path: path, keep: false)
     }
 
     // MARK: Steps
 
     func stepStarted(_ call: ToolCall, in conversation: Conversation) {
+        conversation.turnToolCalls[call.id] = call
         let step = TranscriptStep(id: call.id, tool: call.name, detail: StepDetail.short(call.input),
                                   input: StepDetail.input(call.name, call.input), subagent: call.parentToolUseID != nil)
         let (index, isNew) = conversation.transcript.addStep(step, at: Date())
@@ -202,11 +318,28 @@ extension ChatViewController {
         redraw(index, in: conversation)
     }
 
+    // MARK: Full transcript
+
+    /// The whole conversation, every step with its input and output, as a page in the reader.
+    func openFullTranscript() {
+        guard let conversation = current else { return }
+        let page = TranscriptExport.markdown(title: conversation.target.title, entries: conversation.transcript.entries) {
+            DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .short)
+        }
+        // One folder per session, so the reader's tab reads "Full transcript.md" rather than an id.
+        let folder = AppSupport.folder.appendingPathComponent("transcripts/\(conversation.target.id)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("Full transcript.md")
+        guard (try? page.write(to: file, atomically: true, encoding: .utf8)) != nil else { return }
+        (view.window?.windowController as? MainWindowController)?.openInReader(.file, path: file.path, keep: true)
+    }
+
     // MARK: Clicks
 
     /// Opens or closes a steps group or one step; copies a code block; opens a file in the reader or a page.
-    func openLink(_ link: Any, at characterIndex: Int) -> Bool {
+    func openLink(_ link: Any, in textView: NSTextView, at characterIndex: Int) -> Bool {
         guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+        let window = view.window?.windowController as? MainWindowController
         if let action = TranscriptLink(url) {
             guard let conversation = current else { return true }
             let transcript = conversation.transcript
@@ -219,8 +352,8 @@ extension ChatViewController {
                 if transcript.openSteps.remove(key) == nil { transcript.openSteps.insert(key) }
                 redraw(index, in: conversation)
             case .copy:
-                guard characterIndex < conversation.storage.length,
-                      let code = conversation.storage.attribute(.transcriptCopy, at: characterIndex, effectiveRange: nil) as? String
+                guard let storage = textView.textStorage, characterIndex < storage.length,
+                      let code = storage.attribute(.transcriptCopy, at: characterIndex, effectiveRange: nil) as? String
                 else { return true }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(code, forType: .string)
@@ -229,10 +362,16 @@ extension ChatViewController {
                 openReview(record, scope: record.startTree != nil ? .turn : .uncommitted)
             case .undo(let index):
                 undoTurn(at: index)
+            case .diff(let index, let position):
+                guard case .review(let record) = transcript.entry(index), record.files.indices.contains(position) else { return true }
+                let path = record.files[position].path
+                let absolute = path.hasPrefix("/") ? path : conversation.target.workingCopy.appendingPathComponent(path).path
+                window?.openInReader(.diff, path: absolute, keep: false)
+            case .full:
+                openFullTranscript()
             }
             return true
         }
-        let window = view.window?.windowController as? MainWindowController
         if url.isFileURL {
             let line = url.fragment.flatMap { $0.hasPrefix("L") ? Int($0.dropFirst()) : nil }
             window?.openInReader(.file, path: url.path, keep: false, line: line)
@@ -248,16 +387,22 @@ extension ChatViewController {
 
     // MARK: Remember
 
-    /// Adds "Remember…" to the transcript's menu when text is selected: the selection becomes a lesson draft.
+    /// Adds "Remember…" to the transcript's menu when text is selected: the selection becomes a lesson draft. The
+    /// full transcript is always there.
     func transcriptMenu(_ menu: NSMenu) -> NSMenu {
+        let full = NSMenuItem(title: "Show Full Transcript", action: #selector(showFullTranscript(_:)), keyEquivalent: "")
+        full.target = self
+        menu.insertItem(full, at: 0)
+        menu.insertItem(.separator(), at: 1)
         guard !selectedText.isEmpty else { return menu }
         let item = NSMenuItem(title: "Remember…", action: #selector(rememberSelection(_:)), keyEquivalent: "")
         item.target = self
         item.setAccessibilityLabel("Remember the selected text as a lesson")
         menu.insertItem(item, at: 0)
-        menu.insertItem(.separator(), at: 1)
         return menu
     }
+
+    @objc func showFullTranscript(_ sender: Any?) { openFullTranscript() }
 
     @objc func rememberSelection(_ sender: Any?) {
         let text = selectedText

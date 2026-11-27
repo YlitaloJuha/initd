@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 
 /// The conversation pane: the transcript, the bottom stack (prompt card, composer) and the conversations behind it.
+/// Self-contained: a host only adds its view and wires the callbacks below.
 /// Split by concern so separate work does not collide:
 ///   ChatViewController.swift              views, switching conversations, appending text, refresh
-///   ChatViewController+Transcript.swift   the conversation as a document: entries rendered into the text view
+///   ChatViewController+Transcript.swift   the conversation as rows: one per entry, in a table (TranscriptRows.swift)
 ///   ChatViewController+Stream.swift       CLI events into the transcript; steps, retries, end of a turn
 ///   ChatViewController+Permissions.swift  tool requests: the rules that answer at once, and the prompts that wait
 ///   ChatViewController+Sending.swift      composer: sending a message, stopping a turn
@@ -25,10 +26,9 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     }
     /// Every session, saved and draft: what the sidebar lists.
     let sessions = SessionIndex(fresh: ChatViewController.startsFresh)
-    private let placeholderStorage = NSTextStorage()
 
-    private let scrollView = NSTextView.scrollableTextView()
-    var textView: NSTextView { scrollView.documentView as! NSTextView }
+    let scrollView = NSScrollView()
+    let table = TranscriptTableView()
     let composer = ComposerView()
     private let sendButton = NSButton()
 
@@ -40,6 +40,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     private let answerCard = AnswerCard()
     /// Whether a card was showing at the last refresh, to bring the transcript's end back into view when it goes.
     private var cardWasShowing = false
+    /// The text column's width at the last layout; rows are measured again when it changes.
+    private var laidOutColumn: CGFloat = 0
 
     /// The composer's border sits `blockPadH` outside the text column, so its text can start on the column's edge.
     private static let bottomWidth = Metric.readingWidth + 2 * Metric.blockPadH
@@ -52,28 +54,17 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     override func loadView() {
         let root = FlatView(Theme.background)
 
-        textView.textContainer?.replaceLayoutManager(BlockLayoutManager()) // prompt and code fills, heading rules
-        textView.textContainer?.lineFragmentPadding = 0 // one text edge: the column's
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.isRichText = true
-        textView.usesFindBar = true
-        textView.isIncrementalSearchingEnabled = true
-        textView.drawsBackground = true
-        textView.backgroundColor = Theme.background
-        textView.textContainerInset = NSSize(width: Metric.readingMinSide + Metric.blockPadH, height: Space.x3)
-        Theme.style(textView)
-        // Links look the way the transcript drew them: web and file links in `link`, steps and Copy in their own colours.
-        textView.linkTextAttributes = [.cursor: NSCursor.pointingHand]
-        textView.delegate = self
-        textView.setAccessibilityLabel("Conversation")
+        table.dataSource = self
+        table.delegate = self
+        scrollView.documentView = table
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
-        // Room under the last line when scrolled to the end, so the turn's footer and review block never sit against
-        // (or, while the newest text is still being laid out, under) the composer.
+        scrollView.autohidesScrollers = true
+        // Room above the first row, and under the last one when scrolled to the end, so the turn's footer and its
+        // card never sit against (or, while the newest text is still being laid out, under) the composer.
         scrollView.automaticallyAdjustsContentInsets = false
-        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Space.xl, right: 0)
+        scrollView.contentInsets = NSEdgeInsets(top: Space.x3, left: 0, bottom: Space.xl, right: 0)
 
         composer.onSend = { [weak self] text in self?.send(text) }
 
@@ -142,14 +133,16 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         refresh()
     }
 
-    /// Keeps the text in a readable column, centred, however wide the pane is. The inset leaves room on each side
-    /// for prompt fills, which reach `blockPadH` past the column.
+    /// Rows keep their text in a readable column, centred (`TranscriptColumn`). When the column's width changes,
+    /// every row is measured again; wider than the reading width, the column stays the same and nothing is.
     override func viewDidLayout() {
         super.viewDidLayout()
-        let side = Metric.readingMinSide + Metric.blockPadH
-        let inset = max(side, floor((scrollView.contentView.bounds.width - Metric.readingWidth) / 2))
-        if textView.textContainerInset.width != inset {
-            textView.textContainerInset = NSSize(width: inset, height: Space.x3)
+        let column = TranscriptColumn.textWidth(for: scrollView.contentView.bounds.width)
+        if column != laidOutColumn {
+            let pinned = isScrolledToEnd
+            laidOutColumn = column
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+            if pinned { scrollToEnd() }
         }
     }
 
@@ -159,7 +152,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     func showNothing() {
         loadViewIfNeeded()
         current = nil
-        textView.layoutManager?.replaceTextStorage(placeholderStorage)
+        table.reloadData()
         refresh()
     }
 
@@ -173,8 +166,9 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         let conversation = conversations[record.id] ?? makeConversation(ChatTarget(repo: repo, session: record, home: home), record: record)
         current = conversation
         conversation.lastShown = Date()
-        textView.layoutManager?.replaceTextStorage(conversation.storage)
-        textView.scrollToEndOfDocument(nil)
+        table.reloadData()
+        view.layoutSubtreeIfNeeded()
+        scrollToEnd()
         refresh()
         emptyModel.loadFacts(for: conversation.target.repo)
         endIdleProcesses()
@@ -236,9 +230,11 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         return conversation
     }
 
-    /// The text currently selected in the conversation, if any.
+    /// The text currently selected in the conversation, if any: each row is its own text view, so the selection is
+    /// in the one that has focus.
     var selectedText: String {
-        (textView.string as NSString).substring(with: textView.selectedRange()).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let textView = view.window?.firstResponder as? NSTextView, textView.isDescendant(of: table) else { return "" }
+        return (textView.string as NSString).substring(with: textView.selectedRange()).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func focusComposer() {
@@ -282,7 +278,17 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
     /// True when the reader is at the bottom; streaming only follows along in that case.
     var isScrolledToEnd: Bool {
-        scrollView.contentView.bounds.maxY >= textView.frame.height - Space.x5 - Space.xxl
+        let clip = scrollView.contentView
+        return clip.bounds.maxY >= table.frame.height + scrollView.contentInsets.bottom - Metric.pinnedSlack
+    }
+
+    /// Shows the end of the conversation, without animation.
+    func scrollToEnd() {
+        let clip = scrollView.contentView
+        let end = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: 0, y: table.frame.height + clip.bounds.height), size: clip.bounds.size))
+        guard clip.bounds.origin.y != end.origin.y else { return }
+        clip.scroll(to: NSPoint(x: 0, y: end.origin.y))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     func stateChanged(_ conversation: Conversation) {
@@ -336,10 +342,10 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         }
     }
 
-    // MARK: Text view
+    // MARK: Row text views
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        openLink(link, at: charIndex)
+        openLink(link, in: textView, at: charIndex)
     }
 
     func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {

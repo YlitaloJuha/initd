@@ -68,7 +68,8 @@ extension ChatViewController {
             if conversation.recording != nil { conversation.turnCalls.append(call) } // for the turn's review
 
         case .toolFinished(let outcome):
-            stepFinished(id: outcome.toolUseID, failed: outcome.isError, output: outcome.excerpt, in: conversation)
+            stepFinished(id: outcome.toolUseID, failed: outcome.isError, output: outcome.excerpt.isEmpty && !outcome.images.isEmpty ? "(a picture)" : outcome.excerpt, in: conversation)
+            collectImages(outcome, in: conversation) // pictures it returned or wrote go on the turn's images card
             if conversation.recording != nil { conversation.turnOutcomes[outcome.toolUseID] = outcome }
 
         case .usage(let usage):
@@ -172,6 +173,7 @@ extension ChatViewController {
         if let group = ended.group { redraw(group, in: conversation) }
         if let index = ended.footer { insertRendered(index, in: conversation) }
         conversation.transcript.turnStarted = nil
+        conversation.turnToolCalls = [:]
         stateChanged(conversation)
         save(conversation)
     }

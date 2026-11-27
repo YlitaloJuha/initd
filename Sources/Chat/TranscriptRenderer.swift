@@ -29,8 +29,9 @@ enum TranscriptRenderer {
         case .command(let text): out = reply(text, settled: nil, root: context.root)
         case .error(let text): out = error(text)
         case .turnEnd(let footer): out = turnEnd(footer)
-        case .review(let record): out = review(record, index: index, undo: context.undo)
+        case .review(let record): out = review(record, index: index, undo: context.undo, root: context.root)
         case .legacy(let rtf): out = legacy(rtf)
+        case .images: out = NSMutableAttributedString() // drawn by its own row (TranscriptImagesCell), not as text
         }
         if out.length == 0 || !out.mutableString.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: ChatStyle.reading)) }
         if entry.kind != .legacy { space(out, before: gap(after: previous, before: entry.kind)) }
@@ -46,7 +47,7 @@ enum TranscriptRenderer {
         let base: CGFloat = switch kind {
         case .prompt: Space.x4 + Metric.blockPadV
         case .reply: Space.l
-        case .steps, .note, .output, .error, .turnEnd: Space.m
+        case .steps, .note, .output, .error, .turnEnd, .images: Space.m
         case .review: previous == .turnEnd ? Space.s : Space.m
         case .legacy: 0
         }
@@ -63,13 +64,14 @@ enum TranscriptRenderer {
         return out
     }
 
+    /// Images in a reply show as links to the file: the picture itself is in the turn's images card, once.
     private static func reply(_ markdown: String, settled: Int?, root: URL?) -> NSMutableAttributedString {
-        guard let settled else { return trimmed(ChatStyle.render(markdown, root: root)) }
+        guard let settled else { return trimmed(ChatStyle.render(ProducedImages.imagesAsLinks(markdown), root: root)) }
         // Streaming: finished paragraphs rendered, the one still arriving plain.
         let source = markdown as NSString
         let cut = min(settled, source.length)
         let out = NSMutableAttributedString()
-        if cut > 0 { out.append(trimmed(ChatStyle.render(source.substring(to: cut), root: root))) }
+        if cut > 0 { out.append(trimmed(ChatStyle.render(ProducedImages.imagesAsLinks(source.substring(to: cut)), root: root))) }
         let tail = source.substring(from: cut)
         // The newline takes the tail's look, so text streaming in later can copy it from there.
         out.append(NSAttributedString(string: tail + "\n", attributes: plainTail(tail)))
@@ -98,7 +100,7 @@ enum TranscriptRenderer {
         let out = NSMutableAttributedString()
         out.append(glyph(status.0, color: status.1, attributes: base, label: status.2))
         out.append(NSAttributedString(string: " ", attributes: base))
-        out.append(NSAttributedString(string: TranscriptText.stepsLine(group), attributes: line))
+        out.append(NSAttributedString(string: TranscriptText.foldedLine(group), attributes: line))
         out.append(NSAttributedString(string: " ", attributes: base))
         out.append(glyph(expanded ? "chevron.down" : "chevron.right", color: Theme.faint, attributes: base, label: expanded ? "Hide steps" : "Show steps"))
         out.append(NSAttributedString(string: "\n", attributes: base))
@@ -119,6 +121,23 @@ enum TranscriptRenderer {
             link[.link] = TranscriptLink.step(index, position).url
             link[.cursor] = NSCursor.pointingHand
             out.append(NSAttributedString(string: step.title, attributes: link))
+            // What it returned, in a word: the first line of its output, quieter than the title.
+            // Paths inside the repo read from the repo's root ("The file src/cart.ts has been updated").
+            // Stripped before the line is cut short, so the prefix is still whole.
+            var shortened = step
+            if let root = context.root {
+                // Longest first: "/tmp/x/" also matches inside "/private/tmp/x/".
+                let prefixes = Set([root.path, root.resolvingSymlinksInPath().path, (root.path as NSString).standardizingPath]).sorted { $0.count > $1.count }
+                for prefix in prefixes {
+                    shortened.output = shortened.output?.replacingOccurrences(of: prefix + "/", with: "")
+                }
+            }
+            let said = StepDetail.outputLine(shortened)
+            if !said.isEmpty, !context.openSteps.contains("\(index)/\(position)") {
+                var quiet = row
+                quiet[.foregroundColor] = step.failed ? Theme.removed : Theme.faint
+                out.append(NSAttributedString(string: "  " + said, attributes: quiet))
+            }
             out.append(NSAttributedString(string: "\n", attributes: row))
             if context.openSteps.contains("\(index)/\(position)") { out.append(stepDetail(step, indent: indent)) }
         }
@@ -189,29 +208,46 @@ enum TranscriptRenderer {
     private static func turnEnd(_ footer: TurnFooter) -> NSMutableAttributedString {
         let attributes = Theme.attributes(TextStyle.caption, color: Theme.faint, tabular: true)
         let time = DateFormatter.localizedString(from: footer.ended, dateStyle: .none, timeStyle: .short)
-        return NSMutableAttributedString(string: TranscriptText.footer(time: time, footer) + "\n", attributes: attributes)
+        let out = NSMutableAttributedString(string: TranscriptText.footer(time: time, footer) + " · ", attributes: attributes)
+        // The raw transcript, every step with its input and output, is one click away rather than in the way.
+        var link = attributes
+        link[.link] = TranscriptLink.full.url
+        link[.cursor] = NSCursor.pointingHand
+        link[.foregroundColor] = Theme.muted
+        out.append(NSAttributedString(string: "Full transcript", attributes: link))
+        out.append(NSAttributedString(string: "\n", attributes: attributes))
+        return out
     }
 
-    /// What the turn did, under its footer:
-    ///   3 files +42 −7 · 1 commit · make test ✓
+    /// What the turn produced, as a card under its footer:
+    ///   3 files changed  +42 −7 · 1 commit
+    ///   M auth/session.go            +6 −2      (each opens its diff)
+    ///   ✗ go test ./auth             FAIL demo/auth 31.2s
     ///   ⚑ Test file edited   ⚑ No tests ran
     ///   Review changes   Undo turn
     /// Numbers in the code font; flags in the modified colour with their reason as a tooltip; never the accent.
-    private static func review(_ record: TurnRecord, index: Int, undo: TurnUndo.Availability?) -> NSMutableAttributedString {
-        let base = Theme.attributes(TextStyle.callout, color: Theme.muted)
-        let number = Theme.attributes(TextStyle.callout, color: Theme.muted, font: Theme.codeFont(TextStyle.callout))
-        func numeric(_ text: String, _ color: NSColor) -> NSAttributedString {
-            var attributes = number
+    private static func review(_ record: TurnRecord, index: Int, undo: TurnUndo.Availability?, root: URL?) -> NSMutableAttributedString {
+        let card = BlockStyle(fill: Theme.codeBackground, radius: Radius.l, outdent: Metric.blockPadH)
+        func inCard(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+            var attributes = attributes
+            attributes[.block] = card
+            return attributes
+        }
+        let base = inCard(Theme.attributes(TextStyle.callout, color: Theme.muted))
+        let strong = inCard(Theme.attributes(TextStyle.callout.weight(.semibold), color: Theme.strong))
+        let number = inCard(Theme.attributes(TextStyle.callout, color: Theme.muted, font: Theme.codeFont(TextStyle.callout)))
+        let mono = inCard(Theme.attributes(TextStyle.mono, color: Theme.text, font: Theme.codeFont(TextStyle.mono)))
+        func numeric(_ text: String, _ color: NSColor, _ attributes: [NSAttributedString.Key: Any] = number) -> NSAttributedString {
+            var attributes = attributes
             attributes[.foregroundColor] = color
             return NSAttributedString(string: text, attributes: attributes)
         }
         let out = NSMutableAttributedString()
-        out.append(glyph("doc.text.magnifyingglass", color: Theme.muted, attributes: base, label: ""))
-        out.append(NSAttributedString(string: " This turn", attributes: base))
-        var parts: [NSAttributedString] = []
         let count = record.files.count + record.moreFiles
+        out.append(NSAttributedString(string: count > 0 ? TurnText.files(count) + " changed" : "This turn", attributes: strong))
+        var parts: [NSAttributedString] = []
         if count > 0 {
-            let files = NSMutableAttributedString(string: TurnText.files(count) + " ", attributes: base)
+            let files = NSMutableAttributedString()
             files.append(numeric("+\(record.added)", Theme.added))
             files.append(NSAttributedString(string: " ", attributes: base))
             files.append(numeric("−\(record.removed)", Theme.removed))
@@ -220,23 +256,61 @@ enum TranscriptRenderer {
         if !record.commits.isEmpty {
             parts.append(NSAttributedString(string: record.commits.count == 1 ? "1 commit" : "\(record.commits.count) commits", attributes: base))
         }
-        for test in record.testCommands.suffix(2) {
-            let line = NSMutableAttributedString(string: TurnText.shortTest(test.command) + " ", attributes: number)
-            line.append(numeric(test.failed ? "✗" : "✓", test.failed ? Theme.removed : Theme.added))
-            if let excerpt = test.excerpt, !excerpt.isEmpty {
-                line.addAttribute(.toolTip, value: String(excerpt.suffix(600)), range: NSRange(location: 0, length: line.length))
-            }
-            parts.append(line)
-        }
-        let failedCommands = record.commands.filter { $0.failed && !$0.isTest }.count
-        if failedCommands > 0 {
-            parts.append(NSAttributedString(string: failedCommands == 1 ? "1 command failed" : "\(failedCommands) commands failed", attributes: base))
-        }
-        for part in parts {
-            out.append(NSAttributedString(string: " · ", attributes: base))
+        for (position, part) in parts.enumerated() {
+            out.append(NSAttributedString(string: position == 0 ? "  " : " · ", attributes: base))
             out.append(part)
         }
         out.append(NSAttributedString(string: "\n", attributes: base))
+
+        // The files, each a link to its diff, its counts beside it (no tab stops: the pane may be narrow).
+        let fileRow = ReaderMarkdown.paragraph(mono) {
+            $0.paragraphSpacingBefore = 0
+            $0.lineBreakMode = .byTruncatingMiddle
+        }
+        let shownFiles = record.files.prefix(8)
+        for (position, file) in shownFiles.enumerated() {
+            let color: NSColor = file.change == .added ? Theme.added : file.change == .deleted ? Theme.removed : Theme.modified
+            out.append(numeric(file.letter + " ", color, fileRow))
+            var link = fileRow
+            link[.link] = TranscriptLink.diff(index, position).url
+            link[.cursor] = NSCursor.pointingHand
+            out.append(NSAttributedString(string: file.path, attributes: link))
+            if let added = file.added, let removed = file.removed {
+                out.append(NSAttributedString(string: "  ", attributes: fileRow))
+                out.append(numeric("+\(added)", Theme.added, fileRow))
+                out.append(NSAttributedString(string: " ", attributes: fileRow))
+                out.append(numeric("−\(removed)", Theme.removed, fileRow))
+            }
+            if !file.byTool { out.append(numeric("  by a command", Theme.faint, fileRow)) }
+            out.append(NSAttributedString(string: "\n", attributes: fileRow))
+        }
+        let more = record.files.count - shownFiles.count + record.moreFiles
+        if more > 0 { out.append(numeric("… \(more) more\n", Theme.faint, fileRow)) }
+
+        // Tests and failed commands: what ran, how it ended, and under it the last thing it said.
+        let ran = record.testCommands.suffix(2) + record.commands.filter { $0.failed && !$0.isTest }.suffix(2)
+        for (position, command) in ran.enumerated() {
+            let row = ReaderMarkdown.paragraph(mono) {
+                $0.paragraphSpacingBefore = position == 0 ? Space.xs : 0
+                $0.lineBreakMode = .byTruncatingTail
+            }
+            let start = out.length
+            out.append(numeric(command.failed ? "✗ " : "✓ ", command.failed ? Theme.removed : Theme.added, row))
+            out.append(NSAttributedString(string: command.isTest ? TurnText.shortTest(command.command) : command.command, attributes: row))
+            out.append(NSAttributedString(string: "\n", attributes: row))
+            let last = command.excerpt.flatMap { $0.split(whereSeparator: \.isNewline).last.map(String.init) }?.trimmingCharacters(in: .whitespaces)
+            if let last, !last.isEmpty {
+                let said = ReaderMarkdown.paragraph(row) {
+                    $0.paragraphSpacingBefore = 0
+                    $0.firstLineHeadIndent = Space.xl
+                    $0.headIndent = Space.xl
+                }
+                out.append(numeric(last + "\n", Theme.faint, said))
+            }
+            if let excerpt = command.excerpt, !excerpt.isEmpty {
+                out.addAttribute(.toolTip, value: String(excerpt.suffix(600)), range: NSRange(location: start, length: out.length - start))
+            }
+        }
 
         // Flags, one line, each with its reason on hover.
         let flags = record.flags.filter { $0.kind != .testsFailed } // the ✗ above already says it
@@ -253,7 +327,7 @@ enum TranscriptRenderer {
         }
 
         // The two actions, as links in the text colour (the system link colour is the accent).
-        var actions = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.callout, color: Theme.text)) { $0.paragraphSpacingBefore = Space.xs }
+        var actions = inCard(ReaderMarkdown.paragraph(Theme.attributes(TextStyle.callout, color: Theme.text)) { $0.paragraphSpacingBefore = Space.xs })
         actions[.cursor] = NSCursor.pointingHand
         var reviewLink = actions
         reviewLink[.link] = TranscriptLink.review(index).url
@@ -277,6 +351,8 @@ enum TranscriptRenderer {
             out.append(NSAttributedString(string: "Undo turn", attributes: link))
         }
         out.append(NSAttributedString(string: "\n", attributes: actions))
+        // The card's fill grows into this room above its first line (the room below is set in `space`).
+        restyleFirst(out) { $0.paragraphSpacingBefore = Metric.blockPadV }
         return out
     }
 
