@@ -103,6 +103,8 @@ enum Metric {
     static let sidebarInset: CGFloat = 12
     /// The widest a branch name in a sidebar row runs before it truncates in the middle.
     static let sidebarBranch: CGFloat = 96
+    /// The least room a branch name gets in a pull request's row; with less it is left out of the row.
+    static let rowBranchMin: CGFloat = 40
     /// The widest a tooltip's line runs before it wraps.
     static let tooltipWidth: CGFloat = 320
     /// How far a sidebar row's hover and selection fill stays in from the pane's edges; the fill is rounded.

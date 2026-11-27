@@ -185,16 +185,10 @@ private struct PullRequestRow: View {
                         .foregroundStyle(Color.themeFaint)
                         .fixedSize()
                 }
-                HStack(spacing: Space.s) {
-                    Text(row.number).textStyle(TextStyle.mono).foregroundStyle(Color.themeMuted).fixedSize()
-                    Text(row.author).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
-                    if !row.branch.isEmpty {
-                        Text(row.branch).textStyle(TextStyle.mono).foregroundStyle(Color.themeMuted).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer(minLength: Space.xs)
-                    if let review = row.reviewShort {
-                        Text(review.text).textStyle(TextStyle.caption).foregroundStyle(PRTone.colour(review.tone)).lineLimit(1).fixedSize()
-                    }
+                // The branch takes the room the rest leaves, and is left out when that is too little to read.
+                ViewThatFits(in: .horizontal) {
+                    facts(branch: true)
+                    facts(branch: false)
                 }
                 .padding(.leading, IconSize.dot + Space.s)
             }
@@ -213,6 +207,27 @@ private struct PullRequestRow: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { open() }
         .accessibilityAction(named: "Open on GitHub") { NSWorkspace.shared.open(row.request.url) }
+    }
+
+    /// The second line: number, author, branch, and the review state at the end.
+    private func facts(branch: Bool) -> some View {
+        HStack(spacing: Space.s) {
+            Text(row.number).textStyle(TextStyle.mono).foregroundStyle(Color.themeMuted).fixedSize()
+            Text(row.author).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
+            if branch, !row.branch.isEmpty {
+                Text(row.branch)
+                    .textStyle(TextStyle.mono)
+                    .foregroundStyle(Color.themeMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minWidth: Metric.rowBranchMin, idealWidth: Metric.rowBranchMin, maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: Space.xs)
+            }
+            if let review = row.reviewShort {
+                Text(review.text).textStyle(TextStyle.caption).foregroundStyle(PRTone.colour(review.tone)).lineLimit(1).fixedSize()
+            }
+        }
     }
 }
 
