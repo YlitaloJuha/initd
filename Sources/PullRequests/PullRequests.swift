@@ -41,6 +41,9 @@ final class PullRequestStore: ObservableObject {
     @Published var publishing = false
     /// The commits each pull request's diffs run between, by id and head commit, once fetched.
     var ranges: [String: (base: String, head: String)] = [:]
+    /// A part of the details page to bring into view once (`reviewBox`).
+    @Published var scrollTarget: String?
+    static let reviewBox = "review"
 
     /// Who is looking, as GitHub said.
     var viewer: String { pages[.open]?.viewer ?? pages.values.first?.viewer ?? "" }
@@ -50,7 +53,11 @@ final class PullRequestStore: ObservableObject {
     var isLoading: Bool { loading.contains(filter.state) }
 
     func requests(_ state: PullRequest.State) -> [PullRequest] { pages[state]?.requests ?? [] }
-    var rows: [PRList.Row] { PRList.rows(requests(filter.state), filter: filter, viewer: viewer, now: now) }
+
+    /// `home`: the repo in front, whose pull requests are numbered without its name.
+    func rows(home: String?) -> [PRList.Row] {
+        PRList.rows(requests(filter.state), filter: filter, viewer: viewer, now: now, home: home)
+    }
 
     func request(id: String) -> PullRequest? {
         for state in PullRequest.State.allCases { if let found = pages[state]?.requests.first(where: { $0.id == id }) { return found } }
@@ -71,22 +78,34 @@ final class PullRequestStore: ObservableObject {
 
     // MARK: Reading
 
-    /// Reads one state's list. Without `force`, a list read already stays as it is.
+    /// Reads one state's list. Without `force`, a list read already stays as it is. A read under way is waited
+    /// for, not started again.
     @MainActor
     func load(_ state: PullRequest.State, force: Bool = false) async {
-        guard !loading.contains(state), force || pages[state] == nil else { return }
-        loading.insert(state)
-        // `nil` only for the fixture's loading state, which stays loading so it can be pictured.
-        guard let result = await Self.read(state) else { return }
-        loading.remove(state)
-        switch result {
-        case .failure(let problem):
-            self.problem = problem
-        case .success(let page):
-            problem = nil
-            pages[state] = page
+        if let running = reading[state] {
+            await running.value
+            if !force { return }
         }
+        guard force || pages[state] == nil else { return }
+        let task = Task { @MainActor in
+            self.loading.insert(state)
+            // `nil` only for the fixture's loading state, which stays loading so it can be pictured.
+            guard let result = await Self.read(state) else { return }
+            self.loading.remove(state)
+            switch result {
+            case .failure(let problem):
+                self.problem = problem
+            case .success(let page):
+                self.problem = nil
+                self.pages[state] = page
+            }
+        }
+        reading[state] = task
+        await task.value
+        reading[state] = nil
     }
+
+    private var reading: [PullRequest.State: Task<Void, Never>] = [:]
 
     /// Reads one pull request in full. Its page shows the list's facts until this answers.
     @MainActor

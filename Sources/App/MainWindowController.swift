@@ -471,14 +471,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from a pin may
-    /// live in another one). A file in no repo opens among the active repo's tabs. `compare` goes with a `compare`
-    /// tab: a pull request's version of the file.
-    func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil, compare: ReaderCompare? = nil) {
+    /// live in another one). A file in no repo opens among the active repo's tabs.
+    func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil) {
         let path = ReaderPaths.normal(path)
         // A file in the session's own worktree opens there; the repo it belongs to is already the one showing.
         if let own = store.sessionWorkingCopy, ReaderPaths.relative(path, to: ReaderPaths.normal(own.url.path)) != nil {
             main.reveal(.reader)
-            reader.open(kind, path: path, in: own, keep: keep, line: line, anchor: anchor, compare: compare)
+            reader.open(kind, path: path, in: own, keep: keep, line: line, anchor: anchor)
             return
         }
         let roots = store.repos.map { (root: ReaderPaths.normal($0.url.path), repo: $0) }
@@ -486,7 +485,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         guard let repo = owner ?? store.activeWorkingCopy else { return }
         if store.selectedID != repo.id, store.repos.contains(where: { $0.id == repo.id }) { store.selectedID = repo.id }
         main.reveal(.reader)
-        reader.open(kind, path: path, in: repo, keep: keep, line: line, anchor: anchor, compare: compare)
+        reader.open(kind, path: path, in: repo, keep: keep, line: line, anchor: anchor)
     }
 
     /// The tree and the changes list highlight what the reader has in front.

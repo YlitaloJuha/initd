@@ -9,7 +9,8 @@ import AppKit
 ///   -open prfilter:<name>       open, merged, closed, mine or review (the last two toggle)
 ///   -open prsearch:<text>       type in the search field
 ///   -open pr:<id>               a pull request's details, by `demo#12` or `example/demo#12`
-///   -open prfile:<path>         that pull request's file as a diff in the editor (fetches what it needs)
+///   -open prfile:<file>         that pull request's file as a diff in the editor (fetches what it needs): its path,
+///                               its name, or its place in the list from 1
 ///   -open prconversation        its conversation as a page in the editor
 ///   -open prreview:<text>       type in its review box (nothing is published)
 ///   -open prcreate              the create form; `prdraft` presses ✦ Write with Claude
@@ -54,9 +55,12 @@ extension MainWindowController {
             pullRequests.note = .init(text: problem.text, failed: true)
         case .success(let range):
             pullRequests.note = nil
-            let compare = ReaderCompare(base: range.base, head: range.head, label: "#\(details.number)",
+            let compare = ReaderCompare(base: range.base, head: range.head, file: path, label: "#\(details.number)",
                                         detail: "pull request #\(details.number), \(details.branches)")
-            openInReader(.compare, path: repo.url.appendingPathComponent(path).path, keep: false, compare: compare)
+            // In the pull request's repo by name: a file it adds is not on disk, so its path cannot say which repo.
+            if store.selectedID != repo.id { store.selectedID = repo.id }
+            main.reveal(.reader)
+            reader.open(.compare, path: ReaderPaths.normal(repo.url.appendingPathComponent(path).path), in: repo, keep: false, compare: compare)
         }
     }
 
@@ -315,9 +319,15 @@ extension MainWindowController {
             Task { @MainActor in
                 guard let details = await self.pullRequestInFront() else { return }
                 switch name {
-                case "prfile": await self.openPullRequestFile(details, path: argument)
+                case "prfile":
+                    // A path, a file's name, or its place in the list from 1.
+                    let file = details.files.first { $0.path == argument } ?? details.files.first { ($0.path as NSString).lastPathComponent == argument }
+                        ?? Int(argument).flatMap { details.files.indices.contains($0 - 1) ? details.files[$0 - 1] : nil }
+                    if let file { await self.openPullRequestFile(details, path: file.path) }
                 case "prconversation": self.openPullRequestConversation(details)
-                default: model.reviewText[details.id] = argument
+                default:
+                    model.reviewText[details.id] = argument
+                    model.scrollTarget = PullRequestStore.reviewBox
                 }
             }
         case "prcreate":

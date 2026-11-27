@@ -32,6 +32,9 @@ struct ReaderTab: Codable, Equatable {
 struct ReaderCompare: Codable, Equatable {
     let base: String
     let head: String
+    /// The file as git names it inside the repo. Kept here rather than worked out from the tab's path, which need
+    /// not exist on disk (a file the pull request adds) and so may be spelt differently from the repo's folder.
+    let file: String
     /// After the file's name on the tab: "#12".
     let label: String
     /// The tab's tooltip: "pull request #12, main ← chore/ci-cache".

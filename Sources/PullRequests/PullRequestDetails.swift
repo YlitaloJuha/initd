@@ -21,21 +21,29 @@ struct PullRequestDetailsPage: View {
             }
             Hairline()
             if let pr = model.shown(id: id) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        DetailsHeader(pr: pr, depth: model.request(id: id).map(ReviewDepth.init), now: model.now)
-                        DetailsActions(pr: pr, cloned: controller?.localRepo(for: pr.repo) != nil, workspace: workspace)
-                        if let note = model.note { NoteLine(note: note).padding(.top, Space.s) }
-                        if let problem = model.detailsProblem[id] {
-                            NoteLine(note: .init(text: problem, failed: true)).padding(.top, Space.s)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            DetailsHeader(pr: pr, depth: model.request(id: id).map(ReviewDepth.init), now: model.now)
+                            DetailsActions(pr: pr, cloned: controller?.localRepo(for: pr.repo) != nil, workspace: workspace)
+                            if let note = model.note { NoteLine(note: note).padding(.top, Space.s) }
+                            if let problem = model.detailsProblem[id] {
+                                NoteLine(note: .init(text: problem, failed: true)).padding(.top, Space.s)
+                            }
+                            description(pr)
+                            DetailsSections(model: model, pr: pr, cloned: controller?.localRepo(for: pr.repo) != nil, workspace: workspace)
+                            if pr.state == .open {
+                                ReviewBox(model: model, pr: pr, workspace: workspace).id(PullRequestStore.reviewBox)
+                            }
                         }
-                        description(pr)
-                        DetailsSections(model: model, pr: pr, cloned: controller?.localRepo(for: pr.repo) != nil, workspace: workspace)
-                        if pr.state == .open {
-                            ReviewBox(model: model, pr: pr, workspace: workspace)
-                        }
+                        .padding(.bottom, Space.l)
                     }
-                    .padding(.bottom, Space.l)
+                    // Launch actions bring a part of the page into view (the review box).
+                    .onChange(of: model.scrollTarget) {
+                        guard let target = model.scrollTarget else { return }
+                        proxy.scrollTo(target, anchor: .bottom)
+                        model.scrollTarget = nil
+                    }
                 }
             } else {
                 Text("This pull request is not in the list any more.")
@@ -222,30 +230,34 @@ private struct DetailsSections: View {
                 ForEach(pr.commits, id: \.oid) { commitRow($0) }
             }
             section("Conversation", count: pr.complete ? pr.conversation.count : nil, isOpen: open("conversation")) {
-                HStack(spacing: Space.s) {
-                    Text(pr.complete ? conversationSummary : "Reading…")
-                        .textStyle(TextStyle.callout)
-                        .foregroundStyle(Color.themeMuted)
-                        .lineLimit(2)
-                    Spacer(minLength: Space.xs)
-                    Button("Open in editor") { controller?.openPullRequestConversation(pr) }
-                        .buttonStyle(.flat(.ghost, .compact))
-                        .fixedSize()
-                        .disabled(!pr.complete)
-                        .tip("The description, comments and reviews as one page in the editor")
+                if pr.complete {
+                    Button { controller?.openPullRequestConversation(pr) } label: {
+                        HStack(spacing: Metric.iconGap) {
+                            Icon("doc.text").foregroundStyle(Color.themeMuted).accessibilityHidden(true)
+                            Text("Open in the editor").textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, Metric.sidebarInset)
+                        .frame(height: Metric.rowDense)
+                        .flatRow()
+                    }
+                    .buttonStyle(.plain)
+                    .tip("The description, comments and reviews as one page in the editor")
+                    .accessibilityLabel("Open the conversation in the editor")
+                    empty(latest)
+                } else {
+                    empty("Reading…")
                 }
-                .padding(.leading, Metric.sidebarInset)
-                .padding(.trailing, Metric.sidebarInset - Metric.buttonPadCompact)
             }
         }
         .padding(.top, Space.xs)
     }
 
-    private var conversationSummary: String {
-        let count = pr.conversation.count
+    /// The latest word, under the way in.
+    private var latest: String {
         guard let last = pr.conversation.last else { return "No comments yet." }
         let when = last.date.map { " \(PRAge.long(from: $0, to: model.now)) ago" } ?? ""
-        return "\(count == 1 ? "1 entry" : "\(count) entries"); \(last.author) \(last.verb)\(when)."
+        return "Latest: \(last.author) \(last.verb)\(when)."
     }
 
     private func open(_ name: String) -> Binding<Bool> {

@@ -93,6 +93,9 @@ final class PRToolWindowTests: XCTestCase {
         XCTAssertEqual(merged.first?.review?.text, "approved by aiko", "merged ones say only how the review ended")
         let demoOnly = PRList.rows(try page("scripts/fixture-prs.json").requests.filter { $0.repoName == "demo" }, filter: .init(), viewer: "tess", now: now)
         XCTAssertEqual(demoOnly.first { $0.request.number == 12 }?.number, "#12", "one repo: the number alone")
+        let fromDemo = Dictionary(uniqueKeysWithValues: PRList.rows(try everything(), filter: .init(), viewer: "tess", now: now, home: "demo").map { ($0.request.number, $0.number) })
+        XCTAssertEqual(fromDemo[12], "#12", "the repo in front needs no name")
+        XCTAssertEqual(fromDemo[16], "billing#16")
     }
 
     func testEmptyListSaysWhy() {

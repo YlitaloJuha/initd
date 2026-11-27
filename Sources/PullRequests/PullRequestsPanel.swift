@@ -35,7 +35,7 @@ private struct PullRequestsPages: View {
 
 private struct PullRequestList: View {
     @ObservedObject var model: PullRequestStore
-    let workspace: WorkspaceStore
+    @ObservedObject var workspace: WorkspaceStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -58,7 +58,7 @@ private struct PullRequestList: View {
             .padding(.horizontal, Metric.sidebarInset)
             .padding(.vertical, Space.m)
         } else {
-            let rows = model.rows
+            let rows = model.rows(home: workspace.activeRepo?.name)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let note = model.note { NoteLine(note: note).padding(.vertical, Space.s) }
@@ -142,9 +142,9 @@ private struct FilterBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             TextTabs(selection: $model.filter.state, items: PullRequest.State.allCases.map { ($0, $0.title) })
-            HStack(spacing: Space.xs) {
-                chip("Mine", isOn: $model.filter.mine, tip: "Only pull requests you opened")
-                chip("Review requested", isOn: $model.filter.reviewRequested, tip: "Only pull requests that ask for your review")
+            HStack(spacing: Space.l) {
+                filter("Mine", isOn: $model.filter.mine, tip: "Only pull requests you opened")
+                filter("Review requested", isOn: $model.filter.reviewRequested, tip: "Only pull requests that ask for your review")
                 Spacer(minLength: 0)
             }
         }
@@ -152,20 +152,13 @@ private struct FilterBar: View {
         .padding(.bottom, Space.s)
     }
 
-    /// A filter that is on reads as a filled button; off, as a quiet one.
-    private func chip(_ title: String, isOn: Binding<Bool>, tip: String) -> some View {
-        Button { isOn.wrappedValue.toggle() } label: {
-            HStack(spacing: Space.xs) {
-                if isOn.wrappedValue {
-                    Image(systemName: "checkmark").font(.system(size: IconSize.small, weight: .semibold)).accessibilityHidden(true)
-                }
-                Text(title)
-            }
+    private func filter(_ title: String, isOn: Binding<Bool>, tip: String) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title).textStyle(TextStyle.callout).foregroundStyle(Color.themeText).lineLimit(1)
         }
-        .buttonStyle(.flat(isOn.wrappedValue ? .secondary : .ghost, .compact))
+        .toggleStyle(.checkbox)
         .fixedSize()
         .tip(tip)
-        .accessibilityAddTraits(isOn.wrappedValue ? [.isButton, .isSelected] : .isButton)
     }
 }
 

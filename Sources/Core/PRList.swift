@@ -18,7 +18,7 @@ enum PRList {
     /// One row: what it says, worked out once.
     struct Row: Identifiable, Equatable {
         let request: PullRequest
-        /// "#12", or "billing#12" when the list holds more than one repo's pull requests.
+        /// "#12", or "billing#12" for another repo's when the list holds more than one repo's pull requests.
         let number: String
         /// "you" for your own.
         let author: String
@@ -45,9 +45,10 @@ enum PRList {
         }
     }
 
-    /// The rows the filter lets through, the most recently updated first. Whether numbers carry the repo's name is
-    /// decided from every request given, so it does not change as you type.
-    static func rows(_ requests: [PullRequest], filter: Filter, viewer: String, now: Date) -> [Row] {
+    /// The rows the filter lets through, the most recently updated first. `home` is the repo in front: its pull
+    /// requests are numbered alone, others with their repo's name when the list holds more than one repo's (decided
+    /// from every request given, so it does not change as you type).
+    static func rows(_ requests: [PullRequest], filter: Filter, viewer: String, now: Date, home: String? = nil) -> [Row] {
         let showsRepo = Set(requests.map(\.repo)).count > 1
         return requests
             .filter { matches($0, filter: filter, viewer: viewer) }
@@ -55,7 +56,7 @@ enum PRList {
             .map { request in
                 Row(
                     request: request,
-                    number: (showsRepo ? request.repoName : "") + "#\(request.number)",
+                    number: (showsRepo && request.repoName != home ? request.repoName : "") + "#\(request.number)",
                     author: request.isMine(viewer) ? "you" : request.author,
                     branch: request.headRef,
                     checks: request.checks,

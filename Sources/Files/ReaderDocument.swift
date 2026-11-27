@@ -185,8 +185,7 @@ enum ReaderDocument {
         guard let compare = tab.compare, let root else {
             return .diff(note("Open this file again from the Pull Requests tool window to see its changes."))
         }
-        let relative = ReaderPaths.relative(tab.path, to: ReaderPaths.normal(root.path)) ?? tab.name
-        let result = await Shell.run("git", PRGit.diff(base: compare.base, head: compare.head, path: relative), in: root)
+        let result = await Shell.run("git", PRGit.diff(base: compare.base, head: compare.head, path: compare.file), in: root)
         guard result.ok else { return .diff(note("git couldn't show this pull request's changes: \(result.error.trimmingCharacters(in: .whitespacesAndNewlines))")) }
         return .diff(render(diff: result.output, empty: "No changes to this file in the pull request."))
     }
