@@ -6,19 +6,19 @@ import AppKit
 /// app renders the same document and the next message continues the same session. Conversations saved as rich text
 /// by earlier builds still open: their text becomes one entry, kept as it was, with new turns added below it.
 extension ChatViewController {
-    private static let storeFolder: URL = {
+    static let storeFolder: URL = {
         let folder = AppSupport.folder.appendingPathComponent("conversations")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }()
 
-    private func storeURL(_ target: ChatTarget, _ suffix: String) -> URL {
+    func storeURL(_ target: ChatTarget, _ suffix: String) -> URL {
         // A short stable name derived from the repo path and branch; the audit log uses the same one.
         Self.storeFolder.appendingPathComponent(ConversationStem.name(repoName: target.repo.name, id: target.id) + "." + suffix)
     }
 
     /// `-freshConversation YES` opens every conversation empty and leaves what was saved alone, for screenshots.
-    private static var startsFresh: Bool {
+    static var startsFresh: Bool {
         UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["freshConversation"].map { "\($0)" == "YES" || "\($0)" == "1" } ?? false
     }
 

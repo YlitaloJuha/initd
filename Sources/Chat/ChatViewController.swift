@@ -9,6 +9,7 @@ import SwiftUI
 ///   ChatViewController+Permissions.swift  tool requests: the rules that answer at once, and the prompts that wait
 ///   ChatViewController+Sending.swift      composer: sending a message, stopping a turn
 ///   ChatViewController+Store.swift        keeping conversations between launches
+///   ChatViewController+History.swift      new conversation (⌘N) archives; earlier conversations reopen
 ///   ChatViewController+Previews.swift     states for launch options and screenshots
 final class ChatViewController: NSViewController, NSTextViewDelegate {
     /// Short text for the window subtitle: what Claude is doing, or empty when idle on your own branch.
@@ -87,6 +88,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         emptyModel.onOpen = { [weak self] path in
             (self?.view.window?.windowController as? MainWindowController)?.openInReader(.file, path: path, keep: false)
         }
+
+        emptyModel.onReopen = { [weak self] item in self?.reopen(item) }
 
         answerCard.onAction = { [weak self] action in self?.perform(action) }
         driftCard.onAction = { [weak self] action in self?.performDrift(action) }
@@ -198,15 +201,11 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         composer.focus()
     }
 
-    func newSession() {
-        guard let old = current else { return }
-        old.session.terminate() // interrupts a running turn first, so Claude Code ends it cleanly
-        forget(old)
-        conversations[old.target.id] = nil
-        current = nil
-        show(old.target)
-        onActivity?()
-        focusComposer()
+    /// Lets go of a conversation whose process has ended (ChatViewController+History.swift); the next `show` of its
+    /// target makes a new one.
+    func drop(_ conversation: Conversation) {
+        conversations[conversation.target.id] = nil
+        if current === conversation { current = nil }
     }
 
     func terminateAll() {
@@ -258,6 +257,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         emptyView.isHidden = !empty
         guard empty else { return }
         emptyModel.show(current, notes: introNotes(current))
+        let earlier = archive(for: current.target).list()
+        if emptyModel.earlier != earlier { emptyModel.earlier = earlier }
     }
 
     func refresh() {

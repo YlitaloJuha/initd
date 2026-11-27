@@ -19,11 +19,18 @@ final class EmptyConversationModel: ObservableObject {
     @Published private(set) var notes: [(symbol: String, text: String)] = []
     @Published private(set) var sources: [Source] = []
     @Published private(set) var suggestions: [String] = []
+    /// Conversations put aside by ⌘N for this target, the most recent first.
+    @Published var earlier: [ArchivedConversation] = []
 
     /// Fills the composer with a suggestion; never sends.
     var onSuggestion: ((String) -> Void)?
     /// Opens one of the files Claude starts with in the reader.
     var onOpen: ((String) -> Void)?
+    /// Reopens an earlier conversation in place of this empty one.
+    var onReopen: ((ArchivedConversation) -> Void)?
+
+    /// How many earlier conversations the panel lists; the rest are in Session ▸ Earlier Conversations.
+    static let earlierShown = 5
 
     private var shownID: String?
     private var factsRepo: String?
@@ -145,6 +152,7 @@ struct EmptyConversationView: View {
             }
             .frame(maxWidth: Metric.emptyStateWidth)
             .padding(.top, Space.xl)
+            if !model.earlier.isEmpty { earlier }
             HStack(spacing: Space.xs) {
                 Kbd("⌘L")
                 Text("Message").padding(.trailing, Space.m)
@@ -157,6 +165,41 @@ struct EmptyConversationView: View {
             .foregroundStyle(Color.themeFaint)
             .padding(.top, Space.xl)
         }
+    }
+
+    /// Earlier conversations of this repo: title, when it started and how long it is. A click reopens one.
+    private var earlier: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader("Earlier conversations", inset: Space.m)
+            ForEach(model.earlier.prefix(EmptyConversationModel.earlierShown)) { item in
+                Button { model.onReopen?(item) } label: {
+                    HStack(spacing: Metric.iconGap) {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeMuted)
+                            .frame(width: IconSize.box, height: IconSize.box)
+                        Text(item.title).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: Space.s)
+                        Text(item.detail()).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).monospacedDigit().lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                    .padding(.horizontal, Space.m)
+                    .frame(height: Metric.row)
+                    .flatRow(radius: Radius.m)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reopen \(item.title)")
+                .accessibilityValue(item.detail())
+            }
+            let more = model.earlier.count - EmptyConversationModel.earlierShown
+            if more > 0 {
+                Text("\(more) more in Session ▸ Earlier Conversations")
+                    .textStyle(TextStyle.caption)
+                    .foregroundStyle(Color.themeFaint)
+                    .padding(.horizontal, Space.m)
+                    .padding(.top, Space.xs)
+            }
+        }
+        .frame(maxWidth: Metric.emptyStateWidth + 2 * Space.x5) // titles are longer than the suggestions
+        .padding(.top, Space.xl)
     }
 
     /// One run of text, so a narrow pane wraps it like a sentence instead of squeezing each part.
