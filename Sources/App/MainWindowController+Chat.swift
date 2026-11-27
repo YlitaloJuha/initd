@@ -18,6 +18,12 @@ extension MainWindowController {
     /// Session ▸ Undo Last Turn (⌥⌘Z).
     @objc func undoLastTurn(_ sender: Any?) { chat.undoLastTurn() }
 
+    /// Session ▸ Show Decisions: who allowed or declined what in this conversation, as a page in the reader.
+    @objc func showDecisions(_ sender: Any?) {
+        guard let page = chat.auditPage() else { return }
+        openInReader(.file, path: page.path, keep: true)
+    }
+
     func openReview(_ record: TurnRecord?, scope: ReviewScope) {
         guard let repo = chat.current?.target.repo ?? store.activeRepo else { return }
         if store.selectedID != repo.id { store.selectedID = repo.id }
@@ -40,6 +46,8 @@ extension MainWindowController {
         switch name {
         case "permission": chat.previewPermission(argument) // "permission", or "permission:risky|fetch|edit|long"
         case "steps": chat.previewSteps()
+        case "auditdemo": chat.previewAudit(); showDecisions(nil) // a few decisions of each kind, then Session ▸ Show Decisions
+        case "decisions": showDecisions(nil)
         case "compose": chat.previewComposer(argument)
         case "send": chat.send(argument) // a second message after -initialPrompt, e.g. with a fake CLI: -open "send:/compact"
         case "newSession": chat.newSession() // as File ▸ New Session, also while a turn runs

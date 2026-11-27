@@ -13,10 +13,8 @@ extension ChatViewController {
     }()
 
     private func storeURL(_ target: ChatTarget, _ suffix: String) -> URL {
-        // A short stable name derived from the repo path and branch.
-        var hash: UInt64 = 5381
-        for byte in target.id.utf8 { hash = hash &* 33 &+ UInt64(byte) }
-        return Self.storeFolder.appendingPathComponent("\(target.repo.name)-\(String(hash, radix: 16)).\(suffix)")
+        // A short stable name derived from the repo path and branch; the audit log uses the same one.
+        Self.storeFolder.appendingPathComponent(ConversationStem.name(repoName: target.repo.name, id: target.id) + "." + suffix)
     }
 
     /// `-freshConversation YES` opens every conversation empty and leaves what was saved alone, for screenshots.

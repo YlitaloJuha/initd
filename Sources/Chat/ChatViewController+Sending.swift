@@ -93,6 +93,7 @@ extension ChatViewController {
         conversation.stopRequested = true
         if let pending = conversation.pending {
             conversation.session.deny(pending, message: DenyMessage.stopped)
+            audit(pending, allowed: false, by: .stopped, in: conversation)
             conversation.pendingAnswer = nil
         }
         conversation.session.interrupt()
