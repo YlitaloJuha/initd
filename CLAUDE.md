@@ -61,7 +61,9 @@ scripts/shot.sh /tmp/x 6 -repo demo -claudeExecutable "$PWD/scripts/fake-claude.
 More launch options for conversations: `-fakeLog <file>` (what the app wrote to the fake CLI), `-traceFile <file>` (every raw
 line in both directions), `-open "send:<text>"` (a second message), `-open newSession`. Turn review as a story without a model:
 `-reviewStoryFixture "$PWD/scripts/fixtures/review-story.json"` with the `turn-review.jsonl` stream and `-open "review:turn"`
-(then `reviewby:file`, `reviewunfold:chapter-2`); use a fresh `INITD_WS`, since the fake turn edits the fixture repo. Fixtures are real recorded lines
+(then `reviewby:file`, `reviewunfold:chapter-2`); use a fresh `INITD_WS`, since the fake turn edits the fixture repo.
+The retro on Home without a model: `-retroFixture "$PWD/scripts/fixtures/retro" -open retro -repo demo` (saved conversations
+and a recorded answer). Fixtures are real recorded lines
 with paths rewritten to `/Users/dev`; a test fails if one contains another home path.
 
 The Debug build is its own app (`dev.initd.app.debug`, data in `~/Library/Application Support/initd-debug`), so it never

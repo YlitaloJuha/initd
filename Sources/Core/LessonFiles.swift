@@ -30,11 +30,16 @@ struct LessonFiles {
 
     /// Where the same thing is already written, if anywhere: house rules, the repo's notes, or the lessons file.
     func duplicate(of text: String, scope: LessonScope) -> String? {
+        Lessons.duplicate(of: text, in: sources(repo: scope.repo))
+    }
+
+    /// What is already written, by label: house rules, the repo's notes (for a repo) and the lessons file.
+    func sources(repo: String?) -> [(label: String, text: String)] {
         var sources: [(label: String, text: String)] = []
         if let houseRules { sources.append(("your house rules", read(houseRules))) }
-        if let repo = scope.repo, let notes = projectNotes(repo) { sources.append(("your notes for \(repo)", read(notes))) }
+        if let repo, let notes = projectNotes(repo) { sources.append(("your notes for \(repo)", read(notes))) }
         sources.append(("your lessons", read(lessons)))
-        return Lessons.duplicate(of: text, in: sources)
+        return sources
     }
 
     /// Appends a lesson under "To review". Only ever called after the user confirmed the exact text and file.
