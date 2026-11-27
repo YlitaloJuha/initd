@@ -43,6 +43,10 @@ extension MainWindowController {
         reader.cycle(by: -1)
     }
 
+    /// Go ▸ Move Tab Left / Right: the active tab swaps with its neighbour, as dragging it one place would.
+    @objc func moveReaderTabLeft(_ sender: Any?) { reader.moveActive(by: -1) }
+    @objc func moveReaderTabRight(_ sender: Any?) { reader.moveActive(by: 1) }
+
     /// View ▸ Reader Only: hide the conversation while reading, or switch between the two when only one fits.
     @objc func toggleReaderOnly(_ sender: Any?) {
         main.toggleReaderOnly()
@@ -96,6 +100,10 @@ extension MainWindowController {
             return readerHasTabs && reader.canGoForward
         case #selector(showNextReaderTab(_:)), #selector(showPreviousReaderTab(_:)):
             return readerHasTabs && reader.tabCount > 1
+        case #selector(moveReaderTabLeft(_:)):
+            return readerInView && (reader.activeTabIndex ?? 0) > 0
+        case #selector(moveReaderTabRight(_:)):
+            return readerInView && reader.activeTabIndex.map { $0 < reader.tabCount - 1 } ?? false
         case #selector(toggleReaderOnly(_:)):
             item.state = main.conversationHidden ? .on : .off
             return readerHasTabs
@@ -159,6 +167,17 @@ extension MainWindowController {
         case "closetab": reader.closeActive()
         case "closeall": reader.closeAll()
         case "nexttab": showNextReaderTab(nil)
+        case "movetab": // "movetab:left", "movetab:right" (the menu items) or "movetab:<from>,<to>" (what a drop does)
+            switch argument {
+            case "left": moveReaderTabLeft(nil)
+            case "right": moveReaderTabRight(nil)
+            default:
+                let parts = argument.split(separator: ",").compactMap { Int($0) }
+                if parts.count == 2 { reader.move(from: parts[0], to: parts[1]) }
+            }
+        case "tabdrag": // "tabdrag:<tab>,<gap>": a drag held mid-way, the tab dimmed and the line at gap 0…count
+            let parts = argument.split(separator: ",").compactMap { Int($0) }
+            if parts.count == 2 { reader.previewDrag(source: parts[0], gap: parts[1]) }
         case "reopen": reopenClosedReaderTab(nil)
         case "keep": keepReaderTabOpen(nil)
         case "readeronly": toggleReaderOnly(nil)
@@ -196,6 +215,7 @@ extension MainWindowController {
                 ("Reopen Closed Tab", #selector(reopenClosedReaderTab(_:))), ("Keep Tab Open", #selector(keepReaderTabOpen(_:))),
                 ("Back", #selector(goBackInReader(_:))), ("Forward", #selector(goForwardInReader(_:))),
                 ("Next Tab", #selector(showNextReaderTab(_:))), ("Reader Only", #selector(toggleReaderOnly(_:))),
+                ("Move Tab Left", #selector(moveReaderTabLeft(_:))), ("Move Tab Right", #selector(moveReaderTabRight(_:))),
             ]
             let enabled = commands.filter { validateMenuItem(NSMenuItem(title: $0.0, action: $0.1, keyEquivalent: "")) }.map(\.0)
             chat.appendNote("Enabled: " + (enabled.isEmpty ? "none" : enabled.joined(separator: ", ")) + ".")

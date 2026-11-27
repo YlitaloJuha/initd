@@ -49,6 +49,103 @@ final class ReaderStateTests: XCTestCase {
         XCTAssertEqual(state.tabs.count, 3, "a diff is its own tab beside the file")
     }
 
+    func testMovingATabKeepsTheActiveTabActive() {
+        var state = ReaderState()
+        for name in ["a", "b", "c", "d"] { state.open(.file, path: "/r/\(name)", keep: true) }
+        state.activate(1)
+        state.move(from: 1, to: 3)
+        XCTAssertEqual(names(state), ["a", "c", "d", "b"])
+        XCTAssertEqual(state.active?.name, "b")
+        state.move(from: 0, to: 2) // another tab moves across the active one's left
+        XCTAssertEqual(names(state), ["c", "d", "a", "b"])
+        XCTAssertEqual(state.active?.name, "b")
+        state.move(from: 3, to: 0)
+        XCTAssertEqual(names(state), ["b", "c", "d", "a"])
+        XCTAssertEqual(state.activeIndex, 0)
+        state.move(from: 1, to: 2) // two others swap; the active one stays put
+        XCTAssertEqual(names(state), ["b", "d", "c", "a"])
+        XCTAssertEqual(state.activeIndex, 0)
+    }
+
+    func testMovingOutOfRangeOrInPlaceChangesNothing() {
+        var state = ReaderState()
+        state.open(.file, path: "/r/a", keep: true)
+        state.open(.file, path: "/r/b", keep: false)
+        let before = state
+        state.move(from: 2, to: 0)
+        state.move(from: 0, to: 2)
+        state.move(from: -1, to: 0)
+        state.move(from: 1, to: 1)
+        XCTAssertEqual(state, before, "a tab left in place stays a preview")
+    }
+
+    func testAMovedPreviewIsKeptAndTheNextPreviewOpensBesideIt() {
+        var state = ReaderState()
+        for name in ["a", "b"] { state.open(.file, path: "/r/\(name)", keep: true) }
+        state.open(.file, path: "/r/p", keep: false)
+        state.move(from: 2, to: 0)
+        XCTAssertEqual(names(state), ["p", "a", "b"])
+        state.open(.file, path: "/r/q", keep: false)
+        XCTAssertEqual(names(state), ["p", "~q", "a", "b"], "the moved tab is not replaced")
+    }
+
+    func testMovingAnotherTabLeavesThePreviewAPreview() {
+        var state = ReaderState()
+        for name in ["a", "b"] { state.open(.file, path: "/r/\(name)", keep: true) }
+        state.open(.file, path: "/r/p", keep: false)
+        state.move(from: 0, to: 1)
+        XCTAssertEqual(names(state), ["b", "a", "~p"])
+        state.open(.file, path: "/r/q", keep: false)
+        XCTAssertEqual(names(state), ["b", "a", "~q"])
+    }
+
+    func testMovingIsNotAStepInTheHistory() {
+        var state = ReaderState()
+        for name in ["a", "b", "c"] { state.open(.file, path: "/r/\(name)", keep: true) }
+        let back = state.back
+        state.move(from: 2, to: 0)
+        state.moveActive(by: 1)
+        XCTAssertEqual(state.back, back)
+        XCTAssertFalse(state.canGoForward)
+    }
+
+    func testMovingTheActiveTabStopsAtTheEnds() {
+        var state = ReaderState()
+        for name in ["a", "b", "c"] { state.open(.file, path: "/r/\(name)", keep: true) }
+        state.moveActive(by: 1)
+        XCTAssertEqual(names(state), ["a", "b", "c"], "the last tab cannot go further right, and does not wrap")
+        state.moveActive(by: -1)
+        XCTAssertEqual(names(state), ["a", "c", "b"])
+        state.moveActive(by: -1)
+        state.moveActive(by: -1)
+        XCTAssertEqual(names(state), ["c", "a", "b"])
+        XCTAssertEqual(state.activeIndex, 0)
+        var empty = ReaderState()
+        empty.moveActive(by: 1)
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    func testAMovedOrderIsSaved() throws {
+        var state = ReaderState()
+        for name in ["a", "b", "c"] { state.open(.file, path: "/r/\(name)", keep: true) }
+        state.move(from: 2, to: 0)
+        let restored = try JSONDecoder().decode(ReaderState.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(names(restored), ["c", "a", "b"])
+        XCTAssertEqual(restored.active?.name, "c")
+    }
+
+    func testDropGapsBecomeDestinations() {
+        // Tabs a b c; gaps 0 |a| 1 |b| 2 |c| 3.
+        XCTAssertEqual(ReaderState.destination(moving: 0, toGap: 3, count: 3), 2, "after the last tab")
+        XCTAssertEqual(ReaderState.destination(moving: 0, toGap: 2, count: 3), 1, "between b and c")
+        XCTAssertEqual(ReaderState.destination(moving: 2, toGap: 0, count: 3), 0)
+        XCTAssertEqual(ReaderState.destination(moving: 2, toGap: 1, count: 3), 1)
+        XCTAssertNil(ReaderState.destination(moving: 1, toGap: 1, count: 3), "its own left edge")
+        XCTAssertNil(ReaderState.destination(moving: 1, toGap: 2, count: 3), "its own right edge")
+        XCTAssertNil(ReaderState.destination(moving: 0, toGap: 4, count: 3))
+        XCTAssertNil(ReaderState.destination(moving: 3, toGap: 0, count: 3))
+    }
+
     func testClosingTheActiveTabSelectsTheRightNeighbourElseTheLeft() {
         var state = ReaderState()
         for name in ["a", "b", "c"] { state.open(.file, path: "/r/\(name)", keep: true) }

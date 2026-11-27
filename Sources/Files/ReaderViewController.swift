@@ -117,6 +117,7 @@ final class ReaderViewController: NSViewController {
         strip.onClose = { [weak self] index in self?.mutate { $0.close(index) } }
         strip.onKeep = { [weak self] index in self?.mutate { $0.activate(index); $0.keep(index) } }
         strip.onMenu = { [weak self] index in self?.menu(forTab: index) }
+        strip.onMove = { [weak self] from, to in self?.mutate { $0.move(from: from, to: to) } }
         strip.onAsk = { [weak self] in self?.askAboutActive() }
         strip.onPin = { [weak self] in
             guard let self, let tab = self.state.active else { return }
@@ -215,6 +216,11 @@ final class ReaderViewController: NSViewController {
     func closeOthers() { if let index = state.activeIndex { mutate { $0.closeOthers(than: index) } } }
     func keepActive() { if let index = state.activeIndex { mutate { $0.keep(index) } } }
     func cycle(by step: Int) { mutate { $0.cycle(by: step) } }
+    func moveActive(by step: Int) { mutate { $0.moveActive(by: step) } }
+    func move(from source: Int, to destination: Int) { mutate { $0.move(from: source, to: destination) } }
+    /// For the `tabdrag` launch action: a drag shown mid-way, without a mouse.
+    func previewDrag(source: Int, gap: Int) { strip.previewDrag(source: source, gap: gap) }
+    var activeTabIndex: Int? { state.activeIndex }
     func reopenClosed() { mutate { $0.reopenClosed() } }
 
     func goBack() { navigate { $0.goBack() } }
