@@ -290,9 +290,13 @@ final class Transcript {
     static let formatVersion = 1
 
     func encoded() -> Data? {
+        Self.encode(entries)
+    }
+
+    static func encode(_ entries: [TranscriptEntry]) -> Data? {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        return try? encoder.encode(Saved(version: Self.formatVersion, entries: entries))
+        return try? encoder.encode(Saved(version: formatVersion, entries: entries))
     }
 
     /// Nil when the data is not a transcript this build can read.

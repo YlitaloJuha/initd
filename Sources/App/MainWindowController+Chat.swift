@@ -42,7 +42,9 @@ extension MainWindowController {
         case "steps": chat.previewSteps()
         case "compose": chat.previewComposer(argument)
         case "send": chat.send(argument) // a second message after -initialPrompt, e.g. with a fake CLI: -open "send:/compact"
-        case "newSession": chat.newSession() // as File ▸ New Session, also while a turn runs
+        case "newSession": chat.newSession() // as Session ▸ New Conversation, also while a turn runs: archives this one
+        case "history": chat.previewHistory() // three made-up earlier conversations, listed by the empty conversation
+        case "reopen": chat.previewReopen(argument) // "reopen:2": the second most recent earlier conversation
         case "readonly": // "readonly:<ref>|<question>"
             guard !argument.isEmpty, let repo = store.selected else { break }
             let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)

@@ -116,7 +116,8 @@ enum MainMenu {
 
     private static func session(_ m: NSMenu) {
         add(m, "Message Claude", #selector(MainWindowController.focusComposer(_:)), "l")
-        add(m, "New Session", #selector(MainWindowController.newSession(_:)), "n")
+        add(m, "New Conversation", #selector(MainWindowController.newSession(_:)), "n") // archives the one in front
+        m.addItem(withTitle: "Earlier Conversations", action: nil, keyEquivalent: "").submenu = EarlierConversationsMenu()
         add(m, "Pin Selection", #selector(MainWindowController.pinSelection(_:)), "p", [.command, .control])
         m.addItem(.separator())
         add(m, "Choose Model…", #selector(MainWindowController.chooseModelFromMenu(_:)))
