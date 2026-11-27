@@ -133,8 +133,7 @@ struct StatusBarView: View {
         .padding(.horizontal, Space.m)
         .frame(height: Metric.statusBar)
         .frame(maxWidth: .infinity)
-        .background(Color.themeSide)
-        .overlay(alignment: .top) { Hairline() }
+        .background(Color.themeFrame) // on the frame, below the islands: no line needed
     }
 
     /// The running scripts, each named with its clock; once none runs, the last result until it goes quiet.

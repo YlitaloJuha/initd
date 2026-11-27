@@ -340,7 +340,8 @@ struct RowBackground: View {
 }
 
 extension View {
-    /// Makes this a row with the standard hover, selection and focus fills. In a document column pass
+    /// Makes this a row with the standard hover, selection and focus fills. With no arguments it is a sidebar row:
+    /// the fill is rounded and stays `Metric.rowFillInset` in from the pane's edges. In a document column pass
     /// `outdent: Metric.rowOutdent` and `radius: Radius.m`: the fill reaches past the text, the text stays on the column edge.
     func flatRow(selected: Bool = false, focused: Bool = false, outdent: CGFloat = 0, radius: CGFloat = 0) -> some View {
         modifier(FlatRow(selected: selected, focused: focused, outdent: outdent, radius: radius))
@@ -355,12 +356,21 @@ private struct FlatRow: ViewModifier {
     @State private var hovering = false
 
     func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, outdent)
-            .background(RowBackground(selected: selected, hovered: hovering, focused: focused, radius: radius))
-            .padding(.horizontal, -outdent)
-            .contentShape(Rectangle())
-            .onHover { hovering = $0 }
+        if radius == 0, outdent == 0 {
+            // A sidebar row: the fill is rounded and stays in from the pane's edges; the text does not move.
+            content
+                .background(RowBackground(selected: selected, hovered: hovering, focused: focused, radius: Radius.m)
+                    .padding(.horizontal, Metric.rowFillInset))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        } else {
+            content
+                .padding(.horizontal, outdent)
+                .background(RowBackground(selected: selected, hovered: hovering, focused: focused, radius: radius))
+                .padding(.horizontal, -outdent)
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
     }
 }
 

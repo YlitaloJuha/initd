@@ -88,12 +88,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         browserItem.canCollapse = true
         browserItem.holdingPriority = .defaultLow - 1
 
-        let split = NSSplitViewController()
+        let split = IslandSplitViewController()
         split.splitView = FlatSplitView()
         split.splitView.isVertical = true
-        split.splitView.dividerStyle = .thin
+        split.splitView.dividerStyle = .thick
         split.splitViewItems = [sidebarItem, mainItem, browserItem]
         split.splitView.autosaveName = "initd.split"
+        for item in [sidebarItem, mainItem, browserItem] { item.viewController.view.makeIsland() }
 
         let root = WindowRootViewController(split: split, status: status)
         let window = NSWindow(contentViewController: root)
@@ -101,7 +102,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         // toolbar never moves; the repo or screen name is in the sidebar and the window menu.
         window.appearance = Theme.appearance
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = Theme.side
+        window.backgroundColor = Theme.frame
         window.toolbarStyle = .unifiedCompact
         window.titleVisibility = .hidden
         window.title = "initd"
@@ -596,8 +597,35 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 }
 
+/// The window's panes as islands: the dividers are the frame showing through a gap, not lines.
 final class FlatSplitView: NSSplitView {
-    override var dividerColor: NSColor { Theme.border }
+    override var dividerColor: NSColor { Theme.frame }
+    override var dividerThickness: CGFloat { Metric.islandGap }
+
+    /// Plain frame: no grip dot.
+    override func drawDivider(in rect: NSRect) {
+        Theme.frame.setFill()
+        rect.fill()
+    }
+}
+
+/// Hides the gap beside a collapsed pane, so a closed sidebar or right pane leaves no double frame at the edge.
+final class IslandSplitViewController: NSSplitViewController {
+    override func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool {
+        let items = splitViewItems
+        guard items.indices.contains(dividerIndex), items.indices.contains(dividerIndex + 1) else { return false }
+        return items[dividerIndex].isCollapsed || items[dividerIndex + 1].isCollapsed
+    }
+}
+
+extension NSView {
+    /// Rounds a pane into an island on the frame (`Radius.island`).
+    func makeIsland() {
+        wantsLayer = true
+        layer?.cornerRadius = Radius.island
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+    }
 }
 
 /// Lets the SwiftUI desk call back into the window controller, which does not exist yet when the view is built.

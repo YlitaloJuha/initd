@@ -160,18 +160,23 @@ final class FileTreeRowView: NSTableRowView {
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
+    /// The row's fill: rounded, and in from the pane's edges, as every sidebar row.
+    private var fillShape: NSBezierPath {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: Metric.rowFillInset, dy: 0), xRadius: Radius.m, yRadius: Radius.m)
+    }
+
     override func drawBackground(in dirtyRect: NSRect) {
         guard isHovered, !isSelected else { return }
         Theme.hover.setFill()
-        bounds.fill()
+        fillShape.fill()
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
         Theme.selection.setFill()
-        bounds.fill()
+        fillShape.fill()
         guard (superview as? FileOutlineView)?.hasFocus == true else { return }
         let inset = Stroke.hairline / 2
-        let ring = NSBezierPath(rect: bounds.insetBy(dx: inset, dy: inset))
+        let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: Metric.rowFillInset + inset, dy: inset), xRadius: Radius.m, yRadius: Radius.m)
         ring.lineWidth = Stroke.hairline
         Theme.focusRing.setStroke()
         ring.stroke()

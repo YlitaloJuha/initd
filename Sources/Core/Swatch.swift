@@ -42,8 +42,11 @@ enum Swatch {
 
     /// The editor and document surface: chat, file viewer, overview screens.
     static let background = Hex(dark: 0x1F1F1F, light: 0xFFFFFF)
-    /// Sidebar, title bar, right pane, status bar.
+    /// Sidebar and right pane.
     static let side = Hex(dark: 0x181818, light: 0xF8F8F8)
+    /// The frame behind the panes: title bar, status bar and the gaps between the islands (the sidebar, the main
+    /// area, the right pane). At least 1.2:1 from both island fills, so each island reads as its own shape.
+    static let frame = Hex(dark: 0x2E2E2E, light: 0xE0E0E0)
     /// Composer, palette, popovers, flat fields, cards.
     static let raised = Hex(dark: 0x252526, light: 0xF3F3F3)
     /// Fill of secondary buttons and tags (VS Code's input fill).

@@ -206,7 +206,8 @@ final class WindowRootViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func loadView() {
-        let root = FlatView(Theme.side)
+        // The frame: the islands (the panes) sit on it a gap apart, the status bar runs along its foot.
+        let root = FlatView(Theme.frame)
         addChild(split)
         for v in [split.view, statusBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -217,9 +218,9 @@ final class WindowRootViewController: NSViewController {
         statusBar.isHidden = !showsStatusBar
         NSLayoutConstraint.activate([
             split.view.topAnchor.constraint(equalTo: root.topAnchor),
-            split.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            split.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            split.view.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+            split.view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Metric.islandGap),
+            split.view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -Metric.islandGap),
+            split.view.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -Metric.islandGap),
             statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),

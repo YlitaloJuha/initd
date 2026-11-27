@@ -8,7 +8,8 @@ import SwiftUI
 enum Theme {
     // Surfaces
     static let background = color(Swatch.background) // editor, documents
-    static let side = color(Swatch.side) // sidebar, title bar, panes
+    static let side = color(Swatch.side) // sidebar, right pane
+    static let frame = color(Swatch.frame) // title bar, status bar, gaps between the islands
     static let raised = color(Swatch.raised) // composer, popovers, fields
     static let control = color(Swatch.control) // secondary buttons, tags
     static let controlHover = color(Swatch.controlHover)
@@ -300,6 +301,7 @@ enum Settings {
 extension Color {
     static let themeBackground = Color(nsColor: Theme.background)
     static let themeSide = Color(nsColor: Theme.side)
+    static let themeFrame = Color(nsColor: Theme.frame)
     static let themeRaised = Color(nsColor: Theme.raised)
     static let themeControl = Color(nsColor: Theme.control)
     static let themeControlHover = Color(nsColor: Theme.controlHover)

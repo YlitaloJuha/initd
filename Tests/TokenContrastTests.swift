@@ -70,6 +70,16 @@ final class TokenContrastTests: XCTestCase {
         }
     }
 
+    /// Each island (the sidebar, the main area) reads as its own shape on the frame, in both appearances.
+    func testIslandsStandOutFromTheFrame() {
+        for isDark in [true, false] {
+            let frame = S.frame.value(dark: isDark)
+            for (name, island) in [("side", S.side), ("background", S.background)] {
+                XCTAssertGreaterThanOrEqual(Contrast.ratio(island.value(dark: isDark), frame), 1.2, "\(name) vs frame (\(isDark ? "dark" : "light"))")
+            }
+        }
+    }
+
     /// The text tiers stay ordered: each step is lighter than the one above it.
     func testTextTiersAreOrdered() {
         for isDark in [true, false] {

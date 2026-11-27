@@ -23,7 +23,9 @@ import CoreGraphics
 //   Fills        background (documents) · side (sidebar, panes) · raised (composer, popovers, fields) ·
 //                control (secondary buttons) · hover · selection · promptFill · codeBackground · accentWash.
 //   Icons        IconSize.glyph 13 pt regular in a 16 pt box (IconSize.box); chevrons 10 semibold; dots 6 / 8.
-//   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette.
+//   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette ·
+//                island 10 the panes. Panes are islands on the frame, Metric.islandGap apart; sidebar row fills are
+//                rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
 //   Motion       Motion.<duration> with Animation.token(curve, duration). Check reduce motion: fade instead of move.
 //
 // RULES
@@ -40,7 +42,8 @@ import CoreGraphics
 //   - Motion only says where something came from or that its state changed: a popover grows out of the control
 //     that opened it, a chevron turns, a card rises into its place. Nothing moves for decoration.
 //   - A list never reorders under the pointer. A new order (recents, ranking by use) shows the next time it opens.
-//   - One 1 pt border per pane edge. No boxes inside boxes, no shadows on rows, no left accent bars.
+//   - Panes meet at the frame's gap, not at a border. Inside a pane, one 1 pt line per edge. No boxes inside boxes,
+//     no shadows on rows, no left accent bars.
 //   - Call Theme.style(textView) on every text view. Once a file uses only tokens, list it in TokenUsageTests.
 
 /// The only spacing values. Use them for padding, stack spacing and gaps.
@@ -91,6 +94,10 @@ enum Metric {
     static let sidebarInset: CGFloat = 12
     /// The widest a branch name in a sidebar row runs before it truncates in the middle.
     static let sidebarBranch: CGFloat = 96
+    /// How far a sidebar row's hover and selection fill stays in from the pane's edges; the fill is rounded.
+    static let rowFillInset: CGFloat = 4
+    /// The frame between and around the islands.
+    static let islandGap: CGFloat = 4
     static let treeLeading: CGFloat = 4
     /// Indent per tree level.
     static let indent: CGFloat = 12
@@ -181,6 +188,8 @@ enum Radius {
     static let l: CGFloat = 8
     /// The palette panel.
     static let xl: CGFloat = 10
+    /// The islands: the sidebar, the main area and the right pane, each a rounded shape on the frame.
+    static let island: CGFloat = 10
 }
 
 /// Line widths.
