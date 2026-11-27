@@ -89,6 +89,7 @@ extension ChatViewController {
 
         case .permissionDenied(let denial):
             conversation.turnBlocked += 1
+            audit(denial, in: conversation)
             let reason = "Blocked" + (denial.reason.map { " · \($0)" } ?? "")
             if let id = denial.toolUseID, conversation.transcript.hasStep(id) {
                 stepFinished(id: id, failed: true, output: reason, in: conversation)

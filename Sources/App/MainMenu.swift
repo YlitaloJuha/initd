@@ -132,6 +132,7 @@ enum MainMenu {
         m.addItem(.separator())
         add(m, "Review Last Turn", #selector(MainWindowController.reviewLastTurn(_:)))
         add(m, "Undo Last Turn", #selector(MainWindowController.undoLastTurn(_:)), "z", [.command, .option])
+        add(m, "Show Decisions", #selector(MainWindowController.showDecisions(_:)))
         m.addItem(.separator())
         add(m, "Stop Claude", #selector(MainWindowController.stopSession(_:)), ".")
         add(m, "Stop Running Scripts", #selector(MainWindowController.stopRuns(_:)), ".", [.command, .shift])

@@ -15,15 +15,18 @@ extension ChatViewController {
             let pending = PendingAnswer(request)
             guard !pending.isPermission else {
                 session.deny(request, message: Self.unreadableQuestion)
+                audit(request, allowed: false, by: .unreadableQuestion, in: conversation)
                 return
             }
             wait(for: pending, in: conversation)
         case _ where conversation.target.isReadOnly:
             conversation.watch.ruleDenied(toolUseID: request.toolUseID, toolName: request.toolName, input: request.input)
             session.deny(request, message: "This conversation is read-only: the user is looking at someone else's branch, and initd does not allow \(request.toolName) here. Answer from what you can read.")
+            audit(request, allowed: false, by: .readOnly, in: conversation)
         case "Bash" where request.input["command"]?.string.map({ GitPolicy.autoAllows($0, remote: conversation.remoteGranted) }) == true:
             // Commits are Claude's job and never wait for a click; pushes only in a turn the user started with a button.
             session.allow(request)
+            audit(request, allowed: true, by: .gitPolicy(rule: AuditRecord.gitRule(request.input["command"]?.string ?? "")), in: conversation)
         default:
             wait(for: PendingAnswer(request), in: conversation)
         }
@@ -50,31 +53,41 @@ extension ChatViewController {
     }
 
     /// Carries out what the user did on a card. Actions that do not fit what is pending are ignored.
-    func perform(_ action: CardAction, in target: Conversation? = nil) {
+    /// `fromNotification` is only for the audit log: the user answered from a notification's button.
+    func perform(_ action: CardAction, in target: Conversation? = nil, fromNotification: Bool = false) {
         guard let conversation = target ?? current, let pending = conversation.pendingAnswer else { return }
         let session = conversation.session
         let request = pending.request
+        let byUser: AuditDecider = fromNotification ? .notification : .user
         switch (action, pending.kind) {
         case (.allow(let rules), .permission):
             session.allow(request, rules: rules)
             if !rules.isEmpty {
                 let names = RuleSuggestion.offered(rules).map(\.rule).joined(separator: ", ")
                 append("Allowed similar requests: \(names)\n", ChatStyle.note, to: conversation)
+                audit(request, allowed: true, by: .allowSimilar(rules: RuleSuggestion.offered(rules).map(\.rule)), in: conversation)
+            } else {
+                audit(request, allowed: true, by: byUser, in: conversation)
             }
         case (.deny(let reason), _):
             if pending.isPermission { conversation.watch.userDenied(toolUseID: request.toolUseID) }
             session.deny(request, message: DenyMessage.declined(reason: reason))
+            audit(request, allowed: false, by: byUser, note: reason, in: conversation)
             let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
             append("Declined: \(request.label)" + (why.isEmpty ? "" : " · \(why)") + "\n", ChatStyle.note, to: conversation)
         case (.answer(let answers), .question(let questions)):
             session.respond(request, QuestionReply.allow(input: request.input, questions: questions, answers: answers))
-            append("You answered · \(QuestionReply.summary(questions: questions, answers: answers))\n", ChatStyle.note, to: conversation)
+            let summary = QuestionReply.summary(questions: questions, answers: answers)
+            audit(request, allowed: true, by: byUser, note: "Answered: \(summary)", in: conversation)
+            append("You answered · \(summary)\n", ChatStyle.note, to: conversation)
         case (.skipQuestion, .question):
             session.deny(request, message: DenyMessage.skippedQuestion)
+            audit(request, allowed: false, by: byUser, note: "Skipped the question", in: conversation)
             append("You skipped Claude's question; it will go on with its best judgement.\n", ChatStyle.note, to: conversation)
         case (.approvePlan, .plan(let plan)):
             if let markdown = plan.markdown { conversation.watch.planApproved(markdown) } // the judge reads it as a decision
             session.allow(request)
+            audit(request, allowed: true, by: byUser, note: "Approved the plan", in: conversation)
             // Leave plan mode explicitly; whether allowing ExitPlanMode does it by itself under -p is not verified.
             session.setPermissionMode(ClaudeSession.defaultPermissionMode)
             conversation.planFirst = false
@@ -82,6 +95,7 @@ extension ChatViewController {
             append("You approved the plan. Claude starts building.\n", ChatStyle.note, to: conversation)
         case (.keepPlanning(let feedback), .plan):
             session.deny(request, message: DenyMessage.keepPlanning(feedback: feedback))
+            audit(request, allowed: false, by: byUser, note: "Keep planning. " + feedback, in: conversation)
             let notes = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
             append("You asked Claude to keep planning" + (notes.isEmpty ? "" : " · \(notes)") + "\n", ChatStyle.note, to: conversation)
         default:
@@ -96,6 +110,6 @@ extension ChatViewController {
     func answer(allow: Bool, conversationID: String? = nil) {
         let conversation = conversationID.flatMap { conversations[$0] } ?? current
         guard let conversation, conversation.pendingAnswer?.isPermission == true else { return }
-        perform(allow ? .allow(rules: []) : .deny(reason: ""), in: conversation)
+        perform(allow ? .allow(rules: []) : .deny(reason: ""), in: conversation, fromNotification: true)
     }
 }
