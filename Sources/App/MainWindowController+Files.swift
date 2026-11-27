@@ -89,7 +89,7 @@ extension MainWindowController {
     /// one before asked for are listed. They show the Files tab first.
     func filesLaunchAction(_ name: String, _ argument: String) -> Bool {
         let tree = fileTree
-        let treeActions: Set = ["params", "expand", "reveal", "select", "treefocus", "treekey", "treetype", "collapseall", "hover", "guides", "quicklook", "treemenu", "treedrag"]
+        let treeActions: Set = ["params", "expand", "reveal", "select", "treefocus", "treekey", "treetype", "collapseall", "hover", "guides", "sticky", "quicklook", "treemenu", "treedrag"]
         if treeActions.contains(name) { store.mode = .files }
         switch name {
         case "params": // "params:<path>": the parameter form beside the file's row
@@ -120,6 +120,18 @@ extension MainWindowController {
                 }
             }
         case "guides": tree.script { tree.guidesAlways = argument != "off" }
+        case "sticky":
+            // "sticky:<folder>|<rows>": open the folder (and its parents) and scroll that many rows past its own row
+            // (1.5 if not given), so the folders holding the top rows are pinned.
+            let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            guard let folder = parts.first, !folder.isEmpty else { break }
+            let rows = parts.count > 1 ? Double(parts[1]) ?? 1.5 : 1.5
+            tree.script { tree.expand(folder, measured: false) }
+            tree.script {
+                guard let model = tree.model, let item = model.item(at: model.repo.url.appendingPathComponent(folder).path) else { return }
+                let row = tree.outline.row(forItem: item)
+                if row >= 0 { tree.scroll(toRow: Double(row) + rows) }
+            }
         case "quicklook": // "quicklook:<path>"
             tree.script { tree.reveal(argument) { _ in tree.toggleQuickLook() } }
         case "treemenu":

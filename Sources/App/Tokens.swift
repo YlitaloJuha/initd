@@ -92,6 +92,9 @@ enum Metric {
     static let indent: CGFloat = 12
     /// Disclosure column; files keep the empty column so icons line up.
     static let twistie: CGFloat = 16
+    /// The most folders pinned at the top of the tree as you scroll (VS Code's sticky scroll); never more than a
+    /// third of the tree's height.
+    static let stickyFolders = 5
     /// Gap from a row icon to its label.
     static let iconGap: CGFloat = 6
     /// Width of the reading column: chat, markdown, Catch-up, pull requests, Team, Home.

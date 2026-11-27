@@ -12,6 +12,9 @@ final class FileTreeController: NSObject {
     let files: FilesModel
     let scrollView = NSScrollView()
     let outline = FileOutlineView()
+    /// The folders pinned at the top while scrolling inside them, and the rows they stand for, outermost first.
+    let sticky = StickyFoldersView()
+    private(set) var stickyRows: [Int] = []
     private(set) var model: FileTreeModel?
     /// (title, command, working directory): runs a script and shows its output.
     var run: ((String, [String], URL) -> Void)?
@@ -112,6 +115,12 @@ final class FileTreeController: NSObject {
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Space.s, right: 0)
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled(_:)), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+
+        // Pinned folders float over the top of the tree; resizing the pane re-lays them out.
+        sticky.onPress = { [weak self] slot in self?.stickyPressed(slot) }
+        scrollView.addSubview(sticky)
+        scrollView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(resized(_:)), name: NSView.frameDidChangeNotification, object: scrollView)
     }
 
     // MARK: Showing a repo
@@ -135,6 +144,7 @@ final class FileTreeController: NSObject {
             let listed = CACurrentMediaTime()
             self.outline.reloadData()
             self.measure("first rows", since: start, listed: listed, rows: model.root.children?.count ?? 0)
+            self.updateSticky()
             self.restoreExpansion(model.root, in: model)
             self.startWatching(model)
             self.openPathChanged(self.files.openPath)
@@ -205,6 +215,7 @@ final class FileTreeController: NSObject {
         }
         refreshVisibleCells()
         updateAllGuides()
+        updateSticky()
     }
 
     private func scheduleGitRefresh() {
@@ -282,6 +293,7 @@ final class FileTreeController: NSObject {
         saveExpansion()
         if let top { select(outline.row(forItem: top)) }
         updateAllGuides()
+        updateSticky()
     }
 
     private func saveExpansion() {
@@ -537,13 +549,18 @@ final class FileTreeController: NSObject {
         outline.enumerateAvailableRowViews { rowView, _ in
             if let cell = (rowView as? FileTreeRowView)?.cell, let item = cell.item { self.configure(cell, item) }
         }
+        for row in sticky.rows where !row.isHidden {
+            if let item = row.cell.item { configure(row.cell, item) }
+        }
     }
 
     // MARK: Hover and indent guides
 
     func pointerMoved(to point: NSPoint?) {
         pointerInside = point != nil
-        let row = point.map { outline.row(at: $0) } ?? -1
+        // Under a pinned folder the row beneath is covered, so it does not light up.
+        let covered = point.map { !sticky.isHidden && sticky.bounds.contains(outline.convert($0, to: sticky)) } ?? false
+        let row = point.map { covered ? -1 : outline.row(at: $0) } ?? -1
         setHovered(item(atRow: row).flatMap { $0.isNote ? nil : $0 })
         updateGuideVisibility()
     }
@@ -562,8 +579,63 @@ final class FileTreeController: NSObject {
     }
 
     @objc private func scrolled(_ note: Notification) {
+        updateSticky()
         guard pointerInside, let window = outline.window else { return }
         pointerMoved(to: outline.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    @objc private func resized(_ note: Notification) { updateSticky() }
+
+    // MARK: Sticky folders
+
+    /// Pins the folders that hold the rows at the top, as `StickyFolders` decides. Cheap: it runs on every scroll.
+    func updateSticky() {
+        let height = Metric.rowDense
+        let visible = scrollView.contentView.bounds
+        let maxRows = min(Metric.stickyFolders, Int(visible.height / height / 3))
+        let layout = model == nil ? StickyFolders.Layout() : StickyFolders.layout(
+            top: Double(visible.minY / height), count: outline.numberOfRows, maxRows: maxRows,
+            row: treeRow, parent: parentRow, end: lastRow(inFolder:))
+        // At the top edge of the clip view, whichever way up the scroll view is.
+        let clip = scrollView.contentView.frame
+        let shown = (CGFloat(layout.rows.count) - CGFloat(layout.push)) * height
+        sticky.frame = NSRect(x: clip.minX, y: scrollView.isFlipped ? clip.minY : clip.maxY - shown, width: clip.width, height: shown)
+        stickyRows = layout.rows
+        sticky.update(count: layout.rows.count, push: CGFloat(layout.push)) { slot, row in
+            guard let item = item(atRow: layout.rows[slot]) else { return }
+            row.level = outline.level(forRow: layout.rows[slot])
+            if row.cell.item !== item || row.cell.state.isExpanded != outline.isItemExpanded(item) { configure(row.cell, item) }
+        }
+    }
+
+    /// The last visible row inside an open folder: its last child, that child's last child while open, and so on.
+    private func lastRow(inFolder row: Int) -> Int {
+        guard var last = item(atRow: row) else { return row }
+        while outline.isItemExpanded(last), let child = last.children?.last { last = child }
+        let index = outline.row(forItem: last)
+        return index >= 0 ? index : row
+    }
+
+    /// A click on a pinned folder scrolls the tree so the folder sits in its slot, with its own folders still pinned
+    /// above it, and selects it. Keyboard focus stays where it is.
+    func stickyPressed(_ slot: Int) {
+        guard slot < stickyRows.count else { return }
+        let row = stickyRows[slot]
+        let height = Metric.rowDense
+        let limit = max(0, outline.bounds.height - scrollView.contentView.bounds.height)
+        let y = min(limit, CGFloat(StickyFolders.scrollTarget(row: row, slot: slot)) * height)
+        outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    /// Scrolls so `rows` rows of the tree are above the top (the `treescroll:` launch action).
+    func scroll(toRow rows: Double) {
+        outline.layoutSubtreeIfNeeded()
+        let limit = max(0, outline.bounds.height - scrollView.contentView.bounds.height)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(limit, CGFloat(rows) * Metric.rowDense)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        updateSticky()
     }
 
     /// Guides show while the pointer is over the tree or it has keyboard focus, fading over `Motion.reveal`.
@@ -872,6 +944,7 @@ extension FileTreeController: NSOutlineViewDataSource, NSOutlineViewDelegate {
             cell.setExpanded(isExpanded, animated: animateDisclosure)
         }
         updateAllGuides()
+        updateSticky()
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
