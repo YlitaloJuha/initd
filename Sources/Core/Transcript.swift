@@ -374,10 +374,11 @@ final class Transcript {
     // MARK: Saving
 
     /// The saved form. `entries` holds only the kinds every build since sessions can read; a turn's pictures sit
-    /// beside them in `pictures`, and tool requests in `asks`, each with the place it takes in the conversation. A decoder skips a field
-    /// it does not know, so a build without pictures still reads everything else, and the version stays 1 (a higher
-    /// one would make those builds refuse the whole file). Without pictures the field is left out, so the file is
-    /// byte for byte what earlier builds wrote.
+    /// beside them in `pictures`, and tool requests in `asks`, each with the place it takes in the conversation. A
+    /// decoder skips a field it does not know, so a build without them still reads everything else, and the version
+    /// stays 1 (a higher one would make those builds refuse the whole file). Without pictures or requests those fields
+    /// are left out, so the file holds the same JSON earlier builds wrote (its keys in whatever order the encoder
+    /// picks, as always).
     private struct Saved: Codable {
         var version: Int
         var entries: [TranscriptEntry]

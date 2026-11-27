@@ -41,6 +41,17 @@ final class TranscriptSaveFormatTests: XCTestCase {
         return encoder
     }
 
+    /// The same JSON: equal values under equal keys. Bytes are not compared, because `JSONEncoder` writes an object's
+    /// keys in its dictionary's order, which changes from one run to the next ("version" or "entries" first).
+    private func assertSameJSON(_ a: Data?, _ b: Data?, file: StaticString = #filePath, line: UInt = #line) throws {
+        let parse = { (data: Data?) throws -> NSObject? in
+            try data.map { try JSONSerialization.jsonObject(with: $0) as? NSObject } ?? nil
+        }
+        let left = try parse(a), right = try parse(b)
+        XCTAssertNotNil(left, file: file, line: line)
+        XCTAssertEqual(left, right, file: file, line: line)
+    }
+
     private var decoder: JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -92,7 +103,7 @@ final class TranscriptSaveFormatTests: XCTestCase {
 
         // Saved again after a restore: the same JSON, and no files to write (they are on disk already).
         let again = try XCTUnwrap(Transcript.saved(decoded))
-        XCTAssertEqual(again.json, saved.json)
+        try assertSameJSON(again.json, saved.json)
         XCTAssertEqual(again.pictures, [:])
     }
 
@@ -141,8 +152,9 @@ final class TranscriptSaveFormatTests: XCTestCase {
         _ = transcript.endReply()
         _ = transcript.endTurn(footer: TurnFooter(ended: start, durationMs: 4200, costUSD: 0.04), failed: false)
         let before = try encoder.encode(OldWriter(entries: transcript.entries))
-        XCTAssertEqual(transcript.encoded(), before)
-        XCTAssertEqual(transcript.saved(), SavedTranscript(json: before, pictures: [:]))
+        try assertSameJSON(transcript.encoded(), before)
+        try assertSameJSON(transcript.saved()?.json, before)
+        XCTAssertEqual(transcript.saved()?.pictures, [:])
         XCTAssertFalse(String(decoding: before, as: UTF8.self).contains("pictures"))
     }
 
