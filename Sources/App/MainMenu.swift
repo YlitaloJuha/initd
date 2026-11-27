@@ -110,6 +110,8 @@ enum MainMenu {
         add(m, "Catch-up", #selector(MainWindowController.showCatchUp(_:)), "0")
         add(m, "Repos", #selector(MainWindowController.showRepos(_:)), "1")
         add(m, "Files", #selector(MainWindowController.focusFileTree(_:)), "2")
+        add(m, "Team", #selector(MainWindowController.showTeam(_:)), "3")
+        add(m, "Home", #selector(MainWindowController.showHomeScreen(_:)), "9")
         add(m, "Pull Requests", #selector(MainWindowController.showPullRequests(_:)), "p", [.command, .shift])
         add(m, "Repo Health", #selector(MainWindowController.showHealth(_:)), "h", [.command, .shift])
     }

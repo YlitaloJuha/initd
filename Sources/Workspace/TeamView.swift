@@ -56,7 +56,7 @@ struct TeamView: View {
                 }
 
                 if store.loaded, store.people.isEmpty {
-                    Text("No branches by other people on any remote.")
+                    Text("No branches by other people on any remote. Branches your teammates push appear here, one line each.")
                         .textStyle(TextStyle.body)
                         .foregroundStyle(Color.themeMuted)
                         .padding(.top, Space.x3)

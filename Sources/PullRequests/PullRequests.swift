@@ -54,6 +54,8 @@ final class PullRequestStore: ObservableObject {
         case github, file(URL), state(String)
 
         static var current: Source {
+            // `-ghStatus missing|signedOut` fakes the GitHub CLI everywhere, the desk included.
+            if let faked = UserDefaults.standard.string(forKey: "ghStatus"), Requirements.faked(faked) != nil { return .state(faked) }
             guard let value = UserDefaults.standard.string(forKey: "prFixture"), !["no", "false", "0"].contains(value.lowercased()) else { return .github }
             guard ["yes", "true", "1"].contains(value.lowercased()) else { return .state(value) }
             let root = UserDefaults.standard.string(forKey: "workspaceRoot") ?? ""
@@ -227,6 +229,20 @@ struct PullRequestDesk: View {
     }
 
     @ViewBuilder private func problemNote(_ problem: GitHubProblem) -> some View {
+        switch problem {
+        // The same note wherever pull requests would show (GitHubStatusNote.swift).
+        case .missing, .signedOut:
+            GitHubStatusNote(state: problem == .missing ? .missing : .signedOut, saysWhy: false) {
+                RequirementsModel.shared.check()
+                Task { await store.load() }
+            }
+            .padding(.top, Space.xs)
+        case .failed:
+            failedNote(problem)
+        }
+    }
+
+    @ViewBuilder private func failedNote(_ problem: GitHubProblem) -> some View {
         VStack(alignment: .leading, spacing: Space.l) {
             Group {
                 switch problem {

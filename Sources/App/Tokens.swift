@@ -128,6 +128,8 @@ enum Metric {
     static let pinImage: CGFloat = 120
     /// The widest an empty state's explanation runs.
     static let emptyStateWidth: CGFloat = 360
+    /// The first-launch block and the home repo set-up: a short column, centred.
+    static let welcomeWidth: CGFloat = 420
     static let composerMin: CGFloat = 40
     static let composerMax: CGFloat = 168
     static let sendButton: CGFloat = 24
