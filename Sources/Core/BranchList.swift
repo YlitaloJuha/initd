@@ -200,10 +200,11 @@ enum BranchList {
     // MARK: Worktrees and sessions
 
     /// The sessions that work in a folder, most recently used first: for a worktree, the session on its branch; for
-    /// the repo's own folder, the sessions without a folder of their own. Put-aside sessions and drafts don't count.
+    /// the repo's own folder, the sessions without a folder of their own. Put-aside sessions, drafts and read-only
+    /// sessions (they look at someone else's branch, not at what the folder has checked out) don't count.
     static func sessions(in folder: String, among records: [SessionRecord]) -> [SessionRecord] {
         let place = ReaderPaths.normal(folder)
-        return records.filter { !$0.archived && !$0.isEmpty && ReaderPaths.normal($0.workingCopy) == place }
+        return records.filter { !$0.archived && !$0.isEmpty && !$0.isReadOnly && ReaderPaths.normal($0.workingCopy) == place }
             .sorted(by: SessionOrder.newestFirst)
     }
 
@@ -222,6 +223,15 @@ enum BranchList {
         let home = ReaderPaths.normal(home)
         if let inside = ReaderPaths.relative(path, to: home) { return "~/" + inside }
         return path
+    }
+
+    /// A worktree's folder split as a file row splits a path: its name, then where it is (`displayPath`'s folder),
+    /// so a narrow list cuts the where, never the name. The repo's own folder has no where.
+    static func folderLabel(_ path: String, repo: String, home: String = NSHomeDirectory()) -> (name: String, location: String) {
+        let shown = displayPath(path, repo: repo, home: home)
+        let name = (ReaderPaths.normal(path) as NSString).lastPathComponent
+        guard shown != name else { return (name, "") }
+        return (name, (shown as NSString).deletingLastPathComponent)
     }
 
     // MARK: Words

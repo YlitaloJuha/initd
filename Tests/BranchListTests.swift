@@ -119,7 +119,10 @@ final class BranchListTests: XCTestCase {
         var aside = SessionRecord(id: "d", repo: repo, lastUsed: Date(timeIntervalSince1970: 30), archived: true)
         aside.title = "Put aside"
         let draft = SessionRecord(id: "e", repo: repo)
-        let records = [own, older, newer, aside, draft]
+        // Looks at someone else's branch: it doesn't live on what the folder has checked out.
+        var readOnly = SessionRecord(id: "f", repo: repo, lastUsed: Date(timeIntervalSince1970: 40), readOnlyRef: "aiko/login-retry")
+        readOnly.title = "Why is the login test flaky?"
+        let records = [own, older, newer, aside, draft, readOnly]
 
         XCTAssertEqual(BranchList.sessions(in: tree + "/", among: records).map(\.id), ["a"])
         XCTAssertEqual(BranchList.sessions(in: repo, among: records).map(\.id), ["c", "b"])
@@ -133,6 +136,11 @@ final class BranchListTests: XCTestCase {
         XCTAssertEqual(BranchList.displayPath("/ws/demo/.claude/worktrees/fix-totals", repo: "/ws/demo", home: "/Users/dev"), ".claude/worktrees/fix-totals")
         XCTAssertEqual(BranchList.displayPath("/Users/dev/trees/demo-hotfix", repo: "/ws/demo", home: "/Users/dev"), "~/trees/demo-hotfix")
         XCTAssertEqual(BranchList.displayPath("/ws/demo-2", repo: "/ws/demo", home: "/Users/dev"), "/ws/demo-2")
+
+        XCTAssertTrue(BranchList.folderLabel("/ws/demo", repo: "/ws/demo", home: "/Users/dev") == ("demo", ""))
+        XCTAssertTrue(BranchList.folderLabel("/ws/demo/.claude/worktrees/fix-totals", repo: "/ws/demo", home: "/Users/dev") == ("fix-totals", ".claude/worktrees"))
+        XCTAssertTrue(BranchList.folderLabel("/Users/dev/trees/demo-hotfix", repo: "/ws/demo", home: "/Users/dev") == ("demo-hotfix", "~/trees"))
+        XCTAssertTrue(BranchList.folderLabel("/ws/demo-2", repo: "/ws/demo", home: "/Users/dev") == ("demo-2", "/ws"))
     }
 
     // MARK: Words
