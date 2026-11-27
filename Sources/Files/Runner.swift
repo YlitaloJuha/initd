@@ -1,20 +1,23 @@
 import Foundation
+import Combine
 
 /// Runs scripts as plain child processes and hands their output back line by line.
 /// No terminal: output becomes text in the conversation, and a localhost address opens the browser.
-final class RunManager {
+/// `list` names every run and times it (the status bar and the Scripts section in the Files tab show it).
+final class RunManager: ObservableObject {
     var onOutput: ((String) -> Void)?
     var onLocalURL: ((String) -> Void)?
     var onChange: (() -> Void)?
 
+    @Published private(set) var list = ScriptRunList()
     private var running: [UUID: Process] = [:]
     var runningCount: Int { running.count }
 
     private static let maxLines = 400
     private static let localURL = try! NSRegularExpression(pattern: #"https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?[^\s'")\]]*"#)
 
-    func run(title: String, command: [String], in directory: URL) {
-        let id = UUID()
+    @discardableResult
+    func run(title: String, command: [String], in directory: URL) -> ScriptRun {
         let process = Process()
         let pipe = Pipe()
         var environment = ClaudeSession.environment
@@ -27,7 +30,10 @@ final class RunManager {
         process.standardOutput = pipe
         process.standardError = pipe
 
-        let started = Date()
+        // Show paths relative to where the command runs; the full path is noise.
+        let shown = command.map { $0.hasPrefix(directory.path + "/") ? String($0.dropFirst(directory.path.count + 1)) : ($0.hasPrefix("/") ? ($0 as NSString).lastPathComponent : $0) }
+        let run = list.start(name: title, detail: ScriptRun.detail(name: title, shownCommand: shown), at: Date())
+        let id = run.id
         var partial = Data()
         var lines = 0
         var openedBrowser = false
@@ -36,8 +42,9 @@ final class RunManager {
             DispatchQueue.main.async {
                 guard let self else { return }
                 lines += 1
-                if lines == Self.maxLines { self.onOutput?("  … more output not shown") }
-                if lines < Self.maxLines { self.onOutput?("  " + line) }
+                let prefix = self.list.outputPrefix(for: id)
+                if lines == Self.maxLines { self.onOutput?(prefix + "… more output not shown") }
+                if lines < Self.maxLines { self.onOutput?(prefix + line) }
                 if !openedBrowser, let match = Self.localURL.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)), let range = Range(match.range, in: line) {
                     openedBrowser = true
                     self.onLocalURL?(String(line[range]).replacingOccurrences(of: "0.0.0.0", with: "localhost"))
@@ -56,31 +63,41 @@ final class RunManager {
 
         process.terminationHandler = { [weak self] finished in
             pipe.fileHandleForReading.readabilityHandler = nil
-            let seconds = Date().timeIntervalSince(started)
+            let ended = Date()
             let status = finished.terminationStatus
-            let stopped = finished.terminationReason == .uncaughtSignal
+            let outcome: ScriptRun.Outcome = finished.terminationReason == .uncaughtSignal ? .stopped : status == 0 ? .passed : .failed(status: status)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.running[id] = nil
-                let time = seconds < 60 ? String(format: "%.1fs", seconds) : "\(Int(seconds / 60))m"
-                self.onOutput?(stopped ? "■ \(title) stopped · \(time)" : status == 0 ? "✓ \(title) done · \(time)" : "✗ \(title) exited with \(status) · \(time)")
+                if let run = self.list.finish(id, outcome, at: ended) { self.onOutput?(run.endLine(at: ended)) }
                 self.onChange?()
             }
         }
 
-        // Show paths relative to where the command runs; the full path is noise.
-        let shown = command.map { $0.hasPrefix(directory.path + "/") ? String($0.dropFirst(directory.path.count + 1)) : ($0.hasPrefix("/") ? ($0 as NSString).lastPathComponent : $0) }
-        onOutput?("▶ \(title)   " + shown.joined(separator: " "))
+        onOutput?("▶ \(run.label)   " + shown.joined(separator: " "))
         do {
             try process.run()
             running[id] = process
-            onChange?()
         } catch {
-            onOutput?("✗ \(title): \(error.localizedDescription)")
+            list.finish(id, .failed(status: -1), at: Date())
+            onOutput?("✗ \(run.label): \(error.localizedDescription)")
         }
+        onChange?()
+        return run
+    }
+
+    /// Stops one run; its end is reported when the process exits.
+    func stop(_ id: UUID) {
+        running[id]?.terminate()
     }
 
     func stopAll() {
         running.values.forEach { $0.terminate() }
+    }
+
+    /// Clears the ended runs from the list.
+    func clearEnded() {
+        list.clearEnded()
+        onChange?()
     }
 }

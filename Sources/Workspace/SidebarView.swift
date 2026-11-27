@@ -5,6 +5,7 @@ struct SidebarView: View {
     /// Per-repo activity dots: repo id → waiting for you (true) or working (false).
     @ObservedObject var activity: ActivityModel
     @ObservedObject var files: FilesModel
+    let runs: RunManager
     var run: (String, [String], URL) -> Void
 
     var body: some View {
@@ -40,6 +41,7 @@ struct SidebarView: View {
                     case .files:
                         if let repo = store.activeRepo {
                             ChangesList(files: files)
+                            ScriptsList(runs: runs)
                             FilesPane(repo: repo, files: files, run: run)
                         } else {
                             Text("Choose a repo first")

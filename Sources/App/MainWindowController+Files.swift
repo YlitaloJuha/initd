@@ -49,6 +49,42 @@ extension MainWindowController {
         fileTree.toggleQuickLook()
     }
 
+    /// The status bar's scripts menu: Stop for each running script with its clock, the last results, and the way to
+    /// the Scripts section in the Files tab.
+    func scriptsMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let list = runs.list, now = Date()
+        for run in list.running {
+            let item = menu.addItem(withTitle: "Stop \(run.label) · \(run.time(at: now))", action: #selector(stopScript(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = run.id
+        }
+        if list.running.count > 1 {
+            menu.addItem(withTitle: "Stop All", action: #selector(stopRuns(_:)), keyEquivalent: "").target = self
+        }
+        if !list.ended.isEmpty {
+            if !list.running.isEmpty { menu.addItem(.separator()) }
+            for run in list.ended {
+                menu.addItem(withTitle: "\(run.mark) \(run.label) · \(run.state.lowercased()) · \(run.time(at: now))", action: nil, keyEquivalent: "").isEnabled = false
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Show Scripts", action: #selector(showFiles(_:)), keyEquivalent: "").target = self
+        if !list.ended.isEmpty {
+            menu.addItem(withTitle: "Clear Finished", action: #selector(clearFinishedScripts(_:)), keyEquivalent: "").target = self
+        }
+        return menu
+    }
+
+    @objc func stopScript(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID { runs.stop(id) }
+    }
+
+    @objc func clearFinishedScripts(_ sender: Any?) {
+        runs.clearEnded()
+    }
+
     // MARK: Menu enabling
 
     /// The explorer's part of `validateMenuItem`; nil for items that are not the explorer's. Commands on the tree's
@@ -101,6 +137,15 @@ extension MainWindowController {
             let file = repo.url.appendingPathComponent(words[0])
             guard let runnable = Runnable(file: file) else { break }
             runs.run(title: file.lastPathComponent, command: runnable.baseCommand(repo: repo.url) + words.dropFirst(), in: runnable.directory)
+        case "runstop": // "runstop:<label>" ("serve.sh #2"): stops that run, as its Stop button does; no label stops all
+            if argument.isEmpty { runs.stopAll() } else if let run = runs.list.running.first(where: { $0.label == argument }) { runs.stop(run.id) }
+        case "runsmenu":
+            // The status bar's scripts menu, written into the conversation a moment later (menus cannot be pictured).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                let titles = self.scriptsMenu().items.map { $0.isSeparatorItem ? "—" : $0.title + ($0.isEnabled ? "" : " (disabled)") }
+                self.chat.appendNote("Scripts menu: " + titles.joined(separator: " · "))
+            }
         case "expand": // "expand:<folder>": open it (and its parents), and log how long it took
             tree.script { tree.expand(argument, measured: true) }
         case "reveal", "select": // "reveal:<path>": select a row without opening it

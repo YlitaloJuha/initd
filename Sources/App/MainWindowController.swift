@@ -53,7 +53,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let status = StatusBarModel()
 
         let files = FilesModel()
-        let sidebar = PaneHost(rootView: SidebarView(store: store, activity: activity, files: files) { title, command, directory in
+        let sidebar = PaneHost(rootView: SidebarView(store: store, activity: activity, files: files, runs: runs) { title, command, directory in
             runs.run(title: title, command: command, in: directory)
         })
         // A plain pane, not a system sidebar: no translucency, no wallpaper tint.
@@ -474,20 +474,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         status.onBranch = { [weak self] view in self?.branches.popUp(above: view) }
         status.onChanges = { [weak self] in self?.showChanges() }
-        status.onRuns = { [weak self] view in
-            let menu = NSMenu()
-            let stop = menu.addItem(withTitle: "Stop Running Scripts", action: #selector(MainWindowController.stopRuns(_:)), keyEquivalent: "")
-            stop.target = self
-            menu.popUp(above: view)
-        }
+        status.onRuns = { [weak self] view in self?.scriptsMenu().popUp(above: view) }
         files.$changes.receive(on: RunLoop.main).sink { [weak self] in self?.status.changes = $0.count }.store(in: &bag)
         files.$unpushed.receive(on: RunLoop.main).sink { [weak self] in self?.status.ahead = $0 }.store(in: &bag)
         files.$hasUpstream.receive(on: RunLoop.main).sink { [weak self] in self?.status.hasUpstream = $0 }.store(in: &bag)
         runs.onChange = { [weak self] in
             guard let self else { return }
-            self.status.running = self.runs.runningCount
             self.refreshChanges()
         }
+        runs.$list.receive(on: RunLoop.main).sink { [weak self] in self?.status.scripts = $0 }.store(in: &bag)
     }
 
     /// The changes live at the top of the Files sidebar.
