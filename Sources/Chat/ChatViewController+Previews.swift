@@ -163,11 +163,10 @@ extension ChatViewController {
             return
         }
         table.scrollRowToVisible(row)
-        guard let textView = (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TranscriptTextCell)?.textView else { return }
-        let range = (textView.string as NSString).range(of: text)
+        let range = shownText(row, in: conversation).range(of: text)
         guard range.location != NSNotFound else { return }
-        view.window?.makeFirstResponder(textView)
-        textView.setSelectedRange(range)
+        view.window?.makeFirstResponder(table)
+        selector.select(TranscriptSelection(row: row, range: range))
         let menu = transcriptMenu(NSMenu())
         guard let item = menu.items.first(where: { $0.title == "Remember…" }), let action = item.action else { return }
         NSApp.sendAction(action, to: item.target, from: item)
@@ -202,6 +201,50 @@ extension ChatViewController {
         NSLog("initd: long transcript of %d turns (%d rows) built in %.0f ms", times, current?.transcript.entries.count ?? 0, Date().timeIntervalSince(started) * 1000)
     }
 
+    // MARK: Find and selection
+
+    /// `find:<text>`: the find bar open on `text`, its matches counted, and a second later the first one selected and
+    /// in view, as Return in the bar would. Then `findnext` and `findprevious` are ⌘G and ⇧⌘G. The bar takes its
+    /// text from the shared find pasteboard when it opens (typing cannot be simulated here), so this sets it, as Use
+    /// Selection for Find does.
+    func previewFind(_ text: String) {
+        let pasteboard = NSPasteboard(name: .find)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        selector.perform(.showFindInterface)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.selector.perform(.nextMatch) }
+    }
+
+    /// `selectacross:<from>|<to>`: selects from the first `from` to the end of the first `to` after it, as a drag
+    /// from one to the other would, and shows its start.
+    func previewSelectAcross(_ argument: String) {
+        guard let conversation = current else { return }
+        let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        let corpus = TranscriptCorpus(rows: conversation.transcript.entries.indices.map { shownText($0, in: conversation) })
+        let from = corpus.string.range(of: parts[0])
+        guard from.location != NSNotFound else { return appendNote("Nothing in the transcript reads “\(parts[0])”") }
+        let after = NSRange(location: from.location, length: corpus.string.length - from.location)
+        let to = corpus.string.range(of: parts[1], options: [], range: after)
+        guard to.location != NSNotFound else { return appendNote("Nothing after it reads “\(parts[1])”") }
+        view.window?.makeFirstResponder(table)
+        selector.select(corpus.selection(of: NSRange(location: from.location, length: NSMaxRange(to) - from.location)))
+        selector.reveal(NSRange(location: from.location, length: 0))
+    }
+
+    /// `selectall`: Select All in the conversation.
+    func previewSelectAll() {
+        view.window?.makeFirstResponder(table)
+        selector.selectAll()
+    }
+
+    /// `copyselection:<file>`: what Copy would put on the pasteboard, written to `file` instead.
+    func writeSelection(to file: String) {
+        try? selector.selectedText.write(toFile: file, atomically: true, encoding: .utf8)
+    }
+
+    // MARK: Measures
+
     /// Times opening the conversation in front the way a restore does: its saved form decoded, then shown from
     /// nothing (no rendered rows, no heights) at its end and drawn once. Written to `file`.
     func measureOpen(to file: String) {
@@ -209,9 +252,13 @@ extension ChatViewController {
         let started = Date()
         let entries = Transcript.decode(data) ?? []
         let decoded = Date()
-        conversation.rows.forgetAll()
+        // As `restore` and `show(session:)` do it.
+        conversation.rows.forgetAll(rows: entries.count)
+        selector.reset()
         table.reloadData()
         view.layoutSubtreeIfNeeded()
+        scrollToEnd()
+        settleRowHeights()
         scrollToEnd()
         view.window?.displayIfNeeded()
         let painted = Date()
@@ -231,8 +278,8 @@ extension ChatViewController {
         let step = max(1, clip.bounds.height / 4)
         var y: CGFloat = 0
         var frames: [Double] = []
-        let end = table.frame.height - clip.bounds.height
-        while y < end {
+        // The end moves while scrolling: rows coming into view replace their estimated heights with real ones.
+        while y < table.frame.height - clip.bounds.height {
             let start = Date()
             clip.scroll(to: NSPoint(x: 0, y: y))
             scrollView.reflectScrolledClipView(clip)

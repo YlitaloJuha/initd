@@ -6,36 +6,103 @@ import AppKit
 /// of thumbnails. The data source is `ChatViewController+Transcript.swift`.
 
 /// What the rows keep per conversation, so switching back and scrolling never render or measure an entry twice.
+///
+/// Opening a long conversation must not lay out every row, so rows far from view start with an estimated height
+/// (`TranscriptRowEstimate`) and are measured when they come near it (`settleRowHeights`). Rows added or changed
+/// while the conversation is open are measured at once: they are where the reader is looking.
 final class TranscriptRowCache {
     var rendered: [Int: NSMutableAttributedString] = [:]
-    /// Row heights for `width`, the text column's width.
+    /// Measured row heights for `width`, the text column's width.
     private(set) var heights: [Int: CGFloat] = [:]
     private(set) var width: CGFloat = 0
     var pictures: [Int: [NSImage?]] = [:]
+    /// Rows whose height may be estimated until they come near the view.
+    private(set) var lazy = IndexSet()
 
     func forget(_ index: Int) {
         rendered[index] = nil
         heights[index] = nil
         pictures[index] = nil
+        lazy.remove(index)
     }
 
-    func forgetAll() {
+    /// Everything again, for `count` rows: on opening, or when the look changed.
+    func forgetAll(rows count: Int) {
         rendered = [:]
         heights = [:]
         pictures = [:]
+        lazy = IndexSet(integersIn: 0..<max(0, count))
     }
 
     func forgetHeight(_ index: Int) { heights[index] = nil }
 
-    /// Heights depend on the column's width only, so a pane wider than the reading width never measures again.
-    func height(_ index: Int, width: CGFloat, measure: () -> CGFloat) -> CGFloat {
+    /// The measured height, if known for this width. Heights depend on the column's width only, so a pane wider
+    /// than the reading width never measures again; a new width forgets them, and every row may be estimated again.
+    func knownHeight(_ index: Int, width: CGFloat, rows count: Int) -> CGFloat? {
         if width != self.width {
             heights = [:]
             self.width = width
+            lazy = IndexSet(integersIn: 0..<max(0, count))
         }
-        if let known = heights[index] { return known }
-        let height = measure()
+        return heights[index]
+    }
+
+    func isLazy(_ index: Int) -> Bool { lazy.contains(index) }
+
+    func setHeight(_ height: CGFloat, of index: Int) {
         heights[index] = height
+        lazy.remove(index)
+    }
+}
+
+/// A row's height guessed from its entry, without rendering or laying it out: for rows far from view. It need not be
+/// exact (the real height replaces it before the row is seen, and what is in view stays put), only near enough that
+/// the scroller does not jump much.
+enum TranscriptRowEstimate {
+    static func height(_ entry: TranscriptEntry, width: CGFloat, gap: CGFloat, expanded: Bool) -> CGFloat {
+        let body: CGFloat = switch entry {
+        case .prompt(let text, _): wrapped(text, width: width, spec: TextStyle.prompt) + 2 * Metric.blockPadV
+        case .reply(let markdown), .command(let markdown): self.markdown(markdown, width: width)
+        case .steps(let group): TextStyle.mono.lineHeight * CGFloat(expanded ? group.steps.count + 1 : 1) + (expanded ? Space.xs : 0)
+        case .note(_, let text), .error(let text): wrapped(text, width: width - Space.xl, spec: TextStyle.callout)
+        case .output(let text): wrapped(text, width: width, spec: TextStyle.code, charWidth: 0.6) + 2 * Metric.blockPadV
+        case .turnEnd: TextStyle.caption.lineHeight
+        case .review(let record): TextStyle.body.lineHeight * CGFloat(record.files.count + record.commands.count + 3) + 2 * Space.m
+        case .images: Metric.turnImage + Space.xs + TextStyle.caption.lineHeight + Space.xs
+        case .legacy: 600
+        }
+        return ceil(gap + body)
+    }
+
+    /// Lines of text at a rough average character width (a share of the font's size), each wrapped to the column.
+    static func wrapped(_ text: String, width: CGFloat, spec: TextSpec, charWidth: CGFloat = 0.5) -> CGFloat {
+        let perLine = max(1, Int(width / (spec.size * charWidth)))
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { count, line in
+            count + max(1, (line.count + perLine - 1) / perLine)
+        }
+        return CGFloat(lines) * spec.lineHeight
+    }
+
+    /// Markdown by its lines: code in the code font, headings taller, a blank line a paragraph's spacing.
+    static func markdown(_ source: String, width: CGFloat) -> CGFloat {
+        var height: CGFloat = 0
+        var inCode = false
+        let perLine = max(1, Int(width / (TextStyle.reading.size * 0.5)))
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCode.toggle()
+                height += Metric.blockPadV
+            } else if inCode {
+                height += TextStyle.code.lineHeight
+            } else if trimmed.isEmpty {
+                height += Space.s
+            } else if trimmed.hasPrefix("#") {
+                height += TextStyle.title2.lineHeight + Space.m
+            } else {
+                height += CGFloat(max(1, (trimmed.count + perLine - 1) / perLine)) * TextStyle.reading.lineHeight
+            }
+        }
         return height
     }
 }
@@ -52,9 +119,26 @@ enum TranscriptColumn {
     }
 }
 
-/// The table itself: no header, no selection, the editor's background, and text views inside may take focus.
-final class TranscriptTableView: NSTableView {
+/// The conversation's scroll view. The find bar goes below the top inset, where it would leave a strip of the
+/// conversation showing above it; while the bar is open there is no inset, so it sits at the top.
+final class TranscriptScrollView: NSScrollView {
+    /// The room above the first row when the find bar is closed.
+    var roomAbove: CGFloat = 0
+
+    override var isFindBarVisible: Bool {
+        didSet {
+            guard isFindBarVisible != oldValue else { return }
+            contentInsets.top = isFindBarVisible ? 0 : roomAbove
+        }
+    }
+}
+
+/// The table itself: no header, no row selection, the editor's background, and text views inside may take focus.
+/// Text selection, Copy and Find belong to the conversation as a whole (`TranscriptSelector`), so the table takes
+/// them when it has focus, as each row's text view does.
+final class TranscriptTableView: NSTableView, NSMenuItemValidation {
     static let column = NSUserInterfaceItemIdentifier("entry")
+    weak var selector: TranscriptSelector?
 
     init() {
         super.init(frame: .zero)
@@ -82,13 +166,104 @@ final class TranscriptTableView: NSTableView {
 
     /// The text views ask for the menu; the table's own menu would hide "Remember…".
     override func menu(for event: NSEvent) -> NSMenu? { nil }
+
+    /// A press below the last row, or on a picture row's background, starts a selection too.
+    override func mouseDown(with event: NSEvent) {
+        if let selector { selector.track(event) } else { super.mouseDown(with: event) }
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    @objc func copy(_ sender: Any?) { selector?.copySelection() }
+    override func selectAll(_ sender: Any?) { selector?.selectAll() }
+    @objc func performFindPanelAction(_ sender: Any?) { selector?.performFind(sender) }
+    override func performTextFinderAction(_ sender: Any?) { selector?.performFind(sender) }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if let selector, selector.handles(item.action) { return selector.validate(item) }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        validateUserInterfaceItem(item)
+    }
+}
+
+/// A row's text view. A plain press or drag is handed to `TranscriptSelector`, so a selection can run across rows;
+/// double-clicks, links and the like stay the text view's own. Copy, Select All and Find act on the conversation.
+final class TranscriptRowTextView: NSTextView {
+    weak var selector: TranscriptSelector?
+    /// The row this view shows now (views are reused as the table scrolls).
+    var row = -1
+    /// True while the user changes this view's selection itself (a double-click, the keyboard): only those changes
+    /// become the conversation's selection, not the ones that come from new text.
+    private var userSelecting = false
+
+    override func mouseDown(with event: NSEvent) {
+        guard let selector, event.clickCount == 1, !event.modifierFlags.contains(.command), !isOnLink(event) else {
+            userSelecting = true
+            super.mouseDown(with: event)
+            userSelecting = false
+            return
+        }
+        selector.track(event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        userSelecting = true
+        super.keyDown(with: event)
+        userSelecting = false
+    }
+
+    /// True on a link or an attachment: a steps line, a file, a Copy button.
+    private func isOnLink(_ event: NSEvent) -> Bool {
+        guard let layout = layoutManager, let container = textContainer, let storage = textStorage, storage.length > 0 else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        let inContainer = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: inContainer, in: container)
+        guard layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(inContainer) else { return false }
+        let character = layout.characterIndexForGlyph(at: glyph)
+        guard character < storage.length else { return false }
+        return storage.attribute(.link, at: character, effectiveRange: nil) != nil || storage.attribute(.attachment, at: character, effectiveRange: nil) != nil
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if userSelecting, row >= 0, let range = ranges.first?.rangeValue { selector?.rowSelected(range, in: row) }
+    }
+
+    override func copy(_ sender: Any?) {
+        if let selector { selector.copySelection() } else { super.copy(sender) }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        if let selector { selector.selectAll() } else { super.selectAll(sender) }
+    }
+
+    override func performFindPanelAction(_ sender: Any?) {
+        if let selector { selector.performFind(sender) } else { super.performFindPanelAction(sender) }
+    }
+
+    override func performTextFinderAction(_ sender: Any?) {
+        if let selector { selector.performFind(sender) } else { super.performTextFinderAction(sender) }
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if let selector, selector.handles(item.action) { return selector.validate(item) }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let selector, selector.handles(item.action) { return selector.validate(item) }
+        return super.validateMenuItem(item)
+    }
 }
 
 /// One text entry. The text view spans the row; its inset puts the text in the column, so a prompt's fill can
 /// reach past the column (`BlockLayoutManager`).
 final class TranscriptTextCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("text")
-    let textView: NSTextView
+    let textView: TranscriptRowTextView
 
     init(delegate: NSTextViewDelegate) {
         let storage = NSTextStorage()
@@ -99,7 +274,8 @@ final class TranscriptTextCell: NSTableCellView {
         container.widthTracksTextView = true
         container.lineFragmentPadding = 0 // one text edge: the column's
         layout.addTextContainer(container)
-        textView = NSTextView(frame: .zero, textContainer: container)
+        layout.keepsSelectionColour = true // the selection spans rows; only one of them can have focus
+        textView = TranscriptRowTextView(frame: .zero, textContainer: container)
         super.init(frame: .zero)
         identifier = Self.identifier
         textView.isEditable = false

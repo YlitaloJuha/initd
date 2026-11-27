@@ -19,6 +19,7 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
     func insertRendered(_ index: Int, in conversation: Conversation, forceScroll: Bool = false) {
         conversation.rows.forget(index)
         guard conversation === current else { return }
+        selector.rowsChanged()
         let pinned = forceScroll || isScrolledToEnd
         if table.numberOfRows == index, index == conversation.transcript.entries.count - 1 {
             table.insertRows(at: IndexSet(integer: index), withAnimation: [])
@@ -37,22 +38,95 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
             insertRendered(index, in: conversation)
             return
         }
+        selector.rowsChanged()
         let pinned = isScrolledToEnd
         table.reloadData(forRowIndexes: IndexSet(integer: index), columnIndexes: IndexSet(integer: 0))
         noteHeight(of: index)
         if pinned { scrollToEnd() }
     }
 
-    /// The text of the rows changed under them (the look changed): render and measure every row again.
+    /// The text of the rows changed under them (the look changed): render and measure every row again, the ones in
+    /// view now and the others as they come near it.
     func repaint(_ conversation: Conversation) {
-        conversation.rows.forgetAll()
+        conversation.rows.forgetAll(rows: conversation.transcript.entries.count)
         guard conversation === current else { return }
+        selector.rowsChanged()
+        let pinned = isScrolledToEnd
         table.reloadData()
+        settleRowHeights()
+        if pinned { scrollToEnd() }
     }
 
-    /// After a restore: nothing is rendered until its row scrolls into view.
+    /// After a restore: nothing is rendered or laid out until its row comes near the view.
     func renderAll(_ conversation: Conversation) {
         repaint(conversation)
+    }
+
+    // MARK: Heights
+
+    /// Measures the rows in view and a screen above and below it whose heights are still estimates, and keeps what
+    /// is in view where it is (or the end in view, when it was). Called after every scroll, before drawing, so a row
+    /// is measured before it is seen and a long conversation opens without laying out every row.
+    func settleRowHeights() {
+        guard !settlingRows, let conversation = current, table.numberOfRows > 0 else { return }
+        settlingRows = true
+        defer { settlingRows = false }
+        let visible = scrollView.contentView.bounds
+        let near = table.rows(in: visible.insetBy(dx: 0, dy: -max(visible.height, 200)))
+        guard near.length > 0 else { return }
+        let width = TranscriptColumn.textWidth(for: table.bounds.width)
+        var changed = IndexSet()
+        for row in near.location..<NSMaxRange(near) where conversation.rows.isLazy(row) {
+            conversation.rows.setHeight(measuredHeight(row, in: conversation, width: width), of: row)
+            changed.insert(row)
+        }
+        guard !changed.isEmpty else { return }
+        let pinned = isScrolledToEnd
+        let anchor = topRowAnchor()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            table.noteHeightOfRows(withIndexesChanged: changed)
+        }
+        if pinned { scrollToEnd() } else { scrollBack(to: anchor) }
+    }
+
+    /// The row at the top of the view and how far into it the view starts.
+    func topRowAnchor() -> (row: Int, offset: CGFloat)? {
+        let top = scrollView.contentView.bounds.minY
+        let row = table.row(at: NSPoint(x: table.bounds.midX, y: max(0, top)))
+        guard row >= 0 else { return nil }
+        return (row, top - table.rect(ofRow: row).minY)
+    }
+
+    /// Scrolls so that row starts where it did, whatever the rows above it did meanwhile.
+    func scrollBack(to anchor: (row: Int, offset: CGFloat)?) {
+        guard let anchor, anchor.row < table.numberOfRows else { return }
+        let clip = scrollView.contentView
+        let y = table.rect(ofRow: anchor.row).minY + anchor.offset
+        guard abs(clip.bounds.minY - y) >= 0.5 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    private func estimatedHeight(_ row: Int, in conversation: Conversation, width: CGFloat) -> CGFloat {
+        guard let entry = conversation.transcript.entry(row) else { return 1 }
+        return max(1, TranscriptRowEstimate.height(entry, width: width, gap: gapAbove(row, in: conversation),
+                                                   expanded: conversation.transcript.expanded.contains(row)))
+    }
+
+    private func measuredHeight(_ row: Int, in conversation: Conversation, width: CGFloat) -> CGFloat {
+        if case .images = conversation.transcript.entry(row) {
+            let sizes = pictures(row, in: conversation).map { $0?.size ?? .zero }
+            return max(1, TranscriptImagesCell.height(sizes, width: table.bounds.width, gap: gapAbove(row, in: conversation)))
+        }
+        return max(1, TranscriptTextCell.height(of: renderedText(row, in: conversation), width: width))
+    }
+
+    /// A row's text as its text view shows it: rendered, without the final newline. Empty for a row of pictures.
+    func shownText(_ row: Int, in conversation: Conversation) -> NSString {
+        guard let entry = conversation.transcript.entry(row), entry.kind != .images else { return "" }
+        let text = renderedText(row, in: conversation).string as NSString
+        return text.hasSuffix("\n") ? text.substring(to: text.length - 1) as NSString : text
     }
 
     /// A row's height changed: the table moves the rows below, without animation.
@@ -105,17 +179,15 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         current?.transcript.entries.count ?? 0
     }
 
+    /// The table asks for every row's height when it loads: rows far from view answer with an estimate.
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard let conversation = current else { return 1 }
         let width = TranscriptColumn.textWidth(for: tableView.bounds.width > 0 ? tableView.bounds.width : scrollView.contentView.bounds.width)
-        let height = conversation.rows.height(row, width: width) {
-            if case .images = conversation.transcript.entry(row) {
-                let sizes = pictures(row, in: conversation).map { $0?.size ?? .zero }
-                return TranscriptImagesCell.height(sizes, width: tableView.bounds.width, gap: gapAbove(row, in: conversation))
-            }
-            return TranscriptTextCell.height(of: renderedText(row, in: conversation), width: width)
-        }
-        return max(1, height)
+        if let known = conversation.rows.knownHeight(row, width: width, rows: conversation.transcript.entries.count) { return known }
+        if conversation.rows.isLazy(row) { return estimatedHeight(row, in: conversation, width: width) }
+        let height = measuredHeight(row, in: conversation, width: width)
+        conversation.rows.setHeight(height, of: row)
+        return height
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -130,7 +202,11 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
             return cell
         }
         let cell = tableView.makeView(withIdentifier: TranscriptTextCell.identifier, owner: self) as? TranscriptTextCell ?? TranscriptTextCell(delegate: self)
+        cell.textView.row = -1 // the new text is not a selection of its own
         cell.show(renderedText(row, in: conversation))
+        cell.textView.selector = selector
+        cell.textView.row = row
+        selector.apply(to: cell.textView, row: row)
         return cell
     }
 
@@ -250,6 +326,7 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         kept.insert(piece, at: kept.length - 1)
         conversation.rows.forgetHeight(index)
         guard conversation === current else { return }
+        selector.rowsChanged()
         let pinned = isScrolledToEnd
         // The row shows its text without the final newline, so there the new text goes at the very end.
         if let textView = visibleTextView(index), let storage = textView.textStorage {
