@@ -474,6 +474,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self.chat.focusComposer()
         }
         reader.onPin = { [weak self] file in self?.pin(Pin(kind: .file, title: file.lastPathComponent, value: file.path)) }
+        // Edits left unsaved by a crash came back: open the editor on them rather than leave them folded away.
+        reader.onRestoredEdits = { [weak self] in self?.main.reveal(.reader) }
         reader.onShowConversation = { [weak self] in
             self?.main.reveal(.conversation)
             self?.chat.focusComposer()

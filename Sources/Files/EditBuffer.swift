@@ -100,6 +100,21 @@ final class EditBuffer: NSObject, NSTextStorageDelegate {
         setDirty(false)
     }
 
+    /// Unsaved edits brought back from a backup (`UnsavedBackup`) after the app quit without saving them: the text
+    /// becomes `edited`, and `base` is what they were made against, so a change on disk since shows as a conflict
+    /// when the disk is checked. There is no undo back to the file; Reload is the way back.
+    func restore(edited: Data, base: Data?) {
+        guard let (text, _) = TextFileFormat.read(edited) else { return }
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: NSAttributedString(string: text, attributes: attributes))
+        self.base = base
+        setDirty(!(storage.string as NSString).isEqual(to: savedText as String))
+    }
+
+    /// What a backup of these edits holds now.
+    func backup() -> UnsavedBackup {
+        UnsavedBackup(path: path, base: base, edited: encoded(), saved: Date())
+    }
+
     /// Something to keep when the tab is not in front: unsaved edits, or an undo history worth coming back to.
     var isWorthKeeping: Bool { isDirty || undo.canUndo || undo.canRedo || conflict != nil }
 

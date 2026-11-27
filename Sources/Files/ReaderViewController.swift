@@ -19,6 +19,8 @@ final class ReaderViewController: NSViewController {
     var onAsk: ((String) -> Void)?
     var onPin: ((URL) -> Void)?
     var onShowConversation: (() -> Void)?
+    /// Unsaved edits from before the app last quit came back (`restoreBackups`): the reader should be in view.
+    var onRestoredEdits: (() -> Void)?
     /// The open file's path as breadcrumb segments (repo › folder › file), for the status bar.
     var onPath: (([Crumb]) -> Void)?
     /// The caret in code and the open file's language, for the status bar (both nil when nothing is open).
@@ -84,8 +86,15 @@ final class ReaderViewController: NSViewController {
     var commentBarHeight: NSLayoutConstraint?
 
     // Editing (ReaderViewController+Editing.swift).
-    /// Files open for editing, by path: each tab's text, undo history and unsaved state while it is open.
-    var buffers: [String: EditBuffer] = [:]
+    /// Files open for editing, by path: each tab's text, undo history and unsaved state while it is open. A buffer
+    /// let go (saved and pruned, reloaded, its edits not saved) takes its crash backup with it.
+    var buffers: [String: EditBuffer] = [:] {
+        didSet { for (path, old) in oldValue where buffers[path] !== old { buffersLetGo(path) } }
+    }
+    /// The pending backup write of each file with unsaved edits, a moment after typing stops.
+    var backupWork: [String: DispatchWorkItem] = [:]
+    /// Repos already checked for backups in this launch.
+    var backupsChecked: Set<String> = []
     /// "Changed on disk" above the document, while the file in front has unsaved edits and changed on disk.
     let diskBar = DiskChangeBar()
     var diskBarHeight: NSLayoutConstraint?
@@ -213,6 +222,7 @@ final class ReaderViewController: NSViewController {
             states[repo.id] = restored
         }
         render()
+        restoreBackups(in: repo)
     }
 
     /// Opens a file or a diff in a repo (the repo whose tree the file is in).

@@ -23,10 +23,82 @@ extension ReaderViewController {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: tab.path)),
               let buffer = EditBuffer(path: tab.path, data: data, shown: prose ? source : text, attributes: ReaderDocument.codeAttributes)
         else { return nil }
-        buffer.onDirtyChange = { [weak self] buffer in self?.dirtyChanged(buffer) }
-        buffer.onEdit = { [weak self] _ in self?.headingsEdited() }
-        buffers[tab.path] = buffer
+        install(buffer)
         return buffer
+    }
+
+    private func install(_ buffer: EditBuffer) {
+        buffer.onDirtyChange = { [weak self] buffer in self?.dirtyChanged(buffer) }
+        buffer.onEdit = { [weak self] buffer in
+            self?.headingsEdited()
+            self?.scheduleBackup(buffer)
+        }
+        buffers[buffer.path] = buffer
+    }
+
+    // MARK: Crash backups
+
+    /// Where unsaved edits are kept between keystrokes and launches (`UnsavedBackup`).
+    static let backupStore = UnsavedBackupStore(folder: AppSupport.folder.appendingPathComponent("Unsaved"))
+    /// Writes and removals in order, off the main thread; a removal waits for any write before it.
+    private static let backupQueue = DispatchQueue(label: "initd.unsaved-backups")
+    /// How long after the last keystroke the edits are backed up.
+    private static let backupDelay: TimeInterval = 1
+    private static let removeOldBackupsOnce: Void = { backupQueue.async { backupStore.removeOld() } }()
+
+    /// Backs up a buffer's unsaved edits a moment after typing stops, or lets its backup go once nothing is unsaved.
+    func scheduleBackup(_ buffer: EditBuffer) {
+        backupWork.removeValue(forKey: buffer.path)?.cancel()
+        guard buffer.isDirty else {
+            removeBackup(buffer.path)
+            return
+        }
+        let work = DispatchWorkItem { [weak self, weak buffer] in
+            guard let self, let buffer, self.buffers[buffer.path] === buffer, buffer.isDirty else { return }
+            self.backupWork[buffer.path] = nil
+            let backup = buffer.backup()
+            Self.backupQueue.async { try? Self.backupStore.write(backup) }
+        }
+        backupWork[buffer.path] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.backupDelay, execute: work)
+    }
+
+    /// A buffer was let go (`buffers` changed): its edits were saved, reloaded over or not kept, so its backup goes.
+    func buffersLetGo(_ path: String) {
+        backupWork.removeValue(forKey: path)?.cancel()
+        removeBackup(path)
+    }
+
+    /// At once, so a quit right after Don't Save never leaves the edits to come back.
+    private func removeBackup(_ path: String) {
+        Self.backupQueue.sync { Self.backupStore.remove(path: path) }
+    }
+
+    /// The first time a repo shows in a launch: edits left unsaved when the app last quit come back as buffers
+    /// with tabs, measured against each file as it is now. Unchanged since, they are simply unsaved; saved
+    /// elsewhere since, nothing is (and the backup goes); changed since, the bar asks. Being buffers from the
+    /// start, they have the unsaved dot and the close and quit prompts like any edit. A backup whose file is gone
+    /// stays until it is old (`removeOld`).
+    func restoreBackups(in repo: Repo) {
+        _ = Self.removeOldBackupsOnce
+        let root = ReaderPaths.normal(repo.url.path)
+        guard backupsChecked.insert(root).inserted else { return }
+        let found = Self.backupQueue.sync { Self.backupStore.backups(under: root) }.filter { buffers[$0.path] == nil }
+        var opened: [String] = []
+        for backup in found {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: backup.path)),
+                  let buffer = EditBuffer(path: backup.path, data: data, shown: nil, attributes: ReaderDocument.codeAttributes)
+            else { continue }
+            buffer.restore(edited: backup.edited, base: backup.base)
+            checkDisk(buffer)
+            install(buffer)
+            if buffer.isDirty { opened.append(backup.path) } else { removeBackup(backup.path) }
+        }
+        guard !opened.isEmpty else { return }
+        mutate { state in for path in opened { state.open(.file, path: path, keep: true) } }
+        view.window?.isDocumentEdited = hasUnsavedChanges
+        updateDiskBar()
+        onRestoredEdits?()
     }
 
     /// Buffers stay while their file has a tab and they hold something: unsaved edits or undo history. A clean
@@ -42,6 +114,7 @@ extension ReaderViewController {
         if buffer.isDirty, let index = state.index(of: .file, path: buffer.path), state.tabs[index].isPreview {
             mutate { $0.keep(index) }
         }
+        scheduleBackup(buffer)
         refreshTabs()
         view.window?.isDocumentEdited = hasUnsavedChanges
         onChange?()
@@ -200,6 +273,7 @@ extension ReaderViewController {
     private func keepMine() {
         guard let tab = state.active, let buffer = buffers[tab.path] else { return }
         buffer.keepMine(over: try? Data(contentsOf: URL(fileURLWithPath: tab.path)))
+        scheduleBackup(buffer) // the backup now measures against the file as kept over
         updateDiskBar()
         refreshTabs()
     }
