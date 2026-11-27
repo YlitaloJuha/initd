@@ -117,7 +117,8 @@ final class TokenContrastTests: XCTestCase {
     /// channel), so deriving them did not change the look.
     func testDerivedVariantsStayCloseToTheValuesTheyReplaced() {
         let replaced: [(Hex, Hex, String)] = [
-            (S.controlHover, Hex(dark: 0x3A3A3A, light: 0xDADADA), "control hover"),
+            // Dark: the Islands control (#393B40) a step towards the text; the hand-picked dark value went with VS Code's grey.
+            (S.controlHover, Hex(dark: 0x414348, light: 0xDADADA), "control hover"),
             (S.accentWash, Hex(dark: 0x352A26, light: 0xFAF2EF), "accent wash"),
             (S.accentBorder, Hex(dark: 0x694235, light: 0xE1BAAC), "accent border"),
             (S.accentHover, Hex(dark: 0xDC8264, light: 0xA84A28), "accent hover"),
@@ -152,7 +153,7 @@ final class TokenContrastTests: XCTestCase {
         XCTAssertEqual(Hex.mix(0x1F1F1F, 0xD97757, 0.4), 0x694235, "exactly the old accent border")
         // A new accent carries through to its variants.
         let violet = Hex(dark: 0x9B7BFF, light: 0x6A4FD6)
-        XCTAssertEqual(S.background.mixed(with: violet, 0.4).dark, Hex.mix(0x1F1F1F, 0x9B7BFF, 0.4))
+        XCTAssertEqual(S.background.mixed(with: violet, 0.4).dark, Hex.mix(S.background.dark, 0x9B7BFF, 0.4))
     }
 
     // MARK: Saved transcripts
@@ -162,6 +163,12 @@ final class TokenContrastTests: XCTestCase {
             (0x8C8C8C, S.muted, false), (0x5C5C5C, S.faint, false), (0xF08F7A, S.removed, false),
             (0x6E6E6E, S.muted, false), (0xA0A0A0, S.faint, false), (0xC2603D, S.accent, false), (0xC2391B, S.removed, false),
             (0x2F3133, S.selection, true), (0xE8E8E8, S.selection, true), (0xFAF2EF, S.accentWash, true),
+            // Dark Modern, before the Islands palette.
+            (0xCCCCCC, S.text, false), (0xE6E6E6, S.strong, false), (0xA1A1A1, S.muted, false), (0x878787, S.faint, false),
+            (0x4DAAFC, S.link, false), (0xE06C75, S.removed, false),
+            (0x1F1F1F, S.background, true), (0x181818, S.side, true), (0x252526, S.raised, true), (0x2C2C2C, S.codeBackground, true),
+            (0x37373D, S.selection, true), (0x2B2B2B, S.border, true), (0x3D3D3D, S.inputBorder, true), (0x282828, S.promptFill, true),
+            (0x352A26, S.accentWash, true),
         ]
         XCTAssertEqual(S.accentWash.light, 0xF9F1EE, "the derived light wash; the old one is the legacy entry above")
         for (old, token, fill) in expected {
