@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 /// Needs you: one state per conversation (decided by `NeedsYou.Tracker` in Sources/Core) and every surface that shows
-/// it: the sidebar's repo rows, the reader's chip, the Dock badge, the menu bar item, notifications and Go ▸ Next That
+/// it: the session tabs, the repo menu, the reader's chip, the Dock badge, the menu bar item, notifications and Go ▸ Next That
 /// Needs You. Conversations keep running in the background; their states are read from all of them,
 /// not only the one in front.
 extension MainWindowController {
