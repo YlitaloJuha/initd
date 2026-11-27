@@ -46,7 +46,6 @@ extension MainWindowController: PaletteHost {
             screen("home", "Home", "house", nil) { [weak self] in self?.store.selectedID = WorkspaceStore.homeScreenID }
         }
         screen("catch-up", "Catch-up", "sun.horizon", #selector(showCatchUp(_:))) { [weak self] in self?.showCatchUp(nil) }
-        screen("team", "Team", "person.2", nil) { [weak self] in self?.store.selectedID = WorkspaceStore.teamID }
         screen("pull-requests", "Pull requests", "arrow.triangle.pull", #selector(showPullRequests(_:))) { [weak self] in self?.showPullRequests(nil) }
         screen("settings", "Settings", "gearshape", #selector(AppDelegate.showSettings(_:))) {
             NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)

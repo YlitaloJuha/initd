@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// One-shot model calls: one prompt in, one schema-checked JSON object out, nothing else.
-/// Branch summaries, the catch-up sentence and the team screen all go through here, so every such call uses the same
+/// Branch summaries, the catch-up sentence and the review story all go through here, so every such call uses the same
 /// pinned model and effort, cannot use tools, and is cached by everything that decides its answer.
 enum OneShot {
     /// A full model id, not an alias: an alias moves to a newer model over time and would change every answer.
@@ -218,7 +218,7 @@ struct ItemsJob {
     }
 }
 
-/// A colleague's branch in a sentence, for the branch menu and the team screen.
+/// A colleague's branch in a sentence, for the branch menu.
 enum BranchSummaries {
     static let job = ItemsJob(
         job: "branches",

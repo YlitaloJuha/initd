@@ -99,7 +99,7 @@ enum Metric {
     static let stickyFolders = 5
     /// Gap from a row icon to its label.
     static let iconGap: CGFloat = 6
-    /// Width of the reading column: chat, markdown, Catch-up, pull requests, Team, Home.
+    /// Width of the reading column: chat, markdown, Catch-up, pull requests, Home.
     static let readingWidth: CGFloat = 720
     /// Minimum space either side of the reading column.
     static let readingMinSide: CGFloat = 24
@@ -215,7 +215,7 @@ struct TextSpec: Equatable {
 
 /// The type scale. Nothing else is allowed.
 enum TextStyle {
-    /// Screen titles: Catch-up, Home, Team, Pull requests.
+    /// Screen titles: Catch-up, Home, Pull requests.
     static let display = TextSpec(size: 26, lineHeight: 32, weight: .semibold)
     /// Document H1, empty-state titles on large panes.
     static let title1 = TextSpec(size: 22, lineHeight: 28, weight: .semibold)

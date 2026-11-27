@@ -23,7 +23,7 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
 | `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `StreamParser` / `StreamEvent` (everything the CLI says, as typed events), `Swatch` and `Contrast` (colour values and their contrast tests). Put logic here so it can be tested |
 | `Sources/Git` | Branch menu, summaries cache |
-| `Sources/Workspace` | Repo scan, sidebar, catch-up, home repo, team |
+| `Sources/Workspace` | Repo scan, sidebar, catch-up, home repo |
 | `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
 | `Tests` | Logic tests; they compile `Sources/Core` directly, the app never launches |
 | `scripts` | Build, fixture workspace, screenshots, pressing controls |

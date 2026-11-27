@@ -23,7 +23,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let deskActions: DeskActions
     let catchUp: CatchUpStore
     let files: FilesModel
-    let team: TeamStore
     let pins: PinStore
     let branches = BranchController()
     let palette = PaletteController()
@@ -69,10 +68,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             CatchUpView(store: catchUp, act: { deskActions.triage?($0) }, refresh: { deskActions.refresh?() })
         })
         let reader = ReaderViewController()
-        let team = TeamStore()
-        let teamScreen = PaneHost(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
         let homeRepo = PaneHost(rootView: HomeView(store: store))
-        let main = MainAreaViewController(reader: reader, chat: chat, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .team: teamScreen, .health: Self.makeHealthPane(workspace: store, activity: activity)])
+        let main = MainAreaViewController(reader: reader, chat: chat, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .health: Self.makeHealthPane(workspace: store, activity: activity)])
         let mainItem = NSSplitViewItem(viewController: main)
         // One pane's worth: with less room than the reader and the conversation need side by side, one shows at a time.
         mainItem.minimumThickness = Metric.paneMinWidth
@@ -129,7 +126,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.deskActions = deskActions
         self.catchUp = catchUp
         self.files = files
-        self.team = team
         self.pins = pins
         super.init(window: window)
 
@@ -192,13 +188,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             }
         }
         browser.onPin = { [weak self] address, title in self?.pin(Pin(kind: .page, title: title, value: address)) }
-        deskActions.openBranch = { [weak self] item in
-            guard let self else { return }
-            self.store.selectedID = item.repo.id
-            DispatchQueue.main.async {
-                self.chat.show(ChatTarget(repo: item.repo, readOnlyRef: item.branch.name, author: item.branch.author, home: self.store.home?.url))
-            }
-        }
         deskActions.open = { [weak self] repo in self?.store.selectedID = repo.id }
         deskActions.refresh = { [weak self] in self?.loadCatchUp(fetch: false) }
         deskActions.rebase = { [weak self] item in
@@ -248,7 +237,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             DispatchQueue.main.async { self.chat.send(text) }
         }
         wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
-        wireFirstLaunch() // requirements, the Team row: MainWindowController+FirstLaunch.swift
+        wireFirstLaunch() // the requirement checks: MainWindowController+FirstLaunch.swift
     }
 
     func showSelection() {
@@ -258,12 +247,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         if store.selectedID == WorkspaceStore.homeScreenID {
             showOverview(.homeRepo, title: "Home")
-            return
-        }
-        if store.selectedID == WorkspaceStore.teamID {
-            showOverview(.team, title: "Team")
-            let repos = store.repos
-            Task { await team.load(repos) }
             return
         }
         if store.showingCatchUp {
@@ -605,7 +588,6 @@ final class DeskActions {
     var open: ((Repo) -> Void)?
     var rebase: ((RepoNews) -> Void)?
     var refresh: (() -> Void)?
-    var openBranch: ((TeamBranch) -> Void)?
     /// A catch-up row's one action.
     var triage: ((Triage.Action) -> Void)?
 }

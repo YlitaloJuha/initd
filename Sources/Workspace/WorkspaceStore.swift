@@ -22,8 +22,6 @@ final class WorkspaceStore: ObservableObject {
 
     /// True once the chosen folder has been scanned, so "no repos" is never said while still looking.
     @Published private(set) var scanned = false
-    /// Whether anyone else has a branch on a remote of any repo: the Team row shows only then.
-    @Published var hasColleagues = false
 
     var state: WorkspaceState { WorkspaceState.of(root: root, scanned: scanned, repoCount: repos.count) }
 
@@ -63,7 +61,6 @@ final class WorkspaceStore: ObservableObject {
     var showingCatchUp: Bool { selectedID == Self.catchUpID }
     /// Overview screens that are not repos.
     static let homeScreenID = "initd.home"
-    static let teamID = "initd.team"
     private static let rootKey = "workspaceRoot"
 
     var selected: Repo? { repos.first { $0.id == selectedID } }
@@ -85,10 +82,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func setRoot(_ url: URL, remember: Bool = true) {
-        if url != root {
-            scanned = false
-            hasColleagues = false
-        }
+        if url != root { scanned = false }
         root = url
         if remember { UserDefaults.standard.set(url.path, forKey: Self.rootKey) }
         Task.detached(priority: .userInitiated) {

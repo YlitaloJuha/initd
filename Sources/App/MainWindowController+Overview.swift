@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The screens above a single repo: catch-up, pull requests, team, home.
+/// The screens above a single repo: catch-up, pull requests, home.
 extension MainWindowController {
     func overviewLaunchAction(_ name: String, _ argument: String) -> Bool {
         switch name {
@@ -9,7 +9,7 @@ extension MainWindowController {
         // (written by scripts/fixture.sh) and never calls gh; `-prFixture loading|empty|signedOut|missing|error`
         // shows that state; `-prState closed` lists recently closed PRs instead.
         case "prs": showPullRequests(nil)
-        case "screen": store.selectedID = argument == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
+        case "screen": store.selectedID = WorkspaceStore.homeScreenID
         // "remember:<text>" opens the Remember sheet with that text, for the repo shown (`-repo demo`).
         case "remember": showRemember(argument)
         // "retro": Home, with the retro run for the repo shown (`-repo demo`). With `-retroFixture <folder>` it reads

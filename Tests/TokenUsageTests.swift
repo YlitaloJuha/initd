@@ -43,7 +43,6 @@ final class TokenUsageTests: XCTestCase {
         "Sources/Workspace/HomeView.swift",
         "Sources/Workspace/HomeStartsWith.swift",
         "Sources/Workspace/HomeLessons.swift",
-        "Sources/Workspace/TeamView.swift",
         "Sources/Chat/ChatViewController+Transcript.swift",
         "Sources/Chat/EmptyConversationView.swift",
         "Sources/Chat/Markdown.swift",

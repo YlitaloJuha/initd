@@ -75,14 +75,6 @@ struct SidebarView: View {
                     CountBadge(count: activity.catchUpCount, tone: .attention)
                         .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
                 }
-                // Quiet until there is a team: the row appears once someone else has a branch on a remote. Go ▸ Team
-                // and ⌘K still reach it.
-                if store.hasColleagues || store.selectedID == WorkspaceStore.teamID {
-                    SidebarRow(selected: store.selectedID == WorkspaceStore.teamID) { store.selectedID = WorkspaceStore.teamID } content: {
-                        Image(systemName: "person.2").frame(width: 16).foregroundStyle(Color.themeMuted)
-                        Text("Team")
-                    }
-                }
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
                     Image(systemName: "arrow.triangle.pull").frame(width: 16).foregroundStyle(Color.themeMuted)
                     Text("Pull requests")
