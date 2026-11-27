@@ -6,12 +6,37 @@ struct Hex: Hashable {
     let light: UInt32
 
     func value(dark isDark: Bool) -> UInt32 { isDark ? dark : light }
+
+    /// This colour moved towards `other` by a fraction, separately for each appearance.
+    func mixed(with other: Hex, dark darkAmount: Double, light lightAmount: Double) -> Hex {
+        Hex(dark: Hex.mix(dark, other.dark, darkAmount), light: Hex.mix(light, other.light, lightAmount))
+    }
+
+    func mixed(with other: Hex, _ amount: Double) -> Hex { mixed(with: other, dark: amount, light: amount) }
+
+    /// Channel by channel in sRGB, rounded: 0 gives `a`, 1 gives `b`.
+    static func mix(_ a: UInt32, _ b: UInt32, _ amount: Double) -> UInt32 {
+        var out: UInt32 = 0
+        for shift: UInt32 in [16, 8, 0] {
+            let x = Double((a >> shift) & 0xFF), y = Double((b >> shift) & 0xFF)
+            let channel = (x + (y - x) * amount).rounded()
+            out |= UInt32(min(255, max(0, channel))) << shift
+        }
+        return out
+    }
+
+    static let white = Hex(dark: 0xFFFFFF, light: 0xFFFFFF)
+    static let black = Hex(dark: 0x000000, light: 0x000000)
 }
 
 /// Every colour value in the app. Views never read these directly: they use `Theme.<name>` (AppKit) or
 /// `Color.theme<Name>` (SwiftUI), which turn each pair into a colour that follows the appearance.
 /// The values live here, with no AppKit, so `Tests/TokenContrastTests.swift` can check their contrast.
 /// Changing a text or fill value? Add the old value to `SavedColour` so saved transcripts keep re-theming.
+///
+/// Surfaces, text and status colours are chosen by hand (most are VS Code's own). Their variants are derived, so
+/// a change to a base colour carries through: the accent's hover, pressed, wash and border, and the control's hover.
+/// The rules are in `Derived`, and `TokenContrastTests` checks the results like any other value.
 enum Swatch {
     // MARK: Surfaces
 
@@ -23,8 +48,8 @@ enum Swatch {
     static let raised = Hex(dark: 0x252526, light: 0xF3F3F3)
     /// Fill of secondary buttons and tags (VS Code's input fill).
     static let control = Hex(dark: 0x313131, light: 0xE5E5E5)
-    /// A secondary button under the pointer.
-    static let controlHover = Hex(dark: 0x3A3A3A, light: 0xDADADA)
+    /// A secondary button under the pointer: the control fill a step towards the text.
+    static let controlHover = control.mixed(with: text, Derived.controlHover)
     /// A row or ghost button under the pointer (VS Code list hover).
     static let hover = Hex(dark: 0x2A2D2E, light: 0xEEEEEE)
     /// The selected row, and a pressed row or ghost button (VS Code inactive selection).
@@ -33,8 +58,8 @@ enum Swatch {
     static let promptFill = Hex(dark: 0x282828, light: 0xF5F5F5)
     /// Code blocks and inline code.
     static let codeBackground = Hex(dark: 0x2C2C2C, light: 0xEFEFEF)
-    /// A wash of the accent behind something that needs you (the permission card).
-    static let accentWash = Hex(dark: 0x352A26, light: 0xFAF2EF)
+    /// A wash of the accent behind something that needs you (the permission card): a little accent over the background.
+    static let accentWash = background.mixed(with: accent, dark: Derived.washDark, light: Derived.washLight)
     /// Selected text in any text view. Never the system accent.
     static let textSelection = Hex(dark: 0x264F78, light: 0xADD6FF)
 
@@ -46,8 +71,8 @@ enum Swatch {
     static let inputBorder = Hex(dark: 0x3D3D3D, light: 0xCECECE)
     /// The outline of a field while you type in it.
     static let inputBorderFocused = Hex(dark: 0x6B6B6B, light: 0x8A8A8A)
-    /// The outline of an accent-washed card.
-    static let accentBorder = Hex(dark: 0x694235, light: 0xE1BAAC)
+    /// The outline of an accent-washed card: more accent over the background than the wash.
+    static let accentBorder = background.mixed(with: accent, Derived.border)
     /// The one-point keyboard-focus outline on rows and buttons.
     static let focusRing = Hex(dark: 0x9D9D9D, light: 0x6E6E6E)
     /// Tree indent guides (the active subtree; others at 40 % alpha).
@@ -73,8 +98,22 @@ enum Swatch {
     // MARK: Accent: Claude and things that need you, nothing else
 
     static let accent = Hex(dark: 0xD97757, light: 0xB5532F)
-    static let accentHover = Hex(dark: 0xDC8264, light: 0xA84A28)
-    static let accentPressed = Hex(dark: 0xCB6F50, light: 0x9C4425)
+    /// Under the pointer: away from the background (lighter in dark, darker in light).
+    static let accentHover = accent.mixed(with: Hex(dark: Hex.white.dark, light: Hex.black.light), Derived.hover)
+    /// Pressed: darker in both appearances, and in light darker than the hover.
+    static let accentPressed = accent.mixed(with: Hex.black, dark: Derived.pressedDark, light: Derived.pressedLight)
+
+    /// How far each derived colour moves from its base. Fitted to the hand-picked values they replaced (within 3 of
+    /// 255 on any channel), so the look did not change.
+    enum Derived {
+        static let controlHover = 0.06
+        static let washDark = 0.12
+        static let washLight = 0.08
+        static let border = 0.40
+        static let hover = 0.08
+        static let pressedDark = 0.07
+        static let pressedLight = 0.15
+    }
 
     // MARK: Status
 
@@ -124,7 +163,10 @@ enum SavedColour {
         0x6E6E6E: Swatch.muted, 0xA0A0A0: Swatch.faint, 0xC2603D: Swatch.accent, 0xC2391B: Swatch.removed, // light
     ]
     /// Fill colours that earlier builds wrote.
-    static let legacyFills: [UInt32: Hex] = [0x2F3133: Swatch.selection, 0xE8E8E8: Swatch.selection]
+    static let legacyFills: [UInt32: Hex] = [
+        0x2F3133: Swatch.selection, 0xE8E8E8: Swatch.selection,
+        0xFAF2EF: Swatch.accentWash, // light, before the wash was derived (Nov 2026)
+    ]
 
     /// The token a saved colour came from: a current value (dark values first, then light), else a legacy value.
     static func token(for rgb: UInt32, among tokens: [Hex], legacy: [UInt32: Hex]) -> Hex? {

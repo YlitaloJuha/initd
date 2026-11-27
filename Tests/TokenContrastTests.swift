@@ -101,14 +101,59 @@ final class TokenContrastTests: XCTestCase {
         XCTAssertEqual(Contrast.hueDistance(0xFF0000, 0xFF0011), 4, accuracy: 0.1)
     }
 
+    // MARK: Derived variants
+
+    /// The hand-picked values the derived variants replaced. The rules must stay close to them (3 of 255 per
+    /// channel), so deriving them did not change the look.
+    func testDerivedVariantsStayCloseToTheValuesTheyReplaced() {
+        let replaced: [(Hex, Hex, String)] = [
+            (S.controlHover, Hex(dark: 0x3A3A3A, light: 0xDADADA), "control hover"),
+            (S.accentWash, Hex(dark: 0x352A26, light: 0xFAF2EF), "accent wash"),
+            (S.accentBorder, Hex(dark: 0x694235, light: 0xE1BAAC), "accent border"),
+            (S.accentHover, Hex(dark: 0xDC8264, light: 0xA84A28), "accent hover"),
+            (S.accentPressed, Hex(dark: 0xCB6F50, light: 0x9C4425), "accent pressed"),
+        ]
+        for (derived, old, name) in replaced {
+            for isDark in [true, false] {
+                let a = derived.value(dark: isDark), b = old.value(dark: isDark)
+                let off = [16, 8, 0].map { abs(Int((a >> UInt32($0)) & 0xFF) - Int((b >> UInt32($0)) & 0xFF)) }.max() ?? 0
+                XCTAssertLessThanOrEqual(off, 3, String(format: "\(name) (\(isDark ? "dark" : "light")): %06X, was %06X", a, b))
+            }
+        }
+    }
+
+    /// The states read in the right order: hover moves away from the background, pressed is darker than the accent,
+    /// and the border carries more accent than the wash.
+    func testDerivedStatesAreOrdered() {
+        for isDark in [true, false] {
+            let bg = S.background.value(dark: isDark)
+            func lum(_ hex: Hex) -> Double { Contrast.luminance(hex.value(dark: isDark)) }
+            XCTAssertGreaterThan(Contrast.ratio(S.accentHover.value(dark: isDark), bg), Contrast.ratio(S.accent.value(dark: isDark), bg))
+            XCTAssertLessThan(lum(S.accentPressed), lum(S.accent))
+            XCTAssertGreaterThan(Contrast.ratio(S.accentBorder.value(dark: isDark), bg), Contrast.ratio(S.accentWash.value(dark: isDark), bg))
+            XCTAssertGreaterThan(Contrast.ratio(S.controlHover.value(dark: isDark), bg), Contrast.ratio(S.control.value(dark: isDark), bg))
+        }
+    }
+
+    func testMixArithmetic() {
+        XCTAssertEqual(Hex.mix(0x000000, 0xFFFFFF, 0), 0x000000)
+        XCTAssertEqual(Hex.mix(0x000000, 0xFFFFFF, 1), 0xFFFFFF)
+        XCTAssertEqual(Hex.mix(0x000000, 0xFFFFFF, 0.5), 0x808080)
+        XCTAssertEqual(Hex.mix(0x1F1F1F, 0xD97757, 0.4), 0x694235, "exactly the old accent border")
+        // A new accent carries through to its variants.
+        let violet = Hex(dark: 0x9B7BFF, light: 0x6A4FD6)
+        XCTAssertEqual(S.background.mixed(with: violet, 0.4).dark, Hex.mix(0x1F1F1F, 0x9B7BFF, 0.4))
+    }
+
     // MARK: Saved transcripts
 
     func testEveryLegacyColourMapsToItsNewToken() {
         let expected: [(UInt32, Hex, Bool)] = [
             (0x8C8C8C, S.muted, false), (0x5C5C5C, S.faint, false), (0xF08F7A, S.removed, false),
             (0x6E6E6E, S.muted, false), (0xA0A0A0, S.faint, false), (0xC2603D, S.accent, false), (0xC2391B, S.removed, false),
-            (0x2F3133, S.selection, true), (0xE8E8E8, S.selection, true),
+            (0x2F3133, S.selection, true), (0xE8E8E8, S.selection, true), (0xFAF2EF, S.accentWash, true),
         ]
+        XCTAssertEqual(S.accentWash.light, 0xF9F1EE, "the derived light wash; the old one is the legacy entry above")
         for (old, token, fill) in expected {
             let found = SavedColour.token(for: old, among: fill ? SavedColour.fills : SavedColour.inks, legacy: fill ? SavedColour.legacyFills : SavedColour.legacyInks)
             XCTAssertEqual(found, token, String(format: "legacy %06X", old))
