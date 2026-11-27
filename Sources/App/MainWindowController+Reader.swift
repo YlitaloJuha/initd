@@ -255,7 +255,8 @@ extension MainWindowController {
     /// `type:<text>` types as the keyboard would (`\n` is Return, `\t` Tab, `\b` ⇧Tab); `caret:<line>[:<column>]`;
     /// `save`; `editundo`; `editredo`; `editclose` (File ▸ Close Tab, asking about unsaved edits); `quit`; `wait:<seconds>`;
     /// `diskchange:<path>` (another program, as Claude would, rewrites the file with a line added); `editfind` and
-    /// `editreplace` (the find bar, and with Replace); `editreport:<file>` (the buffer's state as text);
+    /// `editreplace` (the find bar, and with Replace); `editpress:<label>` (`press`, in turn); `editreport:<file>`
+    /// (the buffer's state as text);
     /// `typebench:<file>` (types 200 characters into the middle of the file in front and writes the timings).
     private func editingLaunchAction(_ name: String, _ argument: String) -> Bool {
         let text = reader.document.textView
@@ -274,8 +275,9 @@ extension MainWindowController {
                 text.scrollRangeToVisible(text.selectedRange())
             }
         case "save": queueEditStep { [weak self] in self?.saveReaderTab(nil) }
-        case "editundo": queueEditStep { text.undoManager?.undo() }
-        case "editredo": queueEditStep { text.undoManager?.redo() }
+        // Up the responder chain from the text, as Edit ▸ Undo goes when the text has focus.
+        case "editundo": queueEditStep { _ = text.tryToPerform(Selector(("undo:")), with: nil) }
+        case "editredo": queueEditStep { _ = text.tryToPerform(Selector(("redo:")), with: nil) }
         case "editclose": queueEditStep(needsFile: false) { [weak self] in self?.reader.closeActive() }
         case "quit": queueEditStep(needsFile: false) { NSApp.terminate(nil) }
         case "wait": queueEditStep(needsFile: false, after: Double(argument) ?? 1) {}
@@ -294,6 +296,7 @@ extension MainWindowController {
                 text.performFindPanelAction(item)
             }
         case "editreport": queueEditStep(needsFile: false) { [weak self] in self?.writeEditReport(to: argument) }
+        case "editpress": queueEditStep(needsFile: false) { [weak self] in _ = self?.readerLaunchAction("press", argument) } // `press`, in turn
         case "typebench": queueEditStep { [weak self] in self?.typeBenchmark(to: argument) }
         default: return false
         }
@@ -346,6 +349,11 @@ extension MainWindowController {
         let tab = reader.active
         let buffer = tab.flatMap { reader.buffers[$0.path] }
         var lines = ["tab: \(tab?.name ?? "none")", "editable: \(reader.document.buffer != nil)"]
+        let view = reader.document.textView
+        if let container = view.textContainer {
+            lines.append("layout: container \(Int(min(container.size.width, 99_999))) wide, tracks \(container.widthTracksTextView), "
+                + "view \(Int(view.frame.width)) wide, resizes \(view.isHorizontallyResizable), wraps setting \(CodeLayout.wrapsCode)")
+        }
         if let buffer {
             lines += [
                 "unsaved: \(buffer.isDirty)", "conflict: \(buffer.conflict.map { "\($0)" } ?? "none")",
