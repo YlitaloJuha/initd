@@ -167,6 +167,13 @@ enum Metric {
     static let kbdPad: CGFloat = 4
     /// Hit box of an icon-only action in a header.
     static let headerAction: CGFloat = 20
+    /// The Commit tool window's tick boxes: the box, the tick's glyph size and the dash of a partly ticked group.
+    static let tickBox: CGFloat = 14
+    static let tickGlyph: CGFloat = 9
+    static let tickDash: CGFloat = 8
+    /// The commit message field: its height empty, and the most it grows before it scrolls.
+    static let commitMessageMin: CGFloat = 76
+    static let commitMessageMax: CGFloat = 200
     /// Height of a flat text field.
     static let field: CGFloat = 24
     /// The tallest an image pin's preview grows.

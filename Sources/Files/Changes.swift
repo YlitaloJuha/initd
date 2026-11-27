@@ -58,6 +58,18 @@ final class FilesModel: ObservableObject {
     private var byPath: [String: Change] = [:]
     private var changedFolders = Set<String>()
 
+    // The Commit tool window (`CommitPlan`): which files are ticked, the message being written, Amend.
+    @Published var ticked: Set<String> = []
+    /// Every path seen changed in this repo, so a refresh can tell a new file (default tick) from one the user unticked.
+    private var known: Set<String> = []
+    @Published var message = "" { didSet { if let id = repo?.id { drafts[id] = message } } }
+    /// Each repo's unfinished message, kept while you look at another repo.
+    private var drafts: [Repo.ID: String] = [:]
+    @Published var amend = false
+    @Published private(set) var committing = false
+    /// What the last commit did ("Committed 3 files"), or why it failed.
+    @Published private(set) var commitNote: (text: String, failed: Bool)?
+
     func status(of path: String) -> Change? { byPath[path] }
     func folderHasChanges(_ path: String) -> Bool { changedFolders.contains(path) }
 
@@ -71,7 +83,15 @@ final class FilesModel: ObservableObject {
             unpushed = 0
             return
         }
-        if repo.id != self.repo?.id { openPath = nil }
+        if repo.id != self.repo?.id {
+            openPath = nil
+            ticked = []
+            known = []
+            amend = false
+            commitNote = nil
+            self.repo = repo
+            message = drafts[repo.id] ?? ""
+        }
         self.repo = repo
         let result = await Shell.run("git", ["status", "--porcelain", "--untracked-files=all"], in: repo.url)
         guard repo.id == self.repo?.id else { return }
@@ -95,6 +115,9 @@ final class FilesModel: ObservableObject {
         }
         changedFolders = folders
         changes = Array(found.prefix(200))
+        let plan = changes.map(\.plan)
+        ticked = CommitPlan.update(ticked: ticked, known: known, files: plan)
+        known.formUnion(plan.map(\.path))
 
         let ahead = await Shell.run("git", ["rev-list", "--count", "@{upstream}..HEAD"], in: repo.url)
         if ahead.ok {
@@ -136,19 +159,236 @@ final class FilesModel: ObservableObject {
         }
         await refresh(repo)
     }
+
+    /// Rollback: the ticked files back to the last commit (new files to the Trash), as JetBrains' Rollback does.
+    @MainActor
+    func rollback(_ paths: Set<String>) async {
+        for change in changes where paths.contains(change.path) { await discard(change) }
+    }
+
+    /// Commits the ticked files with the message (`CommitPlan.commands`), then pushes when asked. Runs git itself,
+    /// on the user's click.
+    @MainActor
+    func commit(andPush: Bool, push: @escaping () -> Void) async {
+        guard let repo, !committing,
+              let commands = CommitPlan.commands(message: message, files: changes.map(\.plan), ticked: ticked, amend: amend) else { return }
+        committing = true
+        defer { committing = false }
+        let count = changes.filter { ticked.contains($0.path) }.count
+        for arguments in commands {
+            let result = await Shell.run("git", arguments, in: repo.url)
+            guard result.ok else {
+                let reason = result.output.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").last ?? ""
+                commitNote = ("Couldn't commit" + (reason.isEmpty ? "" : ": " + reason), true)
+                await refresh(repo)
+                return
+            }
+        }
+        commitNote = (CommitPlan.done(files: count, amend: amend), false)
+        message = ""
+        amend = false
+        await refresh(repo)
+        if andPush { push() }
+    }
+
+    /// The last commit's message, for Amend.
+    @MainActor
+    func lastCommitMessage() async -> String? {
+        guard let repo else { return nil }
+        let result = await Shell.run("git", ["log", "-1", "--format=%B"], in: repo.url)
+        return result.ok ? result.output.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
 }
 
-/// What sits above the file tree: what this branch did, in its commits' words, then the uncommitted work as one
-/// line (its files fold out), then commits waiting to be pushed.
+extension Change {
+    /// The file as the commit rules see it.
+    var plan: CommitPlan.File { CommitPlan.File(path: path, status: status) }
+}
+
+/// The Commit tool window, as JetBrains lays it out: a toolbar (refresh, rollback, Claude's commit), the changed
+/// files with ticks in two groups (Changes, Unversioned Files), then the message, Amend, and Commit or Commit and
+/// Push for the ticked files at the foot. The branch's commits and what waits to be pushed sit under the files.
 struct ChangesList: View {
     @ObservedObject var files: FilesModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            BranchCommitList(files: files)
-            ChangedFiles(files: files)
-            UnpushedRow(files: files)
+            CommitToolbar(files: files)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ChangedFiles(files: files)
+                    UnpushedRow(files: files)
+                    BranchCommitList(files: files)
+                }
+            }
+            Hairline()
+            CommitBox(files: files)
         }
+    }
+}
+
+/// Above the files: refresh, rollback of the ticked files, and Claude's own commit (it reviews the diff, writes the
+/// messages and commits; nothing is pushed).
+private struct CommitToolbar: View {
+    @ObservedObject var files: FilesModel
+    @State private var confirmRollback = false
+
+    var body: some View {
+        HStack(spacing: Space.xxs) {
+            HeaderAction(symbol: "arrow.clockwise", label: "Refresh") { Task { await files.refresh(files.repo) } }
+            HeaderAction(symbol: "arrow.uturn.backward", label: "Rollback the ticked files") { confirmRollback = true }
+                .disabled(files.ticked.isEmpty)
+            Spacer(minLength: Space.xs)
+            Button { NotificationCenter.default.post(name: .askClaude, object: GitPolicy.commit) } label: {
+                HStack(spacing: Space.xs) {
+                    ClaudeMark()
+                    Text("Commit with Claude")
+                }
+            }
+            .buttonStyle(.flat(.ghost, .compact))
+            .fixedSize()
+            .disabled(files.changes.isEmpty)
+            .tip("Claude reviews the diff, writes the messages and commits. Nothing is pushed.", action: #selector(MainWindowController.commitChanges(_:)))
+            .accessibilityLabel("Commit with Claude")
+        }
+        .padding(.leading, Metric.sidebarInset - (Metric.headerAction - IconSize.glyph) / 2)
+        .padding(.trailing, Metric.sidebarInset - Metric.buttonPadCompact)
+        .frame(height: Metric.sectionHeader)
+        .confirmationDialog(rollbackTitle, isPresented: $confirmRollback) {
+            Button("Rollback", role: .destructive) { Task { await files.rollback(files.ticked) } }
+        } message: {
+            Text("The ticked files go back to the last commit; new files go to the Trash. This cannot be undone.")
+        }
+    }
+
+    private var rollbackTitle: String {
+        files.ticked.count == 1 ? "Rollback 1 file?" : "Rollback \(files.ticked.count) files?"
+    }
+}
+
+/// The foot of the Commit tool window: Amend, the message, and the two commit buttons. Committing here is plain git
+/// on your click (`CommitPlan`); while Claude works in the repo the buttons wait, so a half-done edit is never committed.
+private struct CommitBox: View {
+    @ObservedObject var files: FilesModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Metric.iconGap) {
+                TickBox(state: files.amend ? .all : .none, label: "Amend") { toggleAmend() }
+                Text("Amend").textStyle(TextStyle.callout).foregroundStyle(Color.themeText)
+                    .onTapGesture { toggleAmend() }
+                Spacer(minLength: Space.xs)
+                Text(tickedSummary).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1)
+            }
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $files.message)
+                    .font(.token(TextStyle.body))
+                    .foregroundStyle(Color.themeText)
+                    .scrollContentBackground(.hidden)
+                    .focused($focused)
+                    .padding(.horizontal, Space.xs)
+                    .padding(.vertical, Space.s)
+                    .accessibilityLabel("Commit message")
+                if files.message.isEmpty {
+                    Text("Commit message")
+                        .textStyle(TextStyle.body)
+                        .foregroundStyle(Color.themeFaint)
+                        .padding(.horizontal, Space.s + Space.xxs)
+                        .padding(.vertical, Space.s)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: Metric.commitMessageMin, maxHeight: Metric.commitMessageMax)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(RoundedRectangle(cornerRadius: Radius.m).fill(Color.themeRaised))
+            .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(focused ? Color.themeInputBorderFocused : Color.themeInputBorder, lineWidth: Stroke.hairline))
+            if let controller = MainWindowController.owning(files) {
+                CommitButtons(files: files, activity: controller.activity) { controller.pushBranch(nil) }
+            }
+            if let note = files.commitNote {
+                Text(note.text)
+                    .textStyle(TextStyle.caption)
+                    .foregroundStyle(note.failed ? Color.themeRemoved : Color.themeMuted)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(Metric.sidebarInset)
+    }
+
+    private var tickedSummary: String {
+        let ticked = files.changes.filter { files.ticked.contains($0.path) }.count
+        return ticked == files.changes.count ? "\(ticked) \(ticked == 1 ? "file" : "files")" : "\(ticked) of \(files.changes.count) files"
+    }
+
+    /// Ticking Amend brings back the last commit's message to edit, when there is none yet.
+    private func toggleAmend() {
+        files.amend.toggle()
+        guard files.amend, files.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task { if let last = await files.lastCommitMessage() { files.message = last } }
+    }
+}
+
+private struct CommitButtons: View {
+    @ObservedObject var files: FilesModel
+    @ObservedObject var activity: ActivityModel
+    let push: () -> Void
+
+    private var working: Bool { files.repo.map { activity.repos[$0.id] != nil } ?? true }
+    private var ready: Bool {
+        !working && !files.committing
+            && CommitPlan.commands(message: files.message, files: files.changes.map(\.plan), ticked: files.ticked, amend: files.amend) != nil
+    }
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Button(files.committing ? "Committing…" : files.amend ? "Amend Commit" : "Commit") {
+                Task { await files.commit(andPush: false, push: push) }
+            }
+            .buttonStyle(.flat(.secondary, .compact))
+            .disabled(!ready)
+            .fixedSize()
+            .tip(working ? "Claude is working in this repo" : "Commits the ticked files with this message, with git")
+            Button(files.amend ? "Amend and Push" : "Commit and Push") {
+                Task { await files.commit(andPush: true, push: push) }
+            }
+            .buttonStyle(.flat(.ghost, .compact))
+            .disabled(!ready)
+            .fixedSize()
+            .tip("Commits, then pushes this branch")
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// A tick box in the theme's own colours, never the system accent: empty, ticked, or a dash for a partly ticked group.
+private struct TickBox: View {
+    let state: CommitPlan.Tick
+    let label: String
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            ZStack {
+                RoundedRectangle(cornerRadius: Radius.xs).fill(state == .none ? Color.clear : Color.themeControl)
+                RoundedRectangle(cornerRadius: Radius.xs).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline)
+                switch state {
+                case .all:
+                    Image(systemName: "checkmark").font(.system(size: Metric.tickGlyph, weight: .bold)).foregroundStyle(Color.themeStrong)
+                case .some:
+                    Capsule().fill(Color.themeStrong).frame(width: Metric.tickDash, height: Stroke.indicator)
+                case .none:
+                    EmptyView()
+                }
+            }
+            .frame(width: Metric.tickBox, height: Metric.tickBox)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(state == .all ? "ticked" : state == .some ? "partly ticked" : "not ticked")
     }
 }
 
@@ -156,7 +396,8 @@ struct ChangesList: View {
 /// the diff, which is what the commit-summaries rule asks of the messages.
 private struct BranchCommitList: View {
     @ObservedObject var files: FilesModel
-    @AppStorage("showBranchCommits") private var expanded = true
+    /// Folded at first: the Commit tool window is about what to commit next; the branch's history is underneath.
+    @AppStorage("showBranchCommitsInCommit") private var expanded = false
     @State private var showAll = false
     /// Commits shown before "Show all", so the tree stays in view.
     private static let shown = 6
@@ -267,72 +508,99 @@ private struct PushButton: View {
     }
 }
 
+/// The changed files in JetBrains' two groups, each with a box that ticks or unticks the whole group: Changes
+/// (tracked files, ticked when they first appear) and Unversioned Files (new to git, unticked).
 private struct ChangedFiles: View {
     @ObservedObject var files: FilesModel
     @State private var toDiscard: Change?
-    /// The file list folds out on request; folded, uncommitted work is one line with its count.
-    @AppStorage("showUncommittedFiles") private var showFiles = false
-    /// Rows shown before the list scrolls, so a large change set never pushes the tree out of the sidebar.
-    private static let visibleRows: CGFloat = 8
+    @State private var folded: Set<CommitPlan.Group> = []
 
     var body: some View {
-        if !files.changes.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 0) {
-                    // Uncommitted work is one line until you want its files; the commits above say what was done.
-                    SectionHeader("Changes", count: files.changes.count, isExpanded: $showFiles)
-                        .padding(.trailing, -Metric.sidebarInset) // the Commit button brings its own inset
-                    // Committing is Claude's job: one click hands it over, no form to fill in.
-                    Button { NotificationCenter.default.post(name: .askClaude, object: GitPolicy.commit) } label: {
-                        HStack(spacing: Space.xs) {
-                            ClaudeMark()
-                            Text("Commit")
+        VStack(alignment: .leading, spacing: 0) {
+            if files.changes.isEmpty {
+                Text("No changes since the last commit.")
+                    .textStyle(TextStyle.callout)
+                    .foregroundStyle(Color.themeFaint)
+                    .padding(.horizontal, Metric.sidebarInset)
+                    .padding(.vertical, Space.s)
+            }
+            ForEach(CommitPlan.Group.allCases, id: \.self) { group in
+                let members = files.changes.filter { CommitPlan.Group.of($0.status) == group }
+                if !members.isEmpty {
+                    groupHeader(group, members: members)
+                    if !folded.contains(group) {
+                        ForEach(members) { change in
+                            ChangeRow(change: change, repo: files.repo, selected: files.openPath == "diff:" + change.path,
+                                      ticked: files.ticked.contains(change.path), tick: { toggle(change) }) { toDiscard = change }
                         }
                     }
-                    .buttonStyle(.flat(.ghost, .compact))
-                    .fixedSize()
-                    .tip("Claude reviews the diff, writes the messages and commits. Nothing is pushed.", action: #selector(MainWindowController.commitChanges(_:)))
-                    .accessibilityLabel("Commit")
-                    .padding(.trailing, Metric.sidebarInset - Metric.buttonPadCompact)
                 }
-                .frame(height: Metric.sectionHeader)
-                if showFiles {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(files.changes) { change in
-                                ChangeRow(change: change, repo: files.repo, selected: files.openPath == "diff:" + change.path) { toDiscard = change }
-                            }
-                        }
-                    }
-                    .frame(maxHeight: min(CGFloat(files.changes.count), Self.visibleRows) * Metric.rowDense)
-                }
-                Hairline().padding(.top, Space.xs)
             }
-            .confirmationDialog(
-                toDiscard.map { $0.status == "U" ? "Move \($0.name) to the Trash?" : "Discard changes to \($0.name)?" } ?? "",
-                isPresented: Binding(get: { toDiscard != nil }, set: { if !$0 { toDiscard = nil } })
-            ) {
-                Button(toDiscard?.status == "U" ? "Move to Trash" : "Discard Changes", role: .destructive) {
-                    if let change = toDiscard { Task { await files.discard(change) } }
-                }
-            } message: {
-                Text(toDiscard?.status == "U" ? "The file is new, so git has no copy of it." : "This puts the file back to the last commit. It cannot be undone.")
-            }
+            if !files.changes.isEmpty { Hairline().padding(.top, Space.xs) }
         }
+        .confirmationDialog(
+            toDiscard.map { $0.status == "U" ? "Move \($0.name) to the Trash?" : "Discard changes to \($0.name)?" } ?? "",
+            isPresented: Binding(get: { toDiscard != nil }, set: { if !$0 { toDiscard = nil } })
+        ) {
+            Button(toDiscard?.status == "U" ? "Move to Trash" : "Discard Changes", role: .destructive) {
+                if let change = toDiscard { Task { await files.discard(change) } }
+            }
+        } message: {
+            Text(toDiscard?.status == "U" ? "The file is new, so git has no copy of it." : "This puts the file back to the last commit. It cannot be undone.")
+        }
+    }
+
+    /// A group's row: fold, its box (ticks or unticks every file in it), its name and how many files.
+    private func groupHeader(_ group: CommitPlan.Group, members: [Change]) -> some View {
+        let state = CommitPlan.tick(of: members.map(\.plan), ticked: files.ticked)
+        let isOpen = Binding(get: { !folded.contains(group) }, set: { open in
+            if open { folded.remove(group) } else { folded.insert(group) }
+        })
+        return HStack(spacing: Space.s) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: IconSize.small, weight: .semibold))
+                .foregroundStyle(Color.themeMuted)
+                .rotationEffect(.degrees(isOpen.wrappedValue ? 90 : 0))
+                .animation(.token(Motion.easeOut, Motion.disclosure), value: isOpen.wrappedValue)
+                .frame(width: IconSize.small)
+                .accessibilityHidden(true)
+            TickBox(state: state, label: group.title) {
+                let paths = Set(members.map(\.path))
+                if state == .all { files.ticked.subtract(paths) } else { files.ticked.formUnion(paths) }
+            }
+            Text(group.title).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
+            Text(members.count == 1 ? "1 file" : "\(members.count) files").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Metric.sidebarInset)
+        .frame(height: Metric.rowDense)
+        .contentShape(Rectangle())
+        .onTapGesture { isOpen.wrappedValue.toggle() }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func toggle(_ change: Change) {
+        if files.ticked.contains(change.path) { files.ticked.remove(change.path) } else { files.ticked.insert(change.path) }
     }
 }
 
-/// One changed file, with the same anatomy as a tree row: the file's icon, its name in the status colour, its folder,
-/// and the git letter in the trailing column, 12 pt from the edge like the tree's letters. A click shows the diff.
+/// One changed file, with the same anatomy as a tree row after its tick box: the file's icon, its name in the status
+/// colour, its folder, and the git letter in the trailing column. A click shows the diff; the box ticks it for commit.
 private struct ChangeRow: View {
     let change: Change
     let repo: Repo?
     let selected: Bool
+    let ticked: Bool
+    let tick: () -> Void
     var discard: () -> Void
 
     var body: some View {
         Button { NotificationCenter.default.post(name: .openDiff, object: change.path) } label: {
             HStack(spacing: Metric.iconGap) {
+                // Indented under its group's chevron, the box lines up with the group's box.
+                TickBox(state: ticked ? .all : .none, label: "Commit \(change.name)", toggle: tick)
+                    .padding(.leading, IconSize.small + Space.s)
                 FileIconView(kind: FileKind.of(path: change.path, isDirectory: false))
                 Text(change.name)
                     .textStyle(TextStyle.body)
