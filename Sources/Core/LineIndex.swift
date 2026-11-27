@@ -102,10 +102,12 @@ struct LineIndex {
         }
         // A start equal to `highNew` (the line after the edit) is already among the moved ones.
         if highNew < length, fresh.last == highNew { fresh.removeLast() }
-        var next = Array(starts[0..<keep])
-        next.reserveCapacity(keep + fresh.count + (starts.count - tail))
-        next.append(contentsOf: fresh)
-        if tail < starts.count { next.append(contentsOf: starts[tail...].lazy.map { $0 + delta }) }
-        starts = next
+        starts.replaceSubrange(keep..<tail, with: fresh)
+        let moved = keep + fresh.count
+        if delta != 0, moved < starts.count {
+            starts.withUnsafeMutableBufferPointer { buffer in
+                for k in moved..<buffer.count { buffer[k] += delta }
+            }
+        }
     }
 }

@@ -413,21 +413,19 @@ extension MainWindowController {
                 return String(format: "%.2f", (CACurrentMediaTime() - start) * 100)
             }
             let caret = text.selectedRange().location
+            let string = buffer.storage.string as NSString
+            let index = LineIndex(string as String)
             let parts = [
-                "status bar line and column: " + average { _ = TextSelection(in: text.string as NSString, location: caret, length: 0) },
-                "the text as a string: " + average { _ = (buffer.storage.string as NSString).length },
-                "line numbers indexed again: " + average {
-                    let string = buffer.storage.string as NSString
-                    var units = [UInt16](repeating: 0, count: string.length)
-                    string.getCharacters(&units, range: NSRange(location: 0, length: string.length))
-                    _ = units.withUnsafeBufferPointer { LineIndex(utf16: $0) }
+                "status bar line and column, from the line index: " + average { _ = TextSelection(in: string, lines: index, location: caret, length: 0) },
+                "line numbers after one typed character: " + average {
+                    var lines = index
+                    lines.update(edited: NSRange(location: caret, length: 1), changeInLength: 0, in: string)
                 },
+                "(before: line numbers read again in full: " + average { _ = LineIndex(string as String) } + ")",
                 "insert one character, no drawing: " + average { text.insertText("y", replacementRange: text.selectedRange()) },
-                "draw after an insert: " + average {
+                "insert one character and draw: " + average {
                     text.insertText("z", replacementRange: text.selectedRange())
-                    let start = CACurrentMediaTime()
                     text.displayIfNeeded()
-                    _ = start
                 },
                 "read the file's format: " + average { _ = TextFileFormat.read(data) },
                 "copy the coloured text into a storage: " + average { _ = NSTextStorage(attributedString: buffer.storage) },

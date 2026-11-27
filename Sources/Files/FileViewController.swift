@@ -94,7 +94,6 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         textView.isGrammarCheckingEnabled = false
         textView.inlinePredictionType = .no
         textView.usesFontPanel = false
-        textView.insertionPointColor = Theme.text
         textView.drawsBackground = true
         textView.backgroundColor = Theme.background
         textView.delegate = self
