@@ -29,6 +29,7 @@ extension MainWindowController {
     func wireReview() {
         chat.links.openReview = { [weak self] record, scope in self?.openReview(record, scope: scope) }
         chat.links.turnRecorded = { [weak self] record, repoID in self?.reader.noteTurn(record, repoID: repoID) }
+        reader.askForTurn = { [weak self] record in self?.chat.current?.transcript.ask(forReview: record.id) }
         reader.onSendComments = { [weak self] text in
             self?.main.reveal(.conversation)
             self?.chat.sendReviewComments(text)
@@ -80,6 +81,14 @@ extension MainWindowController {
         case "review": // "review:turn|uncommitted|branch": the review document of the latest turn in that scope
             let scope = ReviewScope(rawValue: argument) ?? .turn
             whenTurnRecorded(allowNone: scope != .turn) { [weak self] in self?.openReview(self?.chat.latestRecord, scope: scope) }
+        case "reviewby": // "reviewby:file|purpose": the review in front file by file or as a story (-reviewStoryFixture for no model)
+            whenTurnRecorded(allowNone: true) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.reader.setReviewByPurpose(argument != "file") }
+            }
+        case "reviewunfold": // "reviewunfold:chapter-1" or "reviewunfold:routine": opens a folded group of the story
+            whenTurnRecorded(allowNone: true) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.reader.followReview(.unfold(argument)) }
+            }
         case "undo": // "undo": Undo turn as clicked (dry run, then the confirmation); "undo:yes" also confirms
             whenTurnRecorded { [weak self] in self?.chat.undoLastTurn(confirm: argument != "yes") }
         case "reviewcomment": // "reviewcomment:src/cart.ts:2|Keep the old name": a comment on that line of the review

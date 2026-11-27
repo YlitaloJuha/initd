@@ -30,6 +30,14 @@ struct ReviewModel {
     var base: String?
     var files: [DiffFile] = []
     var patches: [String] = []
+    /// The changes grouped by purpose, when there is a story for this diff (from the cache or a finished call).
+    var story: ReviewStory?
+    var hunks: [StoryHunk] = []
+    /// The call still to make for a story; nil when there is one, when the diff is too small or too large, or when
+    /// the last try failed a moment ago.
+    var storyRequest: OneShotRequest?
+    /// Shown by purpose (the story) rather than file by file.
+    var byPurpose = false
 
     /// "3 files · +42 −7" for the breadcrumb.
     var summary: String? {
@@ -50,12 +58,18 @@ enum ReviewDocument {
         case revert(Int)
         case open(String)
         case removeComment(Int)
+        /// By purpose (true) or by file.
+        case byPurpose(Bool)
+        /// Unfold the smaller edits of a chapter ("chapter-2") or the routine changes ("routine").
+        case unfold(String)
 
         var url: URL {
             switch self {
             case .revert(let index): URL(string: "\(ReviewDocument.scheme)://revert/\(index)")!
             case .open(let path): URL(string: "\(ReviewDocument.scheme)://open/")!.appendingPathComponent(path)
             case .removeComment(let index): URL(string: "\(ReviewDocument.scheme)://uncomment/\(index)")!
+            case .byPurpose(let on): URL(string: "\(ReviewDocument.scheme)://\(on ? "purpose" : "files")")!
+            case .unfold(let key): URL(string: "\(ReviewDocument.scheme)://unfold/\(key)")!
             }
         }
 
@@ -66,25 +80,62 @@ enum ReviewDocument {
             case "revert": guard let n = parts.first.flatMap(Int.init) else { return nil }; self = .revert(n)
             case "uncomment": guard let n = parts.first.flatMap(Int.init) else { return nil }; self = .removeComment(n)
             case "open": self = .open(parts.joined(separator: "/"))
+            case "purpose": self = .byPurpose(true)
+            case "files": self = .byPurpose(false)
+            case "unfold": guard let key = parts.first else { return nil }; self = .unfold(key)
             default: return nil
             }
         }
+    }
+
+    /// How the reader wants the review shown.
+    struct Presentation {
+        /// By purpose when a story exists; otherwise file by file.
+        var byPurpose = true
+        /// Folded groups the user opened, by their `Link.unfold` key.
+        var unfolded: Set<String> = []
+        /// What the developer asked for in the turn, which tells the story its intent.
+        var ask: String?
     }
 
     /// A long diff stops here; the rest is counted.
     static let maxLines = 20_000
     static let maxLinesPerFile = 1_500
 
+    /// Reads the diff, finds its story in the cache (or the call that would make one), then renders. The diff and
+    /// the rendering run off the main thread; only the check for a call that failed a moment ago runs on it.
     @MainActor
-    static func load(record: TurnRecord?, scope: ReviewScope, base: String?, root: URL, comments: [ReviewComment]) async -> (NSAttributedString, ReviewModel) {
-        let style = Style()
-        let input = Unchecked((style, comments))
-        let built = await Task.detached(priority: .userInitiated) { () -> Unchecked<(NSAttributedString, ReviewModel)> in
-            let (style, comments) = input.value
+    static func load(record: TurnRecord?, scope: ReviewScope, base: String?, root: URL, comments: [ReviewComment],
+                     presentation: Presentation = Presentation()) async -> (NSAttributedString, ReviewModel) {
+        let ask = scope == .turn ? presentation.ask : nil
+        // `-reviewStoryFixture <file.json>`: a recorded answer instead of the model, for screenshots. Never cached.
+        let fixture = UserDefaults.standard.string(forKey: "reviewStoryFixture")
+        let read = await Task.detached(priority: .userInitiated) { () -> Unchecked<(ReviewModel, String?)> in
             let result = TurnGit.diff(scope, record: record, base: base, root: root)
             var model = ReviewModel(scope: scope, record: record, base: base)
             model.files = DiffModel.parse(result.output)
-            let text = render(&model, error: result.output.isEmpty && !result.ok ? result.error : nil, comments: comments, style: style)
+            model.hunks = ReviewStories.hunks(model.files)
+            if let request = ReviewStories.request(files: model.files, hunks: model.hunks, ask: ask) {
+                if let fixture {
+                    let object = FileManager.default.contents(atPath: fixture).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    model.story = object.flatMap { ReviewStories.story($0, hunks: model.hunks) }
+                } else if let cached = OneShotCache.shared.value(for: request.key).flatMap(ReviewStories.decode),
+                   ReviewStories.fits(cached, hunks: model.hunks) {
+                    model.story = cached
+                } else {
+                    model.storyRequest = request
+                }
+            }
+            return Unchecked((model, result.output.isEmpty && !result.ok ? result.error : nil))
+        }.value.value
+        let error = read.1
+        var model = read.0
+        if let request = model.storyRequest, OneShotRunner.recentlyFailed(request.key) { model.storyRequest = nil }
+        model.byPurpose = presentation.byPurpose && model.story != nil
+        let input = Unchecked((Style(), comments, model, presentation.unfolded))
+        let built = await Task.detached(priority: .userInitiated) { () -> Unchecked<(NSAttributedString, ReviewModel)> in
+            var (style, comments, model, unfolded) = input.value
+            let text = render(&model, error: error, comments: comments, unfolded: unfolded, style: style)
             return Unchecked((text, model))
         }.value
         return built.value
@@ -112,74 +163,209 @@ enum ReviewDocument {
         }
     }
 
-    private static func render(_ model: inout ReviewModel, error: String?, comments: [ReviewComment], style: Style) -> NSAttributedString {
+    private static func line(_ text: String, _ attributes: [NSAttributedString.Key: Any], into out: NSMutableAttributedString) {
+        out.append(NSAttributedString(string: text + "\n", attributes: attributes))
+    }
+
+    private static func spaced(_ attributes: [NSAttributedString.Key: Any], before: CGFloat = 0, after: CGFloat = 0) -> [NSAttributedString.Key: Any] {
+        ReaderMarkdown.paragraph(attributes) {
+            $0.paragraphSpacingBefore = before
+            $0.paragraphSpacing = after
+        }
+    }
+
+    private static func render(_ model: inout ReviewModel, error: String?, comments: [ReviewComment], unfolded: Set<String>, style: Style) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        func line(_ text: String, _ attributes: [NSAttributedString.Key: Any]) {
-            out.append(NSAttributedString(string: text + "\n", attributes: attributes))
-        }
-        func spaced(_ attributes: [NSAttributedString.Key: Any], before: CGFloat = 0, after: CGFloat = 0) -> [NSAttributedString.Key: Any] {
-            ReaderMarkdown.paragraph(attributes) {
-                $0.paragraphSpacingBefore = before
-                $0.paragraphSpacing = after
-            }
-        }
 
         // The head: what is compared, and for a turn its evidence.
-        line(headTitle(model), spaced(style.heading, after: Space.xs))
-        if let subtitle = headSubtitle(model) { line(subtitle, spaced(style.muted, after: Space.s)) }
+        line(headTitle(model), spaced(style.heading, after: Space.xs), into: out)
+        if let subtitle = headSubtitle(model) { line(subtitle, spaced(style.muted, after: Space.s), into: out) }
         if model.scope == .turn, let record = model.record { evidence(record, into: out, style: style) }
 
         if let error {
-            line(error, spaced(style.muted, before: Space.l))
+            line(error, spaced(style.muted, before: Space.l), into: out)
             return out
         }
         if model.files.isEmpty {
-            line(emptyText(model), spaced(style.muted, before: Space.l))
+            line(emptyText(model), spaced(style.muted, before: Space.l), into: out)
             return out
         }
 
-        var shown = 0
-        for file in model.files {
-            fileHeader(file, model: model, into: out, style: style)
-            if file.binary {
-                line("Binary file changed. Not shown.", spaced(style.muted, before: Space.xs, after: Space.s))
-                continue
+        storySwitch(model, into: out, style: style)
+        var budget = Budget()
+        if model.byPurpose, let story = model.story {
+            renderStory(story, model: &model, comments: comments, unfolded: unfolded, budget: &budget, into: out, style: style)
+        } else {
+            for file in model.files {
+                renderFile(file, hunks: Array(file.hunks.indices), model: &model, comments: comments, budget: &budget, into: out, style: style)
+                if budget.full { break }
             }
-            if file.hunks.isEmpty {
-                line(file.status == .renamed ? "Renamed, no other change." : "No line changes (mode only).", spaced(style.muted, before: Space.xs, after: Space.s))
-                continue
-            }
-            let width = String(file.hunks.flatMap(\.lines).compactMap { max($0.oldNumber ?? 0, $0.newNumber ?? 0) }.max() ?? 1).count
-            var linesInFile = 0
-            for hunk in file.hunks {
-                if shown >= maxLines || linesInFile >= maxLinesPerFile { break }
-                model.patches.append(file.patch(for: hunk))
-                hunkHeader(hunk, revert: model.patches.count - 1, into: out, style: style)
-                for diffLine in hunk.lines {
-                    if shown >= maxLines || linesInFile >= maxLinesPerFile { break }
-                    renderLine(diffLine, path: file.path, width: width, into: out, style: style)
-                    shown += 1
-                    linesInFile += 1
-                    let number = diffLine.newNumber ?? diffLine.oldNumber
-                    let oldSide = diffLine.newNumber == nil
-                    for (index, comment) in comments.enumerated() where comment.path == file.path && comment.lines.upperBound == number && comment.oldSide == oldSide {
-                        commentBlock(comment, index: index, into: out, style: style)
-                    }
-                }
-            }
-            let total = file.hunks.reduce(0) { $0 + $1.lines.count }
-            if linesInFile < total {
-                line("… \(total - linesInFile) more lines in this file. Open it to read the rest.", spaced(style.muted, before: Space.xs))
-            }
-            if shown >= maxLines {
-                line("This review stops at \(maxLines.formatted()) lines. Open the files to read the rest.", spaced(style.muted, before: Space.l))
-                break
-            }
+        }
+        if budget.full {
+            line("This review stops at \(maxLines.formatted()) lines. Open the files to read the rest.", spaced(style.muted, before: Space.l), into: out)
         }
         if let more = model.record?.moreFiles, more > 0, model.scope == .turn {
-            line("And \(more) more files.", spaced(style.muted, before: Space.l))
+            line("And \(more) more files.", spaced(style.muted, before: Space.l), into: out)
         }
         return out
+    }
+
+    /// Lines shown so far, against `maxLines`.
+    private struct Budget {
+        var shown = 0
+        var full: Bool { shown >= maxLines }
+    }
+
+    /// One file's header and the given hunks, by index. The header's counts are those of the hunks shown, so a file
+    /// split across chapters says what each part changes.
+    private static func renderFile(_ file: DiffFile, hunks indices: [Int], model: inout ReviewModel, comments: [ReviewComment],
+                                   budget: inout Budget, into out: NSMutableAttributedString, style: Style) {
+        let hunks = indices.compactMap { file.hunks.indices.contains($0) ? file.hunks[$0] : nil }
+        let added = hunks.reduce(0) { $0 + $1.lines.filter { $0.kind == .added }.count }
+        let removed = hunks.reduce(0) { $0 + $1.lines.filter { $0.kind == .removed }.count }
+        fileHeader(file, added: added, removed: removed, model: model, into: out, style: style)
+        if file.binary {
+            line("Binary file changed. Not shown.", spaced(style.muted, before: Space.xs, after: Space.s), into: out)
+            return
+        }
+        if file.hunks.isEmpty {
+            line(file.status == .renamed ? "Renamed, no other change." : "No line changes (mode only).", spaced(style.muted, before: Space.xs, after: Space.s), into: out)
+            return
+        }
+        let width = String(file.hunks.flatMap(\.lines).compactMap { max($0.oldNumber ?? 0, $0.newNumber ?? 0) }.max() ?? 1).count
+        var linesInFile = 0
+        for hunk in hunks {
+            if budget.full || linesInFile >= maxLinesPerFile { break }
+            model.patches.append(file.patch(for: hunk))
+            hunkHeader(hunk, revert: model.patches.count - 1, into: out, style: style)
+            for diffLine in hunk.lines {
+                if budget.full || linesInFile >= maxLinesPerFile { break }
+                renderLine(diffLine, path: file.path, width: width, into: out, style: style)
+                budget.shown += 1
+                linesInFile += 1
+                let number = diffLine.newNumber ?? diffLine.oldNumber
+                let oldSide = diffLine.newNumber == nil
+                for (index, comment) in comments.enumerated() where comment.path == file.path && comment.lines.upperBound == number && comment.oldSide == oldSide {
+                    commentBlock(comment, index: index, into: out, style: style)
+                }
+            }
+        }
+        let total = hunks.reduce(0) { $0 + $1.lines.count }
+        if linesInFile < total, !budget.full {
+            line("… \(total - linesInFile) more lines in this file. Open it to read the rest.", spaced(style.muted, before: Space.xs), into: out)
+        }
+    }
+
+    // MARK: The story
+
+    /// "By purpose · By file" when there is a story, or a quiet line while it is being written.
+    private static func storySwitch(_ model: ReviewModel, into out: NSMutableAttributedString, style: Style) {
+        let attributes = spaced(style.muted, before: Space.l)
+        if model.story != nil {
+            func option(_ title: String, purpose: Bool) {
+                var text = attributes
+                if model.byPurpose == purpose {
+                    text[.foregroundColor] = Theme.text
+                } else {
+                    text[.link] = Link.byPurpose(purpose).url
+                    text[.toolTip] = purpose ? "Read the changes grouped by what they are for" : "Read the changes file by file, as git lists them"
+                }
+                out.append(NSAttributedString(string: title, attributes: text))
+            }
+            option("By purpose", purpose: true)
+            out.append(NSAttributedString(string: "  ·  ", attributes: attributes))
+            option("By file", purpose: false)
+            out.append(NSAttributedString(string: "\n", attributes: attributes))
+        } else if model.storyRequest != nil {
+            line("Grouping the changes by purpose…", attributes, into: out)
+        }
+    }
+
+    /// The overview, then each chapter: its title and sentence, the hunks to read, and its smaller edits folded;
+    /// routine changes (lockfiles, generated files, whitespace, binaries) folded at the end.
+    private static func renderStory(_ story: ReviewStory, model: inout ReviewModel, comments: [ReviewComment], unfolded: Set<String>,
+                                    budget: inout Budget, into out: NSMutableAttributedString, style: Style) {
+        let byID = Dictionary(uniqueKeysWithValues: model.hunks.map { ($0.id, $0) })
+        if !story.overview.isEmpty {
+            line(story.overview, spaced(Theme.attributes(TextStyle.reading, color: Theme.text), before: Space.s), into: out)
+        }
+        for (index, chapter) in story.chapters.enumerated() {
+            if budget.full { return }
+            var number = spaced(style.heading, before: Space.x4, after: Space.xxs)
+            number[.foregroundColor] = Theme.faint
+            out.append(NSAttributedString(string: "\(index + 1)   ", attributes: number))
+            line(chapter.title, spaced(style.heading, before: Space.x4, after: Space.xxs), into: out)
+            if !chapter.summary.isEmpty { line(chapter.summary, spaced(style.body.merging([.foregroundColor: Theme.muted]) { $1 }), into: out) }
+            renderHunks(chapter.main.compactMap { byID[$0] }, model: &model, comments: comments, budget: &budget, into: out, style: style)
+            let minor = chapter.minor.compactMap { byID[$0] }
+            if !minor.isEmpty {
+                let key = "chapter-\(index + 1)"
+                if unfolded.contains(key) {
+                    line(minor.count == 1 ? "1 smaller edit that follows from this" : "\(minor.count) smaller edits that follow from this",
+                         Theme.attributes(TextStyle.label, color: Theme.muted).merging(spaced([:], before: Space.xl)) { $1 }, into: out)
+                    renderHunks(minor, model: &model, comments: comments, budget: &budget, into: out, style: style)
+                } else {
+                    folded(minor.count == 1 ? "1 smaller edit that follows from this" : "\(minor.count) smaller edits that follow from this",
+                           places: minor, model: model, key: key, into: out, style: style)
+                }
+            }
+        }
+        let routine = model.hunks.filter { $0.routine != nil }
+        guard !routine.isEmpty, !budget.full else { return }
+        line("Routine changes", spaced(style.heading, before: Space.x4, after: Space.xxs), into: out)
+        line("Lockfiles, generated files, binaries and whitespace. Worth a glance, not a close read.",
+             spaced(style.body.merging([.foregroundColor: Theme.muted]) { $1 }), into: out)
+        if unfolded.contains("routine") {
+            renderHunks(routine, model: &model, comments: comments, budget: &budget, into: out, style: style)
+        } else {
+            folded(routine.count == 1 ? "1 change" : "\(routine.count) changes", places: routine, model: model, key: "routine", into: out, style: style)
+        }
+    }
+
+    /// Hunks in the given order; consecutive hunks of one file share its header.
+    private static func renderHunks(_ hunks: [StoryHunk], model: inout ReviewModel, comments: [ReviewComment], budget: inout Budget,
+                                    into out: NSMutableAttributedString, style: Style) {
+        var index = 0
+        while index < hunks.count, !budget.full {
+            let file = hunks[index].file
+            var run: [Int] = []
+            while index < hunks.count, hunks[index].file == file {
+                if hunks[index].hunk >= 0 { run.append(hunks[index].hunk) }
+                index += 1
+            }
+            guard model.files.indices.contains(file) else { continue }
+            renderFile(model.files[file], hunks: run, model: &model, comments: comments, budget: &budget, into: out, style: style)
+        }
+    }
+
+    /// A folded group: what it holds and where, and Show.
+    private static func folded(_ title: String, places: [StoryHunk], model: ReviewModel, key: String, into out: NSMutableAttributedString, style: Style) {
+        let attributes = spaced(style.muted, before: Space.m)
+        var seen: [String] = []
+        for place in places {
+            let name = (place.path as NSString).lastPathComponent
+            let file = model.files.indices.contains(place.file) ? model.files[place.file] : nil
+            let label: String
+            if let routine = place.routine, place.hunk < 0 || routine == .lockfile || routine == .generated {
+                label = "\(name) (\(routine.label))"
+            } else if let hunk = file.flatMap({ $0.hunks.indices.contains(place.hunk) ? $0.hunks[place.hunk] : nil }) {
+                label = "\(name) \(hunk.title.lowercased())" + (place.routine.map { " (\($0.label))" } ?? "")
+            } else {
+                label = name
+            }
+            if !seen.contains(label) { seen.append(label) }
+        }
+        let shown = seen.prefix(6).joined(separator: ", ") + (seen.count > 6 ? " and \(seen.count - 6) more" : "")
+        out.append(NSAttributedString(string: "\(title): ", attributes: attributes))
+        var mono = style.mono
+        mono[.paragraphStyle] = attributes[.paragraphStyle]
+        out.append(NSAttributedString(string: shown, attributes: mono))
+        out.append(NSAttributedString(string: "   ", attributes: attributes))
+        var show = attributes
+        show[.link] = Link.unfold(key).url
+        show[.toolTip] = "Show these changes here"
+        out.append(NSAttributedString(string: "Show", attributes: show))
+        out.append(NSAttributedString(string: "\n", attributes: attributes))
     }
 
     private static func headTitle(_ model: ReviewModel) -> String {
@@ -240,7 +426,7 @@ enum ReviewDocument {
         }
     }
 
-    private static func fileHeader(_ file: DiffFile, model: ReviewModel, into out: NSMutableAttributedString, style: Style) {
+    private static func fileHeader(_ file: DiffFile, added: Int, removed: Int, model: ReviewModel, into out: NSMutableAttributedString, style: Style) {
         var attributes = ReaderMarkdown.paragraph(style.body) {
             $0.paragraphSpacingBefore = Space.xl
             $0.paragraphSpacing = Space.xs
@@ -257,9 +443,9 @@ enum ReviewDocument {
         var numbers = attributes
         numbers[.font] = Theme.codeFont(TextStyle.callout)
         numbers[.foregroundColor] = Theme.added
-        out.append(NSAttributedString(string: "   +\(file.added)", attributes: numbers))
+        out.append(NSAttributedString(string: "   +\(added)", attributes: numbers))
         numbers[.foregroundColor] = Theme.removed
-        out.append(NSAttributedString(string: " −\(file.removed)", attributes: numbers))
+        out.append(NSAttributedString(string: " −\(removed)", attributes: numbers))
         if model.scope == .turn, let turnFile = model.record?.files.first(where: { $0.path == file.path }), !turnFile.byTool {
             var note = attributes
             note[.foregroundColor] = Theme.muted

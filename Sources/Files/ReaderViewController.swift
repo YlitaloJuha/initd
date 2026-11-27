@@ -64,6 +64,13 @@ final class ReaderViewController: NSViewController {
     var comments: [ReviewComment] = [] { didSet { updateCommentBar() } }
     /// The review in front, as built: its files and the patches behind "Revert hunk".
     var reviewModel: ReviewModel?
+    /// By purpose or by file, which folded groups are open, and the turn's ask (see `ReviewDocument.Presentation`).
+    var reviewPresentation = ReviewDocument.Presentation()
+    /// A story that arrived while the user was reading further down waits behind "By purpose" instead of moving the
+    /// page under them.
+    var reviewHeld = false
+    /// What the developer asked for in a turn, from its conversation: the story's intent.
+    var askForTurn: ((TurnRecord) -> String?)?
     /// The files the latest turn changed in each repo, for "changed in this turn" on the breadcrumb.
     var turnFiles: [Repo.ID: Set<String>] = [:]
     /// The gutter marks of the file in front and its "+12 −3", worked out off the main thread.

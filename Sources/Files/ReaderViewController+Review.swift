@@ -18,8 +18,12 @@ extension ReaderViewController {
     func openReview(_ record: TurnRecord?, scope: ReviewScope, in repo: Repo) {
         let scope = record == nil && scope == .turn ? .uncommitted : scope
         let previous = reviews[repo.id]
-        // A different turn keeps no comments from the last one.
-        if previous?.record?.id != record?.id { comments = [] }
+        // A different turn keeps no comments and no opened groups from the last one.
+        if previous?.record?.id != record?.id {
+            comments = []
+            reviewPresentation.unfolded = []
+        }
+        reviewHeld = false
         reviews[repo.id] = (record ?? previous?.record, scope)
         let path = ReaderPaths.normal(repo.url.path)
         let wasActive = state.active?.id == ReaderTab.id(.review, path) && self.repo?.id == repo.id
@@ -51,13 +55,22 @@ extension ReaderViewController {
         guard tab.kind == .review, let repo else { return await ReaderDocument.load(tab, root: root) }
         let request = reviews[repo.id] ?? (nil, .uncommitted)
         let base = request.scope == .branch ? await BranchController.baseBranch(of: repo) : nil
-        let (text, model) = await ReviewDocument.load(record: request.record, scope: request.scope, base: base, root: repo.url, comments: comments)
+        var presentation = reviewPresentation
+        presentation.ask = request.record.flatMap { askForTurn?($0) }
+        if reviewHeld { presentation.byPurpose = false }
+        let (text, model) = await ReviewDocument.load(record: request.record, scope: request.scope, base: base, root: repo.url,
+                                                      comments: comments, presentation: presentation)
         return ReaderDocument.Loaded(document: .review(text, model))
     }
 
     /// After a document is on screen: keep the review's model, and work out the gutter marks of a file.
     func documentShown(_ result: ReaderDocument, for tab: ReaderTab) {
-        if case .review(_, let model) = result { reviewModel = model } else if tab.kind != .review { reviewModel = nil }
+        if case .review(_, let model) = result {
+            reviewModel = model
+            if let request = model.storyRequest { tellStory(request, hunks: model.hunks, tab: tab.id) }
+        } else if tab.kind != .review {
+            reviewModel = nil
+        }
         updateCommentBar()
         gutter = nil
         gutterToken += 1
@@ -99,6 +112,38 @@ extension ReaderViewController {
             guard comments.indices.contains(index) else { return }
             comments.remove(at: index)
             reloadActive()
+        case .byPurpose(let on): setReviewByPurpose(on)
+        case .unfold(let key):
+            reviewPresentation.unfolded.insert(key)
+            reloadActive()
+        }
+    }
+
+    // MARK: The story
+
+    func setReviewByPurpose(_ on: Bool) {
+        reviewPresentation.byPurpose = on
+        reviewHeld = false
+        reloadActive()
+    }
+
+    /// Asks for the story of the review in front. When it comes, the review is shown by purpose if the reader is
+    /// still at its top; further down, the page stays as it is and "By purpose" waits in the head.
+    private func tellStory(_ request: OneShotRequest, hunks: [StoryHunk], tab: String) {
+        Task { @MainActor in
+            guard case .success(let reply) = await OneShotRunner.run(request) else {
+                if self.loaded?.id == tab { self.reloadActive() } // drops "Grouping…" now that the try failed
+                return
+            }
+            guard let story = ReviewStories.story(reply.object, hunks: hunks), let text = ReviewStories.encode(story) else {
+                OneShotRunner.markFailed(request.key)
+                if self.loaded?.id == tab { self.reloadActive() }
+                return
+            }
+            OneShotCache.shared.set(text, for: request.key, job: request.job, model: reply.model, costUSD: reply.costUSD)
+            guard self.loaded?.id == tab, self.reviewModel?.storyRequest?.key == request.key else { return }
+            if self.document.topLine > 1 && self.reviewPresentation.byPurpose { self.reviewHeld = true }
+            self.reloadActive()
         }
     }
 
