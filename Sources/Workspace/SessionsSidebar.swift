@@ -24,7 +24,7 @@ struct SessionList: View {
     @ObservedObject var sessions: SessionIndex
     @ObservedObject var activity: ActivityModel
     let repo: Repo?
-    /// False while a screen (Home, Pull requests) is in front, so no session reads as selected.
+    /// False while a screen (Pull requests) is in front, so no session reads as selected.
     let showingRepo: Bool
     @ObservedObject var actions: SidebarActions
     @State private var frozen: [String]?
@@ -167,7 +167,7 @@ struct RepoPicker: View {
         let othersNeedYou = activity.states.contains { $0.key != repo?.id && $0.value.state.needsYou }
         Button { if let view = anchor.view { actions.repoMenu?(view) } } label: {
             HStack(spacing: Metric.iconGap) {
-                Icon(repo != nil && repo?.id == store.home?.id ? "house" : "folder").foregroundStyle(Color.themeMuted)
+                Icon("folder").foregroundStyle(Color.themeMuted)
                 Text(repo?.name ?? "Choose a repo").textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
                 if let branch = repo?.branch {
                     Text(branch).textStyle(TextStyle.mono).foregroundStyle(Color.themeFaint).lineLimit(1).truncationMode(.middle)

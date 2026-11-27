@@ -1,6 +1,5 @@
 #!/bin/zsh
 # Creates a small, repeatable workspace for trying the app without touching real repos:
-#   <dir>/home   the shared home repo (house rules, skills, wiki, project notes)
 #   <dir>/demo   a project on a feature branch, behind main, with uncommitted changes and a local "remote"
 #                that also holds two colleagues' branches
 #   scripts/fixture.sh <dir>     (the folder is replaced if it exists)
@@ -22,20 +21,6 @@ as() { # as <name> <git arguments…>: commit as that person, at a fixed moment 
   GIT_AUTHOR_NAME=$who GIT_AUTHOR_EMAIL="${who:l}@example.com" GIT_COMMITTER_NAME=$who GIT_COMMITTER_EMAIL="${who:l}@example.com" \
   GIT_AUTHOR_DATE="2026-11-20T09:00:00" GIT_COMMITTER_DATE="2026-11-20T09:00:00" git "$@"
 }
-
-# --- home -----------------------------------------------------------------------------------------------
-mkdir -p "$ws/home"/{skills/review-pr,wiki,projects}; cd "$ws/home"
-git init -q -b main; git config user.name Tess; git config user.email tess@example.com
-print "# House rules\n\n- Tests never sleep.\n- British spelling in prose.\n- Prefer the standard library." > house-rules.md
-print -- "---\nname: review-pr\ndescription: Review a pull request against the house rules.\n---\n\nRead the diff, then list risks first." > skills/review-pr/SKILL.md
-print "# Release notes\n\nGroup changes as Added, Changed, Fixed." > skills/release-notes.md
-print "# Coding standards\n\n- Conventional Commits.\n- One reason to change per pull request." > wiki/coding-standards.md
-print "# Glossary\n\n- **Station**: one test bench on the line." > wiki/glossary.md
-print "# Decisions\n\n- 2026-11-02 Keep the seed script idempotent." > wiki/decisions.md
-print "# Learned\n\n## To review\n\n- 2026-11-24 Wants a flat black editor look.\n- 2026-11-23 [demo] Run the seed script with --dry-run before writing.\n\n## Accepted\n\n- 2026-11-20 Uses British spelling." > wiki/learned.md
-# The last line repeats a house rule, so Home can show a rule said in two places.
-print "# demo\n\n- Uses port 8000.\n- The seed script must stay idempotent.\n- Prefer the standard library." > projects/demo.md
-git add -A; as Tess commit -q -m "Start the home repo"
 
 # --- demo -----------------------------------------------------------------------------------------------
 mkdir -p "$ws/demo"/{scripts,src/components,src/styles,config,docs,tests}; cd "$ws/demo"
@@ -269,8 +254,8 @@ print "export const VAT = 0.24;" >> src/cart.ts
 print "\nSee docs/architecture.md for the request path." >> README.md
 print '"""Re-send invoices that failed."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--since", help="ISO date")\nprint(parser.parse_args())' > scripts/backfill.py
 
-# --- plc-line (repo health) -----------------------------------------------------------------------------
-# A TwinCAT-style project with things the health checks find: a key-shaped string (the sidebar's secret mark), a
+# --- plc-line (repo checks) -----------------------------------------------------------------------------
+# A TwinCAT-style project with things the Problems checks find: a key-shaped string (the sidebar's secret mark), a
 # CLAUDE.md that doesn't import AGENTS.md, a dead `make test`, CRLF files with no .gitattributes, an unignored .env
 # and settings.local.json, and a Safety folder (named as safety code with  -plcSafetyFolders Safety).
 mkdir -p "$ws/plc-line"/{PLC/POUs,Safety,tools,docs,.claude}; cd "$ws/plc-line"

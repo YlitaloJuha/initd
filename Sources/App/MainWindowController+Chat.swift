@@ -73,10 +73,10 @@ extension MainWindowController {
         case "readonly": // "readonly:<ref>|<question>"
             guard !argument.isEmpty, let repo = store.selected else { break }
             let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
-            chat.showReadOnly(repo, ref: bits[0], author: nil, home: store.home?.url)
+            chat.showReadOnly(repo, ref: bits[0], author: nil)
             if bits.count > 1 { chat.send(bits[1]) }
         case "pins":
-            pin(Pin(kind: .quote, title: "From house-rules.md", value: "Tests never sleep and never read the wall clock."))
+            pin(Pin(kind: .quote, title: "From CLAUDE.md", value: "Tests never sleep and never read the wall clock."))
             if let repo = store.activeRepo { pin(Pin(kind: .file, title: "README.md", value: repo.url.appendingPathComponent("README.md").path)) }
             pin(Pin(kind: .page, title: "CI run 88213", value: "http://localhost:8000/runs/88213"))
         case "question": chat.previewQuestion() // AskUserQuestion: two questions, one with several answers
@@ -105,7 +105,6 @@ extension MainWindowController {
         case "longtranscript": chat.previewLongTranscript(argument) // "longtranscript:<fixture.jsonl>|<turns>": a recorded stream, many times
         case "measurescroll": chat.measureScrolling(to: argument) // "measurescroll:<file>": time scrolling top to bottom, written as text
         case "fulltranscript": chat.openFullTranscript() // the whole conversation, every step's input and output, in the reader
-        case "rememberselection": chat.previewRememberSelection(argument) // selects the text, then the menu's Remember…
         // Turn review and undo. With the fake CLI and scripts/fixtures/stream/turn-review.jsonl the turn really edits
         // the fixture repo; these wait (up to 20 s) for the turn's record before acting.
         case "reviewpreview": chat.previewReviewBlock() // a finished turn with a review block and several flags, no CLI

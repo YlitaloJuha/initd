@@ -1,7 +1,7 @@
 import AppKit
 
 /// Claude's slots in the status bar (model, context, plan usage) and the links the conversation pane needs from the
-/// window to send a message: pins, Remember, and the reader's file.
+/// window to send a message: pins and the reader's file.
 extension MainWindowController {
     /// Called once at the end of `wire()`.
     func wireClaudeStatus() {
@@ -11,7 +11,6 @@ extension MainWindowController {
         links.removePin = { [weak self] pin, id in self?.pins.remove(pin, from: id) }
         links.announced = { [weak self] id in self?.pins.announced(for: id) ?? [] }
         links.setAnnounced = { [weak self] keys, id in self?.pins.setAnnounced(keys, for: id) }
-        links.remember = { [weak self] text in self?.showRemember(text) }
         links.statusChanged = { [weak self] in self?.updateClaudeStatus() }
         wireReview() // MainWindowController+Chat.swift
 

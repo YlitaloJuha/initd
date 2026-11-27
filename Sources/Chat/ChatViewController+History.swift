@@ -16,7 +16,7 @@ extension ChatViewController {
             return
         }
         let repo = old.target.repo
-        show(session: draft(in: repo), repo: repo, home: old.target.home)
+        show(session: draft(in: repo), repo: repo)
         onActivity?()
         focusComposer()
     }
@@ -26,7 +26,6 @@ extension ChatViewController {
     func archiveCurrent() {
         guard let conversation = current else { return }
         let repo = conversation.target.repo
-        let home = conversation.target.home
         conversation.session.terminate() // interrupts a running turn first, so Claude Code ends it cleanly
         save(conversation)
         if conversation.record.isEmpty {
@@ -35,7 +34,7 @@ extension ChatViewController {
             conversation.record.archived = true
         }
         drop(conversation)
-        showRepo(repo, home: home)
+        showRepo(repo)
         onActivity?()
     }
 
@@ -93,7 +92,7 @@ extension ChatViewController {
         } ?? false
         if !resumable { record.cliSessionID = nil }
         sessions.update(record)
-        show(session: record, repo: front.target.repo, home: front.target.home)
+        show(session: record, repo: front.target.repo)
         if let conversation = current, conversation.record.id == record.id {
             let note = resumable
                 ? "Reopened. Your next message continues the same Claude session."
@@ -152,7 +151,7 @@ extension ChatViewController {
         _ = make("Why is the login test flaky?", hoursAgo: 0.2, readOnly: "aiko/login-retry")
         _ = make("Tighten the checkout error message", hoursAgo: 24 * 5, archived: true)
         _ = make("Upgrade the date library", hoursAgo: 24 * 9, archived: true)
-        show(session: cart, repo: repo, home: current?.target.home)
+        show(session: cart, repo: repo)
     }
 
     /// `-open reopen:<n>`: reopens the n-th earlier session (1 is the most recent).

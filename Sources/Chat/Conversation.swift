@@ -10,16 +10,13 @@ struct ChatTarget {
     var author: String?
     /// Where the agent runs: the repo's folder, or the session's own worktree.
     let workingCopy: URL
-    /// The user's home repo, when there is one: its house rules are given to the session.
-    var home: URL?
 
-    init(repo: Repo, session: SessionRecord, home: URL?) {
+    init(repo: Repo, session: SessionRecord) {
         self.repo = repo
         sessionID = session.id
         readOnlyRef = session.readOnlyRef
         author = session.author
         workingCopy = URL(fileURLWithPath: session.workingCopy)
-        self.home = home
     }
 
     var id: String { sessionID }
@@ -31,7 +28,7 @@ extension ChatTarget {
     /// What this conversation's prompt is assembled from (the same reading as `launch`).
     var sessionInputs: SessionInputs {
         let branch = readOnlyRef.map { ReadOnlyBranch(ref: $0, author: author, base: "main") }
-        return SessionSources.inputs(repo: repo.url, home: home, readOnly: branch)
+        return SessionSources.inputs(repo: repo.url, readOnly: branch)
     }
 }
 
@@ -96,15 +93,11 @@ final class Conversation {
     var queue = MessageQueue()
     /// Lines the parser did not recognise; a newer CLI may have added something worth reading.
     var unknownLines = 0
-    /// File name of the house rules this session was started with, if any.
-    private(set) var houseRules: String?
 
-    /// Everything this session started with: the appended prompt (and its hash) and the launch arguments.
+    /// Everything this session started with: the appended prompt and the launch arguments.
     let launch: SessionLaunch
     /// What the prompt was assembled from, read once, so a relaunch gives Claude the same prompt (and keeps the cache).
     private let inputs: SessionInputs
-    /// What the home repo's rules say for this repo, read when the session started.
-    var policy: RepoPolicy { inputs.policy }
 
     // Composer controls and status.
     /// The model and effort chosen for this conversation, kept in its session record; nil follows Settings.
@@ -136,10 +129,9 @@ final class Conversation {
     init(target: ChatTarget, record: SessionRecord) {
         self.target = target
         self.record = record
-        // Built in one place, `SessionAssembler`, which the Home screen also shows.
+        // Built in one place, `SessionAssembler`.
         inputs = target.sessionInputs
         launch = SessionAssembler.launch(inputs)
-        houseRules = launch.prompt.parts.first { $0.kind == .houseRules }?.source
         let inputs = inputs
         var launchOptions: (String) -> LaunchOptions = { _ in LaunchOptions() }
         session = ClaudeSession(directory: target.workingCopy) { mode in SessionAssembler.launch(inputs, launchOptions(mode)) }

@@ -43,15 +43,11 @@ final class EmptyConversationModel: ObservableObject {
         title = target.title
         branch = target.readOnlyRef ?? target.repo.branch
         self.notes = notes.compactMap { entry in
-            // The house rules are listed under what Claude starts with; only the read-only notice stands alone.
             guard case .note(let kind, let text) = entry, kind == .readOnly else { return nil }
-            return (kind == .readOnly ? "lock" : "doc.text", text)
+            return ("lock", text)
         }
-        let inputs = SessionSources.inputs(repo: target.repo.url, home: target.home)
-        var sources = conversation.launch.prompt.parts.filter { $0.kind != .gitPolicy && $0.kind != .readOnly }
-            .map { Source(label: $0.kind == .skills ? "\(inputs.skills.count) skills" : $0.source, path: $0.kind == .skills ? nil : $0.path) }
-        sources += inputs.loadedByClaudeCode.map { Source(label: $0.label, path: $0.path) }
-        self.sources = sources
+        // The repo's own instruction files, which Claude Code reads by itself.
+        sources = SessionSources.instructionFiles(repo: target.repo.url).map { Source(label: $0.label, path: $0.path) }
         suggestions = target.isReadOnly
             ? ["Summarise what this branch changes", "What could go wrong with this branch?", "Which files should I read first?"]
             : ["Summarise what changed on this branch", "Review the uncommitted changes", "What should I look at next here?"]
@@ -226,7 +222,7 @@ struct EmptyConversationView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// "Claude starts with house-rules.md · CLAUDE.md · 3 skills": each file is a link that opens it in the reader.
+    /// "Claude starts with CLAUDE.md · CLAUDE.local.md": each file is a link that opens it in the reader.
     private var startsWith: some View {
         var text = AttributedString("Claude starts with ")
         text.foregroundColor = Color.themeMuted

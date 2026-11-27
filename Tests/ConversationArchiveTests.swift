@@ -26,14 +26,13 @@ final class ConversationArchiveTests: XCTestCase {
 
     func testArchiveAndListRoundTrip() throws {
         let item = try XCTUnwrap(archive.archive(entries("Fix the cart rounding", "Now the tests"), sessionID: "abc-123",
-                                                 prompt: Data("{}".utf8), now: start.addingTimeInterval(600)))
+                                                 now: start.addingTimeInterval(600)))
         XCTAssertEqual(item.title, "Fix the cart rounding")
         XCTAssertEqual(item.turns, 2)
         XCTAssertEqual(item.started, start)
         XCTAssertEqual(item.sessionID, "abc-123")
         XCTAssertEqual(archive.list(), [item])
         XCTAssertEqual(archive.entries(of: item.id), entries("Fix the cart rounding", "Now the tests"))
-        XCTAssertEqual(archive.prompt(of: item.id), Data("{}".utf8))
     }
 
     func testNothingIsArchivedFromAnEmptyConversation() {

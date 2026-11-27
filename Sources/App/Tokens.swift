@@ -138,14 +138,11 @@ enum Metric {
     static let stickyFolders = 5
     /// Gap from a row icon to its label.
     static let iconGap: CGFloat = 6
-    /// Width of the reading column: chat, markdown, Catch-up, pull requests, Home.
+    /// Width of the reading column: chat, markdown, pull requests.
     static let readingWidth: CGFloat = 720
-    /// Repo cards on Home: the narrowest a card gets in the grid, and its least height (name, branch, two facts).
-    static let repoCardMin: CGFloat = 220
-    static let repoCardHeight: CGFloat = 104
     /// Minimum space either side of the reading column.
     static let readingMinSide: CGFloat = 24
-    /// The name column of a two-column overview row (Catch-up: repo name, then what changed).
+    /// The name column of a two-column row (a label, then its value).
     static let nameColumn: CGFloat = 168
     /// How far a document row's hover fill reaches past its text, so the text stays on the column edge.
     static let rowOutdent: CGFloat = 8
@@ -179,7 +176,7 @@ enum Metric {
     static let pinnedSlack: CGFloat = 24
     /// The widest an empty state's explanation runs.
     static let emptyStateWidth: CGFloat = 360
-    /// The first-launch block and the home repo set-up: a short column, centred.
+    /// The first-launch block: a short column, centred.
     static let welcomeWidth: CGFloat = 420
     static let composerMin: CGFloat = 40
     static let composerMax: CGFloat = 168
@@ -272,7 +269,7 @@ struct TextSpec: Equatable {
 
 /// The type scale. Nothing else is allowed.
 enum TextStyle {
-    /// Screen titles: Catch-up, Home, Pull requests.
+    /// Screen titles: Pull requests.
     static let display = TextSpec(size: 26, lineHeight: 32, weight: .semibold)
     /// Document H1, empty-state titles on large panes.
     static let title1 = TextSpec(size: 22, lineHeight: 28, weight: .semibold)

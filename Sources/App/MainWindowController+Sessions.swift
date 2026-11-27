@@ -35,7 +35,7 @@ extension MainWindowController {
             showSelection()
         } else {
             // In front at once, so a message can follow; showSelection comes after and finds it there.
-            chat.show(session: record, repo: repo, home: store.home?.url)
+            chat.show(session: record, repo: repo)
             store.selectedID = record.repo
         }
     }
@@ -208,8 +208,8 @@ extension MainWindowController {
 
     // MARK: The repo menu
 
-    /// Every repo, home first, each with its most urgent session state; the one showing is ticked. Then setting up
-    /// a home repo (when there is none), the repo's health and the repos folder.
+    /// Every repo, each with its most urgent session state; the one showing is ticked. Then the repo's problems and
+    /// the repos folder.
     func popRepoMenu(above anchor: NSView) {
         repoMenu().popUp(above: anchor)
     }
@@ -233,10 +233,7 @@ extension MainWindowController {
     private func repoMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let repos = store.repos.sorted { a, b in
-            (a.id == store.home?.id ? 0 : 1, a.name.lowercased()) < (b.id == store.home?.id ? 0 : 1, b.name.lowercased())
-        }
-        for repo in repos {
+        for repo in store.repos.sorted(by: { $0.name.lowercased() < $1.name.lowercased() }) {
             let state = activity.states[repo.id]?.state ?? .idle
             let item = addAction(to: menu, repo.name) { [weak self] in self?.pickRepo(repo) }
             item.state = repo.id == store.activeRepo?.id ? .on : .off
@@ -248,11 +245,8 @@ extension MainWindowController {
             item.setAccessibilityLabel(repo.name + (notes.isEmpty ? "" : ", " + notes.joined(separator: ", ")))
         }
         menu.addItem(.separator())
-        if store.home == nil, store.root != nil {
-            addAction(to: menu, "Create Home Repo") { [weak self] in self?.createHomeRepo() }
-        }
         if let repo = store.activeRepo {
-            addAction(to: menu, "\(repo.name) Health") { [weak self] in self?.showHealth(of: repo) }
+            addAction(to: menu, "\(repo.name) Problems") { [weak self] in self?.showProblems(of: repo) }
         }
         addAction(to: menu, "Repos Folder…") { NSApp.sendAction(#selector(AppDelegate.openWorkspace(_:)), to: nil, from: nil) }
         return menu
@@ -297,23 +291,5 @@ extension MainWindowController {
         }
         image.isTemplate = false
         return image
-    }
-
-    /// Creates `<repos folder>/home` with the starting files and makes it the home repo.
-    private func createHomeRepo() {
-        guard let root = store.root else { return }
-        let store = self.store
-        Task.detached(priority: .userInitiated) {
-            let outcome = HomeSetup.create(in: root)
-            await MainActor.run {
-                switch outcome {
-                case .created(let home), .createdWithoutCommit(let home, _):
-                    store.adoptHome(at: home)
-                    store.selectedID = WorkspaceStore.homeScreenID
-                case .refused:
-                    store.selectedID = WorkspaceStore.homeScreenID // Home says why and offers the other way
-                }
-            }
-        }
     }
 }

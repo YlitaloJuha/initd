@@ -196,12 +196,9 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         if let previousReview { redraw(previousReview, in: conversation) }
     }
 
-    /// The house rules and the read-only notice, as notes.
+    /// The read-only notice, as a note.
     func introNotes(_ conversation: Conversation) -> [TranscriptEntry] {
         var notes: [TranscriptEntry] = []
-        if let rules = conversation.houseRules, let home = conversation.target.home {
-            notes.append(.note(kind: .houseRules, text: "House rules: \(home.lastPathComponent)/\(rules)"))
-        }
         if let ref = conversation.target.readOnlyRef {
             let who = conversation.target.author.map { " by \($0)" } ?? ""
             notes.append(.note(kind: .readOnly, text: "Read-only · \(ref)\(who). Ask anything about it; nothing here can change it."))
@@ -385,28 +382,16 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         return true
     }
 
-    // MARK: Remember
+    // MARK: Menu
 
-    /// Adds "Remember…" to the transcript's menu when text is selected: the selection becomes a lesson draft. The
-    /// full transcript is always there.
+    /// Adds "Show Full Transcript" to the transcript's menu.
     func transcriptMenu(_ menu: NSMenu) -> NSMenu {
         let full = NSMenuItem(title: "Show Full Transcript", action: #selector(showFullTranscript(_:)), keyEquivalent: "")
         full.target = self
         menu.insertItem(full, at: 0)
         menu.insertItem(.separator(), at: 1)
-        guard !selectedText.isEmpty else { return menu }
-        let item = NSMenuItem(title: "Remember…", action: #selector(rememberSelection(_:)), keyEquivalent: "")
-        item.target = self
-        item.setAccessibilityLabel("Remember the selected text as a lesson")
-        menu.insertItem(item, at: 0)
         return menu
     }
 
     @objc func showFullTranscript(_ sender: Any?) { openFullTranscript() }
-
-    @objc func rememberSelection(_ sender: Any?) {
-        let text = selectedText
-        guard !text.isEmpty else { return }
-        (view.window?.windowController as? MainWindowController)?.showRemember(text)
-    }
 }

@@ -136,8 +136,7 @@ extension MainWindowController {
     /// kept tabs with the last in front; `diff:<path>` the changes in a file; `line:<path>:<n>` and
     /// `anchor:<path>#<heading>` open at a place. `back`, `forward`, `closetab`, `closeall`, `nexttab`, `reopen`, `keep`,
     /// `readeronly` and `conversation` act as their menu items do; `readermenus` notes which of them are enabled.
-    /// `claudechanged:<path>` marks a file as changed by Claude; `homefile:<path>` opens a file of the home repo, as
-    /// the Home screen does. `press:<label>` presses an AppKit control by its accessibility label, and
+    /// `claudechanged:<path>` marks a file as changed by Claude. `press:<label>` presses an AppKit control by its accessibility label, and
     /// `snapshot:[<seconds>|]<file.png>` draws the window into a file: both for when the display is asleep or the
     /// accessibility API cannot see into a background window. `statusdemo` fills Claude's status bar slots.
     func readerLaunchAction(_ name: String, _ argument: String) -> Bool {
@@ -185,9 +184,6 @@ extension MainWindowController {
         case "claudechanged":
             guard let file = url(argument) else { break }
             NotificationCenter.default.post(name: .claudeChangedFiles, object: [file])
-        case "homefile": // what a row on the Home screen does: open a file of the home repo
-            guard let home = store.home else { break }
-            NotificationCenter.default.post(name: .openFile, object: home.url.appendingPathComponent(argument))
         case "press":
             // Presses an AppKit control in this window by its accessibility label, as scripts/press.swift would,
             // for when the accessibility API cannot see into the window (a window opened in the background).

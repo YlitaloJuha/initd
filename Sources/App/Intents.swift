@@ -4,7 +4,6 @@ import Foundation
 extension Notification.Name {
     /// From a Shortcuts action: userInfo holds "repo" and "message".
     static let intentAsk = Notification.Name("initd.intentAsk")
-    static let intentCatchUp = Notification.Name("initd.intentCatchUp")
 }
 
 /// Shortcuts and Spotlight: "Ask Claude in a Repo".
@@ -28,23 +27,8 @@ struct AskClaudeIntent: AppIntent {
     }
 }
 
-/// Shortcuts and Spotlight: "Open Home" (what needs you, and every repo).
-struct OpenCatchUpIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open Home"
-    static var description = IntentDescription("Shows what needs you and what changed in your repos while you were away.")
-    static var openAppWhenRun = true
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        NotificationCenter.default.post(name: .intentCatchUp, object: nil)
-        return .result()
-    }
-}
-
 struct InitdShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: OpenCatchUpIntent(), phrases: ["Catch me up in \(.applicationName)"], shortTitle: "Home", systemImageName: "house")
         AppShortcut(intent: AskClaudeIntent(), phrases: ["Ask Claude in \(.applicationName)"], shortTitle: "Ask Claude", systemImageName: "text.bubble")
     }
 }

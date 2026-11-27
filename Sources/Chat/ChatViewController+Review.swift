@@ -61,7 +61,7 @@ extension ChatViewController {
     /// The commit-summaries rule, checked: when the turn's newest commit is still the branch's last, isn't pushed and
     /// its message breaks the rule, Claude is asked once to reword it. Older commits are left as they are.
     func checkCommitMessages(_ commits: [String], in conversation: Conversation) {
-        guard conversation.policy.commitSummaries, !conversation.target.isReadOnly,
+        guard !conversation.target.isReadOnly,
               let newest = commits.first?.split(separator: "\t").first.map(String.init),
               !conversation.rewordAsked.contains(newest) else { return }
         let folder = conversation.target.workingCopy

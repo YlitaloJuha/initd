@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// initd ▸ Settings… — the few things worth choosing: look, model, where your repos live, and teaching.
+/// initd ▸ Settings… — the few things worth choosing: look, model, where your repos live, and the repo checks.
 /// Built from the app's own surfaces (no grouped system form): sections with `SectionHeader`, groups on `raised`
 /// with hairlines between rows, menus and checkboxes that never take the system accent.
 struct SettingsView: View {
@@ -12,10 +12,7 @@ struct SettingsView: View {
     @AppStorage(Settings.model) private var model = ""
     @AppStorage(Settings.effort) private var effort = ""
     @AppStorage(Settings.ownPrompts) private var ownPrompts = false
-    @AppStorage(HomeSettings.shared) private var homeShared = false
-    @AppStorage(TeachingSettings.underlineTerms) private var underlineTerms = true
-    @AppStorage(TeachingSettings.showWhy) private var showWhy = true
-    @AppStorage(TeachingSettings.plcSafetyFolders) private var safetyFolders = ""
+    @AppStorage(HealthSettings.plcSafetyFolders) private var safetyFolders = ""
 
     /// Every fixed-width font family installed on this Mac.
     private let monospaced: [String] = NSFontManager.shared.availableFontFamilies.filter { family in
@@ -26,15 +23,14 @@ struct SettingsView: View {
 
     /// The parts of Settings, listed on the left; the one shown is remembered.
     enum Pane: String, CaseIterable, Identifiable {
-        case look, agents, workspace, repos, teaching
+        case look, agents, workspace, checks
         var id: String { rawValue }
         var title: String {
             switch self {
             case .look: return "Look"
             case .agents: return "Agents"
             case .workspace: return "Workspace"
-            case .repos: return "Repos"
-            case .teaching: return "Teaching"
+            case .checks: return "Checks"
             }
         }
         var symbol: String {
@@ -42,8 +38,7 @@ struct SettingsView: View {
             case .look: return "eye"
             case .agents: return "text.bubble"
             case .workspace: return "folder"
-            case .repos: return "lock"
-            case .teaching: return "info.circle"
+            case .checks: return "exclamationmark.triangle"
             }
         }
     }
@@ -84,8 +79,7 @@ struct SettingsView: View {
             case .look: lookSection
             case .agents: agentsSection
             case .workspace: workspaceSection
-            case .repos: RepoRulesSettings(store: store)
-            case .teaching: teachingSection
+            case .checks: checksSection
             }
         }
     }
@@ -140,28 +134,14 @@ struct SettingsView: View {
                             .buttonStyle(.flat(.secondary, .compact))
                     }
                 }
-                rule
-                row("Home repo", note: "Its house rules go to every session in your repos.") {
-                    SettingsMenu(selection: homeSelection, options: [("", "None")] + store.repos.map { ($0.id, $0.name) })
-                }
-                rule
-                row("Home repo is", note: "When it is shared, lessons you ask Claude to remember stay in a file on this Mac instead of the home repo.") {
-                    SettingsMenu(selection: $homeShared, options: [(false, "Just mine"), (true, "Shared with a team")])
-                        .accessibilityLabel("Home repo is")
-                }
             }
         }
     }
 
-    private var teachingSection: some View {
+    private var checksSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            section("Teaching") {
-                check("Underline terms that have explanations", isOn: $underlineTerms,
-                      note: "A dotted underline marks a term the app can explain; click it for one sentence and a source.")
-                rule
-                check("Show Why? links", isOn: $showWhy, note: "Health checks and other notes explain themselves only when you ask.")
-                rule
-                row("Safety folders in PLC repos", note: "Folder names, separated by commas, that hold safety code in TwinCAT projects. Health checks that Claude can't edit them. Empty: not checked.") {
+            section("Repo checks") {
+                row("Safety folders in PLC repos", note: "Folder names, separated by commas, that hold safety code in TwinCAT projects. Problems checks that Claude can't edit them. Empty: not checked.") {
                     TextField("", text: $safetyFolders, prompt: Text("None set").foregroundStyle(Color.themeFaint))
                         .textFieldStyle(.plain)
                         .textStyle(TextStyle.body)
@@ -178,27 +158,13 @@ struct SettingsView: View {
         }
     }
 
-    /// The home repo as a menu choice; picking one runs the same toggle as File ▸ Use Selected Repo as Home.
-    private var homeSelection: Binding<String> {
-        Binding(
-            get: { store.home?.id ?? "" },
-            set: { id in
-                if id.isEmpty {
-                    if let home = store.home { store.toggleHome(home) }
-                } else if let repo = store.repos.first(where: { $0.id == id }), repo.id != store.home?.id {
-                    store.toggleHome(repo)
-                }
-            }
-        )
-    }
-
-    /// Checks marked "Not useful" in Health, per repo, with a way back.
+    /// Checks marked "Not useful" in Problems, per repo, with a way back.
     @ViewBuilder private var hiddenChecks: some View {
         let all = health.hidden.all
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text("Hidden health checks").textStyle(TextStyle.body).foregroundStyle(Color.themeText)
+            Text("Hidden checks").textStyle(TextStyle.body).foregroundStyle(Color.themeText)
             if all.isEmpty {
-                Text("None. A check you mark Not useful in Health is hidden for that repo and listed here.")
+                Text("None. A check you mark Not useful in Problems is hidden for that repo and listed here.")
                     .textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(Array(all.enumerated()), id: \.offset) { _, item in

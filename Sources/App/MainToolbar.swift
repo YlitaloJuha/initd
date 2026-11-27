@@ -4,7 +4,6 @@ import SwiftUI
 /// What the main toolbar shows. The window controller keeps it current (MainWindowController+ToolWindows.swift).
 final class ToolbarModel: ObservableObject {
     @Published var repo: String?
-    @Published var repoIsHome = false
     /// Another repo has a session that needs you: a dot on the repo widget.
     @Published var otherRepoNeedsYou = false
     @Published var branch: String?
@@ -73,7 +72,7 @@ struct ToolbarLeading: View {
 
     var body: some View {
         HStack(spacing: Space.xxs) {
-            ToolbarDropdown(symbol: model.repoIsHome ? "house" : "folder", title: model.repo ?? "Choose a repo", strong: true,
+            ToolbarDropdown(symbol: "folder", title: model.repo ?? "Choose a repo", strong: true,
                             dot: model.otherRepoNeedsYou, label: "Repo: " + (model.repo ?? "none") + (model.otherRepoNeedsYou ? ", another repo needs you" : ""),
                             help: model.otherRepoNeedsYou ? "Switch repo. A session in another repo needs you" : "Switch repo") { model.onRepo?($0) }
             if let branch = model.branch {

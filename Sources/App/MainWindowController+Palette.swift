@@ -42,10 +42,6 @@ extension MainWindowController: PaletteHost {
             items.append(PaletteItem(id: "screen:" + id, section: .screens, title: title, icon: .symbol(symbol),
                                      keys: action.flatMap { menuKeys[$0] } ?? [], run: run))
         }
-        if store.home != nil {
-            screen("home-repo", "Home repo", "house", #selector(showHomeScreen(_:))) { [weak self] in self?.store.selectedID = WorkspaceStore.homeScreenID }
-        }
-        screen("home", "Home", "house", #selector(showCatchUp(_:))) { [weak self] in self?.showCatchUp(nil) }
         screen("pull-requests", "Pull requests", "arrow.triangle.pull", #selector(showPullRequests(_:))) { [weak self] in self?.showPullRequests(nil) }
         screen("settings", "Settings", "gearshape", #selector(AppDelegate.showSettings(_:))) {
             NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
@@ -53,7 +49,7 @@ extension MainWindowController: PaletteHost {
 
         for repo in store.repos {
             items.append(PaletteItem(id: "repo:" + repo.id, section: .repos, title: repo.name, subtitle: repo.branch ?? "",
-                                     icon: .symbol(repo.id == store.home?.id ? "house" : "square.stack"), monoSubtitle: true) { [weak self] in
+                                     icon: .symbol("square.stack"), monoSubtitle: true) { [weak self] in
                 self?.store.selectedID = repo.id
             })
         }
@@ -68,14 +64,13 @@ extension MainWindowController: PaletteHost {
             })
         }
 
-        items += healthPaletteItems()
         items += commands()
         return items
     }
 
     /// Every menu command, so the palette and the menu bar never drift apart, with its shortcut as keycaps.
     private func commands() -> [PaletteItem] {
-        let skipped: Set<Selector> = [#selector(showPalette(_:)), #selector(showCatchUp(_:)), #selector(showPullRequests(_:)),
+        let skipped: Set<Selector> = [#selector(showPalette(_:)), #selector(showPullRequests(_:)),
                                       #selector(AppDelegate.showSettings(_:)), #selector(NSWindow.makeKeyAndOrderFront(_:))]
         var items: [PaletteItem] = []
         // The app menu (About, Hide, Quit) last: it is the least likely to be wanted.

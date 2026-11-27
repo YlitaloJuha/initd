@@ -105,7 +105,7 @@ extension MainWindowController {
             return treeShowing && fileTree.selectionState.takesParameters
         case #selector(quickLookSelectedFile(_:)):
             return treeShowing && fileTree.selectedItem?.kind == .file
-        case #selector(showHealth(_:)):
+        case #selector(showProblems(_:)):
             return store.activeRepo != nil
         default:
             return nil

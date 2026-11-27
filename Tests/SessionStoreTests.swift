@@ -157,7 +157,6 @@ final class SessionStoreTests: XCTestCase {
         let entries: [TranscriptEntry] = [.prompt(text: "Round the cart totals", date: start), .reply(markdown: "Done.")]
         try writeOld(stem, "transcript.json", try XCTUnwrap(Transcript.encode(entries)))
         try writeOld(stem, "session", Data("cli-1\n".utf8))
-        try writeOld(stem, "prompt", Data("{}".utf8))
         try writeOld(stem, "meta", try JSONEncoder().encode(ConversationMeta(model: "claude-haiku-5-5", effort: "low")))
         let archive = ConversationArchive(folder: root.appendingPathComponent("conversations/archive").appendingPathComponent(stem))
         archive.archive([.prompt(text: "Why is yen rounding off?", date: start)], sessionID: "cli-0", now: start.addingTimeInterval(60))
@@ -179,7 +178,6 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(live.effort, "low")
         XCTAssertEqual(live.workingCopy, "/r/demo")
         XCTAssertEqual(store.transcript(live.id).flatMap(Transcript.decode), entries)
-        XCTAssertEqual(try Data(contentsOf: store.promptURL(live.id)), Data("{}".utf8))
         let aside = try XCTUnwrap(sessions.first { $0.archived })
         XCTAssertEqual(aside.title, "Why is yen rounding off?")
         XCTAssertEqual(aside.cliSessionID, "cli-0")

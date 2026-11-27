@@ -39,7 +39,6 @@ extension ArchivedConversation {
 ///
 ///     <folder>/<id>/meta.json        ArchivedConversation
 ///     <folder>/<id>/transcript.json  the transcript entries, as `Transcript.encoded()` wrote them
-///     <folder>/<id>/prompt           the prompt record it last ran with (for the house-rules note), if any
 ///
 /// The live conversation is not stored here; it moves in when ⌘N archives it and moves out when it is reopened, so
 /// one Claude session is never held by two conversations at once.
@@ -70,15 +69,11 @@ struct ConversationArchive {
         (try? Data(contentsOf: file(id, "transcript.json"))).flatMap(Transcript.decode)
     }
 
-    func prompt(of id: String) -> Data? {
-        try? Data(contentsOf: file(id, "prompt"))
-    }
-
     // MARK: Writing
 
     /// Puts a conversation aside. Returns nil (and writes nothing) when there is nothing in it to keep.
     @discardableResult
-    func archive(_ entries: [TranscriptEntry], sessionID: String?, prompt: Data? = nil, now: Date = Date()) -> ArchivedConversation? {
+    func archive(_ entries: [TranscriptEntry], sessionID: String?, now: Date = Date()) -> ArchivedConversation? {
         guard !entries.isEmpty, let transcript = Transcript.encode(entries) else { return nil }
         let summary = Self.summary(of: entries)
         let item = ArchivedConversation(
@@ -89,7 +84,6 @@ struct ConversationArchive {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try transcript.write(to: file(item.id, "transcript.json"), options: .atomic)
-            if let prompt { try prompt.write(to: file(item.id, "prompt"), options: .atomic) }
             // The meta file goes last: a folder without one is not listed, so a half-written archive never shows.
             try Self.encoder.encode(item).write(to: file(item.id, "meta.json"), options: .atomic)
         } catch {

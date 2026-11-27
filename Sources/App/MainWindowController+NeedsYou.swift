@@ -2,8 +2,8 @@ import AppKit
 import Combine
 
 /// Needs you: one state per conversation (decided by `NeedsYou.Tracker` in Sources/Core) and every surface that shows
-/// it: the sidebar's repo rows, the reader's chip, the Dock badge, the menu bar item, notifications, catch-up's triage
-/// and Go ▸ Next That Needs You. Conversations keep running in the background; their states are read from all of them,
+/// it: the sidebar's repo rows, the reader's chip, the Dock badge, the menu bar item, notifications and Go ▸ Next That
+/// Needs You. Conversations keep running in the background; their states are read from all of them,
 /// not only the one in front.
 extension MainWindowController {
     /// Called once from `wire()`.
@@ -15,13 +15,6 @@ extension MainWindowController {
         NotificationCenter.default.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
             self?.activityChanged()
         }
-        // Catch-up's triage is rebuilt whenever one of its sources changes.
-        catchUp.$news.map { _ in () }
-            .merge(with: pullRequests.$groups.map { _ in () }, HealthStore.shared.$alarms.map { _ in () }, store.$repos.map { _ in () })
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.rebuildTriage() }
-            .store(in: &bag)
-        deskActions.triage = { [weak self] action in self?.perform(action) }
     }
 
     /// The conversation the user is looking at right now: in front, in view, in a visible window of the active app.
@@ -40,7 +33,7 @@ extension MainWindowController {
         let facts = chat.conversations.values.map { conversation -> NeedsYou.Facts in
             let target = conversation.target
             let step = conversation.activity ?? (conversation.latestStep.isEmpty ? nil : conversation.latestStep)
-            // "demo · Fix the cart rounding": the repo first (Triage groups by it), then which of its sessions.
+            // "demo · Fix the cart rounding": the repo first, then which of its sessions.
             let named = !conversation.record.title.isEmpty || target.isReadOnly
             return NeedsYou.Facts(
                 id: target.id, repoID: target.repo.id, title: named ? "\(target.repo.name) · \(conversation.record.displayTitle)" : target.repo.name,
@@ -76,7 +69,6 @@ extension MainWindowController {
         case .idle, .failed, .ready, .stopped: chip = .idle
         }
         reader.chip = main.conversationHidden ? chip : nil
-        rebuildTriage()
     }
 
     // MARK: Go ▸ Next That Needs You
@@ -90,43 +82,6 @@ extension MainWindowController {
     @objc func showNextNeedingYou(_ sender: Any?) {
         guard let id = nextNeedingYou else { return }
         open(conversation: id)
-    }
-
-    // MARK: Catch-up
-
-    func rebuildTriage() {
-        var input = Triage.Input(viewer: pullRequests.viewer, now: Date())
-        input.conversations = activity.conversations.map { Triage.Conversation(id: $0.id, title: $0.title, state: $0.state, since: $0.since) }
-        input.repos = catchUp.news.map { item in
-            Triage.Repo(id: item.repo.id, name: item.repo.name, branch: item.repo.branch, base: item.base, hasCommits: !item.baseSHA.isEmpty,
-                        newOnBase: item.newOnBase, subjects: item.subjects, behind: item.behind, ahead: item.ahead, uncommitted: item.uncommitted)
-        }
-        input.pullRequests = pullRequests.closed ? [] : pullRequests.groups.flatMap(\.rows)
-        input.alarms = HealthStore.shared.alarms.compactMap { id, place in
-            store.repos.first { $0.id == id }.map { Triage.Alarm(repoID: id, repoName: $0.name, place: place) }
-        }
-        let screen = Triage.screen(input)
-        if catchUp.triage != screen { catchUp.triage = screen }
-        if activity.catchUpCount != screen.needsYou.count { activity.catchUpCount = screen.needsYou.count }
-    }
-
-    /// The one action of a catch-up row.
-    func perform(_ action: Triage.Action) {
-        switch action {
-        case .answer(let id), .openConversation(let id):
-            open(conversation: id)
-        case .review, .openPullRequest:
-            showPullRequests(nil)
-        case .openOnGitHub(let url):
-            NSWorkspace.shared.open(url)
-        case .rebase(let id):
-            if let item = catchUp.news.first(where: { $0.repo.id == id }) { deskActions.rebase?(item) }
-        case .health(let id):
-            if let repo = store.repos.first(where: { $0.id == id }) { showHealth(of: repo) }
-        case .openRepo(let id):
-            store.mode = .repos
-            store.selectedID = id
-        }
     }
 
     // MARK: Launch actions
@@ -159,9 +114,9 @@ extension MainWindowController {
             taken[repo.id] = count + 1
             // A second state in the same repo goes to a read-only branch conversation of it.
             if count == 0 {
-                chat.showRepo(repo, home: store.home?.url)
+                chat.showRepo(repo)
             } else {
-                chat.showReadOnly(repo, ref: "review/\(parts[0])", author: "aiko", home: store.home?.url)
+                chat.showReadOnly(repo, ref: "review/\(parts[0])", author: "aiko")
             }
             guard let conversation = chat.current else { continue }
             fake(parts[0], in: conversation)
@@ -215,7 +170,6 @@ extension MainWindowController {
             "dock badge: " + (NSApp.dockTile.badgeLabel ?? "none"),
             "menu bar: " + attention.menuBarTitle,
             "needs you: \(needsYou.needsYouCount)",
-            "catch-up count: \(activity.catchUpCount)",
             "Go ▸ Next That Needs You: " + (validateMenuItem(item) ? "enabled, opens \(nextNeedingYou ?? "-")" : "disabled"),
         ] + activity.conversations.map { "\($0.id): \($0.state.line.isEmpty ? "idle" : $0.state.line)" }
         try? (lines.joined(separator: "\n") + "\n").write(toFile: (path as NSString).expandingTildeInPath, atomically: true, encoding: .utf8)

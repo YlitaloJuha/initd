@@ -152,7 +152,6 @@ struct PullRequestDesk: View {
     var discuss: (PullRequest) -> Void
 
     @State private var showInvolved = false
-    @State private var explained: Set<String> = []
 
     var body: some View {
         ScrollView {
@@ -297,7 +296,6 @@ struct PullRequestDesk: View {
     /// Three lines: the title with where and when; the facts and the review depth; the model's line, if any.
     private func rowView(_ row: PRDesk.Row) -> some View {
         let request = row.request
-        let open = explained.contains(row.id)
         return VStack(alignment: .leading, spacing: Space.xxs) {
             HStack(alignment: .firstTextBaseline, spacing: Space.m) {
                 Text(request.title)
@@ -329,22 +327,12 @@ struct PullRequestDesk: View {
                     .textStyle(TextStyle.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Space.m)
-                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                    Text(row.depth.tier.rawValue)
-                        .textStyle(TextStyle.callout.weight(.medium))
-                        .foregroundStyle(row.depth.tier == .careful ? Color.themeModified : Color.themeMuted)
-                    // The shared "Why?" pair: the button sits beside the tier, the reason opens below the row's facts.
-                    WhyButton(isOpen: Binding(
-                        get: { explained.contains(row.id) },
-                        set: { if $0 { explained.insert(row.id) } else { explained.remove(row.id) } }
-                    ))
-                    .padding(.trailing, -Metric.buttonPadCompact)
-                }
-                .fixedSize()
-            }
-            if open {
-                WhyText(why: row.depth.explanation, sources: [TeachingSources.smallCLs, TeachingSources.riskTiered])
-                    .padding(.vertical, Space.xs)
+                // Why this depth, on hover: the reason stays out of the way until asked for.
+                Text(row.depth.tier.rawValue)
+                    .textStyle(TextStyle.callout.weight(.medium))
+                    .foregroundStyle(row.depth.tier == .careful ? Color.themeModified : Color.themeMuted)
+                    .fixedSize()
+                    .tip(row.depth.explanation)
             }
             if let summary = store.summaries[row.id] {
                 Text(summary)
@@ -357,10 +345,6 @@ struct PullRequestDesk: View {
         .padding(.vertical, Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatRow(outdent: Metric.rowOutdent, radius: Radius.m)
-        .onAppear {
-            // `-prWhy demo#12` opens that row's "Why?" at launch, for a screenshot.
-            if UserDefaults.standard.string(forKey: "prWhy") == "\(request.repoName)#\(request.number)" { explained.insert(row.id) }
-        }
         .onTapGesture(count: 2) { NSWorkspace.shared.open(request.url) }
         .contextMenu { menuItems(request) }
         .accessibilityElement(children: .contain)

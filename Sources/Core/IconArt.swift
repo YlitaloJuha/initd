@@ -31,14 +31,14 @@ enum IconArt {
     static let stroke = 1.0
 
     enum Name: String, CaseIterable {
-        case home, catchUp, pullRequest, add, folder, file, fileText, branch, eye, chevronUpDown, chevronRight, chevronDown
+        case pullRequest, add, folder, file, fileText, branch, eye, chevronUpDown, chevronRight, chevronDown
         case gear, run, stop, warning, error, info, pin, history, more, close, sidebarLeft, sidebarRight, refresh
         case commit, push, search, terminal, lock, globe, check, trash, chat
     }
 
     /// The SF Symbol each icon stands in for, so call sites can keep naming the symbol they always named.
     static let symbols: [String: Name] = [
-        "house": .home, "sun.horizon": .catchUp, "arrow.triangle.pull": .pullRequest, "plus": .add,
+        "arrow.triangle.pull": .pullRequest, "plus": .add,
         "folder": .folder, "folder.fill": .folder, "doc": .file, "doc.text": .fileText, "arrow.triangle.branch": .branch,
         "eye": .eye, "chevron.up.chevron.down": .chevronUpDown, "chevron.right": .chevronRight, "chevron.down": .chevronDown,
         "gearshape": .gear, "play.fill": .run, "stop.fill": .stop, "exclamationmark.triangle.fill": .warning,
@@ -56,10 +56,6 @@ enum IconArt {
             Part(shape: .rect(x: x, y: y, w: w, h: h, r: radius), filled: filled)
         }
         switch name {
-        case .home:
-            return [p("M2.5 7 L8 2.5 L13.5 7"), p("M3.5 6.5 V13.5 H12.5 V6.5"), p("M6.5 13.5 V10 H9.5 V13.5")]
-        case .catchUp:
-            return [p("M1.5 9.5 H5 L6 11.5 H10 L11 9.5 H14.5"), p("M1.5 9.5 V13.5 H14.5 V9.5"), p("M8 2 V7.5"), p("M5.5 5 L8 7.5 L10.5 5")]
         case .pullRequest:
             return [c(4.5, 3.5, 1.5), c(4.5, 12.5, 1.5), p("M4.5 5 V11"), c(11.5, 12.5, 1.5),
                     p("M11.5 11 V6.5 C11.5 5.4 10.6 4.5 9.5 4.5 H7.5"), p("M9 3 L7.5 4.5 L9 6")]

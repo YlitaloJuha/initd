@@ -1,6 +1,6 @@
 import XCTest
 
-/// First launch: the repo scan, creating a home repo, and reading what the tools say about themselves.
+/// First launch: the repo scan, and reading what the tools say about themselves.
 final class FirstLaunchTests: XCTestCase {
     private var root: URL!
     private let fm = FileManager.default
@@ -70,56 +70,6 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertEqual(WorkspaceState.of(root: root, scanned: false, repoCount: 0), .scanning)
         XCTAssertEqual(WorkspaceState.of(root: nil, scanned: true, repoCount: 3), .noWorkspace)
         XCTAssertEqual(WorkspaceState.of(root: root, scanned: true, repoCount: 2), .ready)
-    }
-
-    // MARK: Home setup
-
-    func testCreatesTheExactFilesAndOneCommit() throws {
-        let outcome = HomeSetup.create(in: root) { arguments, folder in
-            // A real git, with an identity of its own so the test doesn't depend on the machine's config.
-            HomeSetup.runGit(["-c", "user.name=Test", "-c", "user.email=test@example.com"] + arguments, in: folder)
-        }
-        let home = root.appendingPathComponent("home", isDirectory: true)
-        XCTAssertEqual(outcome, .created(home))
-        for file in HomeSetup.files {
-            XCTAssertEqual(try String(contentsOf: home.appendingPathComponent(file.path), encoding: .utf8), file.text, file.path)
-        }
-        XCTAssertEqual(try String(contentsOf: home.appendingPathComponent("house-rules.md"), encoding: .utf8), "# House rules\n\n- \n")
-        let log = Process()
-        log.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        log.arguments = ["log", "--format=%s"]
-        log.currentDirectoryURL = home
-        let pipe = Pipe()
-        log.standardOutput = pipe
-        try log.run()
-        log.waitUntilExit()
-        XCTAssertEqual(String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8), "Start the home repo\n")
-    }
-
-    func testRefusesANonEmptyHomeAndWritesNothing() throws {
-        let home = root.appendingPathComponent("home", isDirectory: true)
-        try fm.createDirectory(at: home, withIntermediateDirectories: true)
-        try "mine\n".write(to: home.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
-        var ranGit = false
-        let outcome = HomeSetup.create(in: root) { _, _ in ranGit = true; return (0, "") }
-        XCTAssertEqual(outcome, .refused("home already has files in it."))
-        XCTAssertFalse(ranGit)
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: home.path), ["notes.txt"])
-    }
-
-    func testAnEmptyHomeFolderIsUsed() throws {
-        let home = root.appendingPathComponent("home", isDirectory: true)
-        try fm.createDirectory(at: home, withIntermediateDirectories: true)
-        try Data().write(to: home.appendingPathComponent(".DS_Store"))
-        XCTAssertEqual(HomeSetup.create(in: root) { _, _ in (0, "") }, .created(home))
-    }
-
-    func testKeepsTheFilesWhenGitCannotCommit() {
-        let outcome = HomeSetup.create(in: root) { arguments, _ in
-            arguments.first == "commit" ? (128, "Author identity unknown\n\n*** Please tell me who you are.") : (0, "")
-        }
-        XCTAssertEqual(outcome, .createdWithoutCommit(root.appendingPathComponent("home", isDirectory: true), "Author identity unknown"))
-        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("home/house-rules.md").path))
     }
 
     // MARK: Requirements
