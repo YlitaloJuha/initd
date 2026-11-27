@@ -3,9 +3,10 @@ import SwiftUI
 import Combine
 import Carbon.HIToolbox
 
-/// One window, JetBrains style: the main toolbar (repo, branch, search everywhere, run) above; tool-window strips on
-/// both edges; the editor island (the reader, or an overview screen) with one tool window on each side of it (left:
-/// project, commit, sessions; right: Claude, pins, browser; below: run, problems); the status bar along the foot.
+/// One window, JetBrains Air style: the main toolbar (repo, branch, search everywhere, run) above; tool-window strips
+/// on both edges; the conversation island (the repo's sessions as tabs, then the conversation or an overview screen)
+/// with one tool window on each side of it (left: project, commit, branches, pull requests; right: the editor, pins,
+/// browser; below: run, problems); the status bar along the foot.
 final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let store: WorkspaceStore
     let chat: ChatViewController
@@ -40,7 +41,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let activity: ActivityModel
     let pullRequests: PullRequestStore
     let deskActions: DeskActions
-    let sidebarActions: SidebarActions
+    /// The repo's sessions as tabs above the conversation (MainWindowController+Sessions.swift).
+    let sessionTabs: SessionTabStrip
     let files: FilesModel
     let pins: PinStore
     let branches = BranchController()
@@ -67,8 +69,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let status = StatusBarModel()
 
         let files = FilesModel()
-        let sidebarActions = SidebarActions()
-        let sidebar = PaneHost(rootView: SidebarView(store: store, activity: activity, files: files, sessions: chat.sessions, actions: sidebarActions, runs: runs) { title, command, directory in
+        let sidebar = PaneHost(rootView: SidebarView(store: store, files: files, runs: runs) { title, command, directory in
             runs.run(title: title, command: command, in: directory)
         })
         // A plain pane, not a system sidebar: no translucency, no wallpaper tint.
@@ -82,7 +83,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         // Before there are repos: first launch, or "no repos" (WorkspaceGate, FirstLaunch.swift).
         let welcome = PaneHost(rootView: WorkspaceGate(workspace: store) { Color.themeBackground })
         let reader = ReaderViewController()
-        let main = MainAreaViewController(reader: reader, conversation: chat, overlays: [.desk: desk, .welcome: welcome])
+        let sessionTabs = SessionTabStrip()
+        let main = MainAreaViewController(reader: reader, sessionTabs: sessionTabs, conversation: chat, overlays: [.desk: desk, .welcome: welcome])
         let mainItem = NSSplitViewItem(viewController: main)
         mainItem.minimumThickness = Metric.paneMinWidth
         mainItem.holdingPriority = .defaultLow - 1
@@ -133,7 +135,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
         let tools = ToolWindowState()
         let stripActions = StripActions()
-        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .changes, .branches, .pullRequests], bottom: [.run, .problems],
+        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.files, .changes, .branches, .pullRequests], bottom: [.run, .problems],
                                                      toggle: { stripActions.toggle?($0) }))
         let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.editor, .pins, .browser], toggle: { stripActions.toggle?($0) }))
         let root = WindowRootViewController(split: split, leftStrip: leftStrip.view, rightStrip: rightStrip.view, status: status)
@@ -174,7 +176,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.activity = activity
         self.pullRequests = pullRequests
         self.deskActions = deskActions
-        self.sidebarActions = sidebarActions
+        self.sessionTabs = sessionTabs
         self.files = files
         self.pins = pins
         super.init(window: window)
@@ -281,7 +283,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
         wireFirstLaunch() // the requirement checks: MainWindowController+FirstLaunch.swift
-        wireSessions() // the sessions sidebar and the repo picker: MainWindowController+Sessions.swift
+        wireSessions() // the session tabs and the repo menu: MainWindowController+Sessions.swift
     }
 
     func showSelection() {
@@ -315,6 +317,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         branches.show(place)
         reader.show(repo: place)
         main.show(nil)
+        syncSessionTabs()
         refreshChanges()
         pins.activeKey = chat.current?.target.id
         syncOpenPath()
@@ -347,9 +350,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         updateFileStatus()
     }
 
-    /// An overview screen takes the whole main area; the repo's reader and conversation wait behind it.
+    /// An overview screen takes the conversation's place; the repo's conversation waits behind it, and its session
+    /// tabs stay above it (none in front) to go back to.
     func showOverview(_ overlay: MainAreaViewController.Overlay, title: String) {
         main.show(overlay)
+        syncSessionTabs()
         window?.title = title
         branches.show(nil)
         updateFileStatus()
@@ -566,12 +571,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     // MARK: Actions (reached through the responder chain from menus and toolbar)
 
     @objc func showPullRequests(_ sender: Any?) {
-        store.mode = .repos
+        store.mode = .pullRequests
         store.selectedID = WorkspaceStore.pullRequestsID
         Task { await pullRequests.load() }
     }
 
-    @objc func showRepos(_ sender: Any?) { showTool(.sessions) }
     @objc func showFiles(_ sender: Any?) { showTool(.files) }
 
     @objc func toggleBrowser(_ sender: Any?) {
@@ -619,9 +623,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         finishSession(record)
     }
 
-    /// Session ▸ Archive Session: puts the session in front aside, under Earlier Sessions.
+    /// Session ▸ Archive Session: puts the session in front aside, under Earlier Sessions, as its tab's ✕ does.
     @objc func archiveSession(_ sender: Any?) {
-        chat.archiveCurrent()
+        guard let record = chat.current?.record else { return }
+        archive(record)
     }
 
     @objc func stopSession(_ sender: Any?) {

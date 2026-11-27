@@ -1,29 +1,105 @@
 import AppKit
 import SwiftUI
 
-/// The sessions sidebar and the repo picker at its foot: opening, renaming and putting aside sessions, the menu of
-/// repos, and the secrets scan that used to run from the repo rows.
+/// The session tabs above the conversation: opening, renaming, splitting off and putting aside sessions, the menu of
+/// every session at the strip's end, the new-session sheet, the menu of repos, and the secrets scan that used to run
+/// from the repo rows. Which sessions are tabs, in what order and what they say is `SessionTabs` (Sources/Core).
 extension MainWindowController {
     func wireSessions() {
-        sidebarActions.openSession = { [weak self] in self?.openSession($0) }
-        sidebarActions.newSession = { [weak self] in self?.newSessionFromSidebar() }
-        sidebarActions.archive = { [weak self] in self?.archive($0) }
-        sidebarActions.rename = { [weak self] in self?.rename($0) }
-        sidebarActions.reopen = { [weak self] in self?.reopenSession($0) }
-        sidebarActions.splitOff = { [weak self] in self?.presentNewSession(parent: $0) }
-        sidebarActions.finish = { [weak self] in self?.finishSession($0) }
-        sidebarActions.repoMenu = { [weak self] in self?.popRepoMenu(above: $0) }
+        sessionTabs.onSelect = { [weak self] id in self?.selectSessionTab(id) }
+        sessionTabs.onClose = { [weak self] id in
+            guard let self, let record = self.chat.sessions.record(id) else { return }
+            self.archive(record)
+        }
+        sessionTabs.onMenu = { [weak self] id in self?.sessionTabMenu(id) }
+        sessionTabs.onNew = { [weak self] in self?.presentNewSession() }
+        sessionTabs.onMore = { [weak self] anchor in self?.sessionsMenu().popUp(below: anchor) }
         // Another session in front without the repo changing: files, changes and git follow its working copy.
         chat.sessions.$currentID
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.followWorkingCopy() }
             .store(in: &bag)
+        // The tabs follow the sessions (started, renamed, put aside, reopened), the one in front and every state.
+        chat.sessions.$records.map { _ in () }
+            .merge(with: chat.sessions.$currentID.map { _ in () }, activity.$conversations.map { _ in () })
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.syncSessionTabs() }
+            .store(in: &bag)
         // Each repo's secrets are scanned once when it is first seen; `syncNeedsYou` scans again when a turn ends.
         store.$repos
             .receive(on: RunLoop.main)
             .sink { repos in repos.forEach { HealthStore.shared.scanSecrets($0) } }
             .store(in: &bag)
+    }
+
+    // MARK: The tabs
+
+    /// Puts the repo's open sessions on the strip, each with its state; the one in front is the active tab unless a
+    /// screen (pull requests) covers the conversation. No tabs on the welcome, or before there is a repo.
+    func syncSessionTabs() {
+        let repo = main.overlay == .welcome ? nil : store.activeRepo
+        let states = Dictionary(activity.conversations.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+        let tabs = repo.map { SessionTabs.tabs(chat.sessions.records, repo: $0.id, current: chat.sessions.currentID, states: states) } ?? []
+        sessionTabs.update(tabs, active: main.overlay == nil ? chat.sessions.currentID : nil)
+        if main.showsSessionTabs != !tabs.isEmpty { main.showsSessionTabs = !tabs.isEmpty }
+    }
+
+    /// A tab was clicked: its session comes forward, as a notification or Next That Needs You brings one.
+    private func selectSessionTab(_ id: String) {
+        guard let record = chat.sessions.record(id) else { return }
+        if chat.current?.target.id == id, main.overlay == nil {
+            main.reveal(.conversation)
+            return
+        }
+        openSession(record)
+    }
+
+    /// A tab's right-click menu: rename, split off, finish (a session on its own branch), put aside.
+    private func sessionTabMenu(_ id: String) -> NSMenu? {
+        guard let record = chat.sessions.record(id) else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if !record.isEmpty {
+            addAction(to: menu, "Rename…") { [weak self] in self?.rename(record) }
+            if !record.isReadOnly { addAction(to: menu, "Split Off…") { [weak self] in self?.presentNewSession(parent: record) } }
+            if record.hasOwnWorkingCopy { addAction(to: menu, "Finish…") { [weak self] in self?.finishSession(record) } }
+            menu.addItem(.separator())
+        }
+        addAction(to: menu, "Put Aside") { [weak self] in self?.archive(record) }
+        return menu
+    }
+
+    /// The menu at the end of the strip: every open session (a tick on the one in front, its state or branch
+    /// underneath), then the ones put aside, most recently used first, to reopen. Earlier sessions are also in
+    /// Session ▸ Earlier Sessions.
+    func sessionsMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        guard let repo = store.activeRepo else { return menu }
+        let states = Dictionary(activity.conversations.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+        menu.addItem(.sectionHeader(title: "Open"))
+        for record in SessionTabs.open(chat.sessions.records, repo: repo.id, current: chat.sessions.currentID) {
+            let state = states[record.id] ?? .idle
+            let item = addAction(to: menu, record.displayTitle) { [weak self] in self?.selectSessionTab(record.id) }
+            item.state = main.overlay == nil && record.id == chat.sessions.currentID ? .on : .off
+            item.subtitle = !state.line.isEmpty ? state.line
+                : record.hasOwnWorkingCopy ? record.branch : record.readOnlyRef.map { "Read-only: \($0)" }
+            item.image = Self.menuMark(state, alarm: false)
+            item.setAccessibilityLabel(SessionTabs.label(record, state: state))
+        }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Earlier"))
+        let earlier = SessionTabs.putAside(chat.sessions.records, repo: repo.id)
+        if earlier.isEmpty {
+            addAction(to: menu, "None put aside") {}.isEnabled = false
+        }
+        for record in earlier {
+            let item = addAction(to: menu, record.displayTitle) { [weak self] in self?.reopenSession(record) }
+            item.subtitle = record.detail()
+            item.setAccessibilityLabel("Reopen " + record.displayTitle)
+        }
+        return menu
     }
 
     /// Brings a session forward, picking its repo first when another one is showing.
@@ -40,15 +116,11 @@ extension MainWindowController {
         }
     }
 
-    /// The sidebar's +: the new-session sheet for the repo picked at the bottom, even while a screen is in front.
-    private func newSessionFromSidebar() {
-        presentNewSession()
-    }
-
     // MARK: New session
 
-    /// ⌘N, the sidebar's + and Split Off: the sheet that asks how the session starts. With a `parent`, the session
-    /// is split off from it and starts knowing its conversation.
+    /// ⌘N, the strip's + and Split Off: the sheet that asks how the session starts, for the repo in the toolbar (also
+    /// while a screen is in front). With a `parent`, the session is split off from it and starts knowing its
+    /// conversation.
     func presentNewSession(parent: SessionRecord? = nil) {
         guard let window, window.attachedSheet == nil,
               let repo = parent.flatMap({ parent in store.repos.first { $0.id == parent.repo } }) ?? store.activeRepo else { return }
@@ -173,12 +245,14 @@ extension MainWindowController {
         }
     }
 
+    /// Puts a session aside (its tab's ✕, Session ▸ Archive Session): it moves to Earlier and its process ends. When
+    /// it was in front, the tab beside it comes forward; the last one leaves a new session. A session on its own
+    /// branch keeps its worktree (Finish… is the way to remove it).
     func archive(_ record: SessionRecord) {
-        if chat.current?.target.id == record.id {
-            chat.archiveCurrent()
-        } else {
-            chat.archive(record)
-        }
+        guard chat.current?.target.id == record.id else { return chat.archive(record) }
+        let tabs = sessionTabs.tabs.map(\.id)
+        let next = SessionTabs.neighbour(of: record.id, in: tabs).flatMap { chat.sessions.record($0) }
+        chat.archiveCurrent(showing: next)
     }
 
     private func reopenSession(_ record: SessionRecord) {
@@ -209,22 +283,23 @@ extension MainWindowController {
     // MARK: The repo menu
 
     /// Every repo, each with its most urgent session state; the one showing is ticked. Then the repo's problems and
-    /// the repos folder.
-    func popRepoMenu(above anchor: NSView) {
-        repoMenu().popUp(above: anchor)
-    }
-
-    /// The same menu below the toolbar's repo widget.
+    /// the repos folder. It opens below the toolbar's repo widget.
     func popRepoMenu(below anchor: NSView) {
         repoMenu().popUp(below: anchor)
     }
 
-    /// `-open repomenu:<file>`: the repo menu as text, one item a line ("✓" for the one showing, then its title,
-    /// subtitle and whether it has a mark), since an open menu can't be pictured.
+    /// `-open repomenu:<file>`: the repo menu as text.
     func writeRepoMenuReport(to path: String) {
-        let lines = repoMenu().items.map { item -> String in
+        Self.writeMenuReport(repoMenu(), to: path)
+    }
+
+    /// A menu as text, one item a line ("✓" for a ticked one, then its title, subtitle, whether it has a mark and
+    /// whether it is disabled; "## title" for a section's header), since an open menu can't be pictured.
+    static func writeMenuReport(_ menu: NSMenu, to path: String) {
+        let lines = menu.items.map { item -> String in
             if item.isSeparatorItem { return "---" }
-            return [item.state == .on ? "✓" : " ", item.title, item.subtitle ?? "", item.image == nil ? "" : "[mark]"]
+            if item.isSectionHeader { return "## " + item.title }
+            return [item.state == .on ? "✓" : " ", item.title, item.subtitle ?? "", item.image == nil ? "" : "[mark]", item.isEnabled ? "" : "(disabled)"]
                 .filter { !$0.isEmpty }.joined(separator: " | ")
         }
         try? (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)

@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// The JetBrains-style frame around the editor: tool windows and their strips, the main toolbar's widgets, ⇧⇧ for
 /// search everywhere, and the run widget. The rules for which tool window shows are `ToolWindowLayout` (Core).
 ///
-///   -open tool:<name>          show a tool window (files, changes, sessions, chat, pins, browser, run, problems)
+///   -open tool:<name>          show a tool window (files, changes, branches, pullRequests, editor, pins, browser, run, problems)
 ///   -open hidetool:<side>      hide a side (left, right, bottom)
 ///   -open searchfield          press the toolbar's search field (opens the palette)
 ///   -open doubleshift          tap Shift twice, as the key monitor would see it
@@ -60,7 +60,6 @@ extension MainWindowController {
         switch mode {
         case .files: return .files
         case .changes: return .changes
-        case .repos: return .sessions
         case .branches: return .branches
         case .pullRequests: return .pullRequests
         }
@@ -70,7 +69,6 @@ extension MainWindowController {
         switch tool {
         case .files: return .files
         case .changes: return .changes
-        case .sessions: return .repos
         case .branches: return .branches
         case .pullRequests: return .pullRequests
         default: return nil

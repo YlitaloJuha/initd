@@ -18,14 +18,14 @@ final class WorkspaceStore: ObservableObject {
     @Published var selectedID: Repo.ID? {
         didSet { if selected != nil { lastRepoID = selectedID } }
     }
-    /// The left tool window opens on the sessions, as JetBrains Air does: the conversation is the centre.
-    @Published var mode: SidebarMode = .repos
-    /// A session to show the next time the selected repo is shown (a session row in another repo was clicked).
+    /// The left tool window opens on the project; the sessions are tabs above the conversation.
+    @Published var mode: SidebarMode = .files
+    /// A session to show the next time the selected repo is shown (its tab, or a notification, was clicked).
     var pendingSessionID: String?
     /// The worktree of the session in front, when it has one of its own (`MainWindowController.followWorkingCopy`).
     @Published var sessionWorkingCopy: Repo?
     /// Where files are read and git runs for what is in front: the session's own worktree, else the repo's folder.
-    /// The session list, the repo picker and the Problems checks stay with the repo (`activeRepo`).
+    /// The session tabs, the repo widget and the Problems checks stay with the repo (`activeRepo`).
     var activeWorkingCopy: Repo? { sessionWorkingCopy ?? activeRepo }
 
     /// True once the chosen folder has been scanned, so "no repos" is never said while still looking.
@@ -33,16 +33,16 @@ final class WorkspaceStore: ObservableObject {
 
     var state: WorkspaceState { WorkspaceState.of(root: root, scanned: scanned, repoCount: repos.count) }
 
-    /// The repo picked last, kept between launches, so the picker and the session list have a repo before one is
+    /// The repo picked last, kept between launches, so the repo widget and the session tabs have a repo before one is
     /// picked again.
     private(set) var lastRepoID: Repo.ID? = UserDefaults.standard.string(forKey: "lastRepo") {
         didSet { UserDefaults.standard.set(lastRepoID, forKey: "lastRepo") }
     }
 
-    /// The left tool window's content: Sessions, Project (files) or Commit (changes).
-    enum SidebarMode: Hashable { case repos, files, changes, branches, pullRequests }
+    /// The left tool window's content: Project (files), Commit (changes), Branches or Pull Requests.
+    enum SidebarMode: Hashable { case files, changes, branches, pullRequests }
 
-    /// A sidebar row that is not a repo: the pull request desk.
+    /// A selection that is not a repo: the pull request desk.
     static let pullRequestsID = "initd.pull-requests"
     private static let rootKey = "workspaceRoot"
 

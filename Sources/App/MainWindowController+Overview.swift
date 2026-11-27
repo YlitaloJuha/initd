@@ -9,7 +9,7 @@ extension MainWindowController {
         // shows that state; `-prState closed` lists recently closed PRs instead.
         case "prs": showPullRequests(nil)
         // Needs-you states, the Dock count and Next That Needs You: see MainWindowController+NeedsYou.swift.
-        case "needs", "needsreport", "next": return needsYouLaunchAction(name, argument)
+        case "needs", "tabneeds", "needsreport", "next": return needsYouLaunchAction(name, argument)
         default: return false
         }
         return true

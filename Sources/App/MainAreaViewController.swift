@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// The centre island, JetBrains Air style: the conversation, or an overview screen over it (the welcome before there
-/// are repos, pull requests). Code is not here: the reader lives in the editor tool window on the right (`EditorViewController`),
-/// which opens when a file or diff opens and folds away when its last tab closes.
+/// The centre island, JetBrains Air style: the repo's sessions as tabs along the top (`SessionTabStrip`), and below
+/// them the conversation, or an overview screen over it (the welcome before there are repos, pull requests). Code is
+/// not here: the reader lives in the editor tool window on the right (`EditorViewController`), which opens when a
+/// file or diff opens and folds away when its last tab closes.
 ///
 /// This keeps the reader-and-conversation vocabulary the rest of the window speaks (`reveal(.reader)`, `visible`,
 /// Reader Only) and passes the editor's part to the window through `editorShown` and `showEditor`.
@@ -11,8 +12,15 @@ final class MainAreaViewController: NSViewController {
     enum Overlay: Hashable { case desk, welcome }
 
     let reader: ReaderViewController
+    let sessionTabs: SessionTabStrip
     private let conversation: NSViewController
     private let overlays: [Overlay: NSViewController]
+    private let column = TabbedColumnView(fill: Theme.background)
+
+    /// Whether the session tabs show: not on the welcome, and not while there is no session to show.
+    var showsSessionTabs = false {
+        didSet { column.showsTop = showsSessionTabs }
+    }
 
     /// The overview screen in front, if any.
     private(set) var overlay: Overlay?
@@ -25,8 +33,9 @@ final class MainAreaViewController: NSViewController {
     /// Whether the reader had tabs at the last update, so closing the last one can fold the editor away.
     private var hadTabs = false
 
-    init(reader: ReaderViewController, conversation: NSViewController, overlays: [Overlay: NSViewController]) {
+    init(reader: ReaderViewController, sessionTabs: SessionTabStrip, conversation: NSViewController, overlays: [Overlay: NSViewController]) {
         self.reader = reader
+        self.sessionTabs = sessionTabs
         self.conversation = conversation
         self.overlays = overlays
         super.init(nibName: nil, bundle: nil)
@@ -38,15 +47,18 @@ final class MainAreaViewController: NSViewController {
     override func loadView() {
         // The conversation is held by frame, not by constraints: the composer's preferred width must not widen the
         // island or the window (see `FrameHostView`).
-        let root = FrameHostView(fill: Theme.background)
+        let body = FrameHostView(fill: Theme.background)
         addChild(conversation)
-        root.host(conversation.view)
+        body.host(conversation.view)
         for child in overlays.values {
             addChild(child)
             child.view.isHidden = true
-            root.host(child.view)
+            body.host(child.view)
         }
-        view = root
+        column.top = sessionTabs
+        column.body = body
+        column.showsTop = showsSessionTabs
+        view = column
     }
 
     // MARK: What shows
@@ -87,6 +99,59 @@ final class MainAreaViewController: NSViewController {
         let changed = next != visible
         visible = next
         if changed { onVisibilityChange?() }
+    }
+}
+
+/// A column with a strip along its top (`Metric.tabStrip` tall, or gone while `showsTop` is off) and a body under
+/// it. Both are held by frame, as `FrameHostView` holds its children, so nothing inside can widen the island.
+final class TabbedColumnView: NSView {
+    private let fill: NSColor
+    var top: NSView? {
+        didSet { replace(oldValue, with: top) }
+    }
+    var body: NSView? {
+        didSet { replace(oldValue, with: body) }
+    }
+    var showsTop = true {
+        didSet {
+            guard showsTop != oldValue else { return }
+            top?.isHidden = !showsTop
+            needsLayout = true
+        }
+    }
+
+    init(fill: NSColor) {
+        self.fill = fill
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        bounds.fill()
+    }
+
+    private func replace(_ old: NSView?, with new: NSView?) {
+        old?.removeFromSuperview()
+        guard let new else { return }
+        new.translatesAutoresizingMaskIntoConstraints = true
+        new.autoresizingMask = []
+        addSubview(new)
+        top?.isHidden = !showsTop
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let strip = showsTop && top != nil ? Metric.tabStrip : 0
+        let topFrame = NSRect(x: 0, y: 0, width: bounds.width, height: strip)
+        let bodyFrame = NSRect(x: 0, y: strip, width: bounds.width, height: max(0, bounds.height - strip))
+        if let top, top.frame != topFrame { top.frame = topFrame }
+        if let body, body.frame != bodyFrame { body.frame = bodyFrame }
     }
 }
 

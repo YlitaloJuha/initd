@@ -1,6 +1,6 @@
 import XCTest
 
-/// Sessions: how they are ordered in the sidebar, kept on disk, pruned, and brought over from the conversations
+/// Sessions: which one a repo opens on, how they are kept on disk, pruned, and brought over from the conversations
 /// saved before sessions existed.
 final class SessionStoreTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
@@ -50,35 +50,12 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(session.hasOwnWorkingCopy)
     }
 
-    // MARK: Order
+    // MARK: Order (the open sessions' order, as tabs, is in SessionTabsTests)
 
-    func testLiveSessionsAreATreeNewestFirst() {
-        let records = [
-            record("old", minutes: 1),
-            record("new", minutes: 5),
-            record("child-of-old", minutes: 9, parent: "old"),
-            record("grandchild", minutes: 2, parent: "child-of-old"),
-            record("put-aside", minutes: 20, archived: true),
-            record("elsewhere", repo: "/r/other", minutes: 30),
-        ]
-        let tree = SessionOrder.live(records, repo: "/r/demo")
-        XCTAssertEqual(tree.map(\.record.id), ["new", "old", "child-of-old", "grandchild"])
-        XCTAssertEqual(tree.map(\.depth), [0, 0, 1, 2])
-    }
-
-    func testADraftShowsOnlyWhileInFrontAndIsNeverWhatARepoOpensOn() {
+    func testADraftIsNeverWhatARepoOpensOn() {
         let draft = SessionRecord(id: "draft", repo: "/r/demo", created: start.addingTimeInterval(3600))
         let records = [record("used", minutes: 1), draft]
-        XCTAssertEqual(SessionOrder.live(records, repo: "/r/demo").map(\.record.id), ["used"])
-        XCTAssertEqual(SessionOrder.live(records, repo: "/r/demo", current: "draft").map(\.record.id), ["draft", "used"])
         XCTAssertEqual(SessionOrder.latest(records, repo: "/r/demo")?.id, "used")
-    }
-
-    func testAChildWhoseParentIsPutAsideShowsAtTheTop() {
-        let records = [record("parent", minutes: 1, archived: true), record("child", minutes: 2, parent: "parent")]
-        let tree = SessionOrder.live(records, repo: "/r/demo")
-        XCTAssertEqual(tree.map(\.record.id), ["child"])
-        XCTAssertEqual(tree.map(\.depth), [0])
     }
 
     func testLatestSkipsReadOnlyAndPutAsideSessions() {
@@ -90,17 +67,6 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(SessionOrder.latest(records, repo: "/r/demo")?.id, "mine")
         XCTAssertNil(SessionOrder.latest(records, repo: "/r/other"))
         XCTAssertEqual(SessionOrder.archived(records, repo: "/r/demo").map(\.id), ["aside"])
-    }
-
-    func testAgeIsShortAndCoarse() {
-        let session = record("s", minutes: 0)
-        let used = session.lastUsed
-        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(30)), "now")
-        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(5 * 60)), "5m")
-        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(2 * 3600 + 59)), "2h")
-        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(3 * 86_400)), "3d")
-        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(29 * 86_400)), "4w")
-        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(-60)), "now") // a clock set back
     }
 
     func testIdleProcessesBeyondTheLimitEndLeastRecentlyShownFirst() {

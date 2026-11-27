@@ -21,9 +21,9 @@ extension ChatViewController {
         focusComposer()
     }
 
-    /// Puts the session in front aside: its process ends and it moves under Earlier. The repo's next session takes
-    /// its place.
-    func archiveCurrent() {
+    /// Puts the session in front aside: its process ends and it moves under Earlier. `next` takes its place (the tab
+    /// beside it); without one, the repo's latest session, else a new one.
+    func archiveCurrent(showing next: SessionRecord? = nil) {
         guard let conversation = current else { return }
         let repo = conversation.target.repo
         conversation.session.terminate() // interrupts a running turn first, so Claude Code ends it cleanly
@@ -34,7 +34,11 @@ extension ChatViewController {
             conversation.record.archived = true
         }
         drop(conversation)
-        showRepo(repo)
+        if let next = next.flatMap({ sessions.record($0.id) }), next.repo == repo.id, !next.archived, next.id != conversation.record.id {
+            show(session: next, repo: repo)
+        } else {
+            showRepo(repo)
+        }
         onActivity?()
     }
 
@@ -131,18 +135,24 @@ extension ChatViewController {
         updateEmptyState()
     }
 
-    /// `-open sessions`: a made-up list for the repo in front: three sessions, one split off from another, one
-    /// read-only, and two put aside. Written to the session store, so run it on a fixture workspace.
+    /// `-open sessions`: a made-up list for the repo in front, as tabs: four sessions (one split off from another, one
+    /// on a branch of its own, one read-only), and two put aside. Written to the session store, so run it on a
+    /// fixture workspace. The branch session's worktree is not made: it is never put in front.
     func previewSessions() {
         guard let repo = current?.target.repo else { return }
         let now = Date()
         // `cost` is what the record says; `footer` what its one turn's footer says. A record with no cost but a footer
         // is one saved before costs were kept: its cost is worked out from the footer, as at launch.
-        func make(_ title: String, hoursAgo: Double, parent: String? = nil, readOnly: String? = nil, archived: Bool = false,
-                  cost: Double? = nil, footer: Double? = nil) -> SessionRecord {
+        func make(_ title: String, hoursAgo: Double, parent: String? = nil, readOnly: String? = nil, branch: String? = nil,
+                  archived: Bool = false, cost: Double? = nil, footer: Double? = nil) -> SessionRecord {
             let used = now.addingTimeInterval(-hoursAgo * 3600)
             var record = SessionRecord(repo: repo.id, parentID: parent, created: used, readOnlyRef: readOnly, author: readOnly == nil ? nil : "aiko",
                                        archived: archived, costUSD: cost)
+            if let branch {
+                record.workingCopy = SessionWorktree.path(repo: repo.id, branch: branch)
+                record.branch = branch
+                record.base = repo.branch
+            }
             record.noteSent(title, at: used)
             var entries: [TranscriptEntry] = [.prompt(text: title, date: used), .reply(markdown: "A sample reply for **\(title.lowercased())**.")]
             if let footer { entries.append(.turnEnd(TurnFooter(ended: used, durationMs: 21_000, costUSD: footer))) }
@@ -152,6 +162,7 @@ extension ChatViewController {
         let cart = make("Fix the cart rounding for yen", hoursAgo: 2, cost: 0.42)
         _ = make("Add a regression test for yen totals", hoursAgo: 1.5, parent: cart.id, cost: 0.07)
         _ = make("Summarise what changed on this branch", hoursAgo: 26, footer: 0.03)
+        _ = make("Move the tax rules into their own module", hoursAgo: 3, branch: "tax-rules", cost: 0.18)
         _ = make("Why is the login test flaky?", hoursAgo: 0.2, readOnly: "aiko/login-retry", cost: 0.004)
         _ = make("Tighten the checkout error message", hoursAgo: 24 * 5, archived: true, cost: 1.2)
         _ = make("Upgrade the date library", hoursAgo: 24 * 9, archived: true)
