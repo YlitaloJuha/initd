@@ -3,21 +3,43 @@ import SwiftUI
 
 /// Tooltips of our own: a short line and, when the control runs a menu command, that command's shortcut as
 /// keycaps. The keys are read from the menu item with the same action, so a tooltip never names a shortcut the menu
-/// does not have. One shows after `Motion.tooltipDelay`; moving to the next control shows its tooltip at once, as
-/// the system's do. Any click, key or scroll puts it away.
+/// does not have.
+///
+/// When they show is `TooltipTiming` (Core): a wind-up of rest on the control when cold, a short dwell while warm,
+/// a short linger after the pointer leaves, and cold at once on any click, key or scroll. Every move on a control
+/// restarts its wait, so passing over controls (or over icons that appear in a row as the pointer moves down a list)
+/// shows nothing. `-tipLog <file>` writes each wait, show and hide with its time.
 @MainActor
 final class Tooltips {
     static let shared = Tooltips()
 
     private var panel: NSPanel?
+    /// The tooltip waiting for the pointer to rest.
     private var pending: DispatchWorkItem?
+    /// The hide after a shown tooltip's control was left.
+    private var lingering: DispatchWorkItem?
     /// The view whose tooltip shows or waits; another view's exit does not hide it.
     private weak var owner: NSView?
-    private var lastShown: Date?
-    private var monitor: Any?
+    /// The view whose tooltip is on screen, lingering included.
+    private weak var shownFor: NSView?
+    private var timing = TooltipTiming()
+    private let log: FileHandle?
 
-    /// After a tooltip goes, the next shows without the wait for this long.
-    private static let warm: TimeInterval = 1
+    private init() {
+        if let path = UserDefaults.standard.string(forKey: "tipLog") {
+            FileManager.default.createFile(atPath: path, contents: nil)
+            log = FileHandle(forWritingAtPath: path)
+        } else {
+            log = nil
+        }
+        // Always on, not only while a tooltip shows: a click just after one went must make it cold too.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
+            self?.relax()
+            return event
+        }
+    }
+
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     /// The keys of the menu command that runs `action`, as keycaps ("⇧", "⌘", "P"); empty when it has no shortcut.
     static func keys(for action: Selector) -> [String] {
@@ -31,35 +53,82 @@ final class Tooltips {
         return find(NSApp.mainMenu).map(MainWindowController.keys(of:)) ?? []
     }
 
+    /// The pointer entered, moved on, or left a control. Called for every move, so the wait counts from rest.
     func hovering(_ inside: Bool, view: NSView, text: String, keys: [String]) {
         if inside {
+            // Its tooltip is up: moving about on the control changes nothing (and coming back stops the linger).
+            if shownFor === view, panel?.isVisible == true {
+                lingering?.cancel()
+                lingering = nil
+                owner = view
+                return
+            }
             schedule(text: text, keys: keys, over: view)
         } else if owner === view {
-            hide()
+            leave()
         }
     }
 
+    /// Starts (or restarts) the wait for the pointer to rest on `view`.
     private func schedule(text: String, keys: [String], over view: NSView) {
         guard !text.isEmpty else { return }
         pending?.cancel()
+        // A tooltip still lingering from the control before stays up until this one replaces it (or this control is
+        // left too): no gap between them, and its hide must not drop this one's wait.
+        lingering?.cancel()
+        lingering = nil
+        let delay = timing.delay(at: Self.now)
+        if owner !== view { write(String(format: "wait %.2f %@", delay, text)) } // once per control, not per move
         owner = view
         let work = DispatchWorkItem { [weak self, weak view] in
             guard let self, let view, self.owner === view else { return }
             self.show(text: text, keys: keys, over: view)
         }
         pending = work
-        let warm = lastShown.map { Date().timeIntervalSince($0) < Self.warm } ?? false
-        DispatchQueue.main.asyncAfter(deadline: .now() + (warm ? 0 : Motion.tooltipDelay), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    func hide() {
+    /// The pointer left its control: a waiting tooltip is dropped; a shown one stays `linger` longer, unless
+    /// another control's tooltip takes its place first.
+    private func leave() {
         pending?.cancel()
         pending = nil
         owner = nil
-        if panel?.isVisible == true { lastShown = Date() }
+        guard panel?.isVisible == true, lingering == nil else { return }
+        lingering?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.hide() }
+        lingering = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + TooltipTiming.linger, execute: work)
+    }
+
+    /// Puts the tooltip away now; tooltips stay warm for a moment.
+    func hide() {
+        pending?.cancel()
+        pending = nil
+        lingering?.cancel()
+        lingering = nil
+        owner = nil
+        guard panel?.isVisible == true else { return }
         panel?.orderOut(nil)
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+        shownFor = nil
+        timing.hidden(at: Self.now)
+        write("hide")
+    }
+
+    /// A click, a key or a scroll: the user is getting on with something else. Away, and cold at once.
+    func relax() {
+        let wasWarm = timing.isWarm(at: Self.now)
+        hide()
+        timing.relax()
+        if wasWarm { write("relax") }
+    }
+
+    /// A line of its own in the `-tipLog` file (the `tipwalk` launch action marks its steps with it).
+    func note(_ text: String) { write("· " + text) }
+
+    private func write(_ event: String) {
+        guard let log else { return }
+        log.write(Data(String(format: "%.3f %@\n", Self.now, event).utf8))
     }
 
     private func show(text: String, keys: [String], over view: NSView) {
@@ -78,13 +147,12 @@ final class Tooltips {
         origin.x = min(max(origin.x, screen.minX + Space.xs), screen.maxX - size.width - Space.xs)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         panel.orderFront(nil)
-        lastShown = Date()
-        if monitor == nil {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
-                self?.hide()
-                return event
-            }
-        }
+        // It takes the place of one still lingering from the control before.
+        lingering?.cancel()
+        lingering = nil
+        shownFor = view
+        timing.shown()
+        write("show " + text)
     }
 
     private func makePanel() -> NSPanel {
@@ -150,9 +218,15 @@ private struct TipModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(MenuAnchor(box: anchor))
-            .onHover { inside in
+            // Every move, not only entering: the wait counts from the pointer resting (`TooltipTiming`).
+            .onContinuousHover { phase in
                 guard let view = anchor.view else { return }
-                Tooltips.shared.hovering(inside, view: view, text: text, keys: action.map(Tooltips.keys(for:)) ?? [])
+                let inside: Bool
+                switch phase {
+                case .active: inside = true
+                case .ended: inside = false
+                }
+                Tooltips.shared.hovering(inside, view: view, text: text, keys: inside ? action.map(Tooltips.keys(for:)) ?? [] : [])
             }
             .accessibilityHint(text)
     }
@@ -191,10 +265,15 @@ private final class TipZone: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+        // Moves too, so the wait counts from the pointer resting (`TooltipTiming`).
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self))
     }
 
     override func mouseEntered(with event: NSEvent) {
+        Tooltips.shared.hovering(true, view: self, text: text, keys: action.map(Tooltips.keys(for:)) ?? [])
+    }
+
+    override func mouseMoved(with event: NSEvent) {
         Tooltips.shared.hovering(true, view: self, text: text, keys: action.map(Tooltips.keys(for:)) ?? [])
     }
 

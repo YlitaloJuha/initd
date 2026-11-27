@@ -346,8 +346,9 @@ enum Motion {
     /// How long the line you jumped to stays marked in the reader. It goes at once, without fading.
     static let lineMark = 1.5
     /// The wait before the first tooltip: long enough that passing over an icon shows nothing, short enough that
-    /// resting on it does. Once one is showing, AppKit shows the next icon's tooltip at once.
-    static let tooltipDelay = 0.5
+    /// resting on it does. Ours count it from the pointer resting, then dwell, linger and relax by `TooltipTiming`;
+    /// AppKit's own tooltips get the same first wait (`NSInitialToolTipDelay`).
+    static let tooltipDelay = TooltipTiming.windUp
     /// How far a card rises as it appears.
     static let rise: CGFloat = 8
     /// The scale an overlay starts from.

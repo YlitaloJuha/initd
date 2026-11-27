@@ -67,6 +67,12 @@ extension MainWindowController {
         // "tipsheet:<file.png>": a few tooltips as they show, keys read from the menu (hover can't be scripted).
         case "tipsheet":
             Self.writeTipSheet(to: argument)
+        // "tipwalk": a scripted pass over three views through the tooltip code itself, with its real timers: passing
+        // over (nothing shows), resting (the wind-up), along a row (dwell, no flicker), a short and a long gap, a
+        // click (cold at once), passing while warm. With `-tipLog <file>` every wait, show and hide is written with
+        // its time. It calls the hover handlers directly; no mouse events are made.
+        case "tipwalk":
+            walkTooltips()
         // "glimreport:<file>": what the menu bar item and the status bar show now, and whether the clock runs.
         case "glimreport":
             let lines = [
@@ -81,6 +87,52 @@ extension MainWindowController {
         default: return false
         }
         return true
+    }
+
+    /// The `tipwalk` script: what a pointer would do, as calls at set times from now.
+    private func walkTooltips() {
+        guard let content = window?.contentView else { return }
+        // Three views of the window to hang tooltips on; the walk only needs distinct anchors.
+        var views: [NSView] = []
+        func collect(_ view: NSView) {
+            for sub in view.subviews where views.count < 3 {
+                if sub.frame.width > 20, sub.frame.height > 10, !sub.isHidden { views.append(sub) }
+                collect(sub)
+            }
+        }
+        collect(content)
+        guard views.count == 3 else { return }
+        let tips = Tooltips.shared
+        func at(_ time: TimeInterval, _ step: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + time, execute: step) }
+        func enter(_ view: Int, _ text: String, _ time: TimeInterval) { at(time) { tips.hovering(true, view: views[view], text: text, keys: []) } }
+        func leave(_ view: Int, _ time: TimeInterval) { at(time) { tips.hovering(false, view: views[view], text: "", keys: []) } }
+        func note(_ text: String, _ time: TimeInterval) { at(time) { tips.note(text) } }
+        // A pointer moving across a view: a move every 30 ms, then out.
+        func pass(_ view: Int, _ text: String, from: TimeInterval, to: TimeInterval) {
+            for time in stride(from: from, to: to, by: 0.03) { enter(view, text, time) }
+            leave(view, to)
+        }
+        note("pass over A, cold: nothing shows", 0)
+        pass(0, "A", from: 0, to: 0.3)
+        note("rest on B, cold: shows after the wind-up", 0.4)
+        enter(1, "B", 0.4)
+        leave(1, 1.2)
+        note("on to C within B's linger: swaps after the dwell, no hide between", 1.25)
+        enter(2, "C", 1.25)
+        leave(2, 1.6)
+        note("short gap, rest on D: still warm, the dwell", 1.9)
+        enter(0, "D", 1.9)
+        leave(0, 2.2)
+        note("long gap, rest on E: cold again, the wind-up", 3.0)
+        enter(1, "E", 3.0)
+        note("click: away and cold at once", 3.7)
+        at(3.7) { tips.relax() }
+        note("rest on F just after the click: the wind-up", 3.75)
+        enter(2, "F", 3.75)
+        leave(2, 4.4)
+        note("pass over G while warm: nothing shows", 4.6)
+        pass(0, "G", from: 4.6, to: 4.8)
+        note("done", 5.3)
     }
 
     private static func glimState(_ argument: String) -> Glim.State? {
