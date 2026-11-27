@@ -97,10 +97,11 @@ final class BlockLayoutManager: NSLayoutManager {
             guard let color = value as? NSColor else { return }
             let outdent = (storage.attribute(.block, at: range.location, effectiveRange: nil) as? BlockStyle)?.outdent ?? 0
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            enumerateLineFragments(forGlyphRange: glyphs) { rect, _, container, _, _ in
+            // The used rect's height: the line itself, not the paragraph spacing its block keeps above and below.
+            enumerateLineFragments(forGlyphRange: glyphs) { _, used, container, _, _ in
                 color.setFill()
-                NSRect(x: origin.x + container.lineFragmentPadding - outdent, y: rect.minY + origin.y,
-                       width: self.columnWidth(container) + 2 * outdent, height: rect.height).fill()
+                NSRect(x: origin.x + container.lineFragmentPadding - outdent, y: used.minY + origin.y,
+                       width: self.columnWidth(container) + 2 * outdent, height: used.height).fill()
             }
         }
     }
