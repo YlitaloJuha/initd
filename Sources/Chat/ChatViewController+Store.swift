@@ -26,8 +26,6 @@ extension ChatViewController {
         guard !record.isEmpty else { return }
         sessions.update(record, transcript: data)
         conversation.record = record
-        // What the session started with, so a later restore can say if the house rules changed.
-        PromptLedger.save(conversation.launch.prompt, to: sessions.store.promptURL(record.id))
     }
 
     func restore(_ conversation: Conversation) -> Bool {
@@ -35,9 +33,6 @@ extension ChatViewController {
         guard !Self.startsFresh, let data = sessions.store.transcript(id), let entries = Transcript.decode(data), !entries.isEmpty else { return false }
         for entry in entries { conversation.transcript.append(entry) }
         renderAll(conversation)
-        if let note = PromptLedger.noteOnRestore(conversation.launch.prompt, storedAt: sessions.store.promptURL(id)) {
-            add(.note(kind: .houseRules, text: note), to: conversation)
-        }
         if let session = conversation.record.cliSessionID, !session.isEmpty {
             conversation.session.resume(session)
         }

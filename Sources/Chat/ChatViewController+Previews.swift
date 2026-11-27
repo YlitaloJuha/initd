@@ -153,26 +153,6 @@ extension ChatViewController {
         redraw(index, in: conversation)
     }
 
-    /// Selects `text` in the transcript and chooses "Remember…" from the transcript's own context menu, as a
-    /// right-click would, so the whole path from the menu to the Remember sheet runs.
-    func previewRememberSelection(_ text: String) {
-        guard let conversation = current,
-              let row = conversation.transcript.entries.indices.last(where: { conversation.transcript.entries[$0].plainText.contains(text) })
-        else {
-            appendNote("Nothing in the transcript reads “\(text)”")
-            return
-        }
-        table.scrollRowToVisible(row)
-        guard let textView = (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? TranscriptTextCell)?.textView else { return }
-        let range = (textView.string as NSString).range(of: text)
-        guard range.location != NSNotFound else { return }
-        view.window?.makeFirstResponder(textView)
-        textView.setSelectedRange(range)
-        let menu = transcriptMenu(NSMenu())
-        guard let item = menu.items.first(where: { $0.title == "Remember…" }), let action = item.action else { return }
-        NSApp.sendAction(action, to: item.target, from: item)
-    }
-
     /// Scrolls the transcript to its top, to picture the start of a long conversation.
     func previewScrollToTop() {
         table.scrollRowToVisible(0)

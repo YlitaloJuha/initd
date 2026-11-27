@@ -73,10 +73,6 @@ enum SessionMigration {
             model: meta?.model, effort: meta?.effort, cliSessionID: session.flatMap { $0.isEmpty ? nil : $0 },
             turns: max(summary.turns, 1)
         )
-        if let prompt = try? Data(contentsOf: url("prompt")) {
-            try? FileManager.default.createDirectory(at: store.folder.appendingPathComponent(record.id), withIntermediateDirectories: true)
-            try? prompt.write(to: store.promptURL(record.id), options: .atomic)
-        }
         return store.save(record, transcript: transcript) ? record : nil
     }
 
@@ -88,10 +84,6 @@ enum SessionMigration {
                 repo: repo.path, title: item.turns > 0 ? item.title : untitled, created: item.started, lastUsed: item.archived,
                 cliSessionID: item.sessionID, archived: true, turns: max(item.turns, 1)
             )
-            if let prompt = archive.prompt(of: item.id) {
-                try? FileManager.default.createDirectory(at: store.folder.appendingPathComponent(record.id), withIntermediateDirectories: true)
-                try? prompt.write(to: store.promptURL(record.id), options: .atomic)
-            }
             store.save(record, transcript: transcript)
         }
     }

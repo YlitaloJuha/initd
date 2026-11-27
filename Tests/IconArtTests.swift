@@ -34,6 +34,6 @@ final class IconArtTests: XCTestCase {
         for (symbol, name) in IconArt.symbols {
             XCTAssertFalse(IconArt.parts(name).isEmpty, "\(symbol)")
         }
-        XCTAssertEqual(IconArt.symbols["house"], .home)
+        XCTAssertEqual(IconArt.symbols["arrow.triangle.pull"], .pullRequest)
     }
 }

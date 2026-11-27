@@ -5,7 +5,7 @@ final class TurnContextTests: XCTestCase {
     private let root = "/Users/dev/demo"
     private let readme = ContextItem(kind: .file, value: "/Users/dev/demo/README.md", title: "README.md")
     private let page = ContextItem(kind: .page, value: "http://localhost:8000/runs/88213", title: "CI run 88213")
-    private let quote = ContextItem(kind: .quote, value: "Tests never sleep and never read the wall clock.", title: "From house-rules.md", quoteID: "7f3a91c2")
+    private let quote = ContextItem(kind: .quote, value: "Tests never sleep and never read the wall clock.", title: "From CLAUDE.md", quoteID: "7f3a91c2")
 
     func testNothingChangedGivesNoBlock() {
         let delta = TurnContext.delta(announced: [readme.key, page.key], pins: [readme, page])
@@ -22,7 +22,7 @@ final class TurnContextTests: XCTestCase {
         <context>
         <file path="README.md"/>
         <page url="http://localhost:8000/runs/88213" title="CI run 88213"/>
-        <pasted id="7f3a91c2" from="From house-rules.md">
+        <pasted id="7f3a91c2" from="From CLAUDE.md">
         Tests never sleep and never read the wall clock.
         </pasted id="7f3a91c2">
         </context>

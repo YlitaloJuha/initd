@@ -263,7 +263,7 @@ struct HeaderAction: View {
     }
 }
 
-/// The top of an overview screen (Catch-up, Home, Pull requests): a `display` title in `strong`, an optional
+/// The top of an overview screen (Pull requests): a `display` title in `strong`, an optional
 /// `reading` subtitle in `muted`, and optional trailing content (a loading spinner, one ghost button).
 struct ScreenHeader<Trailing: View>: View {
     let title: String

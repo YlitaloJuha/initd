@@ -25,41 +25,14 @@ final class WorkspaceStore: ObservableObject {
     /// The worktree of the session in front, when it has one of its own (`MainWindowController.followWorkingCopy`).
     @Published var sessionWorkingCopy: Repo?
     /// Where files are read and git runs for what is in front: the session's own worktree, else the repo's folder.
-    /// The session list, the repo picker and Health stay with the repo (`activeRepo`).
+    /// The session list, the repo picker and the Problems checks stay with the repo (`activeRepo`).
     var activeWorkingCopy: Repo? { sessionWorkingCopy ?? activeRepo }
-    /// Path of the home repo; an empty string means "none", nil means "pick the repo called home".
-    @Published private(set) var homeID: Repo.ID? = UserDefaults.standard.string(forKey: "homeRepo")
 
     /// True once the chosen folder has been scanned, so "no repos" is never said while still looking.
     @Published private(set) var scanned = false
 
     var state: WorkspaceState { WorkspaceState.of(root: root, scanned: scanned, repoCount: repos.count) }
 
-    /// `-noHome YES`: behave as if there were no home repo (for screenshots of the set-up).
-    private static let noHome = UserDefaults.standard.bool(forKey: "noHome")
-
-    var home: Repo? {
-        if homeID == "" || Self.noHome { return nil }
-        return repos.first { $0.id == homeID } ?? repos.first { $0.name == "home" }
-    }
-
-    /// Home ▸ Use an existing repo…
-    func useAsHome(_ repo: Repo) {
-        homeID = repo.id
-        UserDefaults.standard.set(homeID, forKey: "homeRepo")
-    }
-
-    /// After Home ▸ Create home repo: list the new repo and make it home.
-    func adoptHome(at url: URL) {
-        homeID = url.standardizedFileURL.path
-        UserDefaults.standard.set(homeID, forKey: "homeRepo")
-        refresh()
-    }
-
-    func toggleHome(_ repo: Repo) {
-        homeID = home?.id == repo.id ? "" : repo.id
-        UserDefaults.standard.set(homeID, forKey: "homeRepo")
-    }
     /// The repo picked last, kept between launches, so the picker and the session list have a repo before one is
     /// picked again.
     private(set) var lastRepoID: Repo.ID? = UserDefaults.standard.string(forKey: "lastRepo") {
@@ -71,11 +44,6 @@ final class WorkspaceStore: ObservableObject {
 
     /// A sidebar row that is not a repo: the pull request desk.
     static let pullRequestsID = "initd.pull-requests"
-    /// The home screen: what changed while you were away.
-    static let catchUpID = "initd.catch-up"
-    var showingCatchUp: Bool { selectedID == Self.catchUpID }
-    /// Overview screens that are not repos.
-    static let homeScreenID = "initd.home"
     private static let rootKey = "workspaceRoot"
 
     var selected: Repo? { repos.first { $0.id == selectedID } }
@@ -109,8 +77,10 @@ final class WorkspaceStore: ObservableObject {
                 // `-repo <name>` picks a repo on launch.
                 let wanted = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["repo"] as? String
                 if self.selectedID == nil {
-                    // Open on the catch-up, unless a repo was asked for.
-                    self.selectedID = wanted.flatMap { name in found.first { $0.name == name }?.id } ?? Self.catchUpID
+                    // Open on the repo asked for, else the one picked last, else the first.
+                    let named = wanted.flatMap { name in found.first { $0.name == name } }
+                    let last = found.first { $0.id == self.lastRepoID }
+                    self.selectedID = (named ?? last ?? found.first)?.id
                 }
             }
         }

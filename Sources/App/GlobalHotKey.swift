@@ -36,13 +36,3 @@ final class GlobalHotKey {
         hotKeyHandlers[id] = nil
     }
 }
-
-/// The user's home repo holds what is theirs rather than a project's. Its rules are given to every session.
-enum HouseRules {
-    private static let names = ["house-rules.md", "HOUSE_RULES.md", "CLAUDE.md"]
-
-    /// The file only: what sessions are given from it is decided by `SessionAssembler`, which never cuts silently.
-    static func file(in home: URL) -> URL? {
-        names.map { home.appendingPathComponent($0) }.first { FileManager.default.fileExists(atPath: $0.path) }
-    }
-}

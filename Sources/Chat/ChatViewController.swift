@@ -157,13 +157,13 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     }
 
     /// Brings a session forward, making its conversation (and restoring what it said) the first time.
-    func show(session record: SessionRecord, repo: Repo, home: URL?) {
+    func show(session record: SessionRecord, repo: Repo) {
         loadViewIfNeeded()
         if current?.target.id == record.id {
             refresh() // the repo may have changed branch underneath the same conversation
             return
         }
-        let conversation = conversations[record.id] ?? makeConversation(ChatTarget(repo: repo, session: record, home: home), record: record)
+        let conversation = conversations[record.id] ?? makeConversation(ChatTarget(repo: repo, session: record), record: record)
         current = conversation
         conversation.lastShown = Date()
         table.reloadData()
@@ -185,19 +185,19 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
     /// The session a repo shows when it is picked: the one in front if it is this repo's own, else the repo's most
     /// recently used one, else a new draft.
-    func showRepo(_ repo: Repo, home: URL?) {
+    func showRepo(_ repo: Repo) {
         if let current, current.target.repo.id == repo.id, !current.target.isReadOnly {
             refresh()
             return
         }
-        show(session: SessionOrder.latest(sessions.records, repo: repo.id) ?? draft(in: repo), repo: repo, home: home)
+        show(session: SessionOrder.latest(sessions.records, repo: repo.id) ?? draft(in: repo), repo: repo)
     }
 
     /// The session about someone else's branch, read-only: the latest one, else a new draft.
-    func showReadOnly(_ repo: Repo, ref: String, author: String?, home: URL?) {
+    func showReadOnly(_ repo: Repo, ref: String, author: String?) {
         let existing = sessions.records.filter { $0.repo == repo.id && !$0.archived && $0.readOnlyRef == ref }
             .sorted(by: SessionOrder.newestFirst).first
-        show(session: existing ?? draft(in: repo, readOnly: (ref, author)), repo: repo, home: home)
+        show(session: existing ?? draft(in: repo, readOnly: (ref, author)), repo: repo)
     }
 
     /// The repo's empty session, if one waits already, else a new one. Drafts are not written until a message is sent.
@@ -222,7 +222,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
             guard let self, let conversation else { return }
             self.handle(event, in: conversation)
         }
-        // The house rules and the read-only notice show in the empty conversation, and go into the transcript
+        // The read-only notice shows in the empty conversation, and goes into the transcript
         // above the first message (`startTurn`).
         _ = restore(conversation)
         // Split off and not yet started: its first launch takes a copy of the parent's Claude session.

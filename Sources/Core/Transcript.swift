@@ -43,7 +43,8 @@ struct TurnFooter: Codable, Equatable {
     var failed = false
 }
 
-/// What a note is about; each kind has its own small glyph.
+/// What a note is about; each kind has its own small glyph. `houseRules` is no longer written; it stays so that
+/// conversations saved with a house-rules note still load.
 enum NoteKind: String, Codable {
     case info, houseRules, readOnly, declined, answered, stopped, context, retry
 
@@ -154,7 +155,7 @@ final class Transcript {
         self.entries = entries
     }
 
-    /// Notes never count: a conversation with only the house-rules note is still empty.
+    /// Notes never count: a conversation with only the read-only note is still empty.
     var hasTurns: Bool {
         entries.contains { [.prompt, .reply, .steps, .legacy].contains($0.kind) }
     }

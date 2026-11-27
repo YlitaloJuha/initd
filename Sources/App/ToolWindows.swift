@@ -191,23 +191,96 @@ struct PinsPanel: View {
     }
 }
 
-/// The Problems tool window. A stub for now: health findings are the obvious first source.
+/// The Problems tool window: what the repo checks (`HealthChecks`) find wrong in the repo in front, most serious
+/// first, each with its fix prompt. Checks only read files and ask git, off the main thread; they run when a repo is
+/// first shown here, when asked, and quietly again after a Claude turn ends there.
 struct ProblemsPanel: View {
-    var checkHealth: () -> Void
+    @ObservedObject var workspace: WorkspaceStore
+    @ObservedObject var activity: ActivityModel
+    @ObservedObject private var health = HealthStore.shared
+    @AppStorage(HealthSettings.plcSafetyFolders) private var safetyFolders = ""
+    var askFix: (HealthResult, Repo) -> Void
+
+    private var repo: Repo? { workspace.activeRepo }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            ToolHeader("Problems")
-            // A bottom panel is short: one line and one button, not a centred empty state.
-            HStack(spacing: Space.m) {
-                Icon("checkmark").foregroundStyle(Color.themeAdded)
-                Text("No problems in the open files.").textStyle(TextStyle.body).foregroundStyle(Color.themeMuted)
-                Button("Check repo health", action: checkHealth).buttonStyle(.flat(.secondary, .compact))
+        VStack(alignment: .leading, spacing: 0) {
+            ToolHeader(title: "Problems") {
+                if let repo {
+                    Button { health.check(repo) } label: { Icon("arrow.clockwise").foregroundStyle(Color.themeMuted) }
+                        .buttonStyle(.flat(.ghost, .compact))
+                        .disabled(health.checking.contains(repo.id))
+                        .tip("Check \(repo.name) again")
+                        .accessibilityLabel("Check again")
+                }
             }
-            .padding(.horizontal, Metric.sidebarInset)
+            if let repo { list(repo) } else { line("checkmark", Color.themeMuted, "Choose a repo to check it.") }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.themeSide)
+        .task(id: repo?.id) { if let repo, health.entries[repo.id] == nil { health.check(repo) } }
+        .onChange(of: safetyFolders) { _, _ in if let repo { health.check(repo) } }
+        // A turn that ends may have fixed something (or broken it): check again, quietly.
+        .onChange(of: repo.map { activity.repos[$0.id] != nil } ?? false) { wasRunning, running in
+            if wasRunning, !running, let repo { health.check(repo) }
+        }
+    }
+
+    @ViewBuilder private func list(_ repo: Repo) -> some View {
+        if let report = health.report(for: repo.id) {
+            let failing = report.results.filter { $0.state == .fails }
+                .sorted { ($0.isAlarm ? 0 : $0.priority == .must ? 1 : 2) < ($1.isAlarm ? 0 : $1.priority == .must ? 1 : 2) }
+            if failing.isEmpty {
+                line("checkmark", Color.themeAdded, "No problems in \(repo.name).")
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(failing) { row($0, repo: repo) }
+                    }
+                }
+                .scrollIndicators(.never)
+            }
+        } else {
+            line("arrow.clockwise", Color.themeMuted, "Checking \(repo.name)…")
+        }
+    }
+
+    private func row(_ result: HealthResult, repo: Repo) -> some View {
+        let busy = activity.repos[repo.id] != nil
+        return HStack(spacing: Space.m) {
+            Icon("exclamationmark.triangle")
+                .foregroundStyle(result.priority == .must ? Color.themeRemoved : Color.themeModified)
+            Text(result.check.title).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
+                .fixedSize()
+            Text((try? AttributedString(markdown: result.line)) ?? AttributedString(result.line))
+                .textStyle(TextStyle.body).foregroundStyle(Color.themeMuted).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: Space.s)
+            if result.fix != nil {
+                Button("Ask Claude to fix") { askFix(result, repo) }
+                    .buttonStyle(.flat(.secondary, .compact))
+                    .disabled(busy)
+                    .tip(busy ? "Claude is working in \(repo.name)" : "Sends a fix prompt to this repo's conversation; Claude proposes before it changes anything")
+            }
+            Button("Not useful") { health.hide(result.id, in: repo.id) }
+                .buttonStyle(.flat(.ghost, .compact))
+                .tip("Hide this check for \(repo.name); Settings ▸ Checks shows it again")
+                .accessibilityLabel("Not useful: hide \(result.check.title) for \(repo.name)")
+        }
+        .padding(.horizontal, Metric.sidebarInset)
+        .frame(minHeight: Metric.row)
+        .tip(result.check.why)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(result.check.title): \(result.line)")
+    }
+
+    /// A bottom panel is short: one line, not a centred empty state.
+    private func line(_ symbol: String, _ colour: Color, _ text: String) -> some View {
+        HStack(spacing: Space.m) {
+            Icon(symbol).foregroundStyle(colour)
+            Text(text).textStyle(TextStyle.body).foregroundStyle(Color.themeMuted)
+        }
+        .padding(.horizontal, Metric.sidebarInset)
+        .frame(minHeight: Metric.row)
     }
 }
 

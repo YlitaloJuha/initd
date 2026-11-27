@@ -66,8 +66,6 @@ enum ComposerRequest {
 enum ComposerCommand: Equatable {
     /// Sent to Claude as written (slash commands included).
     case message(String)
-    /// `/remember <text>`: kept by the app as a lesson; never sent to the CLI.
-    case remember(String)
     /// `/model` or `/effort` with no argument: open the composer's menu instead of sending.
     case openModelMenu
     case openEffortMenu
@@ -78,7 +76,6 @@ enum ComposerCommand: Equatable {
         let name = trimmed.dropFirst().prefix { !$0.isWhitespace }
         let argument = trimmed.dropFirst(name.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)
         switch (name, argument.isEmpty) {
-        case ("remember", _): return .remember(argument)
         case ("model", true): return .openModelMenu
         case ("effort", true): return .openEffortMenu
         default: return .message(trimmed)
@@ -91,12 +88,7 @@ enum SlashCompletion {
     struct Item: Equatable {
         let name: String
         let detail: String?
-        /// Handled by initd itself rather than the CLI.
-        var isAppCommand = false
     }
-
-    /// Commands the app handles itself; they are listed with the CLI's.
-    static let appCommands = [Item(name: "remember", detail: "Keep a lesson in the home repo", isAppCommand: true)]
 
     /// Short descriptions of the CLI's built-in commands the app knows. Others are listed by name only.
     static let descriptions: [String: String] = [
@@ -131,11 +123,10 @@ enum SlashCompletion {
     }
 
     /// Commands matching `query`, best first, at most `limit`. Prefix matches come before fuzzy ones; ties keep the
-    /// order given, which puts app commands and well-known commands first.
+    /// order given, which puts well-known commands first.
     static func filter(_ commands: [String], skills: [String] = [], query: String, limit: Int = 8) -> [Item] {
         var seen = Set<String>()
         var all: [Item] = []
-        for item in appCommands where seen.insert(item.name).inserted { all.append(item) }
         for name in commands + skills where seen.insert(name).inserted {
             all.append(Item(name: name, detail: descriptions[name] ?? (skills.contains(name) && !commands.contains(name) ? "Skill" : nil)))
         }

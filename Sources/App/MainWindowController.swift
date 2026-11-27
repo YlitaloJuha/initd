@@ -41,7 +41,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let pullRequests: PullRequestStore
     let deskActions: DeskActions
     let sidebarActions: SidebarActions
-    let catchUp: CatchUpStore
     let files: FilesModel
     let pins: PinStore
     let branches = BranchController()
@@ -65,7 +64,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let activity = ActivityModel()
         let pullRequests = PullRequestStore()
         let deskActions = DeskActions()
-        let catchUp = CatchUpStore()
         let status = StatusBarModel()
 
         let files = FilesModel()
@@ -81,15 +79,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         sidebarItem.holdingPriority = .defaultLow + 1
 
         let desk = PaneHost(rootView: PullRequestDesk(store: pullRequests) { deskActions.discuss?($0) })
-        // Before there are repos, catch-up's place shows first launch or "no repos" (WorkspaceGate, FirstLaunch.swift).
-        let home = PaneHost(rootView: WorkspaceGate(workspace: store) {
-            CatchUpView(store: catchUp, workspace: store, sessions: chat.sessions, activity: activity,
-                        act: { deskActions.triage?($0) }, refresh: { deskActions.refresh?() }, openRepo: { deskActions.open?($0) })
-        })
+        // Before there are repos: first launch, or "no repos" (WorkspaceGate, FirstLaunch.swift).
+        let welcome = PaneHost(rootView: WorkspaceGate(workspace: store) { Color.themeBackground })
         let reader = ReaderViewController()
-        let homeRepo = PaneHost(rootView: HomeView(store: store))
-        let main = MainAreaViewController(reader: reader, conversation: chat,
-                                          overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .health: Self.makeHealthPane(workspace: store, activity: activity)])
+        let main = MainAreaViewController(reader: reader, conversation: chat, overlays: [.desk: desk, .welcome: welcome])
         let mainItem = NSSplitViewItem(viewController: main)
         mainItem.minimumThickness = Metric.paneMinWidth
         mainItem.holdingPriority = .defaultLow - 1
@@ -97,7 +90,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
         // Below the conversation: run output and problems.
         let runOutput = RunOutputViewController()
-        let problems = PaneHost(rootView: ProblemsPanel { NSApp.sendAction(#selector(MainWindowController.showHealth(_:)), to: nil, from: nil) })
+        let problems = PaneHost(rootView: ProblemsPanel(workspace: store, activity: activity) { result, repo in
+            MainWindowController.owning(workspace: store)?.askHealthFix(result, in: repo)
+        })
         let bottomPanel = ToolPanelHost([.run: runOutput, .problems: problems])
         let bottomItem = NSSplitViewItem(viewController: bottomPanel)
         bottomItem.minimumThickness = Metric.bottomPanelMin
@@ -180,7 +175,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.pullRequests = pullRequests
         self.deskActions = deskActions
         self.sidebarActions = sidebarActions
-        self.catchUp = catchUp
         self.files = files
         self.pins = pins
         super.init(window: window)
@@ -233,7 +227,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self?.ask(prompt, remote: note.userInfo?["remote"] as? Bool ?? false)
         }
         // Shortcuts actions.
-        NotificationCenter.default.addObserver(forName: .intentCatchUp, object: nil, queue: .main) { [weak self] _ in self?.showCatchUp(nil) }
         NotificationCenter.default.addObserver(forName: .intentAsk, object: nil, queue: .main) { [weak self] note in
             guard let self, let name = note.userInfo?["repo"] as? String, let message = note.userInfo?["message"] as? String,
                   let repo = self.store.repos.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
@@ -245,15 +238,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             }
         }
         browser.onPin = { [weak self] address, title in self?.pin(Pin(kind: .page, title: title, value: address)) }
-        deskActions.open = { [weak self] repo in self?.store.selectedID = repo.id }
-        deskActions.refresh = { [weak self] in self?.loadCatchUp(fetch: false) }
-        deskActions.rebase = { [weak self] item in
-            guard let self else { return }
-            self.store.selectedID = item.repo.id
-            DispatchQueue.main.async {
-                self.chat.send("Rebase this branch onto \(item.base). If there are conflicts, stop and explain each one before resolving anything.")
-            }
-        }
 
         // What Claude is doing is shown by the status bar and, while the conversation is out of view, by the
         // reader's chip; no longer in the window subtitle.
@@ -273,11 +257,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         branches.onSwitched = { [weak self] in self?.store.refresh() }
         branches.onViewOwn = { [weak self] in
             guard let self, let repo = self.store.selected else { return }
-            self.chat.showRepo(repo, home: self.store.home?.url)
+            self.chat.showRepo(repo)
         }
         branches.onViewReadOnly = { [weak self] branch in
             guard let self, let repo = self.store.selected else { return }
-            self.chat.showReadOnly(repo, ref: branch.name, author: branch.author, home: self.store.home?.url)
+            self.chat.showReadOnly(repo, ref: branch.name, author: branch.author)
         }
 
         // Script output goes to the Run tool window, which comes forward as a run starts.
@@ -301,18 +285,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func showSelection() {
-        if store.root == nil { // first launch: the catch-up pane shows the welcome (MainWindowController+FirstLaunch.swift)
-            showOverview(.home, title: "initd")
+        // First launch, or a folder with no repos: the welcome says what to do (FirstLaunch.swift).
+        switch store.state {
+        case .noWorkspace, .noRepos:
+            showOverview(.welcome, title: "initd")
             return
-        }
-        if store.selectedID == WorkspaceStore.homeScreenID {
-            showOverview(.homeRepo, title: "Home repo")
-            return
-        }
-        if store.showingCatchUp {
-            showOverview(.home, title: "Home")
-            loadCatchUp(fetch: catchUp.checked == nil)
-            return
+        case .scanning, .ready:
+            break
         }
         if store.showingPullRequests {
             showOverview(.desk, title: "Pull requests")
@@ -325,9 +304,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         // The session first: whether it has a worktree of its own decides where files, changes and git are read.
         if let repo, let id = store.pendingSessionID, let record = chat.sessions.record(id), record.repo == repo.id {
             store.pendingSessionID = nil
-            chat.show(session: record, repo: repo, home: store.home?.url)
+            chat.show(session: record, repo: repo)
         } else if let repo {
-            chat.showRepo(repo, home: store.home?.url)
+            chat.showRepo(repo)
         } else {
             chat.showNothing()
         }
@@ -420,19 +399,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         return result.ok ? Int(result.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
     }
 
-    func loadCatchUp(fetch: Bool) {
-        let repos = store.repos
-        Task { await catchUp.load(repos, fetch: fetch) }
-        // Catch-up lists the pull requests that wait on you (`-prFixture YES` reads the fixture instead of gh).
-        if !pullRequests.loaded { Task { await pullRequests.load() } }
-    }
-
     func open(conversation id: String) {
         guard let record = chat.sessions.record(id), let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
         window?.makeKeyAndOrderFront(nil)
         store.selectedID = repo.id
         main.reveal(.conversation)
-        DispatchQueue.main.async { self.chat.show(session: record, repo: repo, home: self.store.home?.url) }
+        DispatchQueue.main.async { self.chat.show(session: record, repo: repo) }
     }
 
     func discuss(_ request: PullRequest) {
@@ -510,8 +482,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         reader.onLocalLink = { [weak self] url in self?.openInSideBrowser(url) }
     }
 
-    /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from Home or a pin
-    /// may live in another one). A file in no repo opens among the active repo's tabs.
+    /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from a pin may
+    /// live in another one). A file in no repo opens among the active repo's tabs.
     func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil) {
         let path = ReaderPaths.normal(path)
         // A file in the session's own worktree opens there; the repo it belongs to is already the one showing.
@@ -595,17 +567,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         store.mode = .repos
         store.selectedID = WorkspaceStore.pullRequestsID
         Task { await pullRequests.load() }
-    }
-
-    @objc func showCatchUp(_ sender: Any?) {
-        store.mode = .repos
-        store.selectedID = WorkspaceStore.catchUpID
-    }
-
-    /// File ▸ Use as Home Repo. New sessions pick up its house rules; running ones keep what they started with.
-    @objc func toggleHome(_ sender: Any?) {
-        guard let repo = store.selected else { return }
-        store.toggleHome(repo)
     }
 
     @objc func showRepos(_ sender: Any?) { showTool(.sessions) }
@@ -744,9 +705,4 @@ extension NSView {
 /// Lets the SwiftUI desk call back into the window controller, which does not exist yet when the view is built.
 final class DeskActions {
     var discuss: ((PullRequest) -> Void)?
-    var open: ((Repo) -> Void)?
-    var rebase: ((RepoNews) -> Void)?
-    var refresh: (() -> Void)?
-    /// A catch-up row's one action.
-    var triage: ((Triage.Action) -> Void)?
 }

@@ -32,13 +32,11 @@ final class ComposerControlsTests: XCTestCase {
     // MARK: Commands the app answers
 
     func testComposerCommands() {
-        XCTAssertEqual(ComposerCommand.parse("/remember Tests never sleep."), .remember("Tests never sleep."))
-        XCTAssertEqual(ComposerCommand.parse("/remember"), .remember(""))
         XCTAssertEqual(ComposerCommand.parse("/model"), .openModelMenu)
         XCTAssertEqual(ComposerCommand.parse(" /effort "), .openEffortMenu)
         XCTAssertEqual(ComposerCommand.parse("/model opus"), .message("/model opus"), "with an argument it goes to the CLI")
         XCTAssertEqual(ComposerCommand.parse("/compact"), .message("/compact"))
-        XCTAssertEqual(ComposerCommand.parse("/rememberance"), .message("/rememberance"))
+        XCTAssertEqual(ComposerCommand.parse("/remember this"), .message("/remember this"), "the app has no commands of its own beyond the menus")
         XCTAssertEqual(ComposerCommand.parse("Fix the bug"), .message("Fix the bug"))
     }
 
@@ -58,8 +56,7 @@ final class ComposerControlsTests: XCTestCase {
         XCTAssertEqual(names("co"), ["cost", "compact", "context", "code-review"], "prefix matches, shortest first")
         XCTAssertEqual(names("rev"), ["code-review", "security-review"], "then names containing the text")
         XCTAssertEqual(names("cmpct"), ["compact"], "then fuzzy")
-        XCTAssertEqual(names("rem"), ["remember"], "the app's own command is listed")
-        XCTAssertEqual(names("").first, "remember")
+        XCTAssertEqual(names("").first, "clear", "in the order given")
         XCTAssertEqual(SlashCompletion.filter(Array(repeating: "x", count: 1) + (1...20).map { "c\($0)" }, query: "c").count, 8, "at most eight rows")
         XCTAssertEqual(names("zzz"), [])
         let compact = SlashCompletion.filter(commands, query: "compact").first
@@ -70,7 +67,7 @@ final class ComposerControlsTests: XCTestCase {
     // MARK: Launch
 
     func testArgvHasExactlyOneSettingsAndOnePermissionMode() {
-        let inputs = SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", homePath: "/Users/dev/home", readOnly: nil)
+        let inputs = SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", readOnly: nil)
         let options = LaunchOptions(disableAllHooks: true, model: "haiku", effort: "high", permissionMode: "manual")
         let argv = SessionAssembler.processArguments(resume: "abc", launch: SessionAssembler.launch(inputs, options), extra: [])
         XCTAssertEqual(argv.filter { $0 == "--settings" }.count, 1)
@@ -87,7 +84,7 @@ final class ComposerControlsTests: XCTestCase {
     }
 
     func testArgvWithoutChoicesLeavesThemToClaudeCode() {
-        let inputs = SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", homePath: nil, readOnly: nil)
+        let inputs = SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", readOnly: nil)
         let argv = SessionAssembler.processArguments(resume: nil, launch: SessionAssembler.launch(inputs, LaunchOptions(permissionMode: "plan")))
         XCTAssertFalse(argv.contains("--settings"), "no hooks setting, no settings flag")
         XCTAssertFalse(argv.contains("--model"))
@@ -98,7 +95,7 @@ final class ComposerControlsTests: XCTestCase {
 
     /// A split-off session resumes a copy of its parent: `--fork-session` goes with `--resume`, and never alone.
     func testForkGoesOnlyWithResume() {
-        let inputs = SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", homePath: nil, readOnly: nil)
+        let inputs = SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", readOnly: nil)
         let launch = SessionAssembler.launch(inputs, LaunchOptions(permissionMode: "default"))
         let forked = SessionAssembler.processArguments(resume: "parent-1", fork: true, launch: launch)
         XCTAssertEqual(value(after: "--resume", in: forked), "parent-1")

@@ -390,7 +390,6 @@ final class HealthChecksTests: XCTestCase {
             for word in check.why.split(whereSeparator: { !$0.isLetter }) where word.count >= 5 && word == word.uppercased() {
                 XCTAssertTrue(allowedCaps.contains(String(word)), "\(check.id): \(word)")
             }
-            for source in check.sources { XCTAssertTrue(TeachingSources.all.contains(source), "\(check.id): \(source.url)") }
         }
         XCTAssertEqual(HealthCatalog.all.filter(\.alarm).map(\.id), ["S1", "S2"], "only a committed secret may mark the sidebar")
     }

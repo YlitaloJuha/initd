@@ -150,8 +150,6 @@ extension MainWindowController {
         let model = toolbarModel
         let repo = store.activeRepo
         if model.repo != repo?.name { model.repo = repo?.name }
-        let isHome = repo != nil && repo?.id == store.home?.id
-        if model.repoIsHome != isHome { model.repoIsHome = isHome }
         let others = activity.states.contains { $0.key != repo?.id && $0.value.state.needsYou }
         if model.otherRepoNeedsYou != others { model.otherRepoNeedsYou = others }
         if model.branch != branches.title { model.branch = branches.title }

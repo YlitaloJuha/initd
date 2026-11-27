@@ -49,7 +49,6 @@ enum MainMenu {
 
     private static func file(_ m: NSMenu) {
         add(m, "Open Workspace…", #selector(AppDelegate.openWorkspace(_:)), "o")
-        add(m, "Use Selected Repo as Home", #selector(MainWindowController.toggleHome(_:)))
         m.addItem(.separator())
         // The file selected in the explorer.
         add(m, "Run", #selector(MainWindowController.runSelectedFile(_:)), "r", [.command, .shift])
@@ -112,12 +111,10 @@ enum MainMenu {
         m.addItem(.separator())
         add(m, "Next That Needs You", #selector(MainWindowController.showNextNeedingYou(_:)), "j") // ⌘J
         m.addItem(.separator())
-        add(m, "Home", #selector(MainWindowController.showCatchUp(_:)), "0")
         add(m, "Repos", #selector(MainWindowController.showRepos(_:)), "1")
         add(m, "Files", #selector(MainWindowController.focusFileTree(_:)), "2")
-        add(m, "Home Repo", #selector(MainWindowController.showHomeScreen(_:)), "9")
         add(m, "Pull Requests", #selector(MainWindowController.showPullRequests(_:)), "p", [.command, .shift])
-        add(m, "Repo Health", #selector(MainWindowController.showHealth(_:)), "h", [.command, .shift])
+        add(m, "Problems", #selector(MainWindowController.showProblems(_:)), "h", [.command, .shift])
     }
 
     private static func session(_ m: NSMenu) {

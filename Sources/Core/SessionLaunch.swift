@@ -5,9 +5,6 @@ import Foundation
 struct LaunchOptions: Equatable {
     /// Turns off Claude Code hooks for this session, so only initd answers permission prompts.
     var disableAllHooks = false
-    /// Denies Edit and Write inside the home repo to sessions in other repos. The `//` absolute-path rule syntax is
-    /// not verified against the CLI yet, so the app leaves this off for now.
-    var protectHome = false
     var model: String?
     var effort: String?
     /// "plan", "manual", …; the one `--permission-mode` of the launch.
@@ -30,11 +27,9 @@ extension SessionAssembler {
     static func launch(_ inputs: SessionInputs, _ options: LaunchOptions = LaunchOptions()) -> SessionLaunch {
         let prompt = prompt(inputs)
         var arguments: [String] = []
-        // The home repo is readable from every session, so Claude can look up its wiki and skills.
-        if let home = inputs.homePath, !inputs.isHome { arguments += ["--add-dir", home] }
         if inputs.readOnly != nil { arguments += ["--disallowedTools"] + readOnlyBlockedTools }
         if !prompt.text.isEmpty { arguments += ["--append-system-prompt", prompt.text] }
-        let settings = settingsJSON(inputs, options)
+        let settings = settingsJSON(options)
         if let settings { arguments += ["--settings", settings] }
         if let mode = options.permissionMode, !mode.isEmpty { arguments += ["--permission-mode", mode] }
         if let model = options.model, !model.isEmpty { arguments += ["--model", model] }
@@ -43,22 +38,9 @@ extension SessionAssembler {
     }
 
     /// One JSON object for `--settings`, built as a dictionary so keys are merged rather than strings joined.
-    static func settingsJSON(_ inputs: SessionInputs, _ options: LaunchOptions) -> String? {
+    static func settingsJSON(_ options: LaunchOptions) -> String? {
         var settings: [String: Any] = [:]
         if options.disableAllHooks { settings["disableAllHooks"] = true }
-        var deny: [String] = []
-        if options.protectHome, let home = inputs.homePath, !inputs.isHome {
-            // Claude Code reads a rule path starting with "//" as absolute from the filesystem root.
-            let root = "/" + home
-            deny += ["Edit(\(root)/**)", "Write(\(root)/**)"]
-        }
-        // The repo's forbidden files, refused by the CLI itself, so they hold in every permission mode (checked against
-        // 2.1.332: `Write(**/AGENTS.md)` stops a write in accept-edits mode). A name matches in any folder.
-        for rule in inputs.policy.forbiddenFiles where inputs.readOnly == nil {
-            let pattern = rule.contains("/") ? rule : "**/" + rule
-            deny += ["Edit(\(pattern))", "Write(\(pattern))"]
-        }
-        if !deny.isEmpty { settings["permissions"] = ["deny": deny] }
         guard !settings.isEmpty,
               let data = try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
         else { return nil }

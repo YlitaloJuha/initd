@@ -22,9 +22,6 @@ extension ChatViewController {
         guard !prompt.isEmpty else { return }
         // Commands the app answers itself never reach the CLI.
         switch ComposerCommand.parse(prompt) {
-        case .remember(let lesson):
-            links.remember?(lesson)
-            return
         case .openModelMenu:
             composer.showModelMenu(nil)
             return
@@ -312,15 +309,14 @@ enum ChipSource: Equatable {
     case unpinned(String)
 }
 
-/// The window's side of sending: pins live in the right pane, Remember is a sheet over the window, and the status
-/// bar shows what the conversation says about Claude. Closures, so the pane never holds the window.
+/// The window's side of sending: pins live in the right pane, and the status bar shows what the conversation says
+/// about Claude. Closures, so the pane never holds the window.
 final class ChatLinks {
     fileprivate static var key = 0
     var pins: ((_ conversationID: String) -> [Pin])?
     var removePin: ((Pin, _ conversationID: String) -> Void)?
     var announced: ((_ conversationID: String) -> Set<String>)?
     var setAnnounced: ((Set<String>, _ conversationID: String) -> Void)?
-    var remember: ((String) -> Void)?
     var statusChanged: (() -> Void)?
     /// "Review changes": the review document in the reader, for a turn (nil: no turn, the other scopes only).
     var openReview: ((TurnRecord?, ReviewScope) -> Void)?

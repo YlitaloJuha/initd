@@ -34,7 +34,7 @@ final class HealthStore: ObservableObject {
     private var lastSecrets: [Repo.ID: [HealthResult]] = [:]
 
     init(defaults: UserDefaults = .standard) {
-        hidden = HealthHidden(stored: defaults.dictionary(forKey: TeachingSettings.hiddenChecks))
+        hidden = HealthHidden(stored: defaults.dictionary(forKey: HealthSettings.hiddenChecks))
     }
 
     /// The report with hidden checks taken out.
@@ -47,7 +47,7 @@ final class HealthStore: ObservableObject {
         guard !checking.contains(repo.id) else { return }
         checking.insert(repo.id)
         let url = repo.url
-        let options = TeachingSettings.healthOptions
+        let options = HealthSettings.options
         Task.detached(priority: .utility) {
             let report = HealthChecks.run(GitRepoFiles(root: url), options: options)
             await MainActor.run {
@@ -108,7 +108,7 @@ final class HealthStore: ObservableObject {
     }
 
     private func saveHidden(_ repoID: Repo.ID) {
-        UserDefaults.standard.set(hidden.stored, forKey: TeachingSettings.hiddenChecks)
+        UserDefaults.standard.set(hidden.stored, forKey: HealthSettings.hiddenChecks)
         if let results = lastSecrets[repoID] { updateAlarm(repoID, results) }
     }
 }

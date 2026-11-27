@@ -23,9 +23,10 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run` |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; records, order and storage in `Core/SessionRecord.swift`, `SessionStore.swift`) |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
-| `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `StreamParser` / `StreamEvent` (everything the CLI says, as typed events), `Swatch` and `Contrast` (colour values and their contrast tests), `RepoPolicy` (the rules file in the home repo: forbidden files, skills, wiki, commit summaries), `SessionWorktree` (branch sessions). Put logic here so it can be tested |
+| `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `StreamParser` / `StreamEvent` (everything the CLI says, as typed events), `Swatch` and `Contrast` (colour values and their contrast tests), `SessionPrompt` (what initd appends to a session's prompt: the git policy or the read-only notice; a repo's own instructions stay in its `CLAUDE.md`), `CommitMessageCheck` (commit messages are reworded once when they break the summary rule), `HealthChecks` (repo checks), `SessionWorktree` (branch sessions). Put logic here so it can be tested |
 | `Sources/Git` | Branch menu, summaries cache |
-| `Sources/Workspace` | Repo scan, sidebar, catch-up, home repo |
+| `Sources/Workspace` | Repo scan, sidebar, first launch |
+| `Sources/Health` | The repo checks' results and settings, shown in the Problems tool window (`ProblemsPanel` in `ToolWindows.swift`) |
 | `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
 | `Tests` | Logic tests; they compile `Sources/Core` directly, the app never launches |
 | `scripts` | Build, fixture workspace, screenshots, pressing controls |
@@ -37,7 +38,7 @@ Conventions that keep parallel work from colliding:
 
 - **Logic lives in `Sources/Core`** (Foundation only) with tests in `Tests/`. Views stay thin.
 - **`MainWindowController` is split by area**: `MainWindowController+Chat.swift`, `+Files.swift`, `+Reader.swift`, `+Git.swift`,
-  `+Overview.swift`, `+Palette.swift`, `+Health.swift`, `+ToolWindows.swift`. Put an area's actions and its launch actions in its own file.
+  `+Overview.swift`, `+Palette.swift`, `+Problems.swift`, `+ToolWindows.swift`. Put an area's actions and its launch actions in its own file.
 - **Interface values come from `Tokens`, colours from `Theme`, controls from `Components`.** No literal sizes, colours
   or one-off button styles in views. Orange is only for Claude and for what needs the user.
 - **Menu item enabling** is decided in one place: `validateMenuItem` in `MainWindowController+Git.swift`. Extend it.
@@ -53,7 +54,7 @@ scripts/shot.sh /tmp/x 4 -repo demo -sidebar files     # launch in the backgroun
 KEEP=1 scripts/shot.sh /tmp/x 4 -repo demo            # same, but leaves the app running and prints its pid
 swift scripts/press.swift <pid> "<label>"              # press a control by its accessibility label (--list shows them)
 scripts/snap.sh <pid> /tmp/y                           # picture the running app again (windows and floating panels)
-scripts/fixture.sh <dir>    # (re)create the fixture workspace: a home repo and a demo repo with branches and changes
+scripts/fixture.sh <dir>    # (re)create the fixture workspace: a demo repo with branches and changes, and a plc-line repo
 
 # A conversation without a model: the fake CLI plays a recorded stream (scripts/fixtures/stream/*.jsonl)
 scripts/shot.sh /tmp/x 6 -repo demo -claudeExecutable "$PWD/scripts/fake-claude.sh" \
@@ -64,8 +65,7 @@ More launch options for conversations: `-fakeLog <file>` (what the app wrote to 
 line in both directions), `-open "send:<text>"` (a second message), `-open newSession`. Turn review as a story without a model:
 `-reviewStoryFixture "$PWD/scripts/fixtures/review-story.json"` with the `turn-review.jsonl` stream and `-open "review:turn"`
 (then `reviewby:file`, `reviewunfold:chapter-2`); use a fresh `INITD_WS`, since the fake turn edits the fixture repo.
-The retro on Home without a model: `-retroFixture "$PWD/scripts/fixtures/retro" -open retro -repo demo` (saved conversations
-and a recorded answer). Sessions: `-open sessions` (a made-up list: a split-off session, a read-only one, two put aside),
+First launch: `-noWorkspace YES`. Repo checks: `-open problems` (or `problems:<repo>`, for example `plc-line`). Sessions: `-open sessions` (a made-up list: a split-off session, a read-only one, two put aside),
 `earlier` (unfolds them), `repomenu:<file>` (the repo menu as text), `sessionsheet` (the new-session sheet), `splitoff`,
 `startsession:<branch>|<message>` (starts one as the sheet would: a worktree in `.claude/worktrees/` when a branch is named).
 Tool windows: `tool:<name>` (files, changes, sessions, chat, pins, browser, run, problems), `hidetool:<left|right|bottom>`,

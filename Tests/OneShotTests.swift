@@ -61,7 +61,6 @@ final class OneShotTests: XCTestCase {
         let request = BranchSummaries.job.request([cart, ci, cart])
         XCTAssertEqual(request.schema, #"{"additionalProperties":false,"properties":{"items":{"items":{"additionalProperties":false,"properties":{"name":{"enum":["origin/fix/cart-rounding","origin/chore/ci-cache"],"type":"string"},"summary":{"type":"string"}},"required":["name","summary"],"type":"object"},"type":"array"}},"required":["items"],"type":"object"}"#)
         XCTAssertFalse(BranchSummaries.job.schema(names: nil).contains("enum"), "the template keys items without the names of their neighbours")
-        XCTAssertEqual(CatchUpSummary.schema, #"{"additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"],"type":"object"}"#)
     }
 
     func testPromptPutsDataFirstInTagsAndTheInstructionLast() {
@@ -141,29 +140,5 @@ final class OneShotTests: XCTestCase {
         XCTAssertEqual(OneShot.trimmed("Rounds totals, then sums them", limit: 16), "Rounds totals…")
         XCTAssertEqual(OneShot.trimmed("Supercalifragilistic", limit: 8), "Superca…")
         XCTAssertEqual(OneShot.trimmed("short", limit: 5), "short")
-    }
-
-    // MARK: Catch-up and the old entry points
-
-    func testCatchUpKeyFollowsWhatLanded() {
-        let one = CatchUpSummary.request(blocks: [CatchUpSummary.block(repo: "demo", branch: "feat/x", base: "origin/main", behind: 1, subjects: ["Add a request timeout"])])
-        let two = CatchUpSummary.request(blocks: [CatchUpSummary.block(repo: "demo", branch: "feat/x", base: "origin/main", behind: 1, subjects: ["Add a request timeout", "Fix VAT"])])
-        XCTAssertNotEqual(one.key, two.key)
-        XCTAssertTrue(one.prompt.hasPrefix("<repo name=\"demo\">\nYour branch feat/x is 1 commit behind origin/main.\nNew on origin/main since you last looked:\n- Add a request timeout\n</repo>\n\n"))
-        let quiet = CatchUpSummary.block(repo: "demo", branch: "feat/x", base: "origin/main", behind: 0, subjects: [])
-        XCTAssertEqual(quiet, "<repo name=\"demo\">\nYour branch feat/x is up to date with origin/main.\nNothing new has landed on origin/main since you last looked.\n</repo>")
-        XCTAssertEqual(CatchUpSummary.answer(["summary": String(repeating: "a ", count: 400)])?.count ?? 0 <= 300, true)
-        XCTAssertNil(CatchUpSummary.answer(["summary": " "]))
-        XCTAssertNil(CatchUpSummary.answer(["text": "wrong field"]))
-    }
-
-    /// The screen has a Rebase button; a sentence telling the user to type the command is dropped, the rest kept.
-    func testCatchUpDropsSentencesThatNameAGitCommand() {
-        XCTAssertEqual(CatchUpSummary.answer(["summary": "A request timeout landed on main. Run `git pull --rebase` on feat/x to pick it up."]),
-                       "A request timeout landed on main.")
-        XCTAssertEqual(CatchUpSummary.answer(["summary": "Two fixes landed. You should git rebase feat/x onto main."]), "Two fixes landed.")
-        XCTAssertEqual(CatchUpSummary.answer(["summary": "The git history is quiet; nothing landed."]), "The git history is quiet; nothing landed.")
-        XCTAssertNil(CatchUpSummary.answer(["summary": "Run git pull."]))
-        XCTAssertTrue(CatchUpSummary.instruction.contains("Never name a command to run"))
     }
 }

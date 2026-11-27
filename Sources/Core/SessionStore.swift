@@ -4,7 +4,6 @@ import Foundation
 ///
 ///     <folder>/<id>/session.json     SessionRecord
 ///     <folder>/<id>/transcript.json  the transcript entries, as `Transcript.encoded()` wrote them
-///     <folder>/<id>/prompt           the prompt record it last ran with (for the house-rules note), if any
 ///
 /// A session with nothing sent is a draft and has no folder. The record is written last, so a half-written session
 /// is never listed.
@@ -37,9 +36,6 @@ struct SessionStore {
         guard Self.isPlain(id) else { return nil }
         return try? Data(contentsOf: file(id, "transcript.json"))
     }
-
-    /// Where the session's prompt record lives (written by `PromptLedger`).
-    func promptURL(_ id: String) -> URL { file(id, "prompt") }
 
     // MARK: Writing
 

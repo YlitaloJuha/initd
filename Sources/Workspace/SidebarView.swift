@@ -63,18 +63,6 @@ struct SidebarView: View {
     private var sessionList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // Home: what needs you and every repo at a glance. Its home-repo page counts as Home too.
-                SidebarRow(selected: store.showingCatchUp || store.selectedID == WorkspaceStore.homeScreenID) {
-                    store.selectedID = WorkspaceStore.catchUpID
-                } content: {
-                    Icon("house").foregroundStyle(Color.themeMuted)
-                    Text("Home")
-                    Spacer(minLength: Space.xs)
-                    // The only place the needs-you count shows outside Home itself.
-                    CountBadge(count: activity.catchUpCount, tone: .attention)
-                        .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
-                }
-                .tip("What needs you, and every repo", action: #selector(MainWindowController.showCatchUp(_:)))
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
                     Icon("arrow.triangle.pull").foregroundStyle(Color.themeMuted)
                     Text("Pull requests")
@@ -89,7 +77,7 @@ struct SidebarView: View {
     }
 }
 
-/// A flat, full-width row for a screen (Home, Catch-up, Pull requests).
+/// A flat, full-width row for a screen (Pull requests) or a choice in a list.
 struct SidebarRow<Content: View>: View {
     let selected: Bool
     let action: () -> Void
@@ -118,6 +106,4 @@ final class ActivityModel: ObservableObject {
     @Published var states: [Repo.ID: NeedsYou.Entry] = [:]
     /// Every conversation's state, by conversation id order.
     @Published var conversations: [NeedsYou.Entry] = []
-    /// How many things catch-up lists under Needs you: the sidebar's Catch-up count.
-    @Published var catchUpCount = 0
 }
