@@ -70,11 +70,11 @@ struct SidebarView: View {
             VStack(alignment: .leading, spacing: 0) {
                 // Always shown: without a home repo, Home is where you set one up.
                 SidebarRow(selected: store.selectedID == WorkspaceStore.homeScreenID) { store.selectedID = WorkspaceStore.homeScreenID } content: {
-                    Image(systemName: "house").frame(width: IconSize.box).foregroundStyle(Color.themeMuted)
+                    Icon("house").foregroundStyle(Color.themeMuted)
                     Text("Home")
                 }
                 SidebarRow(selected: store.showingCatchUp) { store.selectedID = WorkspaceStore.catchUpID } content: {
-                    Image(systemName: "sun.horizon").frame(width: IconSize.box).foregroundStyle(Color.themeMuted)
+                    Icon("sun.horizon").foregroundStyle(Color.themeMuted)
                     Text("Catch-up")
                     Spacer(minLength: Space.xs)
                     // The only place the needs-you count shows outside catch-up itself.
@@ -82,7 +82,7 @@ struct SidebarView: View {
                         .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
                 }
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
-                    Image(systemName: "arrow.triangle.pull").frame(width: IconSize.box).foregroundStyle(Color.themeMuted)
+                    Icon("arrow.triangle.pull").foregroundStyle(Color.themeMuted)
                     Text("Pull requests")
                 }
 

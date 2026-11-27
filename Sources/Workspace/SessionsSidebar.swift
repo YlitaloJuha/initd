@@ -32,7 +32,7 @@ struct SessionList: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionHeader(title: repo?.name ?? "Sessions") {
                 Button { actions.newSession?() } label: {
-                    Image(systemName: "plus").font(.system(size: IconSize.small, weight: .semibold)).foregroundStyle(Color.themeMuted)
+                    Icon("plus").foregroundStyle(Color.themeMuted)
                         .frame(width: Metric.headerAction, height: Metric.headerAction).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -100,7 +100,7 @@ struct SessionRow: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Metric.iconGap) {
                 if record.isReadOnly {
-                    Image(systemName: "eye").font(.system(size: IconSize.small)).foregroundStyle(Color.themeMuted)
+                    Icon("eye").foregroundStyle(Color.themeMuted)
                         .help("Read-only: someone else's branch")
                 }
                 Text(record.displayTitle).lineLimit(1).truncationMode(.tail)
@@ -158,8 +158,7 @@ struct RepoPicker: View {
         let othersNeedYou = activity.states.contains { $0.key != repo?.id && $0.value.state.needsYou }
         Button { if let view = anchor.view { actions.repoMenu?(view) } } label: {
             HStack(spacing: Metric.iconGap) {
-                Image(systemName: repo != nil && repo?.id == store.home?.id ? "house" : "folder")
-                    .font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeMuted).frame(width: IconSize.box)
+                Icon(repo != nil && repo?.id == store.home?.id ? "house" : "folder").foregroundStyle(Color.themeMuted)
                 Text(repo?.name ?? "Choose a repo").textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
                 if let branch = repo?.branch {
                     Text(branch).textStyle(TextStyle.mono).foregroundStyle(Color.themeFaint).lineLimit(1).truncationMode(.middle)
@@ -169,7 +168,7 @@ struct RepoPicker: View {
                     Circle().fill(Color.themeAccent).frame(width: IconSize.dot, height: IconSize.dot)
                         .help("A session in another repo needs you")
                 }
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: IconSize.small, weight: .semibold)).foregroundStyle(Color.themeMuted)
+                Icon("chevron.up.chevron.down").foregroundStyle(Color.themeMuted)
             }
             .padding(.horizontal, Metric.sidebarInset)
             .frame(height: Metric.row)

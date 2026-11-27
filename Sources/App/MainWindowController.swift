@@ -583,12 +583,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         case Self.browserToolbarItem:
             item.label = "Browser"
             item.toolTip = "Show or hide pins and the browser (⇧⌘B)"
-            item.image = NSImage(systemSymbolName: "sidebar.trailing", accessibilityDescription: "Browser")
+            item.image = Icons.image(.sidebarRight, size: IconSize.activity)
             item.action = #selector(toggleBrowser(_:))
         case Self.sidebarToolbarItem:
             item.label = "Sidebar"
             item.toolTip = "Show or hide the sidebar (⌃⌘S)"
-            item.image = NSImage(systemSymbolName: "sidebar.leading", accessibilityDescription: "Sidebar")
+            item.image = Icons.image(.sidebarLeft, size: IconSize.activity)
             item.action = #selector(toggleSidebarPane(_:))
         default:
             return nil

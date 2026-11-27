@@ -123,6 +123,14 @@ enum FileIcon {
     /// An SF Symbol at the glyph size for this box, regular weight, hierarchical in the tint. Its ink is centred in
     /// the box and shrunk only if it would not fit.
     private static func drawSymbol(_ name: String, tint: NSColor, box: CGFloat, scale: CGFloat) {
+        // Our own line icon when there is one (`IconArt`): it fills the box by design, so it is drawn as it is.
+        if let ours = IconArt.symbols[name] {
+            let rect = NSRect(x: 0, y: 0, width: box, height: box)
+            Icons.image(ours, size: box).draw(in: rect)
+            tint.set()
+            rect.fill(using: .sourceAtop)
+            return
+        }
         let point = IconSize.glyph * box / IconSize.box
         // Every layer in the full tint. Hierarchical rendering fades the second layer (the ring of `info.circle`, the
         // lines of `list.bullet.indent`) below 3:1 on the light sidebar.

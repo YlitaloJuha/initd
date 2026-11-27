@@ -167,6 +167,8 @@ enum IconSize {
     static let small: CGFloat = 10
     /// Status bar and breadcrumbs.
     static let status: CGFloat = 12
+    /// The box of a status-bar `Icon`: our line icons fill it; an SF Symbol in it comes out at `status`.
+    static let statusBox: CGFloat = 15
     static let activity: CGFloat = 16
     /// The glyph above an empty state.
     static let empty: CGFloat = 28

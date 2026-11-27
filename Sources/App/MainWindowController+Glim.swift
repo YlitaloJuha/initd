@@ -56,6 +56,9 @@ extension MainWindowController {
         // A status item does not show in window pictures, so this draws what the item holds.
         case "glimmenubar":
             writeMenuBarSheet(to: argument)
+        // "iconsheet:<file.png>": every line icon of ours (`IconArt`) at 16 and 32 pt, dark and light, at 2x.
+        case "iconsheet":
+            Self.writeIconSheet(to: argument)
         // "glimreport:<file>": what the menu bar item and the status bar show now, and whether the clock runs.
         case "glimreport":
             let lines = [
@@ -153,6 +156,39 @@ extension MainWindowController {
                 NSRect(x: 0, y: 0, width: size.width, height: top).fill()
                 for (column, entry) in columns.enumerated() {
                     label(entry.2, at: NSPoint(x: left + slot * CGFloat(column), y: Space.s), colour: Theme.muted)
+                }
+            }
+        }
+    }
+
+    /// Every icon in `IconArt`, named, in the muted ink at 16 pt and the text ink at 32 pt, on the sidebar's fill in
+    /// each appearance.
+    private static func writeIconSheet(to path: String) {
+        let names = IconArt.Name.allCases
+        let slot: CGFloat = 76, top: CGFloat = 24, band: CGFloat = 96
+        let size = NSSize(width: slot * CGFloat(names.count) / 2 + Space.xl, height: top + band * 4)
+        writePNG(size, scale: 2, to: path) {
+            for (index, dark) in [true, false].enumerated() {
+                NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                    let y0 = top + band * 2 * CGFloat(index)
+                    Theme.side.setFill()
+                    NSRect(x: 0, y: y0 - top, width: size.width, height: band * 2 + top).fill()
+                    label(dark ? "Dark" : "Light", at: NSPoint(x: Space.m, y: y0 - top + Space.xs), colour: Theme.text)
+                    for (i, name) in names.enumerated() {
+                        let x = Space.xl + slot * CGFloat(i % (names.count / 2 + names.count % 2))
+                        let y = y0 + band * CGFloat(i / (names.count / 2 + names.count % 2))
+                        for (offset, side, ink) in [(CGFloat(0), IconSize.box, Theme.muted), (IconSize.box + Space.m, IconSize.box * 2, Theme.text)] {
+                            let rect = NSRect(x: x + offset, y: y, width: side, height: side)
+                            // Tinted inside a layer of its own, so the ink covers the icon and not the ground.
+                            let context = NSGraphicsContext.current?.cgContext
+                            context?.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
+                            Icons.image(name, size: side).draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                            ink.set()
+                            rect.fill(using: .sourceAtop)
+                            context?.endTransparencyLayer()
+                        }
+                        label(name.rawValue, at: NSPoint(x: x, y: y + IconSize.box * 2 + Space.xs), colour: Theme.muted)
+                    }
                 }
             }
         }

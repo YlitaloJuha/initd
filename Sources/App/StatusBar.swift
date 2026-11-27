@@ -222,7 +222,7 @@ private struct StatusItem: View {
             } else if let dot {
                 Circle().fill(dot).frame(width: IconSize.dot, height: IconSize.dot)
             } else if let symbol {
-                Image(systemName: symbol).font(.system(size: IconSize.status))
+                Icon(symbol, size: IconSize.statusBox)
             }
             // Quiet Claude is Glim alone, without words.
             if !text.isEmpty {
