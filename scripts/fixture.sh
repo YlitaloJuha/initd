@@ -65,7 +65,8 @@ parser.add_argument("--dry-run", action="store_true", help="print what would hap
 args = parser.parse_args()
 print(f"seeded {args.orders} orders for {args.customer} in {args.region} (dry run: {args.dry_run})")
 EOF
-print '#!/bin/sh\n# Start the local server.\necho "Serving on http://localhost:8000"' > scripts/serve.sh; chmod +x scripts/serve.sh
+# Like a real server it keeps running until stopped, so a running script can be pictured; the hour bounds a stray one.
+print '#!/bin/sh\n# Start the local server.\necho "Serving on http://localhost:8000"\nexec sleep 3600' > scripts/serve.sh; chmod +x scripts/serve.sh
 print 'export function lineTotal(price: number, quantity: number): number {\n  return Math.round(price * quantity * 100) / 100;\n}' > src/cart.ts
 print 'import { lineTotal } from "../cart";\n\nexport function Cart({ items }: { items: { price: number; quantity: number }[] }) {\n  const total = items.reduce((sum, item) => sum + lineTotal(item.price, item.quantity), 0);\n  return <output>{total}</output>;\n}' > src/components/Cart.tsx
 print ':root {\n  --ink: #1f1f1f;\n  --paper: #ffffff;\n  --accent: #d97757;\n}' > src/styles/tokens.css

@@ -63,10 +63,8 @@ final class StatusBarModel: ObservableObject {
     @Published var contextNeedsYou = false
     @Published var usageNeedsYou = false
 
-    // Running scripts
-    @Published var running = 0
-    /// The script's name when exactly one runs and it is known.
-    @Published var runTitle: String?
+    // Scripts run from the file tree: each one running, with its clock, and the last result for a while.
+    @Published var scripts = ScriptRunList()
 
     // The open file
     @Published var selection: TextSelection?
@@ -127,9 +125,8 @@ struct StatusBarView: View {
             if let mode = model.permissionMode {
                 StatusItem(text: mode, help: "Permission mode", label: "Permission mode \(mode)", action: model.onPermissionMode)
             }
-            if model.running > 0 {
-                let text = model.running == 1 ? (model.runTitle ?? "1 running") : "\(model.running) running"
-                StatusItem(symbol: "play.fill", text: text, help: "Scripts running. Stop them", label: model.running == 1 ? "Running \(model.runTitle ?? "a script")" : "\(model.running) scripts running", action: model.onRuns)
+            if model.scripts.ticks(at: Date()) {
+                TimelineView(.periodic(from: .now, by: 1)) { context in scripts(at: context.date) }
             }
             if let selection = model.selection {
                 StatusItem(text: StatusText.position(selection), help: "Line and column in the open file", label: StatusText.positionLabel(selection))
@@ -143,6 +140,28 @@ struct StatusBarView: View {
         .frame(maxWidth: .infinity)
         .background(Color.themeSide)
         .overlay(alignment: .top) { Hairline() }
+    }
+
+    /// The running scripts, each named with its clock; once none runs, the last result until it goes quiet.
+    @ViewBuilder private func scripts(at now: Date) -> some View {
+        let list = model.scripts
+        if let text = list.statusText(at: now) {
+            let result = list.running.isEmpty ? list.lastResult(at: now) : nil
+            let help = list.statusHelp(at: now) + (result == nil ? "\nShow or stop them" : "")
+            StatusItem(symbol: result.map(Self.symbol) ?? "play.fill", text: text, help: help, label: list.statusHelp(at: now),
+                       tint: result.flatMap { if case .failed = $0.outcome { return Color.themeRemoved } else { return nil } },
+                       maxWidth: Metric.statusBranchMax, action: model.onRuns)
+        }
+    }
+
+    /// A run's glyph once it ended: passed, failed or stopped.
+    static func symbol(_ run: ScriptRun) -> String {
+        switch run.outcome {
+        case nil: return "play.fill"
+        case .passed: return "checkmark"
+        case .failed: return "xmark"
+        case .stopped: return "stop.fill"
+        }
     }
 
     @ViewBuilder private var claude: some View {
