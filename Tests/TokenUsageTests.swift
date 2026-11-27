@@ -43,6 +43,8 @@ final class TokenUsageTests: XCTestCase {
         "Sources/Chat/EmptyConversationView.swift",
         "Sources/Chat/Markdown.swift",
         "Sources/Chat/TranscriptRenderer.swift",
+        "Sources/Git/BranchesPanel.swift",
+        "Sources/Git/BranchSheets.swift",
     ]
 
     /// (pattern, why it is not allowed). Zero is allowed wherever a size is.

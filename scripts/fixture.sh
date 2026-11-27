@@ -254,6 +254,23 @@ print "export const VAT = 0.24;" >> src/cart.ts
 print "\nSee docs/architecture.md for the request path." >> README.md
 print '"""Re-send invoices that failed."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--since", help="ISO date")\nprint(parser.parse_args())' > scripts/backfill.py
 
+# For the Branches tool window: a second remote (your own fork, with a spike of yours, so the branch menu never asks
+# for a summary of it), and a worktree no session uses on a branch of its own. The worktree sits in a hidden folder
+# at the workspace's top, so the repo scan never lists it as a repo; none of this changes the demo repo's status.
+git init -q --bare -b main "$ws/demo-fork.git"; git remote add fork "$ws/demo-fork.git"
+git worktree add -q -b spike/tax-rules "$ws/.worktrees/demo-spike" main
+print 'export const TAX_RULES = { eu: 0.24 };' > "$ws/.worktrees/demo-spike/src/tax.ts"
+git -C "$ws/.worktrees/demo-spike" add -A; as Tess -C "$ws/.worktrees/demo-spike" commit -q -m "Try tax rules per region"
+print 'export const TAX_RULES = { eu: 0.24, jp: 0.1 };' > "$ws/.worktrees/demo-spike/src/tax.ts"
+as Tess -C "$ws/.worktrees/demo-spike" commit -q -am "Add the yen rule"
+print '// tax is rounded per line, like the totals' >> "$ws/.worktrees/demo-spike/src/cart.ts"
+as Tess -C "$ws/.worktrees/demo-spike" commit -q -am "Round tax per line"
+git push -q fork spike/tax-rules; git fetch -q fork
+git worktree add -q -b hotfix/timeout "$ws/.worktrees/demo-hotfix" main
+print 'timeout: 45' >> "$ws/.worktrees/demo-hotfix/config/settings.yml"
+git -C "$ws/.worktrees/demo-hotfix" add -A; as Jonas -C "$ws/.worktrees/demo-hotfix" commit -q -m "Raise the request timeout"
+git worktree remove "$ws/.worktrees/demo-spike"; git branch -q -D spike/tax-rules # on the fork only
+
 # --- plc-line (repo checks) -----------------------------------------------------------------------------
 # A TwinCAT-style project with things the Problems checks find: a key-shaped string (the sidebar's secret mark), a
 # CLAUDE.md that doesn't import AGENTS.md, a dead `make test`, CRLF files with no .gitattributes, an unignored .env
