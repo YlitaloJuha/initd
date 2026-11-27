@@ -2,7 +2,7 @@ import AppKit
 
 /// The message box. Grows with its text up to a few lines; Return sends, Shift-Return adds a line.
 ///
-/// Inside one box, top to bottom: the slash-command list while a command is being typed, the chips of what goes with
+/// Inside one box, top to bottom: messages queued while Claude works, the slash-command list while a command is being typed, the chips of what goes with
 /// the next message (pins, files from the reader), the text, and one quiet row of controls (model, effort, Plan
 /// first). The owner keeps every value per conversation and sets it here; the `on…` closures report the user's choices.
 final class ComposerView: NSView, NSTextViewDelegate {
@@ -53,6 +53,15 @@ final class ComposerView: NSView, NSTextViewDelegate {
     /// What goes with the next message, in the order it is sent.
     var chips: [Chip] = [] { didSet { if chips != oldValue { rebuildChips() } } }
     var onRemoveChip: ((Int) -> Void)?
+
+    // MARK: Queue
+
+    /// Messages typed while Claude works, shown at the top of the box (`QueueView`).
+    let queueView = QueueView()
+    /// ↑ in an empty box: the owner puts the last queued message back. Returns false when there is none.
+    var onTakeBack: (() -> Bool)?
+    /// Esc in an empty box (with no command list open): the owner stops Claude if it is working.
+    var onEscape: (() -> Bool)?
 
     // MARK: Slash commands
 
@@ -122,7 +131,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
         // Narrow panes truncate the model's name before anything is pushed out of the row.
         modelChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let stack = NSStackView(views: [commandList, chipRow, scrollView, controlRow])
+        let stack = NSStackView(views: [queueView, commandList, chipRow, scrollView, controlRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 0
@@ -141,6 +150,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             commandList.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            queueView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             chipRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             controlRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             textHeight,
@@ -219,6 +229,10 @@ final class ComposerView: NSView, NSTextViewDelegate {
                 return true
             default: break
             }
+        }
+        if text.isEmpty {
+            if selector == #selector(NSResponder.moveUp(_:)), onTakeBack?() == true { return true }
+            if selector == #selector(NSResponder.cancelOperation(_:)), onEscape?() == true { return true }
         }
         if selector == #selector(NSResponder.insertBacktab(_:)) {
             togglePlanFirst(nil)

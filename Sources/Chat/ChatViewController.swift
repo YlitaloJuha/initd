@@ -269,6 +269,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
         answerCard.show(current?.pendingAnswer, root: current?.target.repo.url.path)
         refreshWatcher()
+        refreshQueue() // a row's action follows whether Claude is working
         // Nothing to plan in a read-only conversation, and nothing to toggle while a card waits for an answer.
         composer.planFirstAvailable = current.map { !$0.target.isReadOnly && $0.pendingAnswer == nil } ?? false
         composer.planFirst = current?.planFirst ?? false
@@ -282,7 +283,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         if let current {
             let idle = current.target.isReadOnly ? "Ask about this branch…"
                 : current.planFirst ? "Describe what Claude should plan…" : "Message Claude…"
-            composer.placeholder = current.pendingAnswer != nil ? "Answer above to continue…" : running ? "Claude is working…" : idle
+            composer.placeholder = current.pendingAnswer != nil ? "Answer above to continue…" : running ? "Queue a message for Claude…" : idle
             let working = current.stopRequested ? "Stopping…" : (current.activity ?? "Claude is working…")
             onStatus?(current.pendingAnswer?.waitingText ?? (running ? working : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? "")))
         } else {

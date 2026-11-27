@@ -68,6 +68,8 @@ final class Conversation {
     var contextTokens: Int?
     /// Every message sent in this run of the app, with the uuid Claude Code stores it under (for rewind and queueing).
     var prompts: [SentPrompt] = []
+    /// Messages typed while Claude works, sent when the turn ends or steered into it (ChatViewController+Queue.swift).
+    var queue = MessageQueue()
     /// Lines the parser did not recognise; a newer CLI may have added something worth reading.
     var unknownLines = 0
     /// File name of the house rules this session was started with, if any.
