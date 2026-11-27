@@ -102,7 +102,7 @@ enum SessionTabs {
         }
         if let parent { lines.append("Split off from “\(parent)”") }
         if !state.line.isEmpty { lines.append(state.line) }
-        if !record.isEmpty {
+        if record.turns > 0 {
             lines.append([record.detail(now: now, calendar: calendar), SessionCost.label(record.costUSD)].compactMap { $0 }.joined(separator: " · "))
         }
         return lines.joined(separator: "\n")

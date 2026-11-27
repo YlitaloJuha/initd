@@ -168,11 +168,27 @@ final class TabStripView: NSView {
             tab.item = items[index]
             tab.isActive = index == active
         }
+        activeIndex = active
         layoutSubtreeIfNeeded()
-        if let active, tabs.indices.contains(active) {
-            let tab = tabs[active]
-            tab.scrollToVisible(tab.bounds)
-        }
+        revealActive()
+    }
+
+    /// The active tab at the last update, kept in view when the strip's width changes (a tool window opening beside it).
+    private var activeIndex: Int?
+    private var laidOutWidth: CGFloat = 0
+
+    private func revealActive() {
+        guard let activeIndex, tabs.indices.contains(activeIndex) else { return }
+        let tab = tabs[activeIndex]
+        tab.scrollToVisible(tab.bounds)
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width != laidOutWidth else { return }
+        laidOutWidth = bounds.width
+        // Once the scroll view inside has its new width too.
+        DispatchQueue.main.async { [weak self] in self?.revealActive() }
     }
 
     /// Hands a tab's action on with its current index, after the click that caused it has finished.

@@ -136,6 +136,10 @@ final class SessionTabsTests: XCTestCase {
 
         let draft = SessionRecord(repo: "/r/demo", created: start)
         XCTAssertEqual(SessionTabs.tooltip(draft, state: .idle, now: start, calendar: utc), "New session")
+
+        let fresh = SessionRecord(repo: "/r/demo", workingCopy: "/r/demo/.claude/worktrees/tabs", branch: "tabs", created: start)
+        XCTAssertEqual(SessionTabs.tooltip(fresh, state: .idle, now: start, calendar: utc), "tabs\nOn its own branch tabs, in a worktree",
+                       "nothing sent yet: no line for messages")
     }
 
     func testASplitOffTabNamesItsParentInTheTooltip() {

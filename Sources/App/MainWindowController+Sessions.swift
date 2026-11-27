@@ -102,6 +102,18 @@ extension MainWindowController {
         return menu
     }
 
+    /// `-open tabreport:<file>`: the strip as text, since a tooltip can't be pictured: whether it shows, then one tab
+    /// a line (">" for the active one, its mark, kind, title and tooltip).
+    func writeTabReport(to path: String) {
+        syncSessionTabs()
+        let lines = sessionTabs.tabs.map { tab in
+            [tab.id == sessionTabs.active ? ">" : " ", tab.mark.rawValue, "\(tab.kind)", tab.title, tab.tooltip.replacingOccurrences(of: "\n", with: " / ")]
+                .joined(separator: " | ")
+        }
+        let shown = "strip " + (main.showsSessionTabs ? "shown" : "hidden") + ", screen " + (main.overlay.map { "\($0)" } ?? "none")
+        try? (([shown] + lines).joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
     /// Brings a session forward, picking its repo first when another one is showing.
     func openSession(_ record: SessionRecord) {
         guard let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
