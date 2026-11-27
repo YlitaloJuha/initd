@@ -19,8 +19,14 @@ extension ChatViewController {
                          "rules": .array([.object(["toolName": .string("WebFetch"), "ruleContent": .string("domain:example.com")])])]),
             ])
         case "edit":
-            prompt = "Fix the typo in the readme."
-            request = PermissionRequest(requestID: "preview", toolName: "Edit", input: ["file_path": .string("/Users/dev/demo/README.md"), "old_string": .string("teh"), "new_string": .string("the")], suggestions: [
+            // The fixture repo's own file, so the preview carries its line numbers.
+            let cart = (current?.target.workingCopy.path ?? "/Users/dev/demo") + "/src/cart.ts"
+            prompt = "Round each line of the cart to whole cents."
+            request = PermissionRequest(requestID: "preview", toolName: "Edit", description: "Round each line to whole cents before multiplying", input: [
+                "file_path": .string(cart),
+                "old_string": .string("  return Math.round(price * quantity * 100) / 100;"),
+                "new_string": .string("  const cents = Math.round(price * 100);\n  return (cents * quantity) / 100;"),
+            ], suggestions: [
                 .object(["type": .string("setMode"), "mode": .string("acceptEdits"), "destination": .string("session")]),
             ])
         case "long":
@@ -36,6 +42,20 @@ extension ChatViewController {
             ])
         }
         showPreview(prompt: prompt, request: request)
+    }
+
+    /// Opens the latest answered permission back to its preview, as a click on its line does. Waits for one to be
+    /// answered (a fake turn answered by `answerask`), checking every half second for up to a minute.
+    func previewOpenAsk(tries: Int = 120) {
+        guard let conversation = current else { return }
+        let entries = conversation.transcript.entries
+        if let index = entries.indices.last(where: { if case .ask(let ask) = entries[$0] { return ask.isAnswered } else { return false } }) {
+            conversation.transcript.expanded.insert(index)
+            redraw(index, in: conversation)
+            return
+        }
+        guard tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.previewOpenAsk(tries: tries - 1) }
     }
 
     func previewQuestion() {

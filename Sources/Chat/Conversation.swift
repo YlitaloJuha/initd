@@ -75,6 +75,12 @@ final class Conversation {
     var stopRequested = false
     /// What Claude is doing right now, for the window subtitle ("Thinking…", "Compacting…"); nil for plain working.
     var activity: String?
+    /// What Claude is doing now in a few words, for the working line ("Running make test", "Thinking"), and the
+    /// tool call it describes, if any (`WorkingLine`).
+    var doing: String?
+    var doingToolID: String?
+    /// The running total the CLI's current process last reported, so each turn's share of it can be told.
+    var processCost = ProcessCost()
     /// A message the CLI wrote itself in this turn, so an error result saying the same is not shown twice.
     var lastCLIMessage: String?
 

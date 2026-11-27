@@ -136,21 +136,26 @@ extension ChatViewController {
     func previewSessions() {
         guard let repo = current?.target.repo else { return }
         let now = Date()
-        func make(_ title: String, hoursAgo: Double, parent: String? = nil, readOnly: String? = nil, archived: Bool = false) -> SessionRecord {
+        // `cost` is what the record says; `footer` what its one turn's footer says. A record with no cost but a footer
+        // is one saved before costs were kept: its cost is worked out from the footer, as at launch.
+        func make(_ title: String, hoursAgo: Double, parent: String? = nil, readOnly: String? = nil, archived: Bool = false,
+                  cost: Double? = nil, footer: Double? = nil) -> SessionRecord {
             let used = now.addingTimeInterval(-hoursAgo * 3600)
             var record = SessionRecord(repo: repo.id, parentID: parent, created: used, readOnlyRef: readOnly, author: readOnly == nil ? nil : "aiko",
-                                       archived: archived)
+                                       archived: archived, costUSD: cost)
             record.noteSent(title, at: used)
-            let entries: [TranscriptEntry] = [.prompt(text: title, date: used), .reply(markdown: "A sample reply for **\(title.lowercased())**.")]
+            var entries: [TranscriptEntry] = [.prompt(text: title, date: used), .reply(markdown: "A sample reply for **\(title.lowercased())**.")]
+            if let footer { entries.append(.turnEnd(TurnFooter(ended: used, durationMs: 21_000, costUSD: footer))) }
             sessions.update(record, transcript: Transcript.encode(entries))
             return record
         }
-        let cart = make("Fix the cart rounding for yen", hoursAgo: 2)
-        _ = make("Add a regression test for yen totals", hoursAgo: 1.5, parent: cart.id)
-        _ = make("Summarise what changed on this branch", hoursAgo: 26)
-        _ = make("Why is the login test flaky?", hoursAgo: 0.2, readOnly: "aiko/login-retry")
-        _ = make("Tighten the checkout error message", hoursAgo: 24 * 5, archived: true)
+        let cart = make("Fix the cart rounding for yen", hoursAgo: 2, cost: 0.42)
+        _ = make("Add a regression test for yen totals", hoursAgo: 1.5, parent: cart.id, cost: 0.07)
+        _ = make("Summarise what changed on this branch", hoursAgo: 26, footer: 0.03)
+        _ = make("Why is the login test flaky?", hoursAgo: 0.2, readOnly: "aiko/login-retry", cost: 0.004)
+        _ = make("Tighten the checkout error message", hoursAgo: 24 * 5, archived: true, cost: 1.2)
         _ = make("Upgrade the date library", hoursAgo: 24 * 9, archived: true)
+        sessions.backfillCosts()
         show(session: cart, repo: repo)
     }
 

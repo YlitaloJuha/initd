@@ -46,6 +46,11 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     private var cardWasShowing = false
     /// The text column's width at the last layout; rows are measured again when it changes.
     private var laidOutColumn: CGFloat = 0
+    /// Whether sessions saved before costs were kept have had theirs worked out this launch (+Store).
+    var costsBackfilled = false
+    /// "Working for 24 s · Running make test" above the composer while the turn in front runs (+Working).
+    let workingLine = WorkingLineView()
+    var workingTimer: Timer?
 
     /// The composer's border sits `blockPadH` outside the text column, so its text can start on the column's edge.
     private static let bottomWidth = Metric.readingWidth + 2 * Metric.blockPadH
@@ -114,10 +119,16 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         inputRow.alignment = .bottom
         inputRow.spacing = 8
 
-        let bottom = NSStackView(views: [answerCard, inputRow])
+        let bottom = NSStackView(views: [workingLine, answerCard, inputRow])
         bottom.orientation = .vertical
         bottom.alignment = .leading
         bottom.spacing = 10
+        bottom.setCustomSpacing(Space.m, after: workingLine)
+
+        // ⌘↩ and ⌥⌘↩ answer a permission waiting in the conversation, wherever focus is.
+        let keys = PermissionKeys(frame: .zero)
+        keys.handle = { [weak self] event in self?.permissionKey(event) ?? false }
+        root.addSubview(keys)
 
         // The panel takes the transcript's frame; its own content must not size the pane.
         emptyView.sizingOptions = []
@@ -137,6 +148,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
             preferredWidth,
             bottom.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -Space.l),
             answerCard.widthAnchor.constraint(equalTo: bottom.widthAnchor),
+            workingLine.widthAnchor.constraint(equalTo: bottom.widthAnchor),
             // A tall card (several questions) scrolls inside itself rather than pushing the transcript away.
             answerCard.heightAnchor.constraint(lessThanOrEqualTo: root.heightAnchor, multiplier: 0.6),
             inputRow.widthAnchor.constraint(equalTo: bottom.widthAnchor),
@@ -342,22 +354,25 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         composer.isEnabled = current != nil
         sendButton.isEnabled = current != nil
 
-        answerCard.show(current?.pendingAnswer, root: current?.target.workingCopy.path)
+        // A permission waits in the conversation itself (its row); questions and plans keep their card here.
+        let card = current?.pendingAnswer.flatMap { $0.isPermission ? nil : $0 }
+        answerCard.show(card, root: current?.target.workingCopy.path)
         refreshQueue() // a row's action follows whether Claude is working
         // Nothing to plan in a read-only conversation, and nothing to toggle while a card waits for an answer.
         composer.planFirstAvailable = current.map { !$0.target.isReadOnly && $0.pendingAnswer == nil } ?? false
         composer.planFirst = current?.planFirst ?? false
 
         // When a card goes, what answered it (and what Claude does next) should be in view, however tall it was.
-        let cardShowing = current?.pendingAnswer != nil
+        let cardShowing = card != nil
         if cardWasShowing, !cardShowing, let current { scrollToEndSoon(current) }
         cardWasShowing = cardShowing
 
         updateEmptyState()
+        updateWorkingLine()
         if let current {
             let idle = current.target.isReadOnly ? "Ask about this branch…"
                 : current.planFirst ? "Describe what Claude should plan…" : "Message Claude…"
-            composer.placeholder = current.pendingAnswer != nil ? "Answer above to continue…" : running ? "Queue a message for Claude…" : idle
+            composer.placeholder = card != nil ? "Answer above to continue…" : running ? "Queue a message for Claude…" : idle
             let working = current.stopRequested ? "Stopping…" : (current.activity ?? "Claude is working…")
             onStatus?(current.pendingAnswer?.waitingText ?? (running ? working : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? "")))
         } else {

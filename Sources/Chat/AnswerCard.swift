@@ -12,7 +12,8 @@ enum CardAction {
     case keepPlanning(feedback: String)
 }
 
-/// The "needs your answer" slot above the composer: a permission card, a question card or a plan card, or nothing.
+/// The "needs your answer" slot above the composer: a question card or a plan card, or nothing. A permission waits in
+/// the conversation instead, as a row with its preview (`AskButtons`, `TranscriptRenderer.ask`).
 /// It keeps the card it shows while the same request is pending, so a refresh never loses a half-typed answer.
 final class AnswerCard: NSView {
     var onAction: ((CardAction) -> Void)?
@@ -28,7 +29,7 @@ final class AnswerCard: NSView {
 
     /// `root` is the conversation's repo folder, for showing paths relative to it.
     func show(_ pending: PendingAnswer?, root: String? = nil) {
-        guard let pending else {
+        guard let pending, !pending.isPermission else {
             shown?.view.removeFromSuperview()
             shown = nil
             isHidden = true
@@ -39,7 +40,7 @@ final class AnswerCard: NSView {
         let act: (CardAction) -> Void = { [weak self] in self?.onAction?($0) }
         let card: NSView
         switch pending.kind {
-        case .permission: card = PermissionCard(pending.request, root: root, act: act)
+        case .permission: return // shown in the conversation; see above
         case .question(let questions): card = QuestionCard(questions, act: act)
         case .plan(let plan): card = PlanCard(plan, act: act)
         }

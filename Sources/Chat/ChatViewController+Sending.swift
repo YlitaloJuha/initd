@@ -109,6 +109,7 @@ extension ChatViewController {
             conversation.session.deny(pending, message: DenyMessage.stopped)
             audit(pending, allowed: false, by: .stopped, in: conversation)
             conversation.pendingAnswer = nil
+            if let index = conversation.transcript.answerAsk(requestID: pending.requestID, .unanswered) { redraw(index, in: conversation) }
         }
         conversation.session.interrupt()
         stateChanged(conversation)

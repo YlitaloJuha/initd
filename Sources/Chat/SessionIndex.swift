@@ -49,6 +49,26 @@ final class SessionIndex: ObservableObject {
         if !isFresh { store.remove(id) }
     }
 
+    /// Sessions saved before costs were kept get theirs from their transcripts' footers, read off the main thread.
+    /// `done` gets what was found, for conversations already open (their own record is the one that counts).
+    func backfillCosts(done: @escaping ([String: Double]) -> Void = { _ in }) {
+        let missing = records.filter { $0.costUSD == nil && !$0.isEmpty }
+        guard !isFresh, !missing.isEmpty else { return }
+        let store = store
+        DispatchQueue.global(qos: .utility).async {
+            let costs = store.costsFromFooters(of: missing)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for (id, cost) in costs {
+                    guard var record = self.record(id), record.costUSD == nil else { continue }
+                    record.costUSD = cost
+                    self.update(record)
+                }
+                done(costs)
+            }
+        }
+    }
+
     /// Reads the store again (after the old conversations were brought over).
     func reload() {
         guard !isFresh else { return }

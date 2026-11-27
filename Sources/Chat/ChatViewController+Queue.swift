@@ -15,6 +15,8 @@ extension ChatViewController {
         composer.onTakeBack = { [weak self] in self?.takeBackQueued() ?? false }
         composer.onEscape = { [weak self] in
             guard let self, self.current?.isRunning == true else { return false }
+            // Esc is No to a waiting permission (its row says so); otherwise it stops the turn.
+            if self.answerWaitingPermission(.no) { return true }
             self.stop()
             return true
         }

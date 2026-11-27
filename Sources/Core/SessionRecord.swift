@@ -40,13 +40,16 @@ struct SessionRecord: Codable, Equatable, Identifiable {
     var archived: Bool
     /// How many messages the user sent.
     var turns: Int
+    /// What the session has cost so far in US dollars, by Claude Code's estimate: each turn's share, summed
+    /// (`SessionCost`). Nil for a session saved before costs were kept, until it is worked out from its footers.
+    var costUSD: Double?
 
     static let defaultAgent = "claude"
 
     init(id: String = UUID().uuidString.lowercased(), repo: String, workingCopy: String? = nil, branch: String? = nil, base: String? = nil,
          parentID: String? = nil, title: String = "", created: Date = Date(), lastUsed: Date? = nil, agent: String = defaultAgent,
          model: String? = nil, effort: String? = nil, readOnlyRef: String? = nil, author: String? = nil, cliSessionID: String? = nil,
-         archived: Bool = false, turns: Int = 0) {
+         archived: Bool = false, turns: Int = 0, costUSD: Double? = nil) {
         self.id = id
         self.repo = repo
         self.workingCopy = workingCopy ?? repo
@@ -64,6 +67,7 @@ struct SessionRecord: Codable, Equatable, Identifiable {
         self.cliSessionID = cliSessionID
         self.archived = archived
         self.turns = turns
+        self.costUSD = costUSD
     }
 
     var isReadOnly: Bool { readOnlyRef != nil }

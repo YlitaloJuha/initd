@@ -203,7 +203,7 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         }
         let cell = tableView.makeView(withIdentifier: TranscriptTextCell.identifier, owner: self) as? TranscriptTextCell ?? TranscriptTextCell(delegate: self)
         cell.textView.row = -1 // the new text is not a selection of its own
-        cell.show(renderedText(row, in: conversation))
+        cell.show(renderedText(row, in: conversation), buttons: askButtons(for: entry, in: conversation))
         cell.textView.selector = selector
         cell.textView.row = row
         selector.apply(to: cell.textView, row: row)
@@ -217,6 +217,16 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         let view = NSTableRowView()
         view.backgroundColor = Theme.background
         return view
+    }
+
+    /// Yes, Always allow and No for the permission that waits now; nil for any other row. Made fresh for each show,
+    /// so a reused cell never carries the answers of another request.
+    private func askButtons(for entry: TranscriptEntry, in conversation: Conversation) -> NSView? {
+        guard case .ask(let ask) = entry, !ask.isAnswered, conversation.pending?.requestID == ask.requestID else { return nil }
+        return AskButtons(always: ask.alwaysLine) { [weak self, weak conversation] button in
+            guard let self, let conversation, conversation === self.current, conversation.pending?.requestID == ask.requestID else { return }
+            self.answerWaitingPermission(button)
+        }
     }
 
     /// The text view showing a row, when that row is in view.
@@ -456,6 +466,9 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
                 window?.openInReader(.diff, path: absolute, keep: false)
             case .full:
                 openFullTranscript()
+            case .ask(let index):
+                if transcript.expanded.remove(index) == nil { transcript.expanded.insert(index) }
+                redraw(index, in: conversation)
             }
             return true
         }

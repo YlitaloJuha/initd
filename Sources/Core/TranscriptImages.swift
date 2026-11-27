@@ -213,6 +213,9 @@ enum TranscriptExport {
                 for image in images {
                     if let path = image.path { out += "![\(image.caption)](\(URL(fileURLWithPath: path).absoluteString))\n\n" } else { out += "*Picture: \(image.caption)*\n\n" }
                 }
+            case .ask(let ask):
+                out += "**\(ask.isAnswered ? ask.foldedLine : ask.title)**\n\n"
+                if !ask.preview.lines.isEmpty { out += fenced(AskText.previewText(ask.preview), indent: "") + "\n" }
             case .legacy:
                 out += "*(Saved by an earlier version as rich text.)*\n\n"
             }

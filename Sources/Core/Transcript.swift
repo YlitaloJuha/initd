@@ -80,8 +80,10 @@ enum TranscriptEntry: Codable, Equatable {
     case legacy(rtf: Data)
     /// Pictures the turn produced or looked at: tool results, image files it wrote, images in its reply.
     case images([TranscriptImage])
+    /// A tool request where it happened: waiting with its preview and answers, then folded to its answer.
+    case ask(PermissionAsk)
 
-    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, review, legacy, images }
+    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, review, legacy, images, ask }
 
     var kind: Kind {
         switch self {
@@ -95,6 +97,7 @@ enum TranscriptEntry: Codable, Equatable {
         case .review: .review
         case .legacy: .legacy
         case .images: .images
+        case .ask: .ask
         }
     }
 
@@ -104,6 +107,7 @@ enum TranscriptEntry: Codable, Equatable {
         case .prompt(let text, _), .reply(let text), .note(_, let text), .output(let text), .command(let text), .error(let text): text
         case .steps(let group): group.steps.map(\.title).joined(separator: "\n")
         case .images(let images): images.map(\.caption).joined(separator: "\n")
+        case .ask(let ask): ask.isAnswered ? ask.foldedLine : ask.title
         case .turnEnd, .review, .legacy: ""
         }
     }
@@ -244,9 +248,11 @@ final class Transcript {
         return group.steps.contains { $0.id == id }
     }
 
-    /// Records a step's result. Returns the index of the group that changed.
+    /// Records a step's result. Returns the index of the group that changed. The step is looked for in the open
+    /// group, then in the turn's earlier ones: a group closed by an answer (`closeSteps`) may still hold the step that
+    /// was waiting for it.
     func finishStep(id: String, failed: Bool, output: String?, at date: Date) -> Int? {
-        guard let index = turnSteps, case .steps(var group) = entries[index],
+        guard let index = stepGroup(holding: id), case .steps(var group) = entries[index],
               let position = group.steps.lastIndex(where: { $0.id == id })
         else { return nil }
         group.steps[position].finished = true
@@ -255,6 +261,62 @@ final class Transcript {
         group.ended = date
         entries[index] = .steps(group)
         return index
+    }
+
+    /// The group of the running turn that holds step `id`: the open one first, then earlier ones back to the prompt.
+    private func stepGroup(holding id: String) -> Int? {
+        if let index = turnSteps, case .steps(let group) = entries[index], group.steps.contains(where: { $0.id == id }) { return index }
+        for index in entries.indices.reversed() {
+            switch entries[index] {
+            case .prompt: return nil
+            case .steps(let group) where group.steps.contains(where: { $0.id == id }): return index
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    // MARK: Permission requests
+
+    /// Adds a waiting request where the conversation is now. Returns its index.
+    @discardableResult
+    func addAsk(_ ask: PermissionAsk) -> Int {
+        append(.ask(ask))
+    }
+
+    /// The request's row, by the CLI's request id.
+    func ask(requestID: String) -> (index: Int, ask: PermissionAsk)? {
+        for index in entries.indices.reversed() {
+            if case .ask(let ask) = entries[index], ask.requestID == requestID { return (index, ask) }
+        }
+        return nil
+    }
+
+    /// Records the answer to a waiting request. Returns its index; nil when there is no such row or it was answered.
+    @discardableResult
+    func answerAsk(requestID: String, _ answer: PermissionAsk.Answer, note: String? = nil) -> Int? {
+        guard let (index, ask) = ask(requestID: requestID), !ask.isAnswered else { return nil }
+        var answered = ask
+        answered.answer = answer
+        let note = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        answered.note = note?.isEmpty == false ? note : nil
+        entries[index] = .ask(answered)
+        expanded.remove(index) // answered, it folds to its line
+        return index
+    }
+
+    /// Every request still waiting is marked as not answered (the turn ended, or the conversation was opened again
+    /// without its process). Returns the indexes that changed.
+    @discardableResult
+    func closeOpenAsks() -> [Int] {
+        var changed: [Int] = []
+        for index in entries.indices {
+            guard case .ask(var ask) = entries[index], !ask.isAnswered else { continue }
+            ask.answer = .unanswered
+            entries[index] = .ask(ask)
+            changed.append(index)
+        }
+        return changed
     }
 
     /// Ends the turn: the steps line takes its final glyph, and a footer goes at the end.
@@ -312,14 +374,17 @@ final class Transcript {
     // MARK: Saving
 
     /// The saved form. `entries` holds only the kinds every build since sessions can read; a turn's pictures sit
-    /// beside them in `pictures`, each group with the place it takes in the conversation. A decoder skips a field
-    /// it does not know, so a build without pictures still reads everything else, and the version stays 1 (a higher
-    /// one would make those builds refuse the whole file). Without pictures the field is left out, so the file is
-    /// byte for byte what earlier builds wrote.
+    /// beside them in `pictures`, and tool requests in `asks`, each with the place it takes in the conversation. A
+    /// decoder skips a field it does not know, so a build without them still reads everything else, and the version
+    /// stays 1 (a higher one would make those builds refuse the whole file). Without pictures or requests those fields
+    /// are left out, so the file holds the same JSON earlier builds wrote (its keys in whatever order the encoder
+    /// picks, as always).
     private struct Saved: Codable {
         var version: Int
         var entries: [TranscriptEntry]
         var pictures: [PlacedPictures]?
+        /// Tool requests shown in the conversation, kept beside `entries` for the same reason as pictures.
+        var asks: [PlacedAsk]?
     }
 
     static let formatVersion = 1
@@ -347,8 +412,13 @@ final class Transcript {
     private static func pack(_ entries: [TranscriptEntry], bytesAsFiles: Bool) -> SavedTranscript? {
         var kept: [TranscriptEntry] = []
         var placed: [PlacedPictures] = []
+        var asks: [PlacedAsk] = []
         var files: [String: Data] = [:]
         for (index, entry) in entries.enumerated() {
+            if case .ask(let ask) = entry {
+                asks.append(PlacedAsk(at: index, ask: ask))
+                continue
+            }
             guard case .images(let images) = entry else {
                 kept.append(entry)
                 continue
@@ -366,7 +436,7 @@ final class Transcript {
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let saved = Saved(version: formatVersion, entries: kept, pictures: placed.isEmpty ? nil : placed)
+        let saved = Saved(version: formatVersion, entries: kept, pictures: placed.isEmpty ? nil : placed, asks: asks.isEmpty ? nil : asks)
         return (try? encoder.encode(saved)).map { SavedTranscript(json: $0, pictures: files) }
     }
 
@@ -377,8 +447,11 @@ final class Transcript {
         decoder.dateDecodingStrategy = .iso8601
         guard let saved = try? decoder.decode(Saved.self, from: data), saved.version <= formatVersion else { return nil }
         var entries = saved.entries
-        for group in (saved.pictures ?? []).sorted(by: { $0.at < $1.at }) {
-            entries.insert(.images(group.images), at: min(max(0, group.at), entries.count))
+        // Each side entry goes back to its index in the whole conversation; lowest first, so every index already
+        // counts the ones put back before it.
+        let placed = (saved.pictures ?? []).map { ($0.at, TranscriptEntry.images($0.images)) } + (saved.asks ?? []).map { ($0.at, TranscriptEntry.ask($0.ask)) }
+        for (at, entry) in placed.sorted(by: { $0.0 < $1.0 }) {
+            entries.insert(entry, at: min(max(0, at), entries.count))
         }
         return entries
     }
@@ -388,6 +461,12 @@ final class Transcript {
 struct PlacedPictures: Codable, Equatable {
     var at: Int
     var images: [TranscriptImage]
+}
+
+/// A tool request in the saved form, and its index in the whole conversation.
+struct PlacedAsk: Codable, Equatable {
+    var at: Int
+    var ask: PermissionAsk
 }
 
 /// What saving a transcript into a session's folder writes: its JSON, and picture files by name.

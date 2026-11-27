@@ -156,6 +156,11 @@ extension MainWindowController {
             }
         case "allowonce": // allows the next permission request in front, as Allow on its card would (for a real test turn)
             allowWhenAsked(tries: 120)
+        case "answerask": // "answerask:yes|2": once a permission waits in front, answers it as its row's button would (yes, always or no), that many seconds on
+            let parts = argument.split(separator: "|").map(String.init)
+            let button: ChatViewController.AskButton = parts.first == "no" ? .no : parts.first == "always" ? .always : .yes
+            answerWhenAsked(button, after: parts.count > 1 ? Double(parts[1]) ?? 0 : 0, tries: 120)
+        case "openask": chat.previewOpenAsk() // opens the latest answered permission back to its preview
         case "undomenu": // the menu bar cannot be pictured: say whether Session ▸ Undo Last Turn is enabled now
             whenTurnRecorded { [weak self] in
                 guard let self else { return }
@@ -176,6 +181,15 @@ extension MainWindowController {
         }
         guard tries > 0 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.allowWhenAsked(tries: tries - 1) }
+    }
+
+    private func answerWhenAsked(_ button: ChatViewController.AskButton, after delay: Double, tries: Int) {
+        if chat.current?.pendingAnswer?.isPermission == true {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.chat.answerWaitingPermission(button) }
+            return
+        }
+        guard tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.answerWhenAsked(button, after: delay, tries: tries - 1) }
     }
 
     private func whenTurnRecorded(allowNone: Bool = false, tries: Int = 120, _ action: @escaping () -> Void) {
