@@ -80,6 +80,8 @@ enum Metric {
     static let tabMinWidth: CGFloat = 80
     static let tabMaxWidth: CGFloat = 200
     static let tabCloseSlot: CGFloat = 28
+    /// How far the pointer moves with the button down before a press becomes a drag (reordering tabs).
+    static let dragThreshold: CGFloat = 4
     /// The reader and the conversation each keep at least this width; with less room for both, one shows at a time.
     static let paneMinWidth: CGFloat = 360
     /// The widest the branch name in the status bar runs before it truncates in the middle.

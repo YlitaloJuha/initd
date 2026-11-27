@@ -114,6 +114,36 @@ struct ReaderState: Codable, Equatable {
         setTopLine(line)
     }
 
+    // MARK: Moving
+
+    /// Moves a tab so it ends up at `destination` (an index in the new order). The active tab stays the active
+    /// one wherever it lands, and a moved preview tab is kept: you placed it, so the next file opened must not
+    /// replace it there. Not a step in the history: the tabs show the same thing as before.
+    mutating func move(from source: Int, to destination: Int) {
+        guard tabs.indices.contains(source), tabs.indices.contains(destination) else { return }
+        let activeID = active?.id
+        let tab = tabs.remove(at: source)
+        tabs.insert(tab, at: destination)
+        if source != destination { tabs[destination].isPreview = false }
+        activeIndex = activeID.flatMap { id in tabs.firstIndex { $0.id == id } }
+    }
+
+    /// Moves the active tab one place left (negative) or right, stopping at the ends.
+    mutating func moveActive(by step: Int) {
+        guard let current = activeIndex else { return }
+        let destination = min(max(current + step, 0), tabs.count - 1)
+        move(from: current, to: destination)
+    }
+
+    /// Where a tab dropped in a gap of the strip ends up. Gaps are numbered 0 (before the first tab) to
+    /// `count` (after the last); dropping right of a tab's own place counts the tab itself as gone.
+    /// Nil when the drop leaves the tab where it was.
+    static func destination(moving source: Int, toGap gap: Int, count: Int) -> Int? {
+        guard (0..<count).contains(source), (0...count).contains(gap) else { return nil }
+        let destination = gap > source ? gap - 1 : gap
+        return destination == source ? nil : destination
+    }
+
     // MARK: Closing
 
     mutating func close(_ index: Int) {

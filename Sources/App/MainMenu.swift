@@ -103,6 +103,9 @@ enum MainMenu {
         hidden(m, #selector(MainWindowController.showNextReaderTab(_:)), "\t", [.control]) // ⌃⇥
         add(m, "Previous Tab", #selector(MainWindowController.showPreviousReaderTab(_:)), "{") // ⇧⌘[
         hidden(m, #selector(MainWindowController.showPreviousReaderTab(_:)), "\u{19}", [.control, .shift]) // ⌃⇧⇥
+        // ⌃⇧⌘← and →: no text view or system shortcut uses them. Dragging a tab does the same.
+        add(m, "Move Tab Left", #selector(MainWindowController.moveReaderTabLeft(_:)), "\u{F702}", [.command, .shift, .control])
+        add(m, "Move Tab Right", #selector(MainWindowController.moveReaderTabRight(_:)), "\u{F703}", [.command, .shift, .control])
         add(m, "Reveal Open File", #selector(MainWindowController.revealOpenFile(_:)))
         m.addItem(.separator())
         add(m, "Next That Needs You", #selector(MainWindowController.showNextNeedingYou(_:)), "j") // ⌘J

@@ -28,6 +28,8 @@ final class TabStripView: NSView {
     var onClose: ((Int) -> Void)?
     var onKeep: ((Int) -> Void)?
     var onMenu: ((Int) -> NSMenu?)?
+    /// A tab was dragged (or moved from the accessibility menu): move it from the first index to the second.
+    var onMove: ((Int, Int) -> Void)?
     var onAsk: (() -> Void)?
     var onPin: (() -> Void)?
     var onShowConversation: (() -> Void)?
@@ -37,6 +39,10 @@ final class TabStripView: NSView {
     private let actions = NSStackView()
     private let chipButton = ConversationChipButton()
     private var tabs: [TabItemView] = []
+    /// The line that shows where a dragged tab will land. Drawn over the tabs; nothing moves until the drop.
+    private let dropLine = DropLineView()
+    /// The tab being dragged and the gap it would drop into (0 before the first tab, `tabs.count` after the last).
+    private var drag: (source: Int, gap: Int?)?
 
     var chip: ConversationChip? {
         didSet {
@@ -55,6 +61,8 @@ final class TabStripView: NSView {
         let document = FlippedView()
         document.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(row)
+        dropLine.isHidden = true
+        document.addSubview(dropLine) // after the row, so it draws over the tabs
         scroll.documentView = document
         scroll.drawsBackground = false
         scroll.hasHorizontalScroller = true
@@ -116,6 +124,7 @@ final class TabStripView: NSView {
 
     func update(_ items: [TabStripItem], active: Int?) {
         if items.map(\.id) != tabs.map(\.item.id) {
+            endDrag(dropping: false) // the tabs changed under the drag: its indexes mean nothing now
             tabs.forEach { $0.removeFromSuperview() }
             tabs = items.indices.map { index in
                 let tab = TabItemView(item: items[index])
@@ -125,6 +134,15 @@ final class TabStripView: NSView {
                 tab.onMenu = { [weak self, weak tab] in
                     guard let self, let tab, let index = self.tabs.firstIndex(where: { $0 === tab }) else { return nil }
                     return self.onMenu?(index)
+                }
+                tab.onDrag = { [weak self, weak tab] event in self?.dragged(tab, event) }
+                tab.onDrop = { [weak self] in self?.endDrag(dropping: true) }
+                tab.onStep = { [weak self, weak tab] step in
+                    guard let self, let tab, let index = self.tabs.firstIndex(where: { $0 === tab }) else { return false }
+                    let destination = index + step
+                    guard self.tabs.indices.contains(destination) else { return false }
+                    self.onMove?(index, destination)
+                    return true
                 }
                 return tab
             }
@@ -147,6 +165,54 @@ final class TabStripView: NSView {
         DispatchQueue.main.async { action(index) }
     }
 
+    // MARK: Dragging a tab
+
+    /// The pointer moved with a tab held down (past the drag threshold). The line goes to the nearest gap; it
+    /// hides when the drop would leave the tab where it is, or when the pointer leaves the strip (a drop there
+    /// does nothing). The tabs themselves stay put until the drop: a list never reorders under the pointer.
+    private func dragged(_ tab: TabItemView?, _ event: NSEvent) {
+        guard let tab, let source = tabs.firstIndex(where: { $0 === tab }) else { return }
+        if drag == nil { drag = (source, nil); tab.isDragged = true }
+        row.superview?.autoscroll(with: event) // overflowing tabs scroll while the pointer is past an edge
+        let inStrip = convert(event.locationInWindow, from: nil)
+        let x = row.convert(event.locationInWindow, from: nil).x
+        let gap = tabs.firstIndex { x < $0.frame.midX } ?? tabs.count
+        let lands = bounds.insetBy(dx: 0, dy: -Metric.tabStrip / 2).contains(inStrip)
+            ? ReaderState.destination(moving: source, toGap: gap, count: tabs.count) : nil
+        drag = (source, lands == nil ? nil : gap)
+        showDropLine(at: lands == nil ? nil : gap)
+    }
+
+    /// Shows a drag in progress without a mouse: the tab dimmed and the line at the gap, as mid-drag. For the
+    /// `tabdrag` launch action, since a screenshot cannot hold a real drag. The next real press or update ends it.
+    func previewDrag(source: Int, gap: Int) {
+        guard tabs.indices.contains(source) else { return }
+        endDrag(dropping: false)
+        tabs[source].isDragged = true
+        let lands = ReaderState.destination(moving: source, toGap: gap, count: tabs.count) != nil
+        drag = (source, lands ? gap : nil)
+        showDropLine(at: lands ? gap : nil)
+    }
+
+    private func showDropLine(at gap: Int?) {
+        guard let gap, let document = dropLine.superview else { dropLine.isHidden = true; return }
+        let edge = gap < tabs.count ? tabs[gap].frame.minX : tabs.last?.frame.maxX ?? 0
+        let x = row.convert(NSPoint(x: edge, y: 0), to: document).x
+        let width = Stroke.indicator
+        dropLine.frame = NSRect(x: min(max(x - width / 2, 0), document.bounds.width - width), y: 0, width: width, height: Metric.tabStrip)
+        dropLine.isHidden = false
+    }
+
+    private func endDrag(dropping: Bool) {
+        guard let current = drag else { return }
+        drag = nil
+        dropLine.isHidden = true
+        tabs.forEach { $0.isDragged = false }
+        guard dropping, let gap = current.gap,
+              let destination = ReaderState.destination(moving: current.source, toGap: gap, count: tabs.count) else { return }
+        DispatchQueue.main.async { [weak self] in self?.onMove?(current.source, destination) }
+    }
+
     @objc private func askPressed() { onAsk?() }
     @objc private func pinPressed() { onPin?() }
     @objc private func chipPressed() { onShowConversation?() }
@@ -154,6 +220,16 @@ final class TabStripView: NSView {
 
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// Where a dragged tab will land: a 2 pt line, full height, in the focus colour (not the accent: a drop is
+/// navigation, not Claude). It appears and moves without animation.
+private final class DropLineView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.focusRing.setFill()
+        bounds.fill()
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 // MARK: - A tab
@@ -165,9 +241,18 @@ private final class TabItemView: NSView {
     var onClose: (() -> Void)?
     var onKeep: (() -> Void)?
     var onMenu: (() -> NSMenu?)?
+    /// The pointer moved with this tab held down, past the drag threshold; then the button came up.
+    var onDrag: ((NSEvent) -> Void)?
+    var onDrop: (() -> Void)?
+    /// Move one place left (-1) or right (1), from the accessibility actions. False at an end.
+    var onStep: ((Int) -> Bool)?
 
     var item: TabStripItem { didSet { if item != oldValue { refresh() } } }
     var isActive = false { didSet { if isActive != oldValue { refresh() } } }
+    /// Being dragged: the tab dims in its place, so you can see which one will move.
+    var isDragged = false { didSet { if isDragged != oldValue { needsDisplay = true } } }
+    private var pressedAt: NSPoint?
+    private var dragging = false
     private var hovering = false { didSet { if hovering != oldValue { close.tabHovered = hovering } } }
 
     private let icon = NSImageView()
@@ -236,7 +321,10 @@ private final class TabItemView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isActive {
+        if isDragged {
+            Theme.selection.setFill()
+            bounds.fill()
+        } else if isActive {
             Theme.background.setFill()
             bounds.fill()
         }
@@ -245,7 +333,31 @@ private final class TabItemView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        pressedAt = event.locationInWindow
+        dragging = false
         if event.clickCount >= 2 { onKeep?() } else { onSelect?() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = pressedAt else { return }
+        if !dragging {
+            let point = event.locationInWindow
+            guard hypot(point.x - start.x, point.y - start.y) >= Metric.dragThreshold else { return }
+            dragging = true
+        }
+        onDrag?(event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        pressedAt = nil
+        if dragging { dragging = false; onDrop?() }
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        [
+            NSAccessibilityCustomAction(name: "Move tab left") { [weak self] in self?.onStep?(-1) ?? false },
+            NSAccessibilityCustomAction(name: "Move tab right") { [weak self] in self?.onStep?(1) ?? false },
+        ]
     }
 
     override func otherMouseDown(with event: NSEvent) {
