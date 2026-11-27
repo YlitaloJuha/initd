@@ -56,7 +56,13 @@ final class LineNumberRuler: NSRulerView {
         observers.append(center.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: nil, queue: nil) { [weak self] note in
             guard let self, let storage = note.object as? NSTextStorage, storage === self.textView?.textStorage,
                   storage.editedMask.contains(.editedCharacters) else { return }
-            self.textStorageChanged()
+            // Typing moves the starts after the edit instead of reading the whole text again.
+            if self.linesAreCurrent, storage.editedRange.length < Self.incrementalLimit {
+                self.lines.update(edited: storage.editedRange, changeInLength: storage.changeInLength, in: storage.string as NSString)
+                self.queueThickness()
+            } else {
+                self.textStorageChanged()
+            }
         })
         observers.append(center.addObserver(forName: NSTextView.didChangeSelectionNotification, object: textView, queue: nil) { [weak self] _ in
             self?.needsDisplay = true
@@ -76,6 +82,25 @@ final class LineNumberRuler: NSRulerView {
     func textStorageChanged() {
         linesAreCurrent = false
         queueRefresh()
+    }
+
+    /// Larger edits (a new document, Replace All) index the whole text again.
+    private static let incrementalLimit = 100_000
+
+    /// The line starts of the text shown, when they are up to date (for the status bar's line and column).
+    var currentLines: LineIndex? { linesAreCurrent ? lines : nil }
+
+    /// After an edit that kept the index: only the gutter's width may change, outside the text system's editing.
+    private func queueThickness() {
+        needsDisplay = true
+        guard !refreshQueued else { return }
+        refreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshQueued = false
+            if self.linesAreCurrent { self.updateThickness() } else { self.refreshLines() }
+            self.needsDisplay = true
+        }
     }
 
     /// Only the gutter: no ruler border, nothing outside the bounds.
@@ -104,7 +129,13 @@ final class LineNumberRuler: NSRulerView {
         text.getCharacters(&units, range: NSRange(location: 0, length: text.length))
         lines = units.withUnsafeBufferPointer { LineIndex(utf16: $0) }
         linesAreCurrent = true
-        let digits = String(lines.lineCount(length: text.length)).count
+        updateThickness()
+    }
+
+    /// Wide enough for the last line's number.
+    private func updateThickness() {
+        guard let storage = textView?.textStorage else { return }
+        let digits = String(lines.lineCount(length: storage.length)).count
         let thickness = max(32, CGFloat(digits) * 7 + 16)
         if thickness != ruleThickness, let scrollView {
             // Re-tiling moves the clip view; keep the text where the reader left it.

@@ -194,6 +194,39 @@ final class LightEditingTests: XCTestCase {
         XCTAssertEqual(NSMaxRange(range), new.last?.end)
     }
 
+    // MARK: Line numbers follow typing
+
+    func testTheLineIndexFollowsEditsAsAFullReadWould() {
+        var generator = SystemRandomNumberGenerator()
+        let pieces = ["a", "bc", "\n", "\r\n", "\r", "  x", "\n\n", "é", "😀"]
+        for round in 0..<400 {
+            var text = (0..<Int.random(in: 0...12, using: &generator)).map { _ in pieces.randomElement(using: &generator)! }.joined() as NSString
+            var index = LineIndex(text as String)
+            for _ in 0..<6 {
+                let start = Int.random(in: 0...text.length, using: &generator)
+                let removed = Int.random(in: 0...(text.length - start), using: &generator)
+                let inserted = (0..<Int.random(in: 0...3, using: &generator)).map { _ in pieces.randomElement(using: &generator)! }.joined()
+                let next = text.replacingCharacters(in: NSRange(location: start, length: removed), with: inserted) as NSString
+                let added = (inserted as NSString).length
+                index.update(edited: NSRange(location: start, length: added), changeInLength: added - removed, in: next)
+                text = next
+                XCTAssertEqual(index.starts, LineIndex(text as String).starts, "round \(round): \((text as String).debugDescription)")
+            }
+        }
+    }
+
+    func testLineAndColumnFromTheIndexMatchTheCount() {
+        for text in ["one\ntwo\nthree", "a\r\nbb\r\nccc\r\n", "\n\nx\n", "no break"] as [NSString] {
+            let lines = LineIndex(text as String)
+            for location in 0...text.length {
+                for length in [0, 1, 3] where location + length <= text.length {
+                    XCTAssertEqual(TextSelection(in: text, lines: lines, location: location, length: length),
+                                   TextSelection(in: text, location: location, length: length), "\(location)+\(length) in \((text as String).debugDescription)")
+                }
+            }
+        }
+    }
+
     // MARK: Writing the file
 
     private func folder() throws -> URL {

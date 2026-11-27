@@ -61,7 +61,8 @@ final class EditBuffer: NSObject, NSTextStorageDelegate {
         language = Highlighter.language(fileName: (path as NSString).lastPathComponent, text: text)
         savedText = NSString(string: text)
         super.init()
-        if let shown, (shown.string as NSString).isEqual(to: text) {
+        // Two Foundation strings compare in one pass; a Swift string on one side would be read a character at a time.
+        if let shown, (shown.string as NSString).isEqual(to: savedText as String) {
             storage.setAttributedString(shown)
         } else {
             storage.setAttributedString(NSAttributedString(string: text, attributes: attributes))

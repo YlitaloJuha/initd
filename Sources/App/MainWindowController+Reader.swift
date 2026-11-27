@@ -311,7 +311,8 @@ extension MainWindowController {
     private func runEditSteps(waited: TimeInterval = 0) {
         guard !EditSteps.running, let next = EditSteps.queue.first else { return }
         // The file may still be loading: wait for it (up to ten seconds), then go on regardless.
-        if next.needsFile, reader.document.buffer == nil, waited < 10 {
+        let editing = reader.document.buffer.map { $0.path == reader.active?.path } ?? false
+        if next.needsFile, !editing, waited < 10 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.runEditSteps(waited: waited + 0.2) }
             return
         }
@@ -400,6 +401,37 @@ extension MainWindowController {
             let start = CACurrentMediaTime()
             let tokens = buffer.language.map { Tokenizer.tokens(in: snapshot, language: $0) } ?? []
             let pass = CACurrentMediaTime() - start
+            // What opening the tab costs the main thread for the buffer: reading the format, indentation, the copy.
+            let data = (try? Data(contentsOf: URL(fileURLWithPath: buffer.path))) ?? Data()
+            let opening = CACurrentMediaTime()
+            _ = EditBuffer(path: buffer.path, data: data, shown: buffer.storage, attributes: ReaderDocument.codeAttributes)
+            let open = CACurrentMediaTime() - opening
+            // The parts, each averaged over ten runs, to see where a keystroke and an open go.
+            func average(_ work: () -> Void) -> String {
+                let start = CACurrentMediaTime()
+                for _ in 0..<10 { work() }
+                return String(format: "%.2f", (CACurrentMediaTime() - start) * 100)
+            }
+            let caret = text.selectedRange().location
+            let parts = [
+                "status bar line and column: " + average { _ = TextSelection(in: text.string as NSString, location: caret, length: 0) },
+                "the text as a string: " + average { _ = (buffer.storage.string as NSString).length },
+                "line numbers indexed again: " + average {
+                    let string = buffer.storage.string as NSString
+                    var units = [UInt16](repeating: 0, count: string.length)
+                    string.getCharacters(&units, range: NSRange(location: 0, length: string.length))
+                    _ = units.withUnsafeBufferPointer { LineIndex(utf16: $0) }
+                },
+                "insert one character, no drawing: " + average { text.insertText("y", replacementRange: text.selectedRange()) },
+                "draw after an insert: " + average {
+                    text.insertText("z", replacementRange: text.selectedRange())
+                    let start = CACurrentMediaTime()
+                    text.displayIfNeeded()
+                    _ = start
+                },
+                "read the file's format: " + average { _ = TextFileFormat.read(data) },
+                "copy the coloured text into a storage: " + average { _ = NSTextStorage(attributedString: buffer.storage) },
+            ]
             func ms(_ values: [Double], _ quantile: Double) -> String {
                 let sorted = values.sorted()
                 guard !sorted.isEmpty else { return "-" }
@@ -410,7 +442,9 @@ extension MainWindowController {
                 "edit + layout + draw (ms): median \(ms(edits, 0.5)), p95 \(ms(edits, 0.95)), max \(ms(edits, 1))",
                 "whole main-loop turn (ms): median \(ms(turns, 0.5)), p95 \(ms(turns, 0.95)), max \(ms(turns, 1))",
                 String(format: "full colour pass, off the main thread (ms): %.1f", pass * 1000),
-            ]
+                String(format: "making the edit buffer when the tab opens, main thread (ms): %.1f", open * 1000),
+                "parts (ms each):",
+            ] + parts.map { "  " + $0 }
             try? report.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
         }
         step(0)

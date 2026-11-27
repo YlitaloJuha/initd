@@ -542,7 +542,12 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
             return
         }
         let range = textView.selectedRange()
-        onSelection?(TextSelection(in: text, location: range.location, length: range.length))
+        // The gutter's line index, when current, makes this a binary search rather than a count from the top.
+        if let lines = (scrollView.verticalRulerView as? LineNumberRuler)?.currentLines {
+            onSelection?(TextSelection(in: text, lines: lines, location: range.location, length: range.length))
+        } else {
+            onSelection?(TextSelection(in: text, location: range.location, length: range.length))
+        }
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {

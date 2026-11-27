@@ -23,26 +23,30 @@ struct IndentStyle: Equatable {
         var tabLines = 0, spaceLines = 0
         var steps: [Int: Int] = [:]
         var previous = 0
-        var seen = 0
-        for raw in text.utf8.split(separator: 10, omittingEmptySubsequences: false) {
-            seen += 1
-            if seen > lineLimit { break }
-            var spaces = 0
-            var startsWithTab = false
-            var rest: UInt8?
-            for byte in raw {
-                if byte == 32 { spaces += 1; continue }
-                if byte == 9 { if spaces == 0 { startsWithTab = true }; break }
-                rest = byte
-                break
+        var bytes = Array(text.utf8)
+        bytes.append(10) // the last line ends like the others
+        bytes.withUnsafeBufferPointer { buffer in
+            let count = buffer.count
+            var at = 0, seen = 0
+            // Only each line's start is read; `memchr` jumps to the next line.
+            while at < count, seen < lineLimit {
+                seen += 1
+                var k = at, spaces = 0
+                while k < count, buffer[k] == 32 { spaces += 1; k += 1 }
+                let first = buffer[k]
+                if first == 9 {
+                    if spaces == 0 { tabLines += 1 }
+                } else if first != 10, first != 13 { // not blank
+                    if spaces > 0 { spaceLines += 1 }
+                    if first != UInt8(ascii: "*") { // inside a block comment: aligned, not indented
+                        let step = abs(spaces - previous)
+                        if (2...8).contains(step) { steps[step, default: 0] += 1 }
+                        previous = spaces
+                    }
+                }
+                guard let end = memchr(buffer.baseAddress! + k, 10, count - k) else { break }
+                at = buffer.baseAddress!.distance(to: end.assumingMemoryBound(to: UInt8.self)) + 1
             }
-            if startsWithTab { tabLines += 1; continue }
-            guard let first = rest, first != 13 else { continue } // blank, or only whitespace
-            if spaces > 0 { spaceLines += 1 }
-            if first == UInt8(ascii: "*") { continue } // inside a block comment: aligned, not indented
-            let step = abs(spaces - previous)
-            if (2...8).contains(step) { steps[step, default: 0] += 1 }
-            previous = spaces
         }
         if tabLines > spaceLines { return IndentStyle(usesTabs: true, width: tabWidth) }
         guard let best = steps.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }) else { return fallback }

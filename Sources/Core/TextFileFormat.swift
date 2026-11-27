@@ -29,7 +29,7 @@ struct TextFileFormat: Equatable {
             format.byteOrderMark = true
             body = data.dropFirst(bom.count)
         }
-        guard !body.contains(0), let text = String(data: body, encoding: .utf8) else { return nil }
+        guard !Self.has(0, in: body), let text = String(data: body, encoding: .utf8) else { return nil }
         format.describe(Array(body))
         guard format.write(text) == data else { return nil }
         return (text, format)
@@ -46,7 +46,9 @@ struct TextFileFormat: Equatable {
     /// mark put back.
     func write(_ text: String) -> Data {
         var bytes = Array(text.utf8)
-        if !mixedLineEndings { bytes = Self.normalised(bytes, to: lineEnding) }
+        // LF text with no `\r` at all is already as it should be: no pass over it (a megabyte file opens and saves at
+        // once).
+        if !mixedLineEndings, lineEnding != .lf || Self.has(13, in: bytes) { bytes = Self.normalised(bytes, to: lineEnding) }
         if endsWithLineBreak, let last = bytes.last, last != 10, last != 13 {
             bytes.append(contentsOf: Array(lineEnding.rawValue.utf8))
         }
@@ -56,21 +58,32 @@ struct TextFileFormat: Equatable {
         return data
     }
 
+    /// Whether `byte` occurs, with `memchr`.
+    private static func has<Bytes: ContiguousBytes>(_ byte: UInt8, in bytes: Bytes) -> Bool {
+        bytes.withUnsafeBytes { raw in raw.count > 0 && memchr(raw.baseAddress!, Int32(byte), raw.count) != nil }
+    }
+
     // MARK: Line endings
 
-    /// Counts the line endings of UTF-8 bytes and notes the last one.
+    /// Counts the line endings of UTF-8 bytes and notes the last one. Jumps from break to break with `memchr`, so
+    /// a long file is not walked byte by byte.
     private mutating func describe(_ bytes: [UInt8]) {
         var lf = 0, crlf = 0, cr = 0
-        var k = 0
-        let count = bytes.count
-        while k < count {
-            switch bytes[k] {
-            case 10: lf += 1
-            case 13:
-                if k + 1 < count, bytes[k + 1] == 10 { crlf += 1; k += 1 } else { cr += 1 }
-            default: break
+        bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let count = raw.count
+            // Every `\n`; then every `\r`, which is CRLF when a `\n` follows.
+            var at = 0
+            while at < count, let found = memchr(base + at, 10, count - at) {
+                lf += 1
+                at = base.distance(to: found.assumingMemoryBound(to: UInt8.self)) + 1
             }
-            k += 1
+            at = 0
+            while at < count, let found = memchr(base + at, 13, count - at) {
+                let k = base.distance(to: found.assumingMemoryBound(to: UInt8.self))
+                if k + 1 < count, base[k + 1] == 10 { crlf += 1; lf -= 1 } else { cr += 1 }
+                at = k + 1
+            }
         }
         // The most used ending; a tie goes to LF, then CRLF.
         if crlf > lf, crlf >= cr { lineEnding = .crlf } else if cr > lf, cr > crlf { lineEnding = .cr } else { lineEnding = .lf }
