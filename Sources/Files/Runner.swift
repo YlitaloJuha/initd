@@ -8,8 +8,23 @@ final class RunManager: ObservableObject {
     var onOutput: ((String) -> Void)?
     var onLocalURL: ((String) -> Void)?
     var onChange: (() -> Void)?
+    /// A run began: the window brings its Run tool window forward.
+    var onStart: ((ScriptRun) -> Void)?
 
     @Published private(set) var list = ScriptRunList()
+    /// Every run, as something the toolbar's run widget can repeat.
+    @Published private(set) var configurations = RunConfigurationList()
+
+    /// The run widget's ▶: the chosen configuration again.
+    @discardableResult
+    func rerun(_ configuration: RunConfiguration) -> ScriptRun {
+        run(title: configuration.title, command: configuration.command, in: URL(fileURLWithPath: configuration.directory))
+    }
+
+    /// Picked in the run widget's menu.
+    func choose(_ configuration: RunConfiguration) {
+        configurations.choose(configuration.id)
+    }
     private var running: [UUID: Process] = [:]
     var runningCount: Int { running.count }
 
@@ -33,6 +48,7 @@ final class RunManager: ObservableObject {
         // Show paths relative to where the command runs; the full path is noise.
         let shown = command.map { $0.hasPrefix(directory.path + "/") ? String($0.dropFirst(directory.path.count + 1)) : ($0.hasPrefix("/") ? ($0 as NSString).lastPathComponent : $0) }
         let run = list.start(name: title, detail: ScriptRun.detail(name: title, shownCommand: shown), at: Date())
+        configurations.record(RunConfiguration(title: title, command: command, directory: directory.path))
         let id = run.id
         var partial = Data()
         var lines = 0
@@ -74,6 +90,7 @@ final class RunManager: ObservableObject {
             }
         }
 
+        onStart?(run)
         onOutput?("▶ \(run.label)   " + shown.joined(separator: " "))
         do {
             try process.run()

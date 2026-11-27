@@ -3,15 +3,30 @@ import SwiftUI
 import Combine
 import Carbon.HIToolbox
 
-/// One window: sidebar (repos or files) · main area (the reader beside the conversation, or an overview screen)
-/// · pins and browser, above a status bar that runs the full width.
+/// One window, JetBrains style: the main toolbar (repo, branch, search everywhere, run) above; tool-window strips on
+/// both edges; the editor island (the reader, or an overview screen) with one tool window on each side of it (left:
+/// project, commit, sessions; right: Claude, pins, browser; below: run, problems); the status bar along the foot.
 final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let store: WorkspaceStore
     let chat: ChatViewController
     let browser: BrowserViewController
-    let browserItem: NSSplitViewItem
+    /// The left, right and bottom tool windows' places in the splits (MainWindowController+ToolWindows.swift).
     let sidebarItem: NSSplitViewItem
-    /// The reader and the conversation, or an overview screen over both.
+    let rightItem: NSSplitViewItem
+    let bottomItem: NSSplitViewItem
+    let rightPanel: ToolPanelHost
+    let bottomPanel: ToolPanelHost
+    let runOutput: RunOutputViewController
+    let tools: ToolWindowState
+    let stripActions: StripActions
+    let toolbarModel = ToolbarModel()
+    var doubleShift = DoubleShift()
+    var shiftMonitor: Any?
+    /// The bottom tool window gets its first height when it first opens; after that it keeps the user's.
+    var bottomSized = false
+    /// The open file's path, kept while the reader is out of view so the status bar can show it again.
+    var readerPath: [Crumb] = []
+    /// The reader, the ways in, or an overview screen over them.
     let main: MainAreaViewController
     let reader: ReaderViewController
     let root: WindowRootViewController
@@ -39,9 +54,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     private var readerSelection: TextSelection?
     private var readerLanguage: String?
 
-    private static let browserToolbarItem = NSToolbarItem.Identifier("browser")
-    private static let sidebarToolbarItem = NSToolbarItem.Identifier("sidebar")
-
     init(store: WorkspaceStore) {
         let chat = ChatViewController()
         let browser = BrowserViewController()
@@ -59,8 +71,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         })
         // A plain pane, not a system sidebar: no translucency, no wallpaper tint.
         let sidebarItem = NSSplitViewItem(viewController: sidebar)
-        sidebarItem.minimumThickness = 220
-        sidebarItem.maximumThickness = 380
+        sidebarItem.minimumThickness = Metric.leftPanelMin
+        sidebarItem.maximumThickness = Metric.leftPanelMax
         sidebarItem.canCollapse = true
         sidebarItem.holdingPriority = .defaultLow + 1
 
@@ -72,35 +84,61 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         })
         let reader = ReaderViewController()
         let homeRepo = PaneHost(rootView: HomeView(store: store))
-        let main = MainAreaViewController(reader: reader, chat: chat, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .health: Self.makeHealthPane(workspace: store, activity: activity)])
+        let main = MainAreaViewController(reader: reader, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .health: Self.makeHealthPane(workspace: store, activity: activity)])
         let mainItem = NSSplitViewItem(viewController: main)
-        // One pane's worth: with less room than the reader and the conversation need side by side, one shows at a time.
         mainItem.minimumThickness = Metric.paneMinWidth
+        mainItem.holdingPriority = .defaultLow - 1
 
+        // Below the editor: run output and problems.
+        let runOutput = RunOutputViewController()
+        let problems = PaneHost(rootView: ProblemsPanel { NSApp.sendAction(#selector(MainWindowController.showHealth(_:)), to: nil, from: nil) })
+        let bottomPanel = ToolPanelHost([.run: runOutput, .problems: problems])
+        let bottomItem = NSSplitViewItem(viewController: bottomPanel)
+        bottomItem.minimumThickness = Metric.bottomPanelMin
+        bottomItem.canCollapse = true
+        bottomItem.holdingPriority = .defaultLow + 1
+
+        // The editor above the bottom tool window, as one column between the left and right ones.
+        let centre = IslandSplitViewController()
+        centre.splitView = FlatSplitView()
+        centre.splitView.isVertical = false
+        centre.splitView.dividerStyle = .thick
+        centre.splitViewItems = [mainItem, bottomItem]
+        centre.splitView.autosaveName = "initd.islands.centre"
+        let centreItem = NSSplitViewItem(viewController: centre)
+        centreItem.minimumThickness = Metric.paneMinWidth
+        centreItem.holdingPriority = .defaultLow - 1
+
+        // Right of the editor: Claude, pins and the browser.
         let pins = PinStore()
-        let pinned = NSHostingController(rootView: PinnedList(
+        let pinned = PaneHost(rootView: PinsPanel(
             store: pins,
             openFile: { NotificationCenter.default.post(name: .openFile, object: $0) },
             openPage: { [weak browser] in browser?.load($0) }
         ))
-        pinned.sizingOptions = [.intrinsicContentSize]
-        let browserItem = NSSplitViewItem(viewController: RightPaneViewController(pins: pinned, browser: browser))
-        browserItem.minimumThickness = 320
-        browserItem.canCollapse = true
-        browserItem.holdingPriority = .defaultLow - 1
+        let rightPanel = ToolPanelHost([.chat: chat, .pins: pinned, .browser: browser])
+        let rightItem = NSSplitViewItem(viewController: rightPanel)
+        rightItem.minimumThickness = Metric.rightPanelMin
+        rightItem.canCollapse = true
+        rightItem.holdingPriority = .defaultLow + 1
 
         let split = IslandSplitViewController()
         split.splitView = FlatSplitView()
         split.splitView.isVertical = true
         split.splitView.dividerStyle = .thick
-        split.splitViewItems = [sidebarItem, mainItem, browserItem]
-        split.splitView.autosaveName = "initd.split"
-        for item in [sidebarItem, mainItem, browserItem] { item.viewController.view.makeIsland() }
+        split.splitViewItems = [sidebarItem, centreItem, rightItem]
+        split.splitView.autosaveName = "initd.islands"
+        for item in [sidebarItem, mainItem, bottomItem, rightItem] { item.viewController.view.makeIsland() }
 
-        let root = WindowRootViewController(split: split, status: status)
+        let tools = ToolWindowState()
+        let stripActions = StripActions()
+        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.files, .changes, .sessions], bottom: [.run, .problems], showsPullRequests: true,
+                                                     toggle: { stripActions.toggle?($0) }, pullRequests: { stripActions.pullRequests?() }))
+        let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.chat, .pins, .browser], toggle: { stripActions.toggle?($0) }))
+        let root = WindowRootViewController(split: split, leftStrip: leftStrip.view, rightStrip: rightStrip.view, status: status)
         let window = NSWindow(contentViewController: root)
-        // Flat black chrome: one quiet title strip in the sidebar colour. The title stays out of the strip so the
-        // toolbar never moves; the repo or screen name is in the sidebar and the window menu.
+        // Flat black chrome: the toolbar on the frame. The title stays out of it so the widgets never move; the repo
+        // is the toolbar's first widget.
         window.appearance = Theme.appearance
         window.titlebarAppearsTransparent = true
         window.backgroundColor = Theme.frame
@@ -118,8 +156,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.store = store
         self.chat = chat
         self.browser = browser
-        self.browserItem = browserItem
         self.sidebarItem = sidebarItem
+        self.rightItem = rightItem
+        self.bottomItem = bottomItem
+        self.rightPanel = rightPanel
+        self.bottomPanel = bottomPanel
+        self.runOutput = runOutput
+        self.tools = tools
+        self.stripActions = stripActions
         self.main = main
         self.reader = reader
         self.root = root
@@ -137,14 +181,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let toolbar = NSToolbar(identifier: "initd.main")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
+        toolbar.centeredItemIdentifiers = [Self.searchToolbarItem]
         window.toolbar = toolbar
         root.showsStatusBar = Self.statusBarWanted
 
-        // `-browserURL http://localhost:5173` opens the pane on launch; otherwise it starts closed.
+        // `-browserURL http://localhost:5173` opens the browser tool window on launch.
         if let url = UserDefaults.standard.string(forKey: "browserURL") {
             browser.load(url)
-        } else {
-            browserItem.isCollapsed = true
+            tools.layout.show(.browser)
         }
         // `-initialPrompt "…"` sends a first message once a repo is selected (for scripts and testing).
         pendingPrompt = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["initialPrompt"] as? String
@@ -152,6 +196,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         wire()
         wireReader()
         wireStatusBar()
+        wireToolWindows() // strips, panels, toolbar widgets and ⇧⇧: MainWindowController+ToolWindows.swift
         applyLaunchOptions()
 
         // ⌃⌥Space from anywhere: bring initd forward with search-or-ask open.
@@ -228,11 +273,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self.chat.showReadOnly(repo, ref: branch.name, author: branch.author, home: self.store.home?.url)
         }
 
-        runs.onOutput = { [weak self] line in self?.chat.appendNote(line, monospaced: true) }
+        // Script output goes to the Run tool window, which comes forward as a run starts.
+        runs.onOutput = { [weak self] line in self?.runOutput.append(line) }
+        runs.onStart = { [weak self] _ in self?.showTool(.run) }
         runs.onLocalURL = { [weak self] url in
             guard let self else { return }
             self.browser.load(url)
-            if self.browserItem.isCollapsed { self.browserItem.animator().isCollapsed = false }
+            self.showTool(.browser)
         }
 
         palette.provider = { [weak self] in self?.paletteItems() ?? [] }
@@ -333,11 +380,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
     }
 
-    /// Adds something to the pinned list of the conversation in front, and makes sure the pane is showing.
+    /// Adds something to the pinned list of the conversation in front. The Pins tool window comes forward only when
+    /// the right side is empty: it never takes Claude's place.
     func pin(_ pin: Pin) {
         pins.activeKey = chat.current?.target.id ?? store.activeRepo.map { $0.id + "@" }
         pins.add(pin)
-        if browserItem.isCollapsed { browserItem.animator().isCollapsed = false }
+        if tools.layout[.right] == nil { showTool(.pins) }
     }
 
     /// Session ▸ Pin Selection: keep the selected text of the conversation in view.
@@ -418,9 +466,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         NotificationCenter.default.addObserver(forName: .revealInFiles, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            self.store.mode = .files
-            if self.sidebarItem.isCollapsed { self.sidebarItem.animator().isCollapsed = false }
+            self.showTool(.files)
             self.syncOpenPath()
+        }
+        reader.onPath = { [weak self] path in
+            self?.readerPath = path
+            self?.updateFileStatus()
         }
         reader.onChange = { [weak self] in
             self?.main.update()
@@ -492,6 +543,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let showing = main.overlay == nil && main.visible.reader
         status.selection = showing ? readerSelection : nil
         status.language = showing ? readerLanguage : nil
+        let path = showing ? readerPath : []
+        if status.path != path { status.path = path }
     }
 
     // MARK: Status bar
@@ -510,6 +563,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self.status.branchIsReadOnly = self.branches.isViewingReadOnly
         }
         status.onBranch = { [weak self] view in self?.branches.popUp(above: view) }
+        status.onCrumb = { [weak self] index, view in self?.reader.folderMenu(crumb: index)?.popUp(above: view) }
         status.onChanges = { [weak self] in self?.showChanges() }
         status.onRuns = { [weak self] view in self?.scriptsMenu().popUp(above: view) }
         files.$changes.receive(on: RunLoop.main).sink { [weak self] in self?.status.changes = $0.count }.store(in: &bag)
@@ -522,10 +576,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         runs.$list.receive(on: RunLoop.main).sink { [weak self] in self?.status.scripts = $0 }.store(in: &bag)
     }
 
-    /// The changes live at the top of the Files sidebar.
+    /// The changes live in the Commit tool window.
     private func showChanges() {
-        store.mode = .files
-        if sidebarItem.isCollapsed { sidebarItem.animator().isCollapsed = false }
+        showTool(.changes)
     }
 
     // MARK: Actions (reached through the responder chain from menus and toolbar)
@@ -547,16 +600,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         store.toggleHome(repo)
     }
 
-    @objc func showRepos(_ sender: Any?) { store.mode = .repos }
-    @objc func showFiles(_ sender: Any?) { store.mode = .files }
+    @objc func showRepos(_ sender: Any?) { showTool(.sessions) }
+    @objc func showFiles(_ sender: Any?) { showTool(.files) }
 
     @objc func toggleBrowser(_ sender: Any?) {
-        browserItem.animator().isCollapsed.toggle()
-        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default) // a light tick as the pane lands
+        toggleTool(.browser)
     }
 
+    /// View ▸ Toggle Sidebar: the left tool window, back as it was.
     @objc func toggleSidebarPane(_ sender: Any?) {
-        sidebarItem.animator().isCollapsed.toggle()
+        tools.layout.toggle(side: .left)
     }
 
     /// View ▸ Show or Hide Skipped Folders: .git, node_modules, virtual environments and build output in the file list.
@@ -610,9 +663,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     // MARK: Toolbar
 
-    /// The sidebar toggle at the leading end and the right-pane toggle at the trailing end, on every screen.
+    static let repoToolbarItem = NSToolbarItem.Identifier("repo")
+    static let searchToolbarItem = NSToolbarItem.Identifier("search")
+    static let runToolbarItem = NSToolbarItem.Identifier("run")
+
+    /// JetBrains' main toolbar: repo and branch at the leading end, search everywhere in the middle, run at the end.
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.sidebarToolbarItem, .flexibleSpace, Self.browserToolbarItem]
+        [Self.repoToolbarItem, .flexibleSpace, Self.searchToolbarItem, .flexibleSpace, Self.runToolbarItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -622,29 +679,27 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
         item.isBordered = false
-        item.target = self
         switch id {
-        // Buttons of our own in the items, so they carry our tooltip with the shortcut's keycaps.
-        case Self.browserToolbarItem:
-            item.label = "Browser"
-            item.view = toolbarButton(.sidebarRight, label: "Browser", tip: "Show or hide pins and the browser", action: #selector(toggleBrowser(_:)))
-        case Self.sidebarToolbarItem:
-            item.label = "Sidebar"
-            item.view = toolbarButton(.sidebarLeft, label: "Sidebar", tip: "Show or hide the sidebar", action: #selector(toggleSidebarPane(_:)))
+        case Self.repoToolbarItem:
+            item.label = "Repo and branch"
+            item.view = ToolbarHostingView(rootView: ToolbarLeading(model: toolbarModel))
+        case Self.searchToolbarItem:
+            item.label = "Search everywhere"
+            item.view = ToolbarHostingView(rootView: SearchEverywhereField(model: toolbarModel))
+        case Self.runToolbarItem:
+            item.label = "Run"
+            item.view = ToolbarHostingView(rootView: RunWidget(model: toolbarModel))
         default:
             return nil
         }
         return item
     }
+}
 
-    private func toolbarButton(_ icon: IconArt.Name, label: String, tip: String, action: Selector) -> NSButton {
-        let button = NSButton(image: Icons.image(icon, size: IconSize.activity), target: self, action: action)
-        button.isBordered = false
-        button.contentTintColor = Theme.muted
-        button.setAccessibilityLabel(label)
-        button.addTip(tip, action: action)
-        return button
-    }
+/// Lets the strips, built before the window controller exists, call into it.
+final class StripActions {
+    var toggle: ((ToolWindow) -> Void)?
+    var pullRequests: (() -> Void)?
 }
 
 /// The window's panes as islands: the dividers are the frame showing through a gap, not lines.

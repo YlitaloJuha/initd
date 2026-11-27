@@ -29,7 +29,7 @@ extension MainWindowController {
     var frontConversationID: String? {
         guard !holdFront, let window, window.isVisible, !window.isMiniaturized,
               NSApp.isActive || UserDefaults.standard.bool(forKey: "background"),
-              main.overlay == nil, main.visible.conversation
+              main.visible.conversation // the Claude tool window shows, whatever is in the editor
         else { return nil }
         return chat.current?.target.id
     }

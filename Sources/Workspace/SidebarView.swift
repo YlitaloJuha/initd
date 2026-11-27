@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The sidebar: Sessions (the screens above every repo, then the sessions of the repo picked at the bottom) or Files
-/// (the picked repo's changes, scripts and tree). The repo picker sits at the foot of both.
+/// The left tool window: Project (the repo's scripts and tree), Commit (its changes) or Sessions (the screens above
+/// every repo, then the repo's sessions). Which one shows is `store.mode`; the repo is picked in the toolbar.
 struct SidebarView: View {
     @ObservedObject var store: WorkspaceStore
     /// Per-repo and per-session states: what needs you, what works.
@@ -24,46 +24,40 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: Space.l) {
-                        tab("Sessions", .repos).tip("Sessions", action: #selector(MainWindowController.showRepos(_:)))
-                        tab("Files", .files).tip("Files", action: #selector(MainWindowController.focusFileTree(_:)))
-                        Spacer()
-                    }
-                    .padding(.horizontal, Metric.sidebarInset)
-                    .frame(height: Metric.tabStrip)
-
+                    ToolHeader(Self.title(store.mode))
                     switch store.mode {
                     case .repos:
                         sessionList
-                    case .files:
+                    case .files, .changes:
                         // The session's own worktree when it has one, else the repo's folder.
                         if let repo = store.activeWorkingCopy {
-                            ChangesList(files: files)
-                            ScriptsList(runs: runs)
-                            FilesPane(repo: repo, files: files, run: run)
+                            if store.mode == .changes {
+                                ScrollView { ChangesList(files: files) }
+                            } else {
+                                ScriptsList(runs: runs)
+                                FilesPane(repo: repo, files: files, run: run)
+                            }
                         } else {
                             Text("Choose a repo first")
                                 .foregroundStyle(Color.themeMuted)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
-                    Hairline()
-                    RepoPicker(store: store, activity: activity, actions: actions)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
             }
         }
         .background(Color.themeSide)
         .tint(.themeAccent)
     }
 
-    private func tab(_ title: String, _ mode: WorkspaceStore.SidebarMode) -> some View {
-        Button { store.mode = mode } label: {
-            Text(title)
-                .textStyle(TextStyle.label)
-                .foregroundStyle(store.mode == mode ? Color.themeText : Color.themeFaint)
+    /// The tool window's name, as its strip button has it.
+    static func title(_ mode: WorkspaceStore.SidebarMode) -> String {
+        switch mode {
+        case .files: return ToolWindow.files.title
+        case .changes: return ToolWindow.changes.title
+        case .repos: return ToolWindow.sessions.title
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(store.mode == mode ? .isSelected : [])
     }
 
     private var sessionList: some View {

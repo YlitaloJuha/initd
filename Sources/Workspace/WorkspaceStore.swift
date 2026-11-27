@@ -18,7 +18,8 @@ final class WorkspaceStore: ObservableObject {
     @Published var selectedID: Repo.ID? {
         didSet { if selected != nil { lastRepoID = selectedID } }
     }
-    @Published var mode: SidebarMode = .repos
+    /// The left tool window opens on the project tree, as an IDE does.
+    @Published var mode: SidebarMode = .files
     /// A session to show the next time the selected repo is shown (a session row in another repo was clicked).
     var pendingSessionID: String?
     /// The worktree of the session in front, when it has one of its own (`MainWindowController.followWorkingCopy`).
@@ -65,7 +66,8 @@ final class WorkspaceStore: ObservableObject {
         didSet { UserDefaults.standard.set(lastRepoID, forKey: "lastRepo") }
     }
 
-    enum SidebarMode: Hashable { case repos, files }
+    /// The left tool window's content: Sessions, Project (files) or Commit (changes).
+    enum SidebarMode: Hashable { case repos, files, changes }
 
     /// A sidebar row that is not a repo: the pull request desk.
     static let pullRequestsID = "initd.pull-requests"

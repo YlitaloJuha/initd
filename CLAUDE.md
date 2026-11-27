@@ -9,15 +9,17 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 2. Summaries before detail.
 3. Quiet until something needs you.
 4. Fast and light: native AppKit and SwiftUI, nothing blocks the main thread, no web views for interface.
-5. It looks like a flat black code editor (VS Code's dark theme). Colours come only from `Theme`; no translucency,
-   no system accent. The orange accent is reserved for Claude and for things that need the user.
+5. It looks like a JetBrains IDE in the Islands dark theme: a main toolbar (repo, branch, search everywhere, run) on
+   a near-black frame, tool-window strips on both edges, and the editor and each tool window as rounded islands a
+   small gap apart, with Darcula syntax colours. Colours come only from `Theme`; no translucency, no system accent.
+   The orange accent is reserved for Claude and for things that need the user.
 6. Deterministic where it can be: rules that must hold are code (for example `GitPolicy`), not prompt text.
 
 ## Map
 
 | Path | What lives there |
 | --- | --- |
-| `Sources/App` | Window, split panes, menus, toolbar, settings, Cmd-K palette, launch options. Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views) |
+| `Sources/App` | Window, menus, settings, Cmd-K palette, launch options. The IDE frame: `MainToolbar.swift` (repo, branch, search everywhere, run widgets), `ToolWindows.swift` (strips, panel hosts, run output), `MainWindowController+ToolWindows.swift` (which tool window shows, ⇧⇧, the run widget; the rules are `Core/ToolWindowLayout.swift`), `MainAreaViewController.swift` (the editor island and the window's root). Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views) |
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run` |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; records, order and storage in `Core/SessionRecord.swift`, `SessionStore.swift`) |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
@@ -35,7 +37,7 @@ Conventions that keep parallel work from colliding:
 
 - **Logic lives in `Sources/Core`** (Foundation only) with tests in `Tests/`. Views stay thin.
 - **`MainWindowController` is split by area**: `MainWindowController+Chat.swift`, `+Files.swift`, `+Reader.swift`, `+Git.swift`,
-  `+Overview.swift`, `+Palette.swift`, `+Health.swift`. Put an area's actions and its launch actions in its own file.
+  `+Overview.swift`, `+Palette.swift`, `+Health.swift`, `+ToolWindows.swift`. Put an area's actions and its launch actions in its own file.
 - **Interface values come from `Tokens`, colours from `Theme`, controls from `Components`.** No literal sizes, colours
   or one-off button styles in views. Orange is only for Claude and for what needs the user.
 - **Menu item enabling** is decided in one place: `validateMenuItem` in `MainWindowController+Git.swift`. Extend it.
@@ -65,7 +67,10 @@ line in both directions), `-open "send:<text>"` (a second message), `-open newSe
 The retro on Home without a model: `-retroFixture "$PWD/scripts/fixtures/retro" -open retro -repo demo` (saved conversations
 and a recorded answer). Sessions: `-open sessions` (a made-up list: a split-off session, a read-only one, two put aside),
 `earlier` (unfolds them), `repomenu:<file>` (the repo menu as text), `sessionsheet` (the new-session sheet), `splitoff`,
-`startsession:<branch>|<message>` (starts one as the sheet would: a worktree in `.claude/worktrees/` when a branch is named). Pictures of things a screenshot can't catch:
+`startsession:<branch>|<message>` (starts one as the sheet would: a worktree in `.claude/worktrees/` when a branch is named).
+Tool windows: `tool:<name>` (files, changes, sessions, chat, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
+`searchfield` and `doubleshift` (open the palette as the toolbar field and ⇧⇧ do), `runwidget` (its ▶), `runmenu:<file>`
+and `framereport:<file>` (the run menu and the islands' frames as text). Pictures of things a screenshot can't catch:
 `iconsheet:<file.png>` (every icon), `tipsheet:<file.png>` (tooltips with their keycaps). Fixtures are real recorded lines
 with paths rewritten to `/Users/dev`; a test fails if one contains another home path.
 

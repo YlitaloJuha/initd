@@ -19,6 +19,8 @@ final class ReaderViewController: NSViewController {
     var onAsk: ((String) -> Void)?
     var onPin: ((URL) -> Void)?
     var onShowConversation: (() -> Void)?
+    /// The open file's path as breadcrumb segments (repo › folder › file), for the status bar.
+    var onPath: (([Crumb]) -> Void)?
     /// The caret in code and the open file's language, for the status bar (both nil when nothing is open).
     var onStatus: ((TextSelection?, String?) -> Void)?
     /// The git letter (M, A, U, D, R) of a path inside the repo, if it has uncommitted changes.
@@ -364,7 +366,9 @@ final class ReaderViewController: NSViewController {
         let headings = document.isMarkdown ? lastHeadingPath : []
         // A review is the whole repo: no path to show, and its scope switch needs the room.
         let path = tab.kind == .review ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
-        crumbs.update(crumbs: path, headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
+        // The path is the status bar's (its left end, JetBrains style); this bar keeps the headings and switches.
+        onPath?(path)
+        crumbs.update(crumbs: [], headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
         var controls = BreadcrumbBar.Controls()
         if shown != nil {
             if document.isMarkdown { controls.markdownMode = MarkdownMode.current }
@@ -563,13 +567,18 @@ final class ReaderViewController: NSViewController {
 
     /// A segment of the breadcrumb lists its folder: folders first (each opens as a submenu), then files.
     private func showFolderMenu(crumb index: Int, from anchor: NSView) {
-        guard let tab = state.active else { return }
+        guard let menu = folderMenu(crumb: index) else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.maxY : 0), in: anchor)
+    }
+
+    /// The menu for a segment of the open file's path: the files of that folder, the open one ticked.
+    func folderMenu(crumb index: Int) -> NSMenu? {
+        guard let tab = state.active else { return nil }
         let all = ReaderPaths.crumbs(for: tab.path, root: rootPath)
-        guard all.indices.contains(index) else { return }
+        guard all.indices.contains(index) else { return nil }
         let crumb = all[index]
         let folder = crumb.isFile ? (crumb.path as NSString).deletingLastPathComponent : crumb.path
-        let menu = FolderMenu(folder: URL(fileURLWithPath: folder), current: tab.path)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.maxY : 0), in: anchor)
+        return FolderMenu(folder: URL(fileURLWithPath: folder), current: tab.path)
     }
 
     /// The headings of the markdown document, indented by level; choosing one scrolls to it.

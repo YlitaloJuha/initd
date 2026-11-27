@@ -54,6 +54,8 @@ enum MainMenu {
         // The file selected in the explorer.
         add(m, "Run", #selector(MainWindowController.runSelectedFile(_:)), "r", [.command, .shift])
         add(m, "Run with Parameters…", #selector(MainWindowController.runSelectedFileWithParameters(_:)), "r", [.command, .shift, .option])
+        // The toolbar's run widget: the chosen run configuration (⌃R, as in JetBrains IDEs).
+        add(m, "Run Configuration", #selector(MainWindowController.runConfiguration(_:)), "r", [.control])
         add(m, "Quick Look", #selector(MainWindowController.quickLookSelectedFile(_:)), "y")
         m.addItem(.separator())
         add(m, "Reopen Closed Tab", #selector(MainWindowController.reopenClosedReaderTab(_:)), "t", [.command, .shift])
