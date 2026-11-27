@@ -60,14 +60,10 @@ final class AnswerCard: NSView {
 
 /// A card for a moment that needs the user: the accent wash with its border, large corners, 12 x 16 padding,
 /// and a column of rows. Orange here is deliberate: this is the "needs you" moment.
-/// `quiet` draws the same card on `raised` with a neutral border and glyph, for a suggestion that Claude is not
-/// waiting on (the model watcher's card): only its main button keeps the accent.
 class NeedsYouCard: NSView {
     let column = NSStackView()
-    let quiet: Bool
 
-    init(quiet: Bool = false) {
-        self.quiet = quiet
+    init() {
         super.init(frame: .zero)
         column.orientation = .vertical
         column.alignment = .leading
@@ -88,10 +84,10 @@ class NeedsYouCard: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let inset = Stroke.hairline / 2
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: Radius.l, yRadius: Radius.l)
-        (quiet ? Theme.raised : Theme.accentWash).setFill()
+        Theme.accentWash.setFill()
         shape.fill()
         shape.lineWidth = Stroke.hairline
-        (quiet ? Theme.border : Theme.accentBorder).setStroke()
+        Theme.accentBorder.setStroke()
         shape.stroke()
     }
 
@@ -106,7 +102,7 @@ class NeedsYouCard: NSView {
     func addTitle(_ title: String, symbol: String, trailing: NSView? = nil) {
         let glyph = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: IconSize.glyph, weight: .regular)) ?? NSImage())
-        glyph.contentTintColor = quiet ? Theme.muted : Theme.accent
+        glyph.contentTintColor = Theme.accent
         glyph.setContentHuggingPriority(.required, for: .horizontal)
         glyph.setContentCompressionResistancePriority(.required, for: .horizontal)
         let label = WrappingLabel.make(title, TextStyle.body.weight(.semibold), Theme.strong)

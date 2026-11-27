@@ -17,7 +17,7 @@ enum OneShot {
     static let keyVersion = "1"
 
     /// What a job pins: model, effort, spending ceiling, system prompt and how long it may take. Summaries use
-    /// `summaries` (Haiku, low effort); a job that needs judgement, such as the model watcher's check, names its own.
+    /// `summaries` (Haiku, low effort); a job that needs more, such as the review story, names its own.
     struct Options: Equatable {
         /// A full model id, never an alias.
         var model: String
@@ -119,6 +119,12 @@ enum OneShot {
         let cut = flat.prefix(limit - 1)
         let atWord = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
         return atWord.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-–")) + "…"
+    }
+
+    /// One line, no control characters, at most `limit` characters: a field from a model's answer, made safe to show.
+    static func line(_ text: String, limit: Int) -> String {
+        let flat = String(text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : Character($0) })
+        return trimmed(flat, limit: limit)
     }
 
     /// Text written by other people goes inside tags; escaping keeps it from closing a tag or opening a new one.

@@ -25,8 +25,6 @@ final class StatusBarModel: ObservableObject {
         /// The turn finished and has not been looked at.
         case review
         case failed
-        /// The model watcher sees signs of drift (quiet: no accent). `text` is the first reason, `help` all of them.
-        case drifting(text: String, help: String)
 
         /// Glim's state for this slot.
         var glim: Glim.State {
@@ -36,7 +34,6 @@ final class StatusBarModel: ObservableObject {
             case .waiting: return .needsYou
             case .review: return .ready
             case .failed: return .failed
-            case .drifting: return .drifting
             }
         }
     }
@@ -75,8 +72,6 @@ final class StatusBarModel: ObservableObject {
     var onChanges: (() -> Void)?
     var onRuns: ((NSView) -> Void)?
     var onClaude: ((NSView) -> Void)?
-    /// The drifting state's reasons and actions (MainWindowController+Watcher.swift).
-    var onDrift: ((NSView) -> Void)?
     var onModel: ((NSView) -> Void)?
     var onContext: ((NSView) -> Void)?
     var onUsage: ((NSView) -> Void)?
@@ -180,8 +175,6 @@ struct StatusBarView: View {
             StatusItem(glim: .ready, text: "Ready for review", help: "Claude finished: the result is ready to read", label: "Claude finished, ready for review", action: model.onClaude)
         case .failed:
             StatusItem(glim: .failed, text: "Stopped", help: "The last turn stopped with an error", label: "Claude stopped with an error", action: model.onClaude)
-        case .drifting(let text, let help):
-            StatusItem(glim: .drifting, text: text, help: help, label: "Signs of drift: " + text, maxWidth: Metric.statusBranchMax, action: model.onDrift)
         case .ready:
             StatusItem(glim: .quiet, text: "", help: "Claude is quiet", label: "Claude is quiet", action: model.onClaude)
         case nil:

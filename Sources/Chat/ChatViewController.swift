@@ -34,8 +34,6 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
     /// The permission, question or plan card above the composer.
     private let answerCard = AnswerCard()
-    /// The model watcher's card (ChatViewController+Watcher.swift), below any card Claude waits on.
-    let driftCard = DriftCardSlot()
     /// Whether a card was showing at the last refresh, to bring the transcript's end back into view when it goes.
     private var cardWasShowing = false
 
@@ -92,7 +90,6 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         emptyModel.onReopen = { [weak self] item in self?.reopen(item) }
 
         answerCard.onAction = { [weak self] action in self?.perform(action) }
-        driftCard.onAction = { [weak self] action in self?.performDrift(action) }
         composer.onPlanFirstChange = { [weak self] on in
             guard let self, let conversation = self.current else { return }
             conversation.planFirst = on
@@ -104,7 +101,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         inputRow.alignment = .bottom
         inputRow.spacing = 8
 
-        let bottom = NSStackView(views: [answerCard, driftCard, inputRow])
+        let bottom = NSStackView(views: [answerCard, inputRow])
         bottom.orientation = .vertical
         bottom.alignment = .leading
         bottom.spacing = 10
@@ -127,7 +124,6 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
             preferredWidth,
             bottom.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -Space.l),
             answerCard.widthAnchor.constraint(equalTo: bottom.widthAnchor),
-            driftCard.widthAnchor.constraint(equalTo: bottom.widthAnchor),
             // A tall card (several questions) scrolls inside itself rather than pushing the transcript away.
             answerCard.heightAnchor.constraint(lessThanOrEqualTo: root.heightAnchor, multiplier: 0.6),
             inputRow.widthAnchor.constraint(equalTo: bottom.widthAnchor),
@@ -269,7 +265,6 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         sendButton.isEnabled = current != nil
 
         answerCard.show(current?.pendingAnswer, root: current?.target.repo.url.path)
-        refreshWatcher()
         refreshQueue() // a row's action follows whether Claude is working
         // Nothing to plan in a read-only conversation, and nothing to toggle while a card waits for an answer.
         composer.planFirstAvailable = current.map { !$0.target.isReadOnly && $0.pendingAnswer == nil } ?? false

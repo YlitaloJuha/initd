@@ -10,14 +10,7 @@ extension MainWindowController {
             claude = Self.claudeState(forced, since: Date())
         } else if let conversation = chat.current {
             let entry = needsYou.entries[conversation.target.id]
-            let state = Glim.state(entry?.state ?? .idle)
-            // The watcher's drifting state shows only where Claude would otherwise be quiet: working, waiting,
-            // failed and an unread result all say more.
-            if state == .quiet, let drift = watcherStatus(conversation) {
-                claude = .drifting(text: drift.text, help: drift.help)
-            } else {
-                claude = Self.claudeState(state, since: entry?.since)
-            }
+            claude = Self.claudeState(Glim.state(entry?.state ?? .idle), since: entry?.since)
         } else {
             claude = nil
         }
@@ -31,7 +24,6 @@ extension MainWindowController {
         case .needsYou: return .waiting
         case .ready: return .review
         case .failed: return .failed
-        case .drifting: return .drifting(text: "Drifting?", help: Glim.State.drifting.label)
         }
     }
 
@@ -87,7 +79,6 @@ extension MainWindowController {
         case "needs", "needsYou": return .needsYou
         case "ready": return .ready
         case "failed": return .failed
-        case "drifting": return .drifting
         default: return nil
         }
     }

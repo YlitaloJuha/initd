@@ -196,8 +196,8 @@ enum ReviewStories {
         for entry in raw {
             let ids = (entry["hunks"] as? [String] ?? []).filter { byID[$0] != nil && placed.insert($0).inserted }
             guard !ids.isEmpty else { continue }
-            let title = DriftJudge.line(entry["title"] as? String ?? "", limit: titleLimit)
-            let summary = DriftJudge.line(entry["summary"] as? String ?? "", limit: summaryLimit)
+            let title = OneShot.line(entry["title"] as? String ?? "", limit: titleLimit)
+            let summary = OneShot.line(entry["summary"] as? String ?? "", limit: summaryLimit)
             var minor = Set((entry["minor"] as? [String] ?? []).filter { ids.contains($0) })
             if minor.count == ids.count { minor.remove(ids[0]) } // a chapter always has something to read
             let sorted = grouped(ids, byID: byID, order: order)
@@ -215,7 +215,7 @@ enum ReviewStories {
         }
         // One chapter holding everything is no story.
         guard chapters.count >= 2 else { return nil }
-        let overview = DriftJudge.line(object["overview"] as? String ?? "", limit: overviewLimit)
+        let overview = OneShot.line(object["overview"] as? String ?? "", limit: overviewLimit)
         return ReviewStory(overview: overview, chapters: chapters)
     }
 

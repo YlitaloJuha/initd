@@ -101,15 +101,6 @@ final class Conversation {
     /// After an undo: one line of data that goes before the next message, so Claude knows its edits were taken back.
     var undoContext: String?
 
-    // The model watcher (ChatViewController+Watcher.swift). The signals are counted whether or not it is switched on,
-    // so turning it on mid-session has history to go on; nothing is shown and nothing is asked while it is off.
-    var watch = DriftWatch()
-    var ladder = DriftLadder()
-    /// The latest judge's answer, for the card and the status menu.
-    var verdict: DriftVerdict?
-    /// Claude is writing a handoff: when the turn ends, a fresh session starts with it in the composer.
-    var awaitingHandoff = false
-
     init(target: ChatTarget) {
         self.target = target
         // Built in one place, `SessionAssembler`, which the Home screen also shows.

@@ -299,14 +299,14 @@ enum Retro {
         var seen: [(label: String, text: String)] = []
         for entry in raw {
             guard out.count < maximumProposals else { break }
-            let text = DriftJudge.line(entry["text"] as? String ?? "", limit: Int.max).trimmingCharacters(in: .whitespaces)
+            let text = OneShot.line(entry["text"] as? String ?? "", limit: Int.max).trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty, text.count <= Lessons.maxLength else { continue }
             var ids: [String] = []
             for id in entry["evidence"] as? [String] ?? [] where byID[id] != nil && !ids.contains(id) { ids.append(id) }
             guard !ids.isEmpty else { continue }
             if Lessons.duplicate(of: text, in: existing + seen) != nil { continue }
             let scope: LessonScope = (entry["scope"] as? String) == "all" ? .all : repoScope
-            let why = DriftJudge.line(entry["why"] as? String ?? "", limit: whyLimit)
+            let why = OneShot.line(entry["why"] as? String ?? "", limit: whyLimit)
             out.append(RetroProposal(text: text, scope: scope, why: why, evidence: ids.compactMap { byID[$0] }))
             seen.append(("proposal", "- " + text))
         }
@@ -343,7 +343,7 @@ enum RetroText {
 
     /// One line, at most `Retro.quoteLimit` characters.
     static func quote(_ text: String) -> String {
-        DriftJudge.line(text, limit: Retro.quoteLimit)
+        OneShot.line(text, limit: Retro.quoteLimit)
     }
 
     /// "From 2 failed runs of make test and 1 correction" style line: what a proposal rests on.

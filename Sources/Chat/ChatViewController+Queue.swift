@@ -114,7 +114,7 @@ extension ChatViewController {
             stateChanged(conversation)
             return true
         case .send(let item):
-            // After the result's other handlers (usage, watcher) have seen the turn end.
+            // After the result's other handlers (usage, review) have seen the turn end.
             DispatchQueue.main.async { [weak self, weak conversation] in
                 guard let self, let conversation else { return }
                 self.send(item.text, remote: item.remote, in: conversation)

@@ -20,7 +20,6 @@ extension ChatViewController {
             }
             wait(for: pending, in: conversation)
         case _ where conversation.target.isReadOnly:
-            conversation.watch.ruleDenied(toolUseID: request.toolUseID, toolName: request.toolName, input: request.input)
             session.deny(request, message: "This conversation is read-only: the user is looking at someone else's branch, and initd does not allow \(request.toolName) here. Answer from what you can read.")
             audit(request, allowed: false, by: .readOnly, in: conversation)
         case "Bash" where request.input["command"]?.string.map({ GitPolicy.autoAllows($0, remote: conversation.remoteGranted) }) == true:
@@ -70,7 +69,6 @@ extension ChatViewController {
                 audit(request, allowed: true, by: byUser, in: conversation)
             }
         case (.deny(let reason), _):
-            if pending.isPermission { conversation.watch.userDenied(toolUseID: request.toolUseID) }
             session.deny(request, message: DenyMessage.declined(reason: reason))
             audit(request, allowed: false, by: byUser, note: reason, in: conversation)
             let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -84,8 +82,7 @@ extension ChatViewController {
             session.deny(request, message: DenyMessage.skippedQuestion)
             audit(request, allowed: false, by: byUser, note: "Skipped the question", in: conversation)
             append("You skipped Claude's question; it will go on with its best judgement.\n", ChatStyle.note, to: conversation)
-        case (.approvePlan, .plan(let plan)):
-            if let markdown = plan.markdown { conversation.watch.planApproved(markdown) } // the judge reads it as a decision
+        case (.approvePlan, .plan):
             session.allow(request)
             audit(request, allowed: true, by: byUser, note: "Approved the plan", in: conversation)
             // Leave plan mode explicitly; whether allowing ExitPlanMode does it by itself under -p is not verified.
