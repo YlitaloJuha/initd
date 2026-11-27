@@ -204,11 +204,11 @@ private struct StatusItem: View {
             Button { if let view = anchor.view { action(view) } } label: { content(interactive: true) }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
-                .help(help)
+                .tip(help)
                 .accessibilityLabel(label)
         } else {
             content(interactive: false)
-                .help(help)
+                .tip(help)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(label)
         }

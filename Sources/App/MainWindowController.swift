@@ -580,20 +580,26 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         item.isBordered = false
         item.target = self
         switch id {
+        // Buttons of our own in the items, so they carry our tooltip with the shortcut's keycaps.
         case Self.browserToolbarItem:
             item.label = "Browser"
-            item.toolTip = "Show or hide pins and the browser (⇧⌘B)"
-            item.image = Icons.image(.sidebarRight, size: IconSize.activity)
-            item.action = #selector(toggleBrowser(_:))
+            item.view = toolbarButton(.sidebarRight, label: "Browser", tip: "Show or hide pins and the browser", action: #selector(toggleBrowser(_:)))
         case Self.sidebarToolbarItem:
             item.label = "Sidebar"
-            item.toolTip = "Show or hide the sidebar (⌃⌘S)"
-            item.image = Icons.image(.sidebarLeft, size: IconSize.activity)
-            item.action = #selector(toggleSidebarPane(_:))
+            item.view = toolbarButton(.sidebarLeft, label: "Sidebar", tip: "Show or hide the sidebar", action: #selector(toggleSidebarPane(_:)))
         default:
             return nil
         }
         return item
+    }
+
+    private func toolbarButton(_ icon: IconArt.Name, label: String, tip: String, action: Selector) -> NSButton {
+        let button = NSButton(image: Icons.image(icon, size: IconSize.activity), target: self, action: action)
+        button.isBordered = false
+        button.contentTintColor = Theme.muted
+        button.setAccessibilityLabel(label)
+        button.addTip(tip, action: action)
+        return button
     }
 }
 

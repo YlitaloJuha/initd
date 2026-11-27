@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Glim, the app's keeper, on the surfaces the window controller owns: the status bar's Claude slot (the menu bar item
 /// is `Attention`, the sidebar rows read `ActivityModel`). Plus the launch actions that picture every state.
@@ -59,6 +60,9 @@ extension MainWindowController {
         // "iconsheet:<file.png>": every line icon of ours (`IconArt`) at 16 and 32 pt, dark and light, at 2x.
         case "iconsheet":
             Self.writeIconSheet(to: argument)
+        // "tipsheet:<file.png>": a few tooltips as they show, keys read from the menu (hover can't be scripted).
+        case "tipsheet":
+            Self.writeTipSheet(to: argument)
         // "glimreport:<file>": what the menu bar item and the status bar show now, and whether the clock runs.
         case "glimreport":
             let lines = [
@@ -192,6 +196,34 @@ extension MainWindowController {
                 }
             }
         }
+    }
+
+    /// Tooltips of ours, stacked, each drawn by its own view in an offscreen window, dark and light side by side.
+    private static func writeTipSheet(to path: String) {
+        let samples: [(String, Selector?)] = [
+            ("New session", #selector(newSession(_:))),
+            ("Pull requests that involve you", #selector(showPullRequests(_:))),
+            ("Show or hide the sidebar", #selector(toggleSidebarPane(_:))),
+            ("Claude reviews the diff, writes the messages and commits. Nothing is pushed.", #selector(commitChanges(_:))),
+            ("A session in another repo needs you", nil),
+        ]
+        let stack = VStack(alignment: .leading, spacing: Space.m) {
+            ForEach(samples.indices, id: \.self) { index in
+                TooltipView(text: samples[index].0, keys: samples[index].1.map(Tooltips.keys(for:)) ?? [])
+            }
+        }
+        let pair = HStack(alignment: .top, spacing: 0) {
+            stack.padding(Space.xl).background(Color.themeSide).environment(\.colorScheme, .dark)
+            stack.padding(Space.xl).background(Color.themeSide).environment(\.colorScheme, .light)
+        }
+        let host = NSHostingView(rootView: pair.fixedSize())
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     /// A template image in the ink the system would give it on a dark or light bar.

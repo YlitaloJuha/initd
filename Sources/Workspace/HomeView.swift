@@ -157,7 +157,7 @@ struct HomeView: View {
             }
             .buttonStyle(.flat(.ghost, .compact))
             .padding(.trailing, -Metric.buttonPadCompact)
-            .help("Create \(url.lastPathComponent) from a template and open it")
+            .tip("Create \(url.lastPathComponent) from a template and open it")
         }
         .frame(height: Metric.row)
     }

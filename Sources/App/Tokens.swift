@@ -22,7 +22,10 @@ import CoreGraphics
 //                On a selected row, step secondary text up a tier (faint -> muted, muted -> text).
 //   Fills        background (documents) · side (sidebar, panes) · raised (composer, popovers, fields) ·
 //                control (secondary buttons) · hover · selection · promptFill · codeBackground · accentWash.
-//   Icons        IconSize.glyph 13 pt regular in a 16 pt box (IconSize.box); chevrons 10 semibold; dots 6 / 8.
+//   Icons        Icon("sf.symbol.name") / Icons.image(...): our 16 pt line icons (Core/IconArt.swift) where we have
+//                one, the SF Symbol (13 pt regular in the 16 pt box) where not. Chevrons 10 semibold; dots 6 / 8.
+//   Tooltips     .tip("Text", action: #selector(…)) in SwiftUI, view.addTip(…) in AppKit: our panel, with the menu
+//                command's shortcut as keycaps. Never .help() or toolTip for something with a shortcut.
 //   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette ·
 //                island 10 the panes. Panes are islands on the frame, Metric.islandGap apart; sidebar row fills are
 //                rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
@@ -94,6 +97,8 @@ enum Metric {
     static let sidebarInset: CGFloat = 12
     /// The widest a branch name in a sidebar row runs before it truncates in the middle.
     static let sidebarBranch: CGFloat = 96
+    /// The widest a tooltip's line runs before it wraps.
+    static let tooltipWidth: CGFloat = 320
     /// How far a sidebar row's hover and selection fill stays in from the pane's edges; the fill is rounded.
     static let rowFillInset: CGFloat = 4
     /// The frame between and around the islands.

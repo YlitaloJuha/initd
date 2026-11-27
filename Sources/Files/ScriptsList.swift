@@ -72,7 +72,7 @@ private struct ScriptRow: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.themeMuted)
-                .help("Stop \(run.label)")
+                .tip("Stop \(run.label)")
                 .accessibilityLabel("Stop \(run.label)")
             } else {
                 // The Stop button's slot stays, so every time sits in one column.
@@ -83,7 +83,7 @@ private struct ScriptRow: View {
         .padding(.trailing, Metric.sidebarInset - (Metric.headerAction - IconSize.small) / 2)
         .frame(height: Metric.rowDense)
         .flatRow()
-        .help(run.spoken(at: now))
+        .tip(run.spoken(at: now))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(run.spoken(at: now))
     }

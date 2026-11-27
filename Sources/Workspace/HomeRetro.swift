@@ -124,7 +124,7 @@ struct HomeRetro: View {
                 Button(model.state == .idle || model.isRunning ? "Run retro" : "Run again", action: run)
                     .buttonStyle(.flat(.secondary, .compact))
                     .disabled(repo == nil || model.isRunning)
-                    .help("Reads your saved conversations for \(repo?.name ?? "this repo") on this Mac and sends a summary of them to Claude.")
+                    .tip("Reads your saved conversations for \(repo?.name ?? "this repo") on this Mac and sends a summary of them to Claude.")
                     .accessibilityLabel("Run retro")
             }
             content
@@ -203,7 +203,7 @@ private struct ProposalRow: View {
             HStack(spacing: Space.xxs) {
                 Button("Add to lessons", action: add)
                     .buttonStyle(.flat(.secondary, .compact))
-                    .help("Adds it under Lessons to review; nothing is loaded into sessions until you keep it")
+                    .tip("Adds it under Lessons to review; nothing is loaded into sessions until you keep it")
                     .accessibilityLabel("Add to lessons: \(proposal.text)")
                 Button("Dismiss", action: dismiss)
                     .buttonStyle(.flat(.ghost, .compact))

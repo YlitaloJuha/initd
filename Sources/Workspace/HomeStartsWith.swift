@@ -101,7 +101,7 @@ struct HomeStartsWith: View {
                     Text(source).textStyle(TextStyle.mono).foregroundStyle(Color.themeText).lineLimit(1).truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
-                .help("Open \(path)")
+                .tip("Open \(path)")
                 .accessibilityLabel("Open \(source)")
             } else {
                 Text(source).textStyle(TextStyle.mono).foregroundStyle(Color.themeMuted)

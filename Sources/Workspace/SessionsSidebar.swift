@@ -36,7 +36,7 @@ struct SessionList: View {
                         .frame(width: Metric.headerAction, height: Metric.headerAction).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("New session (⌘N)")
+                .tip("New session", action: #selector(MainWindowController.newSession(_:)))
                 .accessibilityLabel("New session")
             }
             ForEach(live, id: \.record.id) { item in
@@ -57,7 +57,7 @@ struct SessionList: View {
                 if actions.showEarlier {
                     ForEach(earlier) { record in
                         SessionRow(record: record, depth: 0, selected: false, state: .idle, faded: true) { actions.reopen?(record) }
-                            .help("Reopen")
+                            .tip("Reopen")
                     }
                 }
             }
@@ -101,7 +101,7 @@ struct SessionRow: View {
             HStack(spacing: Metric.iconGap) {
                 if record.isReadOnly {
                     Icon("eye").foregroundStyle(Color.themeMuted)
-                        .help("Read-only: someone else's branch")
+                        .tip("Read-only: someone else's branch")
                 }
                 Text(record.displayTitle).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(faded ? Color.themeMuted : selected ? Color.themeStrong : Color.themeText)
@@ -128,7 +128,7 @@ struct SessionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatRow(selected: selected)
         .onTapGesture(perform: action)
-        .help(line ?? "")
+        .tip(line ?? "")
         // One element for VoiceOver and scripts/press.swift: "Session: Fix the cart rounding, Asks: Which database?"
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Session: " + record.displayTitle + (line.map { ", \($0)" } ?? ""))
@@ -166,7 +166,7 @@ struct RepoPicker: View {
                 Spacer(minLength: Space.xs)
                 if othersNeedYou {
                     Circle().fill(Color.themeAccent).frame(width: IconSize.dot, height: IconSize.dot)
-                        .help("A session in another repo needs you")
+                        .tip("A session in another repo needs you")
                 }
                 Icon("chevron.up.chevron.down").foregroundStyle(Color.themeMuted)
             }

@@ -90,7 +90,7 @@ struct WhyButton: View {
                 Text(isOpen ? "Hide why" : "Why?")
             }
             .buttonStyle(.flat(.ghost, .compact))
-            .help(isOpen ? "Hide the explanation" : "Why this matters, and where it comes from")
+            .tip(isOpen ? "Hide the explanation" : "Why this matters, and where it comes from")
             .accessibilityLabel("Why?")
             .accessibilityValue(isOpen ? "open" : "closed")
         }
@@ -158,7 +158,7 @@ private struct SourceLink: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(source.url.absoluteString)
+        .tip(source.url.absoluteString)
         .accessibilityLabel("Open source: \(source.title)")
     }
 }

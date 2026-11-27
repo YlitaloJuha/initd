@@ -59,7 +59,7 @@ struct SettingsView: View {
                             .foregroundStyle(Color.themeMuted)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .help(store.root?.path ?? "")
+                            .tip(store.root?.path ?? "")
                         Button("Choose…") { NSApp.sendAction(#selector(AppDelegate.openWorkspace(_:)), to: nil, from: nil) }
                             .buttonStyle(.flat(.secondary, .compact))
                     }

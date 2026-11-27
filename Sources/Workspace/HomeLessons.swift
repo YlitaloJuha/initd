@@ -81,11 +81,11 @@ private struct LessonRow: View {
                 if canPromote {
                     Button(LessonStore.promoteTitle(for: lesson), action: promote)
                         .buttonStyle(.flat(.ghost, .compact))
-                        .help("Add it to the rules sessions are given, and mark it kept")
+                        .tip("Add it to the rules sessions are given, and mark it kept")
                 }
                 Button("Edit", action: edit)
                     .buttonStyle(.flat(.ghost, .compact))
-                    .help("Open the lessons file in the reader")
+                    .tip("Open the lessons file in the reader")
                     .accessibilityLabel("Edit lesson")
                 Button("Delete", action: delete)
                     .buttonStyle(.flat(.ghost, .compact))

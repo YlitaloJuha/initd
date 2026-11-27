@@ -26,6 +26,8 @@ final class TokenUsageTests: XCTestCase {
         "Sources/Files/TreeWatcher.swift",
         "Sources/Health/HealthView.swift",
         "Sources/Workspace/SessionsSidebar.swift",
+        "Sources/App/Tooltip.swift",
+        "Sources/App/Icons.swift",
         "Sources/App/MainWindowController+Sessions.swift",
         "Sources/Teaching/Explained.swift",
         "Sources/Teaching/TermPopover.swift",

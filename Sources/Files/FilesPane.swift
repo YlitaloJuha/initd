@@ -78,7 +78,7 @@ private struct HeaderIconButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(label)
+        .tip(label)
         .accessibilityLabel(label)
     }
 }

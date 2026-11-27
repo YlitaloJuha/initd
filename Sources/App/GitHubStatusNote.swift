@@ -56,7 +56,7 @@ struct CopyCommandButton: View {
             Label(copied ? "Copied" : "Copy commands", systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.titleAndIcon)
         }
         .buttonStyle(.flat(.secondary, .compact))
-        .help(command)
+        .tip(command)
         .accessibilityLabel("Copy commands")
     }
 }

@@ -170,7 +170,7 @@ private struct PinRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(pin.kind == .quote ? "Click to copy" : "Click to open")
+            .tip(pin.kind == .quote ? "Click to copy" : "Click to open")
             .accessibilityLabel(pin.title)
 
             Button(action: remove) {
@@ -179,7 +179,7 @@ private struct PinRow: View {
             .buttonStyle(.plain)
             .foregroundStyle(Color.themeMuted)
             .opacity(hovering ? 1 : 0)
-            .help("Unpin")
+            .tip("Unpin")
         }
         .padding(.horizontal, Metric.sidebarInset)
         .padding(.vertical, Space.xs)

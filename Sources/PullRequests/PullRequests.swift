@@ -320,7 +320,7 @@ struct PullRequestDesk: View {
                     .monospacedDigit()
                     .foregroundStyle(Color.themeMuted)
                     .fixedSize()
-                    .help(row.ageDetail)
+                    .tip(row.ageDetail)
                     .accessibilityLabel(row.ageDetail)
                 actions(request)
             }
@@ -413,7 +413,7 @@ struct PullRequestDesk: View {
         .menuIndicator(.hidden)
         .foregroundStyle(Color.themeMuted)
         .fixedSize()
-        .help("Actions")
+        .tip("Actions")
         .accessibilityLabel("Actions for \(request.repoName)#\(request.number)")
     }
 

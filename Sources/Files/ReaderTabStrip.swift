@@ -452,6 +452,7 @@ private final class ConversationChipButton: NSButton {
         setButtonType(.momentaryPushIn)
         focusRingType = .none
         setAccessibilityLabel("Show conversation")
+        addTip("Show the conversation", action: #selector(MainWindowController.focusComposer(_:)))
         refresh()
     }
 
@@ -469,7 +470,6 @@ private final class ConversationChipButton: NSButton {
     private var colour: NSColor { chipState == .waiting ? Theme.accent : hovering ? Theme.text : Theme.muted }
 
     private func refresh() {
-        toolTip = "Show the conversation (⌘L)"
         setAccessibilityValue(text)
         invalidateIntrinsicContentSize()
         needsDisplay = true

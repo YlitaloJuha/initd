@@ -25,8 +25,8 @@ struct SidebarView: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: Space.l) {
-                        tab("Sessions", .repos)
-                        tab("Files", .files)
+                        tab("Sessions", .repos).tip("Sessions", action: #selector(MainWindowController.showRepos(_:)))
+                        tab("Files", .files).tip("Files", action: #selector(MainWindowController.focusFileTree(_:)))
                         Spacer()
                     }
                     .padding(.horizontal, Metric.sidebarInset)
@@ -73,6 +73,7 @@ struct SidebarView: View {
                     Icon("house").foregroundStyle(Color.themeMuted)
                     Text("Home")
                 }
+                .tip("Home", action: #selector(MainWindowController.showHomeScreen(_:)))
                 SidebarRow(selected: store.showingCatchUp) { store.selectedID = WorkspaceStore.catchUpID } content: {
                     Icon("sun.horizon").foregroundStyle(Color.themeMuted)
                     Text("Catch-up")
@@ -81,10 +82,12 @@ struct SidebarView: View {
                     CountBadge(count: activity.catchUpCount, tone: .attention)
                         .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
                 }
+                .tip("What happened while you were away", action: #selector(MainWindowController.showCatchUp(_:)))
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
                     Icon("arrow.triangle.pull").foregroundStyle(Color.themeMuted)
                     Text("Pull requests")
                 }
+                .tip("Pull requests that involve you", action: #selector(MainWindowController.showPullRequests(_:)))
 
                 SessionList(sessions: sessions, activity: activity, repo: store.activeRepo, showingRepo: store.selected != nil, actions: actions)
                     .padding(.top, Space.m)

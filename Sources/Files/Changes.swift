@@ -150,7 +150,7 @@ private struct UnpushedRow: View {
                         count("\(files.unpushed) to push")
                         count("\(files.unpushed)")
                     }
-                    .help(files.hasUpstream ? "Commits on this branch that are not on the remote yet" : "This branch has never been pushed")
+                    .tip(files.hasUpstream ? "Commits on this branch that are not on the remote yet" : "This branch has never been pushed")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(files.unpushed == 1 ? "1 commit to push" : "\(files.unpushed) commits to push")
                     Spacer(minLength: Space.xs)
@@ -168,7 +168,7 @@ private struct UnpushedRow: View {
                         }
                         .buttonStyle(.flat(.ghost, .compact))
                         .fixedSize()
-                        .help("Claude pushes and opens a pull request")
+                        .tip("Claude pushes and opens a pull request", action: #selector(MainWindowController.openPullRequest(_:)))
                         .accessibilityLabel("Open PR")
                     }
                 }
@@ -201,7 +201,7 @@ private struct PushButton: View {
             .buttonStyle(.flat(.ghost, .compact))
             .disabled(working || pushing)
             .fixedSize()
-            .help(working ? "Claude is working in this repo" : "Push this branch now, with git")
+            .tip(working ? "Claude is working in this repo" : "Push this branch now, with git", action: #selector(MainWindowController.pushBranch(_:)))
             .accessibilityLabel("Push")
     }
 }
@@ -226,7 +226,7 @@ private struct ChangedFiles: View {
                     }
                     .buttonStyle(.flat(.ghost, .compact))
                     .fixedSize()
-                    .help("Claude reviews the diff, writes the messages and commits. Nothing is pushed.")
+                    .tip("Claude reviews the diff, writes the messages and commits. Nothing is pushed.", action: #selector(MainWindowController.commitChanges(_:)))
                     .accessibilityLabel("Commit")
                     .padding(.trailing, Metric.sidebarInset - Metric.buttonPadCompact)
                 }
@@ -285,7 +285,7 @@ private struct ChangeRow: View {
                 Text(change.status)
                     .textStyle(TextStyle.monoStrong)
                     .foregroundStyle(change.color)
-                    .help(change.statusName.capitalized)
+                    .tip(change.statusName.capitalized)
             }
             .padding(.horizontal, Metric.sidebarInset)
             .frame(height: Metric.rowDense)

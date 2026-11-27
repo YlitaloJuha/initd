@@ -110,7 +110,7 @@ struct HomeSetupView: View {
                 Button("Create home repo") { create() }
                     .buttonStyle(.flat(.primary))
                     .disabled(working || workspace.root == nil)
-                    .help(workspace.root.map { "Creates \($0.lastPathComponent)/home with house-rules.md, projects, skills and a lessons file, and commits them" } ?? "")
+                    .tip(workspace.root.map { "Creates \($0.lastPathComponent)/home with house-rules.md, projects, skills and a lessons file, and commits them" } ?? "")
                 Menu {
                     ForEach(workspace.repos) { repo in
                         Button(repo.name) { workspace.useAsHome(repo) }

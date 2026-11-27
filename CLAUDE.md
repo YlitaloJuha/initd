@@ -17,7 +17,7 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 
 | Path | What lives there |
 | --- | --- |
-| `Sources/App` | Window, split panes, menus, toolbar, settings, Cmd-K palette, launch options. Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `BlockLayoutManager.swift` (bands and blocks in text views) |
+| `Sources/App` | Window, split panes, menus, toolbar, settings, Cmd-K palette, launch options. Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views) |
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run` |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; records, order and storage in `Core/SessionRecord.swift`, `SessionStore.swift`) |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |
@@ -63,7 +63,9 @@ line in both directions), `-open "send:<text>"` (a second message), `-open newSe
 `-reviewStoryFixture "$PWD/scripts/fixtures/review-story.json"` with the `turn-review.jsonl` stream and `-open "review:turn"`
 (then `reviewby:file`, `reviewunfold:chapter-2`); use a fresh `INITD_WS`, since the fake turn edits the fixture repo.
 The retro on Home without a model: `-retroFixture "$PWD/scripts/fixtures/retro" -open retro -repo demo` (saved conversations
-and a recorded answer). Fixtures are real recorded lines
+and a recorded answer). Sessions: `-open sessions` (a made-up list: a split-off session, a read-only one, two put aside),
+`earlier` (unfolds them), `repomenu:<file>` (the repo menu as text). Pictures of things a screenshot can't catch:
+`iconsheet:<file.png>` (every icon), `tipsheet:<file.png>` (tooltips with their keycaps). Fixtures are real recorded lines
 with paths rewritten to `/Users/dev`; a test fails if one contains another home path.
 
 The Debug build is its own app (`dev.initd.app.debug`, data in `~/Library/Application Support/initd-debug`), so it never

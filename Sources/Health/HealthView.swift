@@ -71,7 +71,7 @@ struct HealthView: View {
                     }
                     .buttonStyle(.flat(.ghost, .compact))
                     .disabled(health.checking.contains(repo.id))
-                    .help("Run the checks again")
+                    .tip("Run the checks again")
                     HeaderAction(symbol: "xmark", label: "Close health") {
                         MainWindowController.owning(workspace: workspace)?.closeHealth()
                     }
@@ -209,7 +209,7 @@ struct HealthView: View {
                     Text(hiddenCount == 1 ? "1 check is hidden here as not useful." : "\(hiddenCount) checks are hidden here as not useful.")
                     Button("Show again") { health.showAll(in: repo.id) }
                         .buttonStyle(.flat(.ghost, .compact))
-                        .help("Show the checks you hid for \(repo.name)")
+                        .tip("Show the checks you hid for \(repo.name)")
                 }
             }
         }
@@ -307,7 +307,7 @@ private struct HealthItem: View {
                 }
                 .buttonStyle(.flat(.ghost, .compact))
                 .disabled(busy)
-                .help(busy ? "Claude is busy in this repo" : "Asks Claude in this repo's conversation to propose a fix; nothing changes until you say go ahead")
+                .tip(busy ? "Claude is busy in this repo" : "Asks Claude in this repo's conversation to propose a fix; nothing changes until you say go ahead")
                 .accessibilityIdentifier("fix-\(result.id)")
                 if busy {
                     Text("Claude is busy in this repo").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted)
@@ -316,12 +316,12 @@ private struct HealthItem: View {
             if result.id == "P1", result.state == .couldNotTell {
                 Button("Name safety folders…") { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) }
                     .buttonStyle(.flat(.ghost, .compact))
-                    .help("Settings ▸ Teaching: the folders that hold PLC safety code")
+                    .tip("Settings ▸ Teaching: the folders that hold PLC safety code")
             }
             if result.state != .passes {
                 Button("Not useful") { health.hide(result.id, in: repo.id) }
                     .buttonStyle(.flat(.ghost, .compact))
-                    .help("Hide this check for \(repo.name). Settings ▸ Teaching lists what you've hidden.")
+                    .tip("Hide this check for \(repo.name). Settings ▸ Teaching lists what you've hidden.")
                     .accessibilityIdentifier("hide-\(result.id)")
             }
         }
