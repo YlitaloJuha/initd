@@ -10,6 +10,9 @@ extension NSAttributedString.Key {
     static let block = NSAttributedString.Key("initd.block")
     /// An `NSColor`: a one-point rule `Space.s` below the paragraph, across the column. Under H1 and H2.
     static let rule = NSAttributedString.Key("initd.rule")
+    /// An `NSColor` painted behind each line of the range across the column, or across its block when it is inside
+    /// one: diff lines in a preview inside the conversation, where a band from edge to edge would leave the block.
+    static let columnBand = NSAttributedString.Key("initd.columnBand")
 }
 
 /// How a `.block` range is drawn.
@@ -69,6 +72,7 @@ final class BlockLayoutManager: NSLayoutManager {
             let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
             drawLineBands(in: characters, storage: storage, origin: origin)
             drawBlocks(in: characters, storage: storage, origin: origin)
+            drawColumnBands(in: characters, storage: storage, origin: origin) // on top of their block's fill
             drawRules(in: characters, storage: storage, origin: origin)
             context.restoreGraphicsState()
         }
@@ -84,6 +88,19 @@ final class BlockLayoutManager: NSLayoutManager {
                 let width = container.textView?.bounds.width ?? rect.maxX + origin.x
                 color.setFill()
                 NSRect(x: 0, y: rect.minY + origin.y, width: width, height: rect.height).fill()
+            }
+        }
+    }
+
+    private func drawColumnBands(in characters: NSRange, storage: NSTextStorage, origin: NSPoint) {
+        storage.enumerateAttribute(.columnBand, in: characters) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let outdent = (storage.attribute(.block, at: range.location, effectiveRange: nil) as? BlockStyle)?.outdent ?? 0
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            enumerateLineFragments(forGlyphRange: glyphs) { rect, _, container, _, _ in
+                color.setFill()
+                NSRect(x: origin.x + container.lineFragmentPadding - outdent, y: rect.minY + origin.y,
+                       width: self.columnWidth(container) + 2 * outdent, height: rect.height).fill()
             }
         }
     }

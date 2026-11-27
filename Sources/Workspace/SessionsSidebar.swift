@@ -116,6 +116,12 @@ struct SessionRow: View {
                     .foregroundStyle(faded ? Color.themeMuted : selected ? Color.themeStrong : Color.themeText)
                 mark
                 Spacer(minLength: Space.xs)
+                // What the session has cost so far, quiet, before its branch or age.
+                if let cost = SessionCost.label(record.costUSD) {
+                    Text(cost).textStyle(TextStyle.caption).monospacedDigit()
+                        .foregroundStyle(selected ? Color.themeMuted : Color.themeFaint)
+                        .tip("Cost so far (Claude Code's estimate)")
+                }
                 if record.hasOwnWorkingCopy, let branch = record.branch {
                     Text(branch).textStyle(TextStyle.mono).foregroundStyle(Color.themeFaint).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: Metric.sidebarBranch, alignment: .trailing)
@@ -140,7 +146,8 @@ struct SessionRow: View {
         .tip(line ?? "")
         // One element for VoiceOver and scripts/press.swift: "Session: Fix the cart rounding, Asks: Which database?"
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Session: " + record.displayTitle + (line.map { ", \($0)" } ?? ""))
+        .accessibilityLabel("Session: " + record.displayTitle + (line.map { ", \($0)" } ?? "")
+            + (SessionCost.label(record.costUSD).map { ", cost \($0)" } ?? ""))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { action() }
     }

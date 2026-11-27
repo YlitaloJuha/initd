@@ -69,6 +69,8 @@ enum TranscriptRowEstimate {
         case .turnEnd: TextStyle.caption.lineHeight
         case .review(let record): TextStyle.body.lineHeight * CGFloat(record.files.count + record.commands.count + 3) + 2 * Space.m
         case .images: Metric.turnImage + Space.xs + TextStyle.caption.lineHeight + Space.xs
+        case .ask(let ask) where ask.isAnswered && !expanded: TextStyle.callout.lineHeight
+        case .ask(let ask): TextStyle.mono.lineHeight * CGFloat(ask.preview.lines.count + 1) + TextStyle.body.lineHeight * 3 + Metric.button + 2 * Metric.blockPadV
         case .legacy: 600
         }
         return ceil(gap + body)
@@ -295,13 +297,20 @@ final class TranscriptTextCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private var top: CGFloat = 0
+    /// Views laid over the line the text keeps for them (`.transcriptButtons`): a waiting permission's answers.
+    private var buttons: NSView?
 
-    /// `text` is the entry as `TranscriptRenderer` made it, ending in a newline.
-    func show(_ text: NSAttributedString) {
+    /// `text` is the entry as `TranscriptRenderer` made it, ending in a newline. `buttons` go on its buttons line.
+    func show(_ text: NSAttributedString, buttons: NSView? = nil) {
         let parts = Self.parts(text)
         top = parts.top
         textView.textStorage?.setAttributedString(parts.shown)
         textView.setAccessibilityLabel(parts.shown.string.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120).description)
+        if self.buttons !== buttons {
+            self.buttons?.removeFromSuperview()
+            self.buttons = buttons
+            if let buttons { addSubview(buttons) }
+        }
         needsLayout = true
     }
 
@@ -310,6 +319,28 @@ final class TranscriptTextCell: NSTableCellView {
         textView.frame = bounds
         let inset = NSSize(width: TranscriptColumn.inset(for: bounds.width), height: top)
         if textView.textContainerInset != inset { textView.textContainerInset = inset }
+        placeButtons()
+    }
+
+    /// Puts the buttons on the line kept for them, at the start of the text column.
+    private func placeButtons() {
+        guard let buttons, let storage = textView.textStorage, let layout = textView.layoutManager, let container = textView.textContainer else { return }
+        var kept: NSRange?
+        storage.enumerateAttribute(.transcriptButtons, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+            if value != nil { kept = range; stop.pointee = true }
+        }
+        guard let kept else {
+            buttons.isHidden = true
+            return
+        }
+        layout.ensureLayout(for: container)
+        let glyph = layout.glyphIndexForCharacter(at: kept.location)
+        let line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let origin = textView.textContainerOrigin
+        // The line is a button tall (its paragraph's line height); its spacing above stays room.
+        let inText = NSRect(x: origin.x, y: line.maxY - Metric.button + origin.y, width: TranscriptColumn.textWidth(for: bounds.width), height: Metric.button)
+        buttons.frame = convert(inText, from: textView)
+        buttons.isHidden = false
     }
 
     /// TextKit leaves out the spacing above a container's first line and below its last, and a final newline would

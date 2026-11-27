@@ -32,11 +32,28 @@ extension ChatViewController {
         let id = conversation.record.id
         guard !Self.startsFresh, let data = sessions.store.transcript(id), let entries = Transcript.decode(data), !entries.isEmpty else { return false }
         for entry in entries { conversation.transcript.append(entry) }
+        // A request saved while it waited has no process to answer it any more.
+        conversation.transcript.closeOpenAsks()
+        // Saved before costs were kept: what its turns' footers say it cost.
+        if conversation.record.costUSD == nil { conversation.record.costUSD = SessionCost.fromFooters(entries) }
         renderAll(conversation)
         if let session = conversation.record.cliSessionID, !session.isEmpty {
             conversation.session.resume(session)
         }
         return true
+    }
+
+    /// Sessions saved before costs were kept get theirs from their footers, once per launch, after any migration.
+    /// A conversation already open takes the same figure into its own record, which is the one later turns add to.
+    private func backfillCostsOnce() {
+        guard !costsBackfilled else { return }
+        costsBackfilled = true
+        sessions.backfillCosts { [weak self] costs in
+            for (id, cost) in costs {
+                guard let conversation = self?.conversations[id], conversation.record.costUSD == nil else { continue }
+                conversation.record.costUSD = cost
+            }
+        }
     }
 
     /// Keeps the transcript but not the Claude session it was resuming.
@@ -49,6 +66,7 @@ extension ChatViewController {
     @discardableResult
     func migrateSessions(repos: [Repo], pins: PinStore) -> Bool {
         guard !Self.startsFresh, !repos.isEmpty else { return false }
+        defer { backfillCostsOnce() }
         let moved = SessionMigration.run(
             conversations: Self.legacyConversationsFolder, logs: AppSupport.folder.appendingPathComponent("logs"),
             into: sessions.store, repos: repos.map { SessionMigration.Repo(name: $0.name, path: $0.id) }

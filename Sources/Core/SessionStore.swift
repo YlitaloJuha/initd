@@ -38,6 +38,16 @@ struct SessionStore {
         return try? Data(contentsOf: file(id, "transcript.json"))
     }
 
+    /// For sessions saved before costs were kept: what each one cost, summed from its transcript's turn footers
+    /// (zero when they say nothing). Only records with no cost yet are read.
+    func costsFromFooters(of records: [SessionRecord]) -> [String: Double] {
+        var costs: [String: Double] = [:]
+        for record in records where record.costUSD == nil && !record.isEmpty {
+            costs[record.id] = SessionCost.fromFooters(transcript(record.id).flatMap(Transcript.decode) ?? [])
+        }
+        return costs
+    }
+
     /// A picture the session's transcript refers to; nil for a name this app would not have made.
     func pictureURL(_ id: String, _ name: String) -> URL? {
         guard Self.isPlain(id), PictureFile.isPlain(name) else { return nil }

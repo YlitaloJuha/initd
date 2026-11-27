@@ -10,6 +10,8 @@ extension NSAttributedString.Key {
     static let transcriptEntry = NSAttributedString.Key("initd.transcriptEntry")
     /// A `String`: the code a code block's Copy action puts on the pasteboard.
     static let transcriptCopy = NSAttributedString.Key("initd.transcriptCopy")
+    /// The empty line a waiting permission's row keeps for its buttons, which the row's cell puts there as views.
+    static let transcriptButtons = NSAttributedString.Key("initd.transcriptButtons")
 }
 
 /// Text styles for the conversation, and the markdown renderer for Claude's replies.
@@ -133,6 +135,8 @@ enum TranscriptLink: Equatable {
     case diff(Int, Int)
     /// "Full transcript": the whole conversation with every step's input and output, as a page in the reader.
     case full
+    /// An answered permission's line: opens it back to its preview, or folds it again (the entry's index).
+    case ask(Int)
 
     static let scheme = "initd-transcript"
 
@@ -145,6 +149,7 @@ enum TranscriptLink: Equatable {
         case .undo(let entry): URL(string: "\(Self.scheme)://undo/\(entry)")!
         case .diff(let entry, let file): URL(string: "\(Self.scheme)://diff/\(entry)/\(file)")!
         case .full: URL(string: "\(Self.scheme)://full")!
+        case .ask(let entry): URL(string: "\(Self.scheme)://ask/\(entry)")!
         }
     }
 
@@ -158,6 +163,7 @@ enum TranscriptLink: Equatable {
         case "undo" where numbers.count == 1: self = .undo(numbers[0])
         case "diff" where numbers.count == 2: self = .diff(numbers[0], numbers[1])
         case "full": self = .full
+        case "ask" where numbers.count == 1: self = .ask(numbers[0])
         case "copy": self = .copy
         default: return nil
         }

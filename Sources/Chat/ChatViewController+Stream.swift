@@ -14,6 +14,7 @@ extension ChatViewController {
                     + "This message starts a new one; the transcript above stays for reference."), to: conversation)
 
         case .exited(let message):
+            conversation.processCost.processEnded() // the next process counts its cost from zero
             if conversation.isRunning || message != nil { finish(conversation, error: message, footer: nil) }
             queueProcessEnded(conversation)
             conversation.recording = nil // the process ended mid-turn: no record, and its checkpoints are gone
@@ -38,19 +39,23 @@ extension ChatViewController {
                 conversation.session.observePermissionMode(mode)
             }
             setActivity(update.status == "compacting" ? "Compacting…" : nil, in: conversation)
+            if update.status == "compacting" { setDoing(WorkingLine.compacting, in: conversation) }
 
         case .thinkingProgress:
             // The thinking text itself is not sent; its token count is the sign of progress.
             setActivity("Thinking…", in: conversation)
+            setDoing(WorkingLine.thinking, in: conversation)
 
         case .thinking:
             break // nothing to show until the CLI sends thinking text
 
         case .textStart:
             setActivity(nil, in: conversation)
+            setDoing(WorkingLine.replying, in: conversation)
 
         case .text(let text):
             replyText(text, in: conversation)
+            if conversation.doing != WorkingLine.replying { setDoing(WorkingLine.replying, in: conversation) }
 
         case .blockEnd:
             replyEnded(in: conversation)
@@ -66,9 +71,12 @@ extension ChatViewController {
             setActivity(nil, in: conversation)
             stepStarted(call, in: conversation)
             if conversation.recording != nil { conversation.turnCalls.append(call) } // for the turn's review
+            setDoing(WorkingLine.doing(call, root: conversation.target.workingCopy.path), tool: call.id, in: conversation)
 
         case .toolFinished(let outcome):
             stepFinished(id: outcome.toolUseID, failed: outcome.isError, output: outcome.excerpt.isEmpty && !outcome.images.isEmpty ? "(a picture)" : outcome.excerpt, in: conversation)
+            // Done with what the line named: Claude reads the result and decides what next.
+            if conversation.doingToolID == outcome.toolUseID { setDoing(WorkingLine.thinking, in: conversation) }
             collectImages(outcome, in: conversation) // pictures it returned or wrote go on the turn's images card
             if conversation.recording != nil { conversation.turnOutcomes[outcome.toolUseID] = outcome }
 
@@ -87,6 +95,7 @@ extension ChatViewController {
         case .permissionWithdrawn(let id):
             guard conversation.pending?.requestID == id else { return }
             conversation.pendingAnswer = nil
+            if let index = conversation.transcript.answerAsk(requestID: id, .unanswered) { redraw(index, in: conversation) }
             stateChanged(conversation)
 
         case .permissionDenied(let denial):
@@ -132,7 +141,11 @@ extension ChatViewController {
 
     private func turnDone(_ result: TurnResult, in conversation: Conversation) {
         // The CLI's cost is a running total for its process; this turn's share is the difference.
-        let cost = TranscriptText.turnCost(total: result.totalCostUSD, previousTotal: conversation.lastResult?.totalCostUSD)
+        let cost = conversation.processCost.turn(reported: result.totalCostUSD)
+        // The session's cost is the sum of the shares. One saved before costs were kept starts from its footers
+        // (counted before this turn's footer is added).
+        let before = conversation.record.costUSD ?? SessionCost.fromFooters(conversation.transcript.entries)
+        conversation.record.costUSD = SessionCost.adding(cost, to: before)
         conversation.lastResult = result
         if let tokens = result.contextTokens { conversation.contextTokens = tokens }
         var error: String?
@@ -166,6 +179,10 @@ extension ChatViewController {
         conversation.pendingAnswer = nil
         conversation.stopRequested = false
         conversation.activity = nil
+        conversation.doing = nil
+        conversation.doingToolID = nil
+        // A request still waiting when the turn ends was never answered.
+        for index in conversation.transcript.closeOpenAsks() { redraw(index, in: conversation) }
         replyEnded(in: conversation)
         if let error { add(.error(text: error), to: conversation) }
         // The steps line takes its final mark; the footer closes the turn.
@@ -189,5 +206,13 @@ extension ChatViewController {
         guard conversation.activity != activity else { return }
         conversation.activity = activity
         if conversation === current { refresh() }
+    }
+
+    /// What the working line says Claude is doing now; `tool` is the call it describes.
+    func setDoing(_ doing: String?, tool: String? = nil, in conversation: Conversation) {
+        conversation.doingToolID = tool
+        guard conversation.doing != doing else { return }
+        conversation.doing = doing
+        if conversation === current { updateWorkingLine() }
     }
 }

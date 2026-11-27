@@ -32,6 +32,7 @@ enum TranscriptRenderer {
         case .review(let record): out = review(record, index: index, undo: context.undo, root: context.root)
         case .legacy(let rtf): out = legacy(rtf)
         case .images: out = NSMutableAttributedString() // drawn by its own row (TranscriptImagesCell), not as text
+        case .ask(let ask): out = self.ask(ask, index: index, expanded: context.expanded.contains(index))
         }
         if out.length == 0 || !out.mutableString.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: ChatStyle.reading)) }
         if entry.kind != .legacy { space(out, before: gap(after: previous, before: entry.kind)) }
@@ -47,7 +48,7 @@ enum TranscriptRenderer {
         let base: CGFloat = switch kind {
         case .prompt: Space.x4 + Metric.blockPadV
         case .reply: Space.l
-        case .steps, .note, .output, .error, .turnEnd, .images: Space.m
+        case .steps, .note, .output, .error, .turnEnd, .images, .ask: Space.m
         case .review: previous == .turnEnd ? Space.s : Space.m
         case .legacy: 0
         }
@@ -173,6 +174,156 @@ enum TranscriptRenderer {
         restyleLast(out) { $0.paragraphSpacing = Metric.blockPadV + Space.xs }
         return out
     }
+
+    // MARK: Permission requests
+
+    /// A tool request where it happened. Waiting, it says what Claude wants in plain words with the risk tier, Claude's
+    /// reason, the preview (the diff, the command, the address), what "Always allow" covers, and keeps a line for the
+    /// buttons, which the row's cell puts there as views. Answered, it is one line saying the answer, which opens back
+    /// to the preview.
+    private static func ask(_ ask: PermissionAsk, index: Int, expanded: Bool) -> NSMutableAttributedString {
+        let out = NSMutableAttributedString()
+        let quiet = Theme.attributes(TextStyle.callout, color: Theme.muted)
+        guard !ask.isAnswered else {
+            var line = ReaderMarkdown.paragraph(quiet) { $0.lineBreakMode = .byTruncatingTail }
+            let mark: (String, NSColor, String) = switch ask.answer {
+            case .allowed, .allowedAlways, nil: ("checkmark.circle", Theme.added, "Allowed")
+            case .denied: ("hand.raised.slash", Theme.muted, "Denied")
+            case .unanswered: ("minus.circle", Theme.faint, "Not answered")
+            }
+            out.append(glyph(mark.0, color: mark.1, attributes: line, label: mark.2))
+            out.append(NSAttributedString(string: " ", attributes: line))
+            var link = line
+            link[.link] = TranscriptLink.ask(index).url
+            link[.cursor] = NSCursor.pointingHand
+            out.append(NSAttributedString(string: ask.foldedLine, attributes: link))
+            out.append(NSAttributedString(string: " ", attributes: line))
+            out.append(glyph(expanded ? "chevron.down" : "chevron.right", color: Theme.faint, attributes: line, label: expanded ? "Hide the request" : "Show the request"))
+            out.append(NSAttributedString(string: "\n", attributes: line))
+            guard expanded else { return out }
+            if let reason = ask.reason {
+                line = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.caption, color: Theme.muted)) { $0.paragraphSpacingBefore = Space.xs }
+                out.append(NSAttributedString(string: reason + "\n", attributes: line))
+            }
+            out.append(preview(ask.preview))
+            return out
+        }
+
+        // What Claude wants: the hand in the accent (this is what needs you), then the risk tier, quiet unless it is
+        // one that cannot simply be undone.
+        let title = Theme.attributes(TextStyle.body.weight(.semibold), color: Theme.strong)
+        out.append(glyph("hand.raised.fill", color: Theme.accent, attributes: title, label: "Needs you"))
+        out.append(NSAttributedString(string: " " + ask.title, attributes: title))
+        var tier = title
+        tier[.font] = Theme.font(TextStyle.caption)
+        tier[.foregroundColor] = ask.risky ? Theme.removed : Theme.faint
+        out.append(NSAttributedString(string: "   " + ask.risk + "\n", attributes: tier))
+        // The tool's real name, then Claude's reason in its own words.
+        let detail = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.caption, color: Theme.muted)) { $0.paragraphSpacingBefore = Space.xs }
+        out.append(NSAttributedString(string: ask.tool + (ask.reason.map { " · " + $0 } ?? "") + "\n", attributes: detail))
+        out.append(preview(ask.preview))
+        if let always = ask.alwaysLine {
+            let line = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.caption, color: Theme.muted)) { $0.paragraphSpacingBefore = Space.xs }
+            out.append(NSAttributedString(string: always + "\n", attributes: line))
+        }
+        // The buttons' line: one character no one sees, as tall as a button.
+        var buttons = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.body, color: Theme.text)) {
+            $0.minimumLineHeight = Metric.button
+            $0.maximumLineHeight = Metric.button
+            $0.paragraphSpacingBefore = Space.m
+        }
+        buttons[.transcriptButtons] = ask.requestID
+        out.append(NSAttributedString(string: "\u{200B}\n", attributes: buttons))
+        return out
+    }
+
+    /// A request's preview in a code block: a diff with the file's line numbers, its changed lines in bands and its
+    /// changed words marked as the reader's diff marks them; or the command, the address, the input.
+    private static func preview(_ preview: AskPreview) -> NSMutableAttributedString {
+        let out = NSMutableAttributedString()
+        guard !preview.lines.isEmpty else { return out }
+        let block = BlockStyle(fill: Theme.codeBackground, radius: Radius.m, outdent: 0)
+        let font = Theme.codeFont(TextStyle.mono)
+        let character = (" " as NSString).size(withAttributes: [.font: font]).width
+        func inside(_ attributes: [NSAttributedString.Key: Any], hanging: Int = 0) -> [NSAttributedString.Key: Any] {
+            var attributes = ReaderMarkdown.paragraph(attributes) {
+                $0.firstLineHeadIndent = Metric.codeBlockPad
+                $0.headIndent = Metric.codeBlockPad + CGFloat(hanging) * character
+                $0.tailIndent = -Metric.codeBlockPad
+                $0.lineBreakMode = .byCharWrapping
+            }
+            attributes[.block] = block
+            return attributes
+        }
+        let code = Theme.attributes(TextStyle.mono, color: Theme.text, font: font)
+        switch preview.kind {
+        case .diff:
+            let width = preview.lines.compactMap(\.number).max().map { String($0).count } ?? 0
+            let words = markedWords(preview.lines)
+            for (position, line) in preview.lines.enumerated() {
+                let gutter = width > 0 ? width + 1 : 0
+                var attributes = inside(code, hanging: gutter + 2)
+                let colour: NSColor? = line.kind == .added ? Theme.added : line.kind == .removed ? Theme.removed : nil
+                if let colour { attributes[.columnBand] = colour.withAlphaComponent(Self.band) }
+                if line.kind == .gap {
+                    var gap = attributes
+                    gap[.foregroundColor] = Theme.faint
+                    out.append(NSAttributedString(string: String(repeating: " ", count: gutter) + "⋯\n", attributes: gap))
+                    continue
+                }
+                if gutter > 0 {
+                    var numbers = attributes
+                    numbers[.foregroundColor] = Theme.lineNumber
+                    let number = line.number.map(String.init) ?? ""
+                    out.append(NSAttributedString(string: String(repeating: " ", count: width - number.count) + number + " ", attributes: numbers))
+                }
+                var marker = attributes
+                marker[.foregroundColor] = colour ?? Theme.lineNumber
+                out.append(NSAttributedString(string: (line.kind == .added ? "+" : line.kind == .removed ? "−" : " ") + " ", attributes: marker))
+                let start = out.length
+                let text = untabbed(line.text)
+                out.append(NSAttributedString(string: text + "\n", attributes: attributes))
+                if let colour, text == line.text {
+                    for range in words[position] ?? [] where NSMaxRange(range) <= (text as NSString).length {
+                        out.addAttribute(.backgroundColor, value: colour.withAlphaComponent(Self.word), range: NSRange(location: start + range.location, length: range.length))
+                    }
+                }
+            }
+        case .command, .address, .text:
+            for line in preview.lines {
+                var attributes = inside(code)
+                if line.kind == .note {
+                    attributes[.font] = Theme.font(TextStyle.caption)
+                    attributes[.foregroundColor] = Theme.muted
+                }
+                out.append(NSAttributedString(string: untabbed(line.text) + "\n", attributes: attributes))
+            }
+        }
+        if preview.more > 0 {
+            var more = inside(code)
+            more[.foregroundColor] = Theme.faint
+            out.append(NSAttributedString(string: "… \(preview.more) more lines\n", attributes: more))
+        }
+        restyleFirst(out) { $0.paragraphSpacingBefore = Metric.blockPadV + Space.s }
+        restyleLast(out) { $0.paragraphSpacing = Metric.blockPadV }
+        return out
+    }
+
+    /// The changed words of a preview's lines, paired as the reader's diff pairs them (`DiffModel.markWords`).
+    private static func markedWords(_ lines: [AskLine]) -> [Int: [NSRange]] {
+        let diffLines = lines.map { line -> DiffLine in
+            let kind: DiffLine.Kind = line.kind == .added ? .added : line.kind == .removed ? .removed : .context
+            return DiffLine(kind: kind, text: line.text)
+        }
+        let marked = DiffModel.markWords(DiffHunk(oldStart: 0, oldCount: 0, newStart: 0, newCount: 0, context: "", header: "", lines: diffLines))
+        var words: [Int: [NSRange]] = [:]
+        for (position, line) in marked.lines.enumerated() where !line.words.isEmpty { words[position] = line.words }
+        return words
+    }
+
+    /// Changed lines and words, as in the reader's diff: 13 % and 30 % of the added or removed colour.
+    private static let band: CGFloat = 0.13
+    private static let word: CGFloat = 0.30
 
     private static func note(_ kind: NoteKind, _ text: String) -> NSMutableAttributedString {
         let attributes = Theme.attributes(TextStyle.callout, color: Theme.muted)

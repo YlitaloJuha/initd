@@ -44,6 +44,12 @@ extension ChatViewController {
             append("\n", ChatStyle.body, to: conversation)
         }
         conversation.pendingAnswer = pending
+        if pending.isPermission {
+            // A permission waits in the conversation, where it happened, with a preview of what it would do.
+            let ask = PermissionAsk(pending.request, root: conversation.target.workingCopy.path, readFile: Self.previewText)
+            add(.ask(ask), to: conversation, forceScroll: conversation === current)
+            setDoing(WorkingLine.waiting, tool: conversation.doingToolID, in: conversation)
+        }
         stateChanged(conversation)
         let name = conversation.target.repo.name
         switch pending.kind {
@@ -67,17 +73,27 @@ extension ChatViewController {
         case (.allow(let rules), .permission):
             session.allow(request, rules: rules)
             if !rules.isEmpty {
-                let names = RuleSuggestion.offered(rules).map(\.rule).joined(separator: ", ")
-                append("Allowed similar requests: \(names)\n", ChatStyle.note, to: conversation)
                 audit(request, allowed: true, by: .allowSimilar(rules: RuleSuggestion.offered(rules).map(\.rule)), in: conversation)
             } else {
                 audit(request, allowed: true, by: byUser, in: conversation)
             }
+            // The request's row folds to its answer; without a row (it never had one), a note says it instead.
+            if !answered(request, rules.isEmpty ? .allowed : .allowedAlways, in: conversation), !rules.isEmpty {
+                let names = RuleSuggestion.offered(rules).map(\.rule).joined(separator: ", ")
+                append("Allowed similar requests: \(names)\n", ChatStyle.note, to: conversation)
+            }
+            // The tool runs now: the working line names it again.
+            if let id = request.toolUseID, let call = conversation.turnToolCalls[id] {
+                setDoing(WorkingLine.doing(call, root: conversation.target.workingCopy.path), tool: id, in: conversation)
+            }
         case (.deny(let reason), _):
             session.deny(request, message: DenyMessage.declined(reason: reason))
             audit(request, allowed: false, by: byUser, note: reason, in: conversation)
-            let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-            append("Declined: \(request.label)" + (why.isEmpty ? "" : " · \(why)") + "\n", ChatStyle.note, to: conversation)
+            if !answered(request, .denied, note: reason, in: conversation) {
+                let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                append("Declined: \(request.label)" + (why.isEmpty ? "" : " · \(why)") + "\n", ChatStyle.note, to: conversation)
+            }
+            setDoing(WorkingLine.thinking, in: conversation)
         case (.answer(let answers), .question(let questions)):
             session.respond(request, QuestionReply.allow(input: request.input, questions: questions, answers: answers))
             let summary = QuestionReply.summary(questions: questions, answers: answers)
@@ -105,6 +121,58 @@ extension ChatViewController {
         }
         conversation.pendingAnswer = nil
         stateChanged(conversation)
+    }
+
+    /// The three answers on a waiting permission's row.
+    enum AskButton { case yes, always, no }
+
+    /// Answers the permission waiting in the conversation in front, as its row's button would. False when none waits
+    /// (or "Always allow" is asked for and the CLI offered no rule).
+    @discardableResult
+    func answerWaitingPermission(_ button: AskButton) -> Bool {
+        guard let conversation = current, let pending = conversation.pendingAnswer, pending.isPermission else { return false }
+        switch button {
+        case .yes: perform(.allow(rules: []), in: conversation)
+        case .always:
+            let rules = RuleSuggestion.offered(pending.request.suggestions).map(\.raw)
+            guard !rules.isEmpty else { return false }
+            perform(.allow(rules: rules), in: conversation)
+        case .no: perform(.deny(reason: ""), in: conversation)
+        }
+        return true
+    }
+
+    /// ⌘↩ is Yes and ⌥⌘↩ Always allow, wherever focus is in the window, as ⌘↩ was on the card. Plain Return stays the
+    /// composer's: the composer is usable while a request waits, and a stray Return must not approve anything.
+    func permissionKey(_ event: NSEvent) -> Bool {
+        guard current?.pendingAnswer?.isPermission == true, event.charactersIgnoringModifiers == "\r" else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == [.command] { return answerWaitingPermission(.yes) }
+        if flags == [.command, .option] { return answerWaitingPermission(.always) }
+        return false
+    }
+
+    /// Esc with focus in the conversation (not in the composer, which has its own `onEscape`) is No.
+    override func cancelOperation(_ sender: Any?) {
+        if answerWaitingPermission(.no) { return }
+        if current?.isRunning == true { stop() } else { nextResponder?.tryToPerform(#selector(cancelOperation(_:)), with: sender) }
+    }
+
+    /// Folds the request's row to its answer. What Claude does next is a new phase, so its steps start a new line
+    /// under the row, and the row (now one line) stays in view. False when the request has no row.
+    private func answered(_ request: PermissionRequest, _ answer: PermissionAsk.Answer, note: String? = nil, in conversation: Conversation) -> Bool {
+        guard let index = conversation.transcript.answerAsk(requestID: request.requestID, answer, note: note) else { return false }
+        redraw(index, in: conversation)
+        if let closed = conversation.transcript.closeSteps() { redraw(closed, in: conversation) }
+        scrollToEndSoon(conversation)
+        return true
+    }
+
+    /// The text of a file a request would change, for its preview's line numbers and for what a Write replaces.
+    /// Small text files only: the preview is read on the main thread when the request arrives.
+    static func previewText(_ path: String) -> String? {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int, size <= 1_000_000 else { return nil }
+        return try? String(contentsOfFile: path, encoding: .utf8)
     }
 
     /// Notification buttons answer a permission without bringing the window forward. Questions and plans need the
