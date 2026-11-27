@@ -11,20 +11,13 @@ struct SidebarView: View {
     var body: some View {
         Group {
             if store.root == nil {
-                VStack(spacing: 10) {
-                    Spacer()
-                    Text("No workspace").foregroundStyle(Color.themeText)
-                    Text("Choose the folder that holds your repos.")
-                        .font(.callout)
-                        .foregroundStyle(Color.themeMuted)
-                        .multilineTextAlignment(.center)
-                    Button("Open Workspace…") {
-                        NSApp.sendAction(#selector(AppDelegate.openWorkspace(_:)), to: nil, from: nil)
-                    }
-                    Spacer()
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity)
+                // The main area says what to do; the sidebar only says where the repos will appear.
+                Text("Your repos appear here.")
+                    .textStyle(TextStyle.callout)
+                    .foregroundStyle(Color.themeFaint)
+                    .padding(.horizontal, Metric.sidebarInset)
+                    .padding(.top, Space.x3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 14) {
@@ -69,11 +62,10 @@ struct SidebarView: View {
     private var repoList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if store.home != nil {
-                    SidebarRow(selected: store.selectedID == WorkspaceStore.homeScreenID) { store.selectedID = WorkspaceStore.homeScreenID } content: {
-                        Image(systemName: "house").frame(width: 16).foregroundStyle(Color.themeMuted)
-                        Text("Home")
-                    }
+                // Always shown: without a home repo, Home is where you set one up.
+                SidebarRow(selected: store.selectedID == WorkspaceStore.homeScreenID) { store.selectedID = WorkspaceStore.homeScreenID } content: {
+                    Image(systemName: "house").frame(width: 16).foregroundStyle(Color.themeMuted)
+                    Text("Home")
                 }
                 SidebarRow(selected: store.showingCatchUp) { store.selectedID = WorkspaceStore.catchUpID } content: {
                     Image(systemName: "sun.horizon").frame(width: 16).foregroundStyle(Color.themeMuted)
@@ -83,9 +75,13 @@ struct SidebarView: View {
                     CountBadge(count: activity.catchUpCount, tone: .attention)
                         .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
                 }
-                SidebarRow(selected: store.selectedID == WorkspaceStore.teamID) { store.selectedID = WorkspaceStore.teamID } content: {
-                    Image(systemName: "person.2").frame(width: 16).foregroundStyle(Color.themeMuted)
-                    Text("Team")
+                // Quiet until there is a team: the row appears once someone else has a branch on a remote. Go ▸ Team
+                // and ⌘K still reach it.
+                if store.hasColleagues || store.selectedID == WorkspaceStore.teamID {
+                    SidebarRow(selected: store.selectedID == WorkspaceStore.teamID) { store.selectedID = WorkspaceStore.teamID } content: {
+                        Image(systemName: "person.2").frame(width: 16).foregroundStyle(Color.themeMuted)
+                        Text("Team")
+                    }
                 }
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
                     Image(systemName: "arrow.triangle.pull").frame(width: 16).foregroundStyle(Color.themeMuted)

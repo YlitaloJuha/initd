@@ -64,7 +64,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         sidebarItem.holdingPriority = .defaultLow + 1
 
         let desk = PaneHost(rootView: PullRequestDesk(store: pullRequests) { deskActions.discuss?($0) })
-        let home = PaneHost(rootView: CatchUpView(store: catchUp, act: { deskActions.triage?($0) }, refresh: { deskActions.refresh?() }))
+        // Before there are repos, catch-up's place shows first launch or "no repos" (WorkspaceGate, FirstLaunch.swift).
+        let home = PaneHost(rootView: WorkspaceGate(workspace: store) {
+            CatchUpView(store: catchUp, act: { deskActions.triage?($0) }, refresh: { deskActions.refresh?() })
+        })
         let reader = ReaderViewController()
         let team = TeamStore()
         let teamScreen = PaneHost(rootView: TeamView(store: team) { deskActions.openBranch?($0) })
@@ -245,9 +248,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             DispatchQueue.main.async { self.chat.send(text) }
         }
         wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
+        wireFirstLaunch() // requirements, the Team row: MainWindowController+FirstLaunch.swift
     }
 
     func showSelection() {
+        if store.root == nil { // first launch: the catch-up pane shows the welcome (MainWindowController+FirstLaunch.swift)
+            showOverview(.home, title: "initd")
+            return
+        }
         if store.selectedID == WorkspaceStore.homeScreenID {
             showOverview(.homeRepo, title: "Home")
             return
@@ -284,7 +292,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     /// An overview screen takes the whole main area; the repo's reader and conversation wait behind it.
-    private func showOverview(_ overlay: MainAreaViewController.Overlay, title: String) {
+    func showOverview(_ overlay: MainAreaViewController.Overlay, title: String) {
         main.show(overlay)
         window?.title = title
         branches.show(nil)

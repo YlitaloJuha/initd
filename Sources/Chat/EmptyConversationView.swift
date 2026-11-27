@@ -88,6 +88,8 @@ final class EmptyConversationModel: ObservableObject {
 /// the conversation has nothing in it, so it never covers text that could be selected.
 struct EmptyConversationView: View {
     @ObservedObject var model: EmptyConversationModel
+    /// Whether Claude Code is installed and signed in: said here, before the first message fails.
+    @ObservedObject private var requirements = RequirementsModel.shared
 
     /// Where the panel's top sits, as a share of the pane's height.
     private static let topShare: CGFloat = 0.3
@@ -123,6 +125,12 @@ struct EmptyConversationView: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             factsLine
+            let claude = requirements.state(.claude)
+            if claude == .missing || claude == .signedOut {
+                RequirementRow(tool: .claude, state: claude) { requirements.check() }
+                    .frame(maxWidth: Metric.emptyStateWidth)
+                    .padding(.top, Space.m)
+            }
             ForEach(Array(model.notes.enumerated()), id: \.offset) { _, note in
                 Label {
                     Text(note.text).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted)

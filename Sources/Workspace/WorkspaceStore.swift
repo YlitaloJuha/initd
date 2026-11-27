@@ -20,9 +20,32 @@ final class WorkspaceStore: ObservableObject {
     /// Path of the home repo; an empty string means "none", nil means "pick the repo called home".
     @Published private(set) var homeID: Repo.ID? = UserDefaults.standard.string(forKey: "homeRepo")
 
+    /// True once the chosen folder has been scanned, so "no repos" is never said while still looking.
+    @Published private(set) var scanned = false
+    /// Whether anyone else has a branch on a remote of any repo: the Team row shows only then.
+    @Published var hasColleagues = false
+
+    var state: WorkspaceState { WorkspaceState.of(root: root, scanned: scanned, repoCount: repos.count) }
+
+    /// `-noHome YES`: behave as if there were no home repo (for screenshots of the set-up).
+    private static let noHome = UserDefaults.standard.bool(forKey: "noHome")
+
     var home: Repo? {
-        if homeID == "" { return nil }
+        if homeID == "" || Self.noHome { return nil }
         return repos.first { $0.id == homeID } ?? repos.first { $0.name == "home" }
+    }
+
+    /// Home ▸ Use an existing repo…
+    func useAsHome(_ repo: Repo) {
+        homeID = repo.id
+        UserDefaults.standard.set(homeID, forKey: "homeRepo")
+    }
+
+    /// After Home ▸ Create home repo: list the new repo and make it home.
+    func adoptHome(at url: URL) {
+        homeID = url.standardizedFileURL.path
+        UserDefaults.standard.set(homeID, forKey: "homeRepo")
+        refresh()
     }
 
     func toggleHome(_ repo: Repo) {
@@ -54,18 +77,26 @@ final class WorkspaceStore: ObservableObject {
     }
 
     /// Uses the last workspace, or `-workspaceRoot <path>` when given on the command line.
+    /// `-noWorkspace YES` ignores the stored folder, to show first launch without touching saved settings.
     func restore() {
-        guard let path = UserDefaults.standard.string(forKey: Self.rootKey) else { return }
+        guard !UserDefaults.standard.bool(forKey: "noWorkspace"),
+              let path = UserDefaults.standard.string(forKey: Self.rootKey) else { return }
         setRoot(URL(fileURLWithPath: path), remember: false)
     }
 
     func setRoot(_ url: URL, remember: Bool = true) {
+        if url != root {
+            scanned = false
+            hasColleagues = false
+        }
         root = url
         if remember { UserDefaults.standard.set(url.path, forKey: Self.rootKey) }
         Task.detached(priority: .userInitiated) {
-            let found = Self.scan(url)
+            let found = RepoScan.scan(url).map { Repo(url: $0.url, branch: $0.branch) }
             await MainActor.run {
+                guard self.root == url else { return } // another folder was chosen meanwhile
                 self.repos = found
+                self.scanned = true
                 // `-repo <name>` picks a repo on launch.
                 let wanted = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["repo"] as? String
                 if self.selectedID == nil {
@@ -74,23 +105,5 @@ final class WorkspaceStore: ObservableObject {
                 }
             }
         }
-    }
-
-    private static func scan(_ root: URL) -> [Repo] {
-        let fm = FileManager.default
-        var candidates = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
-        candidates.append(root)
-        return candidates
-            .filter { fm.fileExists(atPath: $0.appendingPathComponent(".git").path) }
-            .map { Repo(url: $0, branch: branch(of: $0)) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    private static func branch(of repo: URL) -> String? {
-        let head = repo.appendingPathComponent(".git/HEAD")
-        guard let text = try? String(contentsOf: head, encoding: .utf8) else { return nil }
-        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = "ref: refs/heads/"
-        return line.hasPrefix(prefix) ? String(line.dropFirst(prefix.count)) : String(line.prefix(7))
     }
 }
