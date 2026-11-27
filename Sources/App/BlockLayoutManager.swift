@@ -38,6 +38,21 @@ final class BlockStyle: NSObject {
 /// chat, markdown and diff text views in place of the plain layout manager. These are drawing attributes only:
 /// RTF does not save them, so a saved transcript must add them again when it is rendered.
 final class BlockLayoutManager: NSLayoutManager {
+    /// Draws the selection in the selection colour even when the text view does not have focus, instead of the grey
+    /// AppKit uses then. For the conversation's rows: one selection runs across many text views, and only one of
+    /// them can have focus.
+    var keepsSelectionColour = false
+
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor) {
+        let unemphasised: [NSColor] = [.unemphasizedSelectedContentBackgroundColor, .unemphasizedSelectedTextBackgroundColor, .secondarySelectedControlColor]
+        guard keepsSelectionColour, unemphasised.contains(color) else {
+            super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+            return
+        }
+        Theme.textSelection.setFill()
+        super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: Theme.textSelection)
+    }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         // Ours first, so the selection and `.backgroundColor` that `super` draws stay on top.
         if let storage = textStorage, storage.length > 0, let context = NSGraphicsContext.current {

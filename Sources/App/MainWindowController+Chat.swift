@@ -104,6 +104,18 @@ extension MainWindowController {
         case "scrollto": chat.previewScroll(to: Double(argument) ?? 0.5) // "scrollto:0.5": halfway down the conversation
         case "longtranscript": chat.previewLongTranscript(argument) // "longtranscript:<fixture.jsonl>|<turns>": a recorded stream, many times
         case "measurescroll": chat.measureScrolling(to: argument) // "measurescroll:<file>": time scrolling top to bottom, written as text
+        case "measureopen": chat.measureOpen(to: argument) // "measureopen:<file>": time decoding and first paint of the conversation, as text
+        case "find": chat.previewFind(argument) // "find:<text>": the conversation's find bar on that text, its first match selected
+        // ⌘G and ⇧⌘G in that find bar, two seconds on, once its search has counted the matches
+        case "findnext": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.chat.selector.perform(.nextMatch) }
+        case "findprevious": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.chat.selector.perform(.previousMatch) }
+        case "findreport": // "findreport:<file>[|<seconds>]": the find bar's state as text, three seconds on (or as many as given)
+            let parts = argument.split(separator: "|").map(String.init)
+            let delay = parts.count > 1 ? Double(parts[1]) ?? 3 : 3
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { try? self.chat.selector.report.write(toFile: parts.first ?? argument, atomically: true, encoding: .utf8) }
+        case "selectacross": chat.previewSelectAcross(argument) // "selectacross:<from>|<to>": a selection from one text to another, across rows
+        case "selectall": chat.previewSelectAll() // Select All in the conversation
+        case "copyselection": chat.writeSelection(to: argument) // "copyselection:<file>": what Copy would give, written to the file
         case "fulltranscript": chat.openFullTranscript() // the whole conversation, every step's input and output, in the reader
         // Turn review and undo. With the fake CLI and scripts/fixtures/stream/turn-review.jsonl the turn really edits
         // the fixture repo; these wait (up to 20 s) for the turn's record before acting.

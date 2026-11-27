@@ -3,7 +3,8 @@ import Foundation
 /// Every session on disk, one folder each:
 ///
 ///     <folder>/<id>/session.json     SessionRecord
-///     <folder>/<id>/transcript.json  the transcript entries, as `Transcript.encoded()` wrote them
+///     <folder>/<id>/transcript.json  the transcript entries, as `Transcript.saved()` wrote them
+///     <folder>/<id>/pictures/        picture bytes the transcript refers to, named by content (`PictureFile`)
 ///
 /// A session with nothing sent is a draft and has no folder. The record is written last, so a half-written session
 /// is never listed.
@@ -37,19 +38,40 @@ struct SessionStore {
         return try? Data(contentsOf: file(id, "transcript.json"))
     }
 
+    /// A picture the session's transcript refers to; nil for a name this app would not have made.
+    func pictureURL(_ id: String, _ name: String) -> URL? {
+        guard Self.isPlain(id), PictureFile.isPlain(name) else { return nil }
+        return folder.appendingPathComponent(id).appendingPathComponent("pictures").appendingPathComponent(name)
+    }
+
     // MARK: Writing
 
-    /// Writes the transcript (when given) and then the record.
+    /// Writes the pictures and the transcript (when given), and then the record. A picture already on disk is not
+    /// written again: its name is its content.
     @discardableResult
-    func save(_ record: SessionRecord, transcript: Data? = nil) -> Bool {
+    func save(_ record: SessionRecord, transcript: Data? = nil, pictures: [String: Data] = [:]) -> Bool {
         guard Self.isPlain(record.id) else { return false }
         do {
             try FileManager.default.createDirectory(at: folder.appendingPathComponent(record.id), withIntermediateDirectories: true)
+            try writePictures(pictures, of: record.id)
             if let transcript { try transcript.write(to: file(record.id, "transcript.json"), options: .atomic) }
             try Self.encoder.encode(record).write(to: file(record.id, "session.json"), options: .atomic)
             return true
         } catch {
             return false
+        }
+    }
+
+    /// Writes picture files the session does not have yet. Also used before a picture is opened, so the reader shows
+    /// the same file the saved transcript will refer to.
+    func writePictures(_ pictures: [String: Data], of id: String) throws {
+        guard !pictures.isEmpty else { return }
+        let manager = FileManager.default
+        for (name, data) in pictures {
+            guard let url = pictureURL(id, name) else { continue }
+            if manager.fileExists(atPath: url.path) { continue }
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
         }
     }
 

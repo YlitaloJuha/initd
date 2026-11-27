@@ -27,8 +27,12 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     /// Every session, saved and draft: what the sidebar lists.
     let sessions = SessionIndex(fresh: ChatViewController.startsFresh)
 
-    let scrollView = NSScrollView()
+    let scrollView = TranscriptScrollView()
     let table = TranscriptTableView()
+    /// Selection, Copy and Find across the rows.
+    let selector = TranscriptSelector()
+    /// True while row heights are being settled, which itself scrolls.
+    var settlingRows = false
     let composer = ComposerView()
     private let sendButton = NSButton()
 
@@ -57,6 +61,19 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         table.dataSource = self
         table.delegate = self
         scrollView.documentView = table
+        table.selector = selector
+        selector.attach(table: table, scrollView: scrollView)
+        selector.rowCount = { [weak self] in self?.current?.transcript.entries.count ?? 0 }
+        selector.shownText = { [weak self] row in
+            guard let self, let conversation = self.current else { return "" }
+            return self.shownText(row, in: conversation)
+        }
+        selector.settle = { [weak self] in self?.settleRowHeights() }
+        // Rows coming into view get their real heights before they are drawn.
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
+            self?.settleRowHeights()
+        }
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
@@ -65,6 +82,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         // card never sit against (or, while the newest text is still being laid out, under) the composer.
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: Space.x3, left: 0, bottom: Space.xl, right: 0)
+        scrollView.roomAbove = Space.x3
 
         composer.onSend = { [weak self] text in self?.send(text) }
 
@@ -140,8 +158,12 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         let column = TranscriptColumn.textWidth(for: scrollView.contentView.bounds.width)
         if column != laidOutColumn {
             let pinned = isScrolledToEnd
+            let anchor = topRowAnchor()
             laidOutColumn = column
+            // Every height is estimated again for the new width; the rows in view are measured right away.
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+            if pinned { scrollToEnd() } else { scrollBack(to: anchor) }
+            settleRowHeights()
             if pinned { scrollToEnd() }
         }
     }
@@ -152,6 +174,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     func showNothing() {
         loadViewIfNeeded()
         current = nil
+        selector.reset()
         table.reloadData()
         refresh()
     }
@@ -166,8 +189,11 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         let conversation = conversations[record.id] ?? makeConversation(ChatTarget(repo: repo, session: record), record: record)
         current = conversation
         conversation.lastShown = Date()
+        selector.reset()
         table.reloadData()
         view.layoutSubtreeIfNeeded()
+        scrollToEnd()
+        settleRowHeights()
         scrollToEnd()
         refresh()
         emptyModel.loadFacts(for: conversation.target.repo)
@@ -230,11 +256,9 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         return conversation
     }
 
-    /// The text currently selected in the conversation, if any: each row is its own text view, so the selection is
-    /// in the one that has focus.
+    /// The text currently selected in the conversation, if any, across rows.
     var selectedText: String {
-        guard let textView = view.window?.firstResponder as? NSTextView, textView.isDescendant(of: table) else { return "" }
-        return (textView.string as NSString).substring(with: textView.selectedRange()).trimmingCharacters(in: .whitespacesAndNewlines)
+        selector.selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func focusComposer() {

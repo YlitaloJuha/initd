@@ -74,8 +74,16 @@ enum MainMenu {
         add(m, "Paste", #selector(NSText.paste(_:)), "v")
         add(m, "Select All", #selector(NSText.selectAll(_:)), "a")
         m.addItem(.separator())
-        let find = add(m, "Find…", #selector(NSTextView.performFindPanelAction(_:)), "f")
-        find.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
+        // The find bar of whatever has focus: the conversation, a file in the reader. Each item's tag is its action.
+        let finds: [(String, NSTextFinder.Action, String, NSEvent.ModifierFlags)] = [
+            ("Find…", .showFindInterface, "f", [.command]),
+            ("Find Next", .nextMatch, "g", [.command]),
+            ("Find Previous", .previousMatch, "g", [.command, .shift]),
+            ("Use Selection for Find", .setSearchString, "e", [.command]),
+        ]
+        for (title, action, key, modifiers) in finds {
+            add(m, title, #selector(NSTextView.performFindPanelAction(_:)), key, modifiers).tag = action.rawValue
+        }
     }
 
     private static func view(_ m: NSMenu) {

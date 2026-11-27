@@ -33,15 +33,20 @@ enum Shell {
                     try? stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
                     try? stdin.fileHandleForWriting.close()
                 }
+                // Standard error is read on a thread of its own, at the same time as standard output, so neither pipe
+                // fills up and stalls the command. Not on a dispatch queue: with many commands at once (a hundred
+                // turns ending together, a scan of many repos) every worker thread could be waiting here for a reader
+                // that never gets a thread to run on, and nothing would ever finish.
                 var errorData = Data()
-                let group = DispatchGroup()
-                group.enter()
-                DispatchQueue.global().async {
+                let errorRead = DispatchSemaphore(value: 0)
+                let reader = Thread {
                     errorData = stderr.fileHandleForReading.readDataToEndOfFile()
-                    group.leave()
+                    errorRead.signal()
                 }
+                reader.stackSize = 64 * 1024
+                reader.start()
                 let outputData = stdout.fileHandleForReading.readDataToEndOfFile()
-                group.wait()
+                errorRead.wait()
                 process.waitUntilExit()
                 continuation.resume(returning: Result(
                     status: process.terminationStatus,
