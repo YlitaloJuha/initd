@@ -114,15 +114,13 @@ final class TokenContrastTests: XCTestCase {
     // MARK: Derived variants
 
     /// The hand-picked values the derived variants replaced. The rules must stay close to them (3 of 255 per
-    /// channel), so deriving them did not change the look.
+    /// channel), so deriving them did not change the look. The accent's variants were checked the same way against
+    /// the orange ones; the rules carried over to the blue accent unchanged, so there is nothing hand-picked left to
+    /// compare them with. `testAccentVariantsKeepTheirRoles` checks what they are for instead.
     func testDerivedVariantsStayCloseToTheValuesTheyReplaced() {
         let replaced: [(Hex, Hex, String)] = [
             // Dark: the Islands control (#393B40) a step towards the text; the hand-picked dark value went with VS Code's grey.
             (S.controlHover, Hex(dark: 0x414348, light: 0xDADADA), "control hover"),
-            (S.accentWash, Hex(dark: 0x352A26, light: 0xFAF2EF), "accent wash"),
-            (S.accentBorder, Hex(dark: 0x694235, light: 0xE1BAAC), "accent border"),
-            (S.accentHover, Hex(dark: 0xDC8264, light: 0xA84A28), "accent hover"),
-            (S.accentPressed, Hex(dark: 0xCB6F50, light: 0x9C4425), "accent pressed"),
         ]
         for (derived, old, name) in replaced {
             for isDark in [true, false] {
@@ -158,6 +156,23 @@ final class TokenContrastTests: XCTestCase {
 
     // MARK: Saved transcripts
 
+    /// Hover moves away from the background, pressed is darker, the wash stays a faint tint and the border sits
+    /// between the wash and the accent.
+    func testAccentVariantsKeepTheirRoles() {
+        func luminance(_ hex: UInt32) -> Double { Contrast.ratio(hex, 0x000000) }
+        for isDark in [true, false] {
+            let accent = S.accent.value(dark: isDark), background = S.background.value(dark: isDark)
+            let hover = S.accentHover.value(dark: isDark), pressed = S.accentPressed.value(dark: isDark)
+            let side = isDark ? "dark" : "light"
+            XCTAssertNotEqual(hover, accent, "hover (\(side))")
+            XCTAssertGreaterThan(Contrast.ratio(hover, background), Contrast.ratio(accent, background) * (isDark ? 1 : 0.9), "hover (\(side))")
+            XCTAssertLessThan(luminance(pressed), luminance(accent), "pressed (\(side))")
+            XCTAssertLessThan(Contrast.ratio(S.accentWash.value(dark: isDark), background), 1.25, "wash (\(side))")
+            XCTAssertGreaterThan(Contrast.ratio(S.accentBorder.value(dark: isDark), background), Contrast.ratio(S.accentWash.value(dark: isDark), background), "border (\(side))")
+            XCTAssertLessThan(Contrast.ratio(S.accentBorder.value(dark: isDark), background), Contrast.ratio(accent, background), "border (\(side))")
+        }
+    }
+
     func testEveryLegacyColourMapsToItsNewToken() {
         let expected: [(UInt32, Hex, Bool)] = [
             (0x8C8C8C, S.muted, false), (0x5C5C5C, S.faint, false), (0xF08F7A, S.removed, false),
@@ -170,8 +185,11 @@ final class TokenContrastTests: XCTestCase {
             (0x1F1F1F, S.background, true), (0x181818, S.background, true), (0x252526, S.raised, true), (0x2C2C2C, S.codeBackground, true),
             (0x37373D, S.selection, true), (0x2B2B2B, S.border, true), (0x3D3D3D, S.inputBorder, true), (0x282828, S.promptFill, true),
             (0x352A26, S.accentWash, true),
+            // The orange accent, its wash and the blue links, before the accent turned blue.
+            (0xD97757, S.accent, false), (0xB5532F, S.accent, false), (0x589DF6, S.link, false), (0x005FB8, S.link, false),
+            (0x342A28, S.accentWash, true), (0xF9F1EE, S.accentWash, true),
         ]
-        XCTAssertEqual(S.accentWash.light, 0xF9F1EE, "the derived light wash; the old one is the legacy entry above")
+        XCTAssertEqual(S.accentWash.light, 0xEEF3FC, "the derived light wash; the older ones are the legacy entries above")
         for (old, token, fill) in expected {
             let found = SavedColour.token(for: old, among: fill ? SavedColour.fills : SavedColour.inks, legacy: fill ? SavedColour.legacyFills : SavedColour.legacyInks)
             XCTAssertEqual(found, token, String(format: "legacy %06X", old))

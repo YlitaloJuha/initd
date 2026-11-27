@@ -99,14 +99,17 @@ enum Swatch {
     static let muted = Hex(dark: 0xA1A4AA, light: 0x616161)
     /// Timestamps, placeholders, line numbers, decoration. Never the only copy of something you need.
     static let faint = Hex(dark: 0x909399, light: 0x707070)
-    /// Links. Replaces `NSColor.linkColor`, which follows the system accent.
-    static let link = Hex(dark: 0x589DF6, light: 0x005FB8)
+    /// Links. Replaces `NSColor.linkColor`, which follows the system accent. A cyan-blue, so a link never reads as the
+    /// blue accent (`testNothingElseLooksLikeTheAccent`).
+    static let link = Hex(dark: 0x4CB5D9, light: 0x0E7490)
     /// Text and glyphs drawn on an `accent` fill.
     static let onAccent = Hex(dark: 0x1E1F22, light: 0xFFFFFF)
 
     // MARK: Accent: Claude and things that need you, nothing else
 
-    static let accent = Hex(dark: 0xD97757, light: 0xB5532F)
+    /// Blue, as JetBrains' own accent is. Every other colourful token stays at least 15° of hue away from it, which is
+    /// why links are a cyan-blue rather than this blue.
+    static let accent = Hex(dark: 0x5A96F7, light: 0x2F6BD8)
     /// Under the pointer: away from the background (lighter in dark, darker in light).
     static let accentHover = accent.mixed(with: Hex(dark: Hex.white.dark, light: Hex.black.light), Derived.hover)
     /// Pressed: darker in both appearances, and in light darker than the hover.
@@ -175,6 +178,8 @@ enum SavedColour {
         // dark, VS Code Dark Modern, before the Islands palette (Nov 2026)
         0xCCCCCC: Swatch.text, 0xE6E6E6: Swatch.strong, 0xA1A1A1: Swatch.muted, 0x878787: Swatch.faint,
         0x4DAAFC: Swatch.link, 0xE06C75: Swatch.removed,
+        // the orange accent and the blue links, before the accent turned blue (Nov 2026)
+        0xD97757: Swatch.accent, 0xB5532F: Swatch.accent, 0x589DF6: Swatch.link, 0x005FB8: Swatch.link,
     ]
     /// Fill colours that earlier builds wrote.
     static let legacyFills: [UInt32: Hex] = [
@@ -184,6 +189,7 @@ enum SavedColour {
         0x1F1F1F: Swatch.background, 0x181818: Swatch.background, 0x252526: Swatch.raised, 0x2C2C2C: Swatch.codeBackground,
         0x37373D: Swatch.selection, 0x2B2B2B: Swatch.border, 0x3D3D3D: Swatch.inputBorder, 0x282828: Swatch.promptFill,
         0x352A26: Swatch.accentWash,
+        0x342A28: Swatch.accentWash, 0xF9F1EE: Swatch.accentWash, // the orange wash, before the accent turned blue (Nov 2026)
     ]
 
     /// The token a saved colour came from: a current value (dark values first, then light), else a legacy value.

@@ -53,6 +53,10 @@ extension MainWindowController {
         case "glimsheet":
             Self.writeGlimSheet(to: argument, scale: 2)
             Self.writeGlimSheet(to: argument.replacingOccurrences(of: ".png", with: "-1x.png"), scale: 1)
+        // "glimactions:<file.png>": each action's loop and the hop, step by step with how many beats each holds, at
+        // the working line's size, dark and light, at 2x. Motion cannot be pictured; its frames can.
+        case "glimactions":
+            Self.writeActionSheet(to: argument)
         // "glimmenubar:<file.png>": the menu bar item's own image for each state, on a flat dark and light bar, at 2x.
         // A status item does not show in window pictures, so this draws what the item holds.
         case "glimmenubar":
@@ -111,6 +115,41 @@ extension MainWindowController {
 
     private static func label(_ text: String, at point: NSPoint, colour: NSColor) {
         (text as NSString).draw(at: point, withAttributes: Theme.attributes(TextStyle.caption, color: colour))
+    }
+
+    /// One row per action and the hop, one column per step, dark on the left half and light on the right.
+    private static func writeActionSheet(to path: String) {
+        let rows: [(String, [Glim.Step])] = Glim.Action.allCases.map { ($0.rawValue, Glim.loop($0)) } + [("hop (once)", Glim.hop)]
+        let cell = GlimCell.working
+        let box = Glim.stateBox
+        let figure = NSSize(width: box.width * cell, height: box.height * cell)
+        let slot = figure.width + CGFloat(Space.x3)
+        let rowHeight = figure.height + CGFloat(Space.x3)
+        let left: CGFloat = 110, top: CGFloat = 32
+        let steps = rows.map(\.1.count).max() ?? 1
+        let half = left + slot * CGFloat(steps)
+        let size = NSSize(width: half * 2, height: top + rowHeight * CGFloat(rows.count))
+        writePNG(size, scale: 2, to: path) {
+            for (side, dark) in [(0, true), (1, false)] {
+                let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+                appearance.performAsCurrentDrawingAppearance {
+                    let x0 = half * CGFloat(side)
+                    Theme.background.setFill()
+                    NSRect(x: x0, y: 0, width: half, height: size.height).fill()
+                    label(dark ? "Dark" : "Light", at: NSPoint(x: x0 + Space.m, y: Space.m), colour: Theme.text)
+                    for (index, row) in rows.enumerated() {
+                        let y = top + rowHeight * CGFloat(index)
+                        label(row.0, at: NSPoint(x: x0 + Space.m, y: y + figure.height / 2 - Space.m), colour: Theme.muted)
+                        for (column, step) in row.1.enumerated() {
+                            let image = Glim.image(step.drawing, box: box, cell: cell, look: dark ? .dark : .light)
+                            let x = x0 + left + slot * CGFloat(column)
+                            image.draw(in: NSRect(origin: NSPoint(x: x, y: y), size: figure))
+                            label("×\(step.ticks)", at: NSPoint(x: x + figure.width + Space.xxs, y: y + figure.height - Space.l), colour: Theme.faint)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// One band per look (dark, light, the template on a dark and on a light menu bar), one row per size, one column

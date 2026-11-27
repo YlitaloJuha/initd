@@ -6,7 +6,7 @@
 # because macOS reads it from the bundle. Run this again after changing a drawing.
 root="$(cd "$(dirname "$0")/.." && pwd)"
 bin="${TMPDIR:-/tmp}/initd-glim-$$"
-swiftc -O -o "$bin" "$root/scripts/glim/main.swift" "$root/Sources/Core/GlimArt.swift" "$root/Sources/Core/Swatch.swift" || exit 1
+swiftc -O -o "$bin" "$root/scripts/glim/main.swift" "$root/Sources/Core/GlimArt.swift" "$root/Sources/Core/GlimActions.swift" "$root/Sources/Core/Swatch.swift" || exit 1
 trap 'rm -f "$bin"' EXIT
 case "${1:-icons}" in
   icons)      "$bin" icons "$root/Sources/Assets.xcassets/AppIcon.appiconset" ;;

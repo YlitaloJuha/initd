@@ -2,7 +2,8 @@ import Foundation
 
 /// Glim, the app's keeper: a small round figure holding a crook with a lamp hanging from it. The lamp is its status
 /// light, so Glim shows the same state as the rest of the app (`NeedsYou`): dozing when quiet, a lamp that sways while
-/// Claude works, orange only when something needs you, a happy face when work is ready to look at.
+/// Claude works, the blue accent only when something needs you, a happy face when work is ready to look at. Beside
+/// the working line it acts out what Claude is doing (`GlimActions.swift`).
 ///
 /// This file holds the drawings as data, one character per pixel, so they can be read here and checked by tests.
 /// `Sources/App/Glim.swift` turns them into images; `scripts/glim-icon.sh` renders the app icon from the same rows.
@@ -52,7 +53,7 @@ enum Glim {
     }
 
     /// One drawing: equal-length rows, top to bottom; "." is clear.
-    struct Drawing: Equatable {
+    struct Drawing: Hashable {
         let rows: [String]
 
         var width: Int { rows.first?.count ?? 0 }
@@ -108,10 +109,10 @@ enum Glim {
         }
     }
 
-    /// The box all state drawings share.
-    static let stateBox = box(of: State.allCases.flatMap(frames))
+    /// The box all state and action drawings share, so moving between them never moves the figure.
+    static let stateBox = box(of: State.allCases.flatMap(frames) + Action.allCases.flatMap { loop($0).map(\.drawing) } + hop.map(\.drawing))
 
-    /// Whether a state uses the accent. Only needs you does: orange is for Claude and for what needs the user.
+    /// Whether a state uses the accent. Only needs you does: the accent is for Claude and for what needs the user.
     static func usesAccent(_ state: State) -> Bool { frames(state).contains { $0.inks.contains(.accent) } }
 
     // MARK: The drawings (16 × 16)
@@ -271,7 +272,7 @@ enum Glim {
         "#######..#",
     ])
 
-    /// The app icon from 32 px up: awake, the lamp lit in the accent (orange is Claude's colour, and this is its keeper).
+    /// The app icon from 32 px up: awake, the lamp lit in the accent (the accent is Claude's colour, and this is its keeper).
     static let icon = Drawing(rows: [
         "...........###..",
         "..........h#h.#.",

@@ -84,7 +84,7 @@ extension ChatViewController {
             }
             // The tool runs now: the working line names it again.
             if let id = request.toolUseID, let call = conversation.turnToolCalls[id] {
-                setDoing(WorkingLine.doing(call, root: conversation.target.workingCopy.path), tool: id, in: conversation)
+                setDoing(WorkingLine.doing(call, root: conversation.target.workingCopy.path), action: .of(tool: call.name), tool: id, in: conversation)
             }
         case (.deny(let reason), _):
             session.deny(request, message: DenyMessage.declined(reason: reason))

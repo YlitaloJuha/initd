@@ -60,7 +60,7 @@ final class AnswerCard: NSView {
 // MARK: - Building blocks shared by the cards
 
 /// A card for a moment that needs the user: the accent wash with its border, large corners, 12 x 16 padding,
-/// and a column of rows. Orange here is deliberate: this is the "needs you" moment.
+/// and a column of rows. The accent here is deliberate: this is the "needs you" moment.
 class NeedsYouCard: NSView {
     let column = NSStackView()
 

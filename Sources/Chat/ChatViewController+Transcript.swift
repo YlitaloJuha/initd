@@ -268,6 +268,33 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
+    /// A message just sent pops in: it grows from a little smaller with a springy overshoot about its own middle,
+    /// fading in as it starts. Only a row in view, in the conversation in front; with Reduce Motion it only fades.
+    func popIn(_ row: Int, in conversation: Conversation) {
+        guard conversation === current, row < table.numberOfRows, let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) else { return }
+        cell.wantsLayer = true
+        guard let layer = cell.layer else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = Motion.sentFade
+        layer.add(fade, forKey: "sentFade")
+        guard !Theme.reduceMotion else { return }
+        // A layer scales about its anchor, which is a corner in AppKit: the scale is wrapped in a move to the middle
+        // and back, so the message grows from its own centre.
+        let middle = CGPoint(x: layer.bounds.midX, y: layer.bounds.midY)
+        var start = CATransform3DMakeTranslation(middle.x, middle.y, 0)
+        start = CATransform3DScale(start, Motion.sentScale, Motion.sentScale, 1)
+        start = CATransform3DTranslate(start, -middle.x, -middle.y, 0)
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = NSValue(caTransform3D: start)
+        spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        spring.damping = Motion.sentDamping
+        spring.stiffness = Motion.sentStiffness
+        spring.duration = spring.settlingDuration
+        layer.add(spring, forKey: "sentPop")
+    }
+
     /// The user's message. The first one in a conversation is preceded by what the session started with, which
     /// the empty conversation showed until now.
     func startTurn(_ prompt: String, in conversation: Conversation, forceScroll: Bool = true) {
@@ -279,7 +306,8 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         conversation.transcript.turnStarted = Date()
         conversation.turnToolCalls = [:]
         let previousReview = conversation.transcript.latestReview?.index
-        add(.prompt(text: prompt, date: Date()), to: conversation, forceScroll: forceScroll)
+        let row = add(.prompt(text: prompt, date: Date()), to: conversation, forceScroll: forceScroll)
+        popIn(row, in: conversation)
         // That turn is no longer the latest, so its "Undo turn" goes quiet.
         if let previousReview { redraw(previousReview, in: conversation) }
     }

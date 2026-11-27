@@ -7,6 +7,8 @@ import SwiftUI
 enum GlimCell {
     /// Status bar, sidebar rows, the menu bar: one point per cell, 13 × 15 pt.
     static let small = 1
+    /// Beside the working line, acting out what Claude is doing: big enough for its eyes to move.
+    static let working = 2
     /// The empty conversation.
     static let empty = 3
     /// The About window.
@@ -21,7 +23,7 @@ extension Glim {
         /// The theme's colours for the dark or light appearance.
         case dark, light
         /// Alpha only, for the menu bar: the system draws it black or white. A drawing with accent pixels (needs you)
-        /// is drawn by `menuBarImage` instead, so the orange survives.
+        /// is drawn by `menuBarImage` instead, so the accent survives.
         case template
 
         /// The look for a SwiftUI colour scheme.
@@ -188,21 +190,72 @@ final class GlimClock: ObservableObject {
     }
 }
 
-/// Glim in a SwiftUI view, in the view's appearance. The working loop follows `GlimClock`; other states are still.
+/// Glim in a SwiftUI view, in the view's appearance. The working loop follows `GlimClock`; other states are still,
+/// except that a turn finishing well (the state becoming ready) plays two little hops (`Glim.hop`) first.
 /// Decoration: it is hidden from VoiceOver, so give the element around it the words.
 struct GlimView: View {
     let state: Glim.State
     var cell = GlimCell.small
+    /// When the hop started, while it plays.
+    @State private var hopStart: Date?
 
     var body: some View {
         Group {
-            if state == .working {
+            if let hopStart {
+                TimelineView(.periodic(from: hopStart, by: Glim.tick)) { context in
+                    GlimDrawingFrame(drawing: Glim.drawing(once: Glim.hop, at: Int(context.date.timeIntervalSince(hopStart) / Glim.tick)), cell: cell)
+                }
+            } else if state == .working {
                 AnimatedGlim(state: state, cell: cell)
             } else {
                 GlimFrame(state: state, frame: 0, cell: cell)
             }
         }
+        .onChange(of: state) { _, new in
+            guard new == .ready, !GlimClock.shared.isStill else { return }
+            let start = Date()
+            hopStart = start
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(Glim.length(of: Glim.hop)) * Glim.tick) {
+                if hopStart == start { hopStart = nil }
+            }
+        }
         .accessibilityHidden(true)
+    }
+}
+
+/// Glim acting out what Claude is doing (`Glim.Action`), beside the working line. Every loop counts in the same
+/// beat (`Glim.tick`) from a shared start, and runs only while it shows; with Reduce Motion it stands still on the
+/// loop's first drawing. Hidden from VoiceOver: the working line says the same in words.
+struct GlimActionView: View {
+    let action: Glim.Action
+    var cell = GlimCell.small
+
+    var body: some View {
+        Group {
+            if GlimClock.shared.isStill {
+                GlimDrawingFrame(drawing: Glim.loop(action)[0].drawing, cell: cell)
+            } else {
+                TimelineView(.periodic(from: .distantPast, by: Glim.tick)) { context in
+                    let tick = Int(context.date.timeIntervalSinceReferenceDate / Glim.tick)
+                    GlimDrawingFrame(drawing: Glim.drawing(in: Glim.loop(action), at: tick), cell: cell)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// One drawing in the states' box, so moving between states and actions never moves the figure.
+private struct GlimDrawingFrame: View {
+    let drawing: Glim.Drawing
+    let cell: Int
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let image = Glim.image(drawing, box: Glim.stateBox, cell: cell, look: .of(scheme))
+        Image(nsImage: image)
+            .interpolation(.none)
+            .frame(width: image.size.width, height: image.size.height)
     }
 }
 

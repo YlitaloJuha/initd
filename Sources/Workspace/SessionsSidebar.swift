@@ -161,7 +161,7 @@ struct SessionRow: View {
     }
 }
 
-/// The repo picker at the foot of the sidebar: the repo whose sessions are listed, and an orange dot when a session
+/// The repo picker at the foot of the sidebar: the repo whose sessions are listed, and an accent dot when a session
 /// in another repo needs you. A click opens the menu of repos (`MainWindowController.popRepoMenu`).
 struct RepoPicker: View {
     @ObservedObject var store: WorkspaceStore

@@ -440,7 +440,7 @@ final class FlatButton: NSButton {
 
     /// A button with a title, an SF Symbol, or both. An icon-only button needs `title` too: it becomes the tooltip
     /// and the accessibility label. `claude: true` marks an action Claude carries out with the accent sparkle
-    /// in place of a symbol; use it on secondary and ghost buttons, never to make a button orange.
+    /// in place of a symbol; use it on secondary and ghost buttons, never to fill a button with the accent.
     init(title: String, symbol: String? = nil, claude: Bool = false, kind: FlatButtonStyle.Kind = .secondary, size: FlatButtonStyle.Size = .regular, target: AnyObject?, action: Selector?) {
         self.kind = kind
         self.size = size

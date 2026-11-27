@@ -3,7 +3,61 @@ import XCTest
 /// Glim's drawings are data: every state is drawn, every drawing is a clean grid, every pixel is a known ink, and the
 /// accent belongs to needs you alone.
 final class GlimTests: XCTestCase {
-    private var allDrawings: [Glim.Drawing] { Glim.State.allCases.flatMap(Glim.frames) + [Glim.icon, Glim.iconSmall] }
+    private var actionDrawings: [Glim.Drawing] { Glim.Action.allCases.flatMap { Glim.loop($0).map(\.drawing) } + Glim.hop.map(\.drawing) }
+    private var allDrawings: [Glim.Drawing] { Glim.State.allCases.flatMap(Glim.frames) + actionDrawings + [Glim.icon, Glim.iconSmall] }
+
+    // MARK: Actions
+
+    func testEveryActionLoopMovesOnTheSixteenGrid() {
+        for action in Glim.Action.allCases {
+            let loop = Glim.loop(action)
+            XCTAssertGreaterThanOrEqual(Set(loop.map(\.drawing)).count, 2, "\(action) does not move")
+            XCTAssertTrue(loop.allSatisfy { $0.ticks > 0 }, "\(action) has a step with no time")
+            for step in loop {
+                XCTAssertEqual(step.drawing.height, Glim.grid, "\(action) height")
+                XCTAssertTrue(step.drawing.rows.allSatisfy { $0.count == Glim.grid }, "\(action) has a row that is not \(Glim.grid) wide")
+            }
+        }
+    }
+
+    func testActionsLookDifferentFromEachOther() {
+        let firsts = Glim.Action.allCases.map { Glim.loop($0)[0].drawing.rows.joined() }
+        XCTAssertEqual(Set(firsts).count, firsts.count, "two actions start on the same drawing")
+    }
+
+    func testOnlyWaitingUsesTheAccent() {
+        for action in Glim.Action.allCases {
+            let inks = Glim.loop(action).reduce(Set<Glim.Ink>()) { $0.union($1.drawing.inks) }
+            XCTAssertEqual(inks.contains(.accent), action == .waiting, "\(action)")
+        }
+        XCTAssertTrue(Glim.hop.allSatisfy { $0.drawing.inks.isDisjoint(with: [.accent, .glow]) }, "the hop has accent pixels")
+    }
+
+    func testActionsAndTheHopStayInsideTheStatesBox() {
+        XCTAssertEqual(Glim.stateBox, Glim.box(of: Glim.State.allCases.flatMap(Glim.frames)), "an action drawing widened the box")
+    }
+
+    func testLoopsCycleAndTheHopEndsReady() {
+        let reading = Glim.loop(.reading)
+        XCTAssertEqual(Glim.drawing(in: reading, at: 0), Glim.readingLeft)
+        XCTAssertEqual(Glim.drawing(in: reading, at: 4), Glim.readingRight)
+        XCTAssertEqual(Glim.drawing(in: reading, at: 8), Glim.readingLeft, "round again")
+        XCTAssertEqual(Glim.drawing(once: Glim.hop, at: 0), Glim.hopUp)
+        XCTAssertEqual(Glim.drawing(once: Glim.hop, at: 1_000), Glim.ready, "the hop holds its last drawing")
+        XCTAssertEqual(Glim.length(of: Glim.hop), 7)
+    }
+
+    func testToolsMapToActions() {
+        XCTAssertEqual(Glim.Action.of(tool: "Read"), .reading)
+        XCTAssertEqual(Glim.Action.of(tool: "Grep"), .reading)
+        XCTAssertEqual(Glim.Action.of(tool: "Edit"), .writing)
+        XCTAssertEqual(Glim.Action.of(tool: "Write"), .writing)
+        XCTAssertEqual(Glim.Action.of(tool: "Bash"), .running)
+        XCTAssertEqual(Glim.Action.of(tool: "mcp__github__create_issue"), .running)
+        XCTAssertEqual(Glim.Action.of(tool: "AskUserQuestion"), .waiting)
+    }
+
+    // MARK: States
 
     func testEveryStateHasFramesOnTheSixteenGrid() {
         for state in Glim.State.allCases {

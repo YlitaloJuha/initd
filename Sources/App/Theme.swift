@@ -61,7 +61,7 @@ enum Theme {
     static let modified = color(Swatch.modified)
 
     // Syntax. Dark: JetBrains' Darcula (New UI) colours. Light: VS Code's Light Modern (its Light+ rules).
-    // Darcula's keyword orange sits near the accent's hue; it appears only inside code, never on interface.
+    // Darcula's keyword orange appears only inside code, never on interface.
     static let syntaxKeyword = dynamic(dark: 0xCF8E6D, light: 0xAF00DB) // control flow and imports: if, return, import
     static let syntaxString = dynamic(dark: 0x6AAB73, light: 0xA31515)
     static let syntaxComment = dynamic(dark: 0x7A7E85, light: 0x008000)

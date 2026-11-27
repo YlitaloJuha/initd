@@ -6,7 +6,7 @@ import Foundation
 ///
 /// The rules, in order: Claude's own files, then well-known names (README, licence, lockfiles, manifests, Dockerfile,
 /// Makefile, git and config files), then the last extension (`foo.test.ts` is TypeScript), then a plain page.
-/// Matching ignores case. Only Claude's own files are orange; folders are neutral.
+/// Matching ignores case. Only Claude's own files are in the accent; folders are neutral.
 struct FileKind: Hashable {
     enum Glyph: Hashable {
         /// An SF Symbol, drawn in the tint with hierarchical rendering. Every name must exist on macOS 14.4.

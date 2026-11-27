@@ -48,7 +48,8 @@ import CoreGraphics
 //     commands, git letters and hashes. Digits that change use monospaced digits.
 //   - Never animate hover, selection, typing, user scroll, screen or file swaps, refreshes or theme changes.
 //   - Motion only says where something came from or that its state changed: a popover grows out of the control
-//     that opened it, a chevron turns, a card rises into its place. Nothing moves for decoration.
+//     that opened it, a chevron turns, a card rises into its place, a message you send pops in, Glim acts out what
+//     Claude is doing and hops when a turn finishes well. Nothing moves for decoration.
 //   - A list never reorders under the pointer. A new order (recents, ranking by use) shows the next time it opens.
 //   - Panes meet at the frame's gap, not at a border. Inside a pane, one 1 pt line per edge. No boxes inside boxes,
 //     no shadows on rows, no left accent bars.
@@ -353,4 +354,11 @@ enum Motion {
     static let overlayScale: CGFloat = 0.98
     /// The lowest opacity of the waiting pulse.
     static let pulseLow = 0.35
+    /// A message you sent pops into the conversation: it grows from this scale with a little overshoot (a spring
+    /// with this damping), so it reads as leaving your hands. With Reduce Motion it only fades in.
+    static let sentScale: CGFloat = 0.9
+    static let sentDamping: CGFloat = 11
+    static let sentStiffness: CGFloat = 260
+    /// How long it takes to become fully visible.
+    static let sentFade = 0.12
 }

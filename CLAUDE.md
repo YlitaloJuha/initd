@@ -14,7 +14,9 @@ servers, completion or multi-cursor, and no terminal emulator.
 5. It looks like JetBrains Air: the conversation is the centre, with sessions on the left and code opening on the
    right when you open a file. A main toolbar (repo, branch, search everywhere, run) and tool-window strips sit on a
    grey frame a step lighter than the rounded islands, with Darcula syntax colours. Colours come only from `Theme`;
-   no translucency, no system accent. The orange accent is reserved for Claude and for things that need the user.
+   no translucency, no system accent. The blue accent is reserved for Claude and for things that need the user (links
+   are a cyan-blue so they never read as it). Glim, the mascot, acts out what Claude is doing; motion says something
+   happened or is happening, never decoration, and Reduce Motion stills it.
 6. Deterministic where it can be: rules that must hold are code (for example `GitPolicy`), not prompt text.
 
 ## Map
@@ -42,7 +44,7 @@ Conventions that keep parallel work from colliding:
 - **`MainWindowController` is split by area**: `MainWindowController+Chat.swift`, `+Files.swift`, `+Reader.swift`, `+Git.swift`,
   `+Overview.swift`, `+Palette.swift`, `+Problems.swift`, `+ToolWindows.swift`. Put an area's actions and its launch actions in its own file.
 - **Interface values come from `Tokens`, colours from `Theme`, controls from `Components`.** No literal sizes, colours
-  or one-off button styles in views. Orange is only for Claude and for what needs the user.
+  or one-off button styles in views. The blue accent is only for Claude and for what needs the user.
 - **Menu item enabling** is decided in one place: `validateMenuItem` in `MainWindowController+Git.swift`. Extend it.
 - **Launch actions** (`-open "name:argument;name"`) are how a state gets shown for a screenshot. Add a `case` to your
   area's `…LaunchAction` function; several can be chained with `;`. `-windowSize 1100x720` sets the window size.

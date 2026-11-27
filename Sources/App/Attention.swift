@@ -96,7 +96,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
 
     private var ticking: AnyCancellable?
 
-    /// A template image (the system's black or white) for every state but needs you, which keeps its orange lamp
+    /// A template image (the system's black or white) for every state but needs you, which keeps its accent lamp
     /// and body. While Claude works it follows the shared clock; otherwise nothing ticks.
     private func showGlim() {
         let state = glimState

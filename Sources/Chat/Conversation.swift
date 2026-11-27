@@ -79,6 +79,8 @@ final class Conversation {
     /// tool call it describes, if any (`WorkingLine`).
     var doing: String?
     var doingToolID: String?
+    /// What Glim acts out beside the working line while it says `doing`.
+    var doingAction: Glim.Action = .thinking
     /// The running total the CLI's current process last reported, so each turn's share of it can be told.
     var processCost = ProcessCost()
     /// A message the CLI wrote itself in this turn, so an error result saying the same is not shown twice.

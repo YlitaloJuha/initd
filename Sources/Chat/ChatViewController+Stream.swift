@@ -71,7 +71,7 @@ extension ChatViewController {
             setActivity(nil, in: conversation)
             stepStarted(call, in: conversation)
             if conversation.recording != nil { conversation.turnCalls.append(call) } // for the turn's review
-            setDoing(WorkingLine.doing(call, root: conversation.target.workingCopy.path), tool: call.id, in: conversation)
+            setDoing(WorkingLine.doing(call, root: conversation.target.workingCopy.path), action: .of(tool: call.name), tool: call.id, in: conversation)
 
         case .toolFinished(let outcome):
             stepFinished(id: outcome.toolUseID, failed: outcome.isError, output: outcome.excerpt.isEmpty && !outcome.images.isEmpty ? "(a picture)" : outcome.excerpt, in: conversation)
@@ -208,11 +208,20 @@ extension ChatViewController {
         if conversation === current { refresh() }
     }
 
-    /// What the working line says Claude is doing now; `tool` is the call it describes.
-    func setDoing(_ doing: String?, tool: String? = nil, in conversation: Conversation) {
+    /// What the working line says Claude is doing now, and what Glim acts out beside it; `tool` is the call it
+    /// describes. Without an action, the line's own words choose it: thinking, writing the reply, waiting for you.
+    func setDoing(_ doing: String?, action: Glim.Action? = nil, tool: String? = nil, in conversation: Conversation) {
         conversation.doingToolID = tool
-        guard conversation.doing != doing else { return }
+        let action = action ?? {
+            switch doing {
+            case WorkingLine.replying: return .writing
+            case WorkingLine.waiting: return .waiting
+            default: return .thinking
+            }
+        }()
+        guard conversation.doing != doing || conversation.doingAction != action else { return }
         conversation.doing = doing
+        conversation.doingAction = action
         if conversation === current { updateWorkingLine() }
     }
 }
