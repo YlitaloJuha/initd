@@ -31,7 +31,7 @@ servers, completion or multi-cursor, and no terminal emulator.
 | `Sources/Git` | Branch menu, summaries cache |
 | `Sources/Workspace` | Repo scan, sidebar, first launch |
 | `Sources/Health` | The repo checks' results and settings, shown in the Problems tool window (`ProblemsPanel` in `ToolWindows.swift`) |
-| `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
+| `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | The Pull Requests tool window (list, details, create form; actions in `MainWindowController+PullRequests.swift`, rules in `Core/PRList.swift`, `PRDetails`, `PRGit`, `PRPublish`), pinned context, side browser |
 | `Tests` | Logic tests; they compile `Sources/Core` directly, the app never launches |
 | `scripts` | Build, fixture workspace, screenshots, pressing controls |
 | `design-board` | Old web mock-ups. Reference only; do not build on it |
@@ -72,6 +72,9 @@ line in both directions), `-open "send:<text>"` (a second message), `-open newSe
 First launch: `-noWorkspace YES`. Repo checks: `-open problems` (or `problems:<repo>`, for example `plc-line`). Sessions: `-open sessions` (a made-up list: a split-off session, a read-only one, two put aside),
 `earlier` (unfolds them), `repomenu:<file>` (the repo menu as text), `sessionsheet` (the new-session sheet), `splitoff`,
 `startsession:<branch>|<message>` (starts one as the sheet would: a worktree in `.claude/worktrees/` when a branch is named).
+Pull requests without GitHub: `-prFixture YES` (the fixture's lists and one pull request in full; nothing is ever published),
+then `-open "tool:pullRequests"`, `prfilter:<open|merged|closed|mine|review>`, `prsearch:<text>`, `pr:demo#12`, `prfile:<name>`
+(its diff in the editor), `prconversation`, `prreview:<text>`, `prcreate`, `prdraft` (✦ Write with Claude, a recorded answer).
 Tool windows: `tool:<name>` (files, changes, sessions, chat, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
 `searchfield` and `doubleshift` (open the palette as the toolbar field and ⇧⇧ do), `runwidget` (its ▶), `runmenu:<file>`
 and `framereport:<file>` (the run menu and the islands' frames as text). Pictures of things a screenshot can't catch:

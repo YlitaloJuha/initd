@@ -11,8 +11,6 @@ enum PRList {
         /// Only pull requests that ask for your review, directly or through one of your teams.
         var reviewRequested = false
         var search = ""
-
-        var isNarrowed: Bool { mine || reviewRequested || !PRList.words(search).isEmpty }
     }
 
     /// One row: what it says, worked out once.

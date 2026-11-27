@@ -455,9 +455,24 @@ private struct ReviewBox: View {
             .fixedSize(horizontal: false, vertical: true)
             .background(RoundedRectangle(cornerRadius: Radius.m).fill(Color.themeRaised))
             .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(focused ? Color.themeInputBorderFocused : Color.themeInputBorder, lineWidth: Stroke.hairline))
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.s) { buttons }
-                VStack(alignment: .leading, spacing: Space.s) { buttons }
+            if isAuthor {
+                button(.comment, style: .secondary)
+            } else {
+                // All three in a row when they fit; else Approve and Comment, with Request changes under them.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s) {
+                        button(.approve, style: .secondary)
+                        button(.requestChanges, style: .ghost)
+                        button(.comment, style: .ghost)
+                    }
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        HStack(spacing: Space.s) {
+                            button(.approve, style: .secondary)
+                            button(.comment, style: .ghost)
+                        }
+                        button(.requestChanges, style: .ghost)
+                    }
+                }
             }
             Text("Publishes to GitHub as \(model.viewer.isEmpty ? "you" : model.viewer), after you confirm.")
                 .textStyle(TextStyle.caption)
@@ -477,14 +492,6 @@ private struct ReviewBox: View {
         } message: {
             Text(confirming.map { PRReview.confirmation($0, number: pr.number, viewer: model.viewer).message } ?? "")
         }
-    }
-
-    @ViewBuilder private var buttons: some View {
-        if !isAuthor {
-            button(.approve, style: .secondary)
-            button(.requestChanges, style: .ghost)
-        }
-        button(.comment, style: isAuthor ? .secondary : .ghost)
     }
 
     private func button(_ kind: PRReview.Kind, style: FlatButtonStyle.Kind) -> some View {

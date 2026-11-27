@@ -103,8 +103,7 @@ final class PRToolWindowTests: XCTestCase {
         XCTAssertEqual(PRList.empty(.init(state: .merged, search: " cache "), loaded: 3), "No merged pull requests match “cache”.")
         XCTAssertEqual(PRList.empty(.init(mine: true), loaded: 3), "None of the open pull requests are yours.")
         XCTAssertEqual(PRList.empty(.init(reviewRequested: true), loaded: 3), "No open pull requests ask for your review.")
-        XCTAssertFalse(PRList.Filter().isNarrowed)
-        XCTAssertTrue(PRList.Filter(search: "x").isNarrowed)
+        XCTAssertEqual(PRList.empty(.init(mine: true, reviewRequested: true), loaded: 3), "Nothing is both yours and waiting for your review.")
     }
 
     // MARK: One pull request in full
