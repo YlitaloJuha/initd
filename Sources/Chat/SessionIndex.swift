@@ -4,6 +4,8 @@ import Foundation
 /// live only in memory. The sidebar reads it; the chat keeps it current.
 final class SessionIndex: ObservableObject {
     @Published private(set) var records: [SessionRecord] = []
+    /// The session in front of the chat, for the sidebar's selection.
+    @Published var currentID: String?
 
     let store: SessionStore
     /// `-freshConversation YES`: nothing is read or written, for screenshots.

@@ -21,6 +21,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let activity: ActivityModel
     let pullRequests: PullRequestStore
     let deskActions: DeskActions
+    let sidebarActions: SidebarActions
     let catchUp: CatchUpStore
     let files: FilesModel
     let pins: PinStore
@@ -52,7 +53,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let status = StatusBarModel()
 
         let files = FilesModel()
-        let sidebar = PaneHost(rootView: SidebarView(store: store, activity: activity, files: files, runs: runs) { title, command, directory in
+        let sidebarActions = SidebarActions()
+        let sidebar = PaneHost(rootView: SidebarView(store: store, activity: activity, files: files, sessions: chat.sessions, actions: sidebarActions, runs: runs) { title, command, directory in
             runs.run(title: title, command: command, in: directory)
         })
         // A plain pane, not a system sidebar: no translucency, no wallpaper tint.
@@ -124,6 +126,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.activity = activity
         self.pullRequests = pullRequests
         self.deskActions = deskActions
+        self.sidebarActions = sidebarActions
         self.catchUp = catchUp
         self.files = files
         self.pins = pins
@@ -238,6 +241,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
         wireFirstLaunch() // the requirement checks: MainWindowController+FirstLaunch.swift
+        wireSessions() // the sessions sidebar and the repo picker: MainWindowController+Sessions.swift
     }
 
     func showSelection() {
@@ -266,7 +270,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         reader.show(repo: repo)
         main.show(nil)
         refreshChanges()
-        if let repo { chat.showRepo(repo, home: store.home?.url) } else { chat.showNothing() }
+        if let repo, let id = store.pendingSessionID, let record = chat.sessions.record(id), record.repo == repo.id {
+            store.pendingSessionID = nil
+            chat.show(session: record, repo: repo, home: store.home?.url)
+        } else if let repo {
+            chat.showRepo(repo, home: store.home?.url)
+        } else {
+            chat.showNothing()
+        }
         pins.activeKey = chat.current?.target.id
         syncOpenPath()
         updateFileStatus()

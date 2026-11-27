@@ -1,10 +1,14 @@
 import SwiftUI
 
+/// The sidebar: Sessions (the screens above every repo, then the sessions of the repo picked at the bottom) or Files
+/// (the picked repo's changes, scripts and tree). The repo picker sits at the foot of both.
 struct SidebarView: View {
     @ObservedObject var store: WorkspaceStore
-    /// Per-repo activity dots: repo id → waiting for you (true) or working (false).
+    /// Per-repo and per-session states: what needs you, what works.
     @ObservedObject var activity: ActivityModel
     @ObservedObject var files: FilesModel
+    let sessions: SessionIndex
+    let actions: SidebarActions
     let runs: RunManager
     var run: (String, [String], URL) -> Void
 
@@ -20,17 +24,17 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 14) {
-                        tab("Repos", .repos)
+                    HStack(spacing: Space.l) {
+                        tab("Sessions", .repos)
                         tab("Files", .files)
                         Spacer()
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 30)
+                    .padding(.horizontal, Metric.sidebarInset)
+                    .frame(height: Metric.tabStrip)
 
                     switch store.mode {
                     case .repos:
-                        repoList
+                        sessionList
                     case .files:
                         if let repo = store.activeRepo {
                             ChangesList(files: files)
@@ -42,6 +46,8 @@ struct SidebarView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
+                    Hairline()
+                    RepoPicker(store: store, activity: activity, actions: actions)
                 }
             }
         }
@@ -51,24 +57,24 @@ struct SidebarView: View {
 
     private func tab(_ title: String, _ mode: WorkspaceStore.SidebarMode) -> some View {
         Button { store.mode = mode } label: {
-            Text(title.uppercased())
-                .font(.system(size: 11, weight: .semibold))
-                .kerning(0.4)
+            Text(title)
+                .textStyle(TextStyle.label)
                 .foregroundStyle(store.mode == mode ? Color.themeText : Color.themeFaint)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(store.mode == mode ? .isSelected : [])
     }
 
-    private var repoList: some View {
+    private var sessionList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 // Always shown: without a home repo, Home is where you set one up.
                 SidebarRow(selected: store.selectedID == WorkspaceStore.homeScreenID) { store.selectedID = WorkspaceStore.homeScreenID } content: {
-                    Image(systemName: "house").frame(width: 16).foregroundStyle(Color.themeMuted)
+                    Image(systemName: "house").frame(width: IconSize.box).foregroundStyle(Color.themeMuted)
                     Text("Home")
                 }
                 SidebarRow(selected: store.showingCatchUp) { store.selectedID = WorkspaceStore.catchUpID } content: {
-                    Image(systemName: "sun.horizon").frame(width: 16).foregroundStyle(Color.themeMuted)
+                    Image(systemName: "sun.horizon").frame(width: IconSize.box).foregroundStyle(Color.themeMuted)
                     Text("Catch-up")
                     Spacer(minLength: Space.xs)
                     // The only place the needs-you count shows outside catch-up itself.
@@ -76,152 +82,37 @@ struct SidebarView: View {
                         .accessibilityLabel(activity.catchUpCount == 1 ? "1 thing needs you" : "\(activity.catchUpCount) things need you")
                 }
                 SidebarRow(selected: store.showingPullRequests) { store.selectedID = WorkspaceStore.pullRequestsID } content: {
-                    Image(systemName: "arrow.triangle.pull").frame(width: 16).foregroundStyle(Color.themeMuted)
+                    Image(systemName: "arrow.triangle.pull").frame(width: IconSize.box).foregroundStyle(Color.themeMuted)
                     Text("Pull requests")
                 }
 
-                SidebarHeader(store.root?.lastPathComponent ?? "Repos").padding(.top, 8)
-
-                ForEach(store.repos.sorted { ($0.id == store.home?.id ? 0 : 1) < ($1.id == store.home?.id ? 0 : 1) }) { repo in
-                    RepoSidebarRow(
-                        repo: repo, workspace: store, isHome: repo.id == store.home?.id, selected: store.selectedID == repo.id,
-                        state: activity.states[repo.id]?.state ?? .idle, claudeRunning: activity.repos[repo.id] != nil
-                    ) { store.selectedID = repo.id }
-                    .contextMenu { Button("Health") { MainWindowController.owning(workspace: store)?.showHealth(of: repo) } }
-                }
+                SessionList(sessions: sessions, activity: activity, repo: store.activeRepo, showingRepo: store.selected != nil, actions: actions)
+                    .padding(.top, Space.m)
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, Space.m)
         }
     }
 }
 
-/// An uppercase section title, like an editor's explorer header.
-struct SidebarHeader: View {
-    let title: String
-    init(_ title: String) { self.title = title }
-
-    var body: some View {
-        Text(title.uppercased())
-            .font(.system(size: 11, weight: .bold))
-            .kerning(0.3)
-            .foregroundStyle(Color.themeText)
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 24, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// A flat, full-width row with a grey selection, as in a code editor's file list.
+/// A flat, full-width row for a screen (Home, Catch-up, Pull requests).
 struct SidebarRow<Content: View>: View {
     let selected: Bool
     let action: () -> Void
     @ViewBuilder var content: Content
-    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 6) { content }
-            .font(.system(size: 13))
-            .foregroundStyle(selected ? Color(nsColor: Theme.strong) : Color.themeText)
-            .padding(.horizontal, 14)
-            .frame(height: 24)
+        HStack(spacing: Metric.iconGap) { content }
+            .font(.token(TextStyle.body))
+            .foregroundStyle(selected ? Color.themeStrong : Color.themeText)
+            .padding(.horizontal, Metric.sidebarInset)
+            .frame(height: Metric.row)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.themeSelection : hovering ? Color.themeSelection.opacity(0.45) : Color.clear)
-            .contentShape(Rectangle())
+            .flatRow(selected: selected)
             .onTapGesture(perform: action)
-            .onHover { hovering = $0 }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
     }
-}
-
-/// A repo row: its name, Claude's state there as a small mark, and the state's one line underneath while it matters
-/// ("Asks: Which database?", "Wants to run npm run build", "Finished: …"). The accent is only for what needs you.
-struct RepoSidebarRow: View {
-    let repo: Repo
-    let workspace: WorkspaceStore
-    let isHome: Bool
-    let selected: Bool
-    let state: NeedsYou.State
-    let claudeRunning: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    /// Idle and stopped say nothing; the rest say why in one line.
-    private var line: String? {
-        switch state {
-        case .idle, .stopped: return nil
-        case .working, .waiting, .failed, .ready: return state.line
-        }
-    }
-
-    private var label: String { line.map { "\(repo.name), \($0)" } ?? repo.name }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: Metric.iconGap) {
-                // One element for VoiceOver and scripts/press.swift: "demo, Asks: Which database?". The secret mark
-                // stays its own button.
-                HStack(spacing: Metric.iconGap) {
-                    if isHome {
-                        Image(systemName: "house")
-                            .font(.system(size: IconSize.small))
-                            .foregroundStyle(Color.themeMuted)
-                            .help("Home repo: its house rules go to every session")
-                    }
-                    Text(repo.name).lineLimit(1)
-                    mark
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { action() }
-                SecretMark(repo: repo, workspace: workspace, claudeRunning: claudeRunning)
-                Spacer(minLength: Space.xs)
-                if let branch = repo.branch {
-                    Text(branch)
-                        .textStyle(TextStyle.mono)
-                        .foregroundStyle(Color.themeFaint)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: SidebarRowHeight.branchWidth, alignment: .trailing)
-                }
-            }
-            .frame(minHeight: SidebarRowHeight.line)
-            if let line {
-                Text(line)
-                    .textStyle(TextStyle.caption)
-                    .foregroundStyle(selected ? Color.themeText : Color.themeMuted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.bottom, Space.xs)
-                    .accessibilityHidden(true) // read as part of the row's label
-            }
-        }
-        .font(.token(TextStyle.body))
-        .foregroundStyle(selected ? Color.themeStrong : Color.themeText)
-        .padding(.horizontal, SidebarRowHeight.inset)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? Color.themeSelection : hovering ? Color.themeSelection.opacity(0.45) : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: action)
-        .onHover { hovering = $0 }
-        .help(line ?? "")
-    }
-
-    /// Glim, small, in the repo's state: orange only when it needs you, its lamp swaying while Claude works, smiling
-    /// with a shining lamp when a result waits, its lamp a red ring when the turn failed. Quiet repos show nothing.
-    @ViewBuilder private var mark: some View {
-        switch state {
-        case .waiting, .working, .ready, .failed: GlimView(state: Glim.state(state))
-        case .idle, .stopped: EmptyView()
-        }
-    }
-}
-
-/// The sizes `SidebarRow` uses, shared with the repo rows so both line up.
-private enum SidebarRowHeight {
-    static let line: CGFloat = 24
-    static let inset: CGFloat = 14
-    static let branchWidth: CGFloat = 96
 }
 
 final class ActivityModel: ObservableObject {

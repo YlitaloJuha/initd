@@ -53,6 +53,9 @@ extension MainWindowController {
         case "steer": chat.previewSteer() // steers the first queued message, as its Steer button
         case "newSession": chat.newSession() // as Session ▸ New Conversation, also while a turn runs: archives this one
         case "history": chat.previewHistory() // three made-up earlier conversations, listed by the empty conversation
+        case "sessions": chat.previewSessions() // a made-up list in the sidebar: a split-off session, a read-only one, two put aside
+        case "earlier": sidebarActions.showEarlier = true // unfolds Earlier in the sidebar
+        case "repomenu": writeRepoMenuReport(to: argument) // "repomenu:<file>": the repo menu's items as text (a menu can't be pictured)
         case "reopen": chat.previewReopen(argument) // "reopen:2": the second most recent earlier conversation
         case "readonly": // "readonly:<ref>|<question>"
             guard !argument.isEmpty, let repo = store.selected else { break }

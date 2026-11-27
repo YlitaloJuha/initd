@@ -89,6 +89,8 @@ enum Metric {
 
     /// Leading and trailing inset of every sidebar and pane row and header.
     static let sidebarInset: CGFloat = 12
+    /// The widest a branch name in a sidebar row runs before it truncates in the middle.
+    static let sidebarBranch: CGFloat = 96
     static let treeLeading: CGFloat = 4
     /// Indent per tree level.
     static let indent: CGFloat = 12

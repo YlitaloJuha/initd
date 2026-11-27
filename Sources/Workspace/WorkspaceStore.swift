@@ -17,6 +17,8 @@ final class WorkspaceStore: ObservableObject {
         didSet { if selected != nil { lastRepoID = selectedID } }
     }
     @Published var mode: SidebarMode = .repos
+    /// A session to show the next time the selected repo is shown (a session row in another repo was clicked).
+    var pendingSessionID: String?
     /// Path of the home repo; an empty string means "none", nil means "pick the repo called home".
     @Published private(set) var homeID: Repo.ID? = UserDefaults.standard.string(forKey: "homeRepo")
 

@@ -90,7 +90,7 @@ extension MainWindowController {
     }
 
     @discardableResult
-    private func addAction(to menu: NSMenu, _ title: String, _ perform: @escaping () -> Void) -> NSMenuItem {
+    func addAction(to menu: NSMenu, _ title: String, _ perform: @escaping () -> Void) -> NSMenuItem {
         let action = StatusMenuAction(perform)
         let item = menu.addItem(withTitle: title, action: #selector(StatusMenuAction.run(_:)), keyEquivalent: "")
         item.target = action

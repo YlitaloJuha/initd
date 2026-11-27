@@ -55,6 +55,10 @@ extension MainWindowController {
         for conversation in chat.conversations.values where conversation.isRunning {
             running[conversation.target.repo.id] = (running[conversation.target.repo.id] ?? false) || conversation.pendingAnswer != nil
         }
+        // A turn that ended may have written a secret: those repos are scanned again.
+        for id in activity.repos.keys where running[id] == nil {
+            if let repo = store.repos.first(where: { $0.id == id }) { HealthStore.shared.scanSecrets(repo, force: true) }
+        }
         if activity.repos != running { activity.repos = running }
         let byRepo = NeedsYou.byRepo(entries.filter { $0.state != .idle })
         if activity.states != byRepo { activity.states = byRepo }

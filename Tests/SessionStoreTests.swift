@@ -66,6 +66,14 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(tree.map(\.depth), [0, 0, 1, 2])
     }
 
+    func testADraftShowsOnlyWhileInFrontAndIsNeverWhatARepoOpensOn() {
+        let draft = SessionRecord(id: "draft", repo: "/r/demo", created: start.addingTimeInterval(3600))
+        let records = [record("used", minutes: 1), draft]
+        XCTAssertEqual(SessionOrder.live(records, repo: "/r/demo").map(\.record.id), ["used"])
+        XCTAssertEqual(SessionOrder.live(records, repo: "/r/demo", current: "draft").map(\.record.id), ["draft", "used"])
+        XCTAssertEqual(SessionOrder.latest(records, repo: "/r/demo")?.id, "used")
+    }
+
     func testAChildWhoseParentIsPutAsideShowsAtTheTop() {
         let records = [record("parent", minutes: 1, archived: true), record("child", minutes: 2, parent: "parent")]
         let tree = SessionOrder.live(records, repo: "/r/demo")
@@ -82,6 +90,17 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(SessionOrder.latest(records, repo: "/r/demo")?.id, "mine")
         XCTAssertNil(SessionOrder.latest(records, repo: "/r/other"))
         XCTAssertEqual(SessionOrder.archived(records, repo: "/r/demo").map(\.id), ["aside"])
+    }
+
+    func testAgeIsShortAndCoarse() {
+        let session = record("s", minutes: 0)
+        let used = session.lastUsed
+        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(30)), "now")
+        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(5 * 60)), "5m")
+        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(2 * 3600 + 59)), "2h")
+        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(3 * 86_400)), "3d")
+        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(29 * 86_400)), "4w")
+        XCTAssertEqual(SessionOrder.age(of: session, now: used.addingTimeInterval(-60)), "now") // a clock set back
     }
 
     func testIdleProcessesBeyondTheLimitEndLeastRecentlyShownFirst() {

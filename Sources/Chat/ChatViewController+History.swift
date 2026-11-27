@@ -39,6 +39,40 @@ extension ChatViewController {
         onActivity?()
     }
 
+    /// Puts aside a session that is not in front: its process ends, if it had one.
+    func archive(_ record: SessionRecord) {
+        guard !record.isEmpty else {
+            sessions.dropDraft(record.id)
+            return
+        }
+        if let conversation = conversations[record.id] {
+            guard conversation !== current else { return archiveCurrent() }
+            conversation.session.terminate()
+            save(conversation)
+            conversation.record.archived = true
+            drop(conversation)
+        } else {
+            var record = record
+            record.archived = true
+            sessions.update(record)
+        }
+        onActivity?()
+    }
+
+    /// Renames a session; an empty name gives it back its first message as title.
+    func rename(_ id: String, to name: String) {
+        let trimmed = name.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        guard var record = conversations[id]?.record ?? sessions.record(id), !record.isEmpty else { return }
+        if trimmed.isEmpty {
+            let entries = conversations[id]?.transcript.entries ?? sessions.store.transcript(id).flatMap(Transcript.decode) ?? []
+            record.title = ConversationArchive.summary(of: entries).title
+        } else {
+            record.title = trimmed
+        }
+        if let conversation = conversations[id] { conversation.record = record } else { sessions.update(record) }
+        onActivity?()
+    }
+
     /// Brings a put-aside session back. Claude's session is resumed when Claude Code still has it; when it does not,
     /// the transcript opens for reading and the next message starts a new session, and a note says so.
     func reopen(_ item: SessionRecord) {
@@ -88,6 +122,29 @@ extension ChatViewController {
             sessions.update(record, transcript: Transcript.encode(entries))
         }
         updateEmptyState()
+    }
+
+    /// `-open sessions`: a made-up list for the repo in front: three sessions, one split off from another, one
+    /// read-only, and two put aside. Written to the session store, so run it on a fixture workspace.
+    func previewSessions() {
+        guard let repo = current?.target.repo else { return }
+        let now = Date()
+        func make(_ title: String, hoursAgo: Double, parent: String? = nil, readOnly: String? = nil, archived: Bool = false) -> SessionRecord {
+            let used = now.addingTimeInterval(-hoursAgo * 3600)
+            var record = SessionRecord(repo: repo.id, parentID: parent, created: used, readOnlyRef: readOnly, author: readOnly == nil ? nil : "aiko",
+                                       archived: archived)
+            record.noteSent(title, at: used)
+            let entries: [TranscriptEntry] = [.prompt(text: title, date: used), .reply(markdown: "A sample reply for **\(title.lowercased())**.")]
+            sessions.update(record, transcript: Transcript.encode(entries))
+            return record
+        }
+        let cart = make("Fix the cart rounding for yen", hoursAgo: 2)
+        _ = make("Add a regression test for yen totals", hoursAgo: 1.5, parent: cart.id)
+        _ = make("Summarise what changed on this branch", hoursAgo: 26)
+        _ = make("Why is the login test flaky?", hoursAgo: 0.2, readOnly: "aiko/login-retry")
+        _ = make("Tighten the checkout error message", hoursAgo: 24 * 5, archived: true)
+        _ = make("Upgrade the date library", hoursAgo: 24 * 9, archived: true)
+        show(session: cart, repo: repo, home: current?.target.home)
     }
 
     /// `-open reopen:<n>`: reopens the n-th earlier session (1 is the most recent).

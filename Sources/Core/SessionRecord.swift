@@ -94,9 +94,9 @@ struct SessionRecord: Codable, Equatable, Identifiable {
 enum SessionOrder {
     /// A repo's sessions that are not put aside, as a tree: top-level sessions most recently used first, each
     /// followed by the sessions split off from it (depth 1, 2, …), also most recent first. A child whose parent is
-    /// gone or archived shows at the top level.
-    static func live(_ records: [SessionRecord], repo: String) -> [(record: SessionRecord, depth: Int)] {
-        let mine = records.filter { $0.repo == repo && !$0.archived }
+    /// gone or archived shows at the top level. A draft (nothing sent yet) shows only while it is `current`.
+    static func live(_ records: [SessionRecord], repo: String, current: String? = nil) -> [(record: SessionRecord, depth: Int)] {
+        let mine = records.filter { $0.repo == repo && !$0.archived && (!$0.isEmpty || $0.id == current) }
         let ids = Set(mine.map(\.id))
         let byParent = Dictionary(grouping: mine) { record in record.parentID.flatMap { ids.contains($0) ? $0 : nil } ?? "" }
         var out: [(SessionRecord, Int)] = []
@@ -116,9 +116,9 @@ enum SessionOrder {
         records.filter { $0.repo == repo && $0.archived }.sorted(by: newestFirst)
     }
 
-    /// The session a repo opens on: its most recently used own session (not read-only, not put aside).
+    /// The session a repo opens on: its most recently used own session (not read-only, not put aside, not a draft).
     static func latest(_ records: [SessionRecord], repo: String) -> SessionRecord? {
-        records.filter { $0.repo == repo && !$0.archived && !$0.isReadOnly }.sorted(by: newestFirst).first
+        records.filter { $0.repo == repo && !$0.archived && !$0.isReadOnly && !$0.isEmpty }.sorted(by: newestFirst).first
     }
 
     /// How many sessions keep an idle agent process. Each is a few hundred megabytes; an ended one resumes on its next
@@ -129,6 +129,18 @@ enum SessionOrder {
     /// are passed in; one that works or waits for an answer always keeps its process.
     static func idleToEnd(_ idle: [(id: String, lastShown: Date)], limit: Int = idleProcessLimit) -> [String] {
         idle.sorted { ($0.lastShown, $0.id) > ($1.lastShown, $1.id) }.dropFirst(limit).map(\.id).sorted()
+    }
+
+    /// How long ago a session was last used, as the sidebar says it: "now", "5m", "2h", "3d", "4w".
+    static func age(of record: SessionRecord, now: Date = Date()) -> String {
+        let seconds = max(0, now.timeIntervalSince(record.lastUsed))
+        switch seconds {
+        case ..<60: return "now"
+        case ..<3600: return "\(Int(seconds / 60))m"
+        case ..<86_400: return "\(Int(seconds / 3600))h"
+        case ..<(7 * 86_400): return "\(Int(seconds / 86_400))d"
+        default: return "\(Int(seconds / (7 * 86_400)))w"
+        }
     }
 
     static func newestFirst(_ a: SessionRecord, _ b: SessionRecord) -> Bool {

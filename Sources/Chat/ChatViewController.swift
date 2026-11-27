@@ -20,7 +20,9 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     var onAttention: ((String, String, String, Bool) -> Void)?
 
     private(set) var conversations: [String: Conversation] = [:]
-    private(set) var current: Conversation?
+    private(set) var current: Conversation? {
+        didSet { if sessions.currentID != current?.target.id { sessions.currentID = current?.target.id } }
+    }
     /// Every session, saved and draft: what the sidebar lists.
     let sessions = SessionIndex(fresh: ChatViewController.startsFresh)
     private let placeholderStorage = NSTextStorage()

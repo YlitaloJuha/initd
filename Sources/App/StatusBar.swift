@@ -251,7 +251,8 @@ final class AnchorBox {
     weak var view: NSView?
 }
 
-private struct MenuAnchor: NSViewRepresentable {
+/// An empty view behind a SwiftUI control, so an AppKit menu can open against it (`NSMenu.popUp(above:)`).
+struct MenuAnchor: NSViewRepresentable {
     let box: AnchorBox
 
     func makeNSView(context: Context) -> NSView {
