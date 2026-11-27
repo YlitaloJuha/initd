@@ -92,73 +92,31 @@ enum ChatStyle {
     static func render(_ source: String, root: URL?) -> NSAttributedString {
         let style = markdownStyle
         let folder = root ?? FileManager.default.homeDirectoryForCurrentUser
-        let out = NSMutableAttributedString(attributedString: ReaderMarkdown.render(labelFences(source), style: style, folder: folder))
-        addCopyActions(out, style: style)
+        let out = NSMutableAttributedString(attributedString: ReaderMarkdown.render(source, style: style, folder: folder))
         linkPaths(out, root: root)
         return out
     }
 
-    /// Gives every opening fence without a language the placeholder info, so the reader draws a caption line.
-    static func labelFences(_ source: String) -> String {
-        var open: String?
-        let lines = source.components(separatedBy: "\n").map { line -> String in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let fence = open {
-                if trimmed.hasPrefix(fence), trimmed.allSatisfy({ $0 == fence.first }) { open = nil }
-                return line
-            }
-            for fence in ["```", "~~~"] where trimmed.hasPrefix(fence) {
-                open = String(trimmed.prefix { $0 == fence.first })
-                if trimmed.count == open?.count { return line + plainFence }
-            }
-            return line
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    /// Replaces each code block's caption line with its language and a Copy action.
-    private static func addCopyActions(_ text: NSMutableAttributedString, style: ReaderMarkdownStyle) {
-        var blocks: [NSRange] = []
-        text.enumerateAttribute(.block, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            guard value is BlockStyle else { return }
-            if let last = blocks.last, NSMaxRange(last) == range.location { blocks[blocks.count - 1].length += range.length } else { blocks.append(range) }
-        }
-        let string = text.mutableString
-        for block in blocks.reversed() {
-            let caption = string.lineRange(for: NSRange(location: block.location, length: 0))
-            guard NSMaxRange(caption) < NSMaxRange(block) else { continue }
-            let codeRange = NSRange(location: NSMaxRange(caption), length: NSMaxRange(block) - NSMaxRange(caption))
-            let code = string.substring(with: codeRange).trimmingCharacters(in: .newlines)
-            let label = string.substring(with: caption).trimmingCharacters(in: .whitespacesAndNewlines)
-            var attributes = text.attributes(at: caption.location, effectiveRange: nil)
-            let line = NSMutableAttributedString()
-            if label != plainFence, !label.isEmpty {
-                line.append(NSAttributedString(string: label + "  ·  ", attributes: attributes))
-            }
-            attributes[.link] = TranscriptLink.copy.url
-            attributes[.transcriptCopy] = code
-            attributes[.cursor] = NSCursor.pointingHand
-            attributes[.foregroundColor] = Theme.link
-            line.append(NSAttributedString(string: "Copy", attributes: attributes))
-            text.replaceCharacters(in: NSRange(location: caption.location, length: caption.length - 1), with: line)
-        }
-    }
-
     /// Relative links, and code spans naming a file in the repo (`src/api.ts`, `src/api.ts:12`), become file links.
-    @MainActor
-    private static func linkPaths(_ text: NSMutableAttributedString, root: URL?) {
+    static func linkPaths(_ text: NSMutableAttributedString, root: URL?) {
         guard let root else { return }
         let whole = NSRange(location: 0, length: text.length)
         text.enumerateAttribute(.link, in: whole) { value, range, _ in
             guard let url = value as? URL ?? (value as? String).flatMap(URL.init(string:)), url.scheme == nil else { return }
             if let file = TranscriptLink.file(url.relativeString, root: root) { text.addAttribute(.link, value: file, range: range) }
         }
-        text.enumerateAttribute(.inlinePresentationIntent, in: whole) { value, range, _ in
+        linkCodeSpans(text, root: root)
+    }
+
+    /// Code spans naming a file in the repo become links to it. Used by the chat and by the reader's markdown, where
+    /// relative links already resolve against the document's own folder.
+    static func linkCodeSpans(_ text: NSMutableAttributedString, root: URL) {
+        text.enumerateAttribute(.inlinePresentationIntent, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard let number = value as? NSNumber, InlinePresentationIntent(rawValue: number.uintValue).contains(.code),
                   text.attribute(.link, at: range.location, effectiveRange: nil) == nil,
                   let file = TranscriptLink.file(text.mutableString.substring(with: range), root: root)
             else { return }
-            text.addAttributes([.link: file, .foregroundColor: Theme.link, .cursor: NSCursor.pointingHand], range: range)
+            text.addAttributes([.link: file, .foregroundColor: Theme.link], range: range)
         }
     }
 }

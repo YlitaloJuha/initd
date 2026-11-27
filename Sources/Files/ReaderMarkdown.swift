@@ -188,9 +188,19 @@ enum ReaderMarkdown {
                 $0.paragraphSpacingBefore = 0
             }
         }
+        // Every block has a caption: its language, if the fence names one, and Copy. The chat and the reader both
+        // handle the copy link (`TranscriptLink.copy`), reading the code from `.transcriptCopy`.
+        let caption = inside(style.label)
         if let label, !label.isEmpty {
-            out.append(NSAttributedString(string: label + "\n", attributes: inside(style.label)))
+            out.append(NSAttributedString(string: label + "  ·  ", attributes: caption))
         }
+        var copy = caption
+        copy[.link] = TranscriptLink.copy.url
+        copy[.transcriptCopy] = lines.joined(separator: "\n")
+        copy[.foregroundColor] = Theme.link
+        copy[.toolTip] = "Copy this code"
+        out.append(NSAttributedString(string: "Copy", attributes: copy))
+        out.append(NSAttributedString(string: "\n", attributes: caption))
         let body = NSMutableAttributedString(string: lines.joined(separator: "\n"), attributes: inside(attributes))
         if let fence { Highlighter.highlight(body, fence: fence) }
         out.append(body)

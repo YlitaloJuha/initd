@@ -71,7 +71,7 @@ enum ReaderDocument {
             let url = URL(fileURLWithPath: tab.path)
             let attributes = codeAttributes
             let style = ReaderMarkdownStyle.current
-            let read = await Task.detached(priority: .userInitiated) { Unchecked(readFile(url, attributes: attributes, style: style)) }.value.value
+            let read = await Task.detached(priority: .userInitiated) { Unchecked(readFile(url, attributes: attributes, style: style, root: root)) }.value.value
             switch read {
             case .code(let text, let plain, let lines):
                 let name = url.lastPathComponent
@@ -107,7 +107,7 @@ enum ReaderDocument {
     }
 
     /// Runs off the main thread.
-    private static func readFile(_ url: URL, attributes: [NSAttributedString.Key: Any], style: ReaderMarkdownStyle) -> Read {
+    private static func readFile(_ url: URL, attributes: [NSAttributedString.Key: Any], style: ReaderMarkdownStyle, root: URL?) -> Read {
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]), values.isDirectory != true else { return .done(.missing) }
         let bytes = values.fileSize ?? 0
         let kind = DocumentKind.of(url.lastPathComponent)
@@ -122,7 +122,8 @@ enum ReaderDocument {
         guard let data = try? Data(contentsOf: url) else { return .done(.missing) }
         guard let text = String(data: data, encoding: .utf8), !data.contains(0) else { return .done(.notText) }
         if kind == .markdown {
-            let rendered = ReaderMarkdown.render(text, style: style, folder: url.deletingLastPathComponent())
+            let rendered = NSMutableAttributedString(attributedString: ReaderMarkdown.render(text, style: style, folder: url.deletingLastPathComponent()))
+            if let root { ChatStyle.linkCodeSpans(rendered, root: root) }
             let headings = MarkdownOutline.headings(in: text)
             let source = NSMutableAttributedString(string: text, attributes: attributes)
             Highlighter.apply(Tokenizer.tokens(in: source.mutableString, language: .markdown), to: source)

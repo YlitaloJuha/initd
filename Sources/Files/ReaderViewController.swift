@@ -498,7 +498,9 @@ final class ReaderViewController: NSViewController {
             jump { document.scroll(toHeading: index, mark: true) }
         case .file(let path, let anchor):
             var info: [String: Any] = [:]
-            if let anchor { info["anchor"] = anchor }
+            // `#L12`, from a code span such as `src/api.ts:12`, is a line rather than a heading.
+            if let anchor, anchor.hasPrefix("L"), let line = Int(anchor.dropFirst()) { info["line"] = line }
+            else if let anchor { info["anchor"] = anchor }
             NotificationCenter.default.post(name: .openFile, object: URL(fileURLWithPath: ReaderPaths.normal(path)), userInfo: info)
         case .browser(let address):
             guard let onLocalLink else { return false }

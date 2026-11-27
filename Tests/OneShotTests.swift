@@ -156,4 +156,14 @@ final class OneShotTests: XCTestCase {
         XCTAssertNil(CatchUpSummary.answer(["summary": " "]))
         XCTAssertNil(CatchUpSummary.answer(["text": "wrong field"]))
     }
+
+    /// The screen has a Rebase button; a sentence telling the user to type the command is dropped, the rest kept.
+    func testCatchUpDropsSentencesThatNameAGitCommand() {
+        XCTAssertEqual(CatchUpSummary.answer(["summary": "A request timeout landed on main. Run `git pull --rebase` on feat/x to pick it up."]),
+                       "A request timeout landed on main.")
+        XCTAssertEqual(CatchUpSummary.answer(["summary": "Two fixes landed. You should git rebase feat/x onto main."]), "Two fixes landed.")
+        XCTAssertEqual(CatchUpSummary.answer(["summary": "The git history is quiet; nothing landed."]), "The git history is quiet; nothing landed.")
+        XCTAssertNil(CatchUpSummary.answer(["summary": "Run git pull."]))
+        XCTAssertTrue(CatchUpSummary.instruction.contains("Never name a command to run"))
+    }
 }

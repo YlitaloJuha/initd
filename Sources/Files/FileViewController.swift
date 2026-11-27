@@ -410,6 +410,15 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
         guard let url else { return false }
+        // Copy on a code block's caption: the code rides on the link's own text.
+        if TranscriptLink(url) == .copy {
+            guard let storage = textView.textStorage, charIndex < storage.length,
+                  let code = storage.attribute(.transcriptCopy, at: charIndex, effectiveRange: nil) as? String
+            else { return true }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code, forType: .string)
+            return true
+        }
         return onLink?(url) ?? false
     }
 
