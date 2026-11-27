@@ -214,6 +214,11 @@ extension MainWindowController {
         repoMenu().popUp(above: anchor)
     }
 
+    /// The same menu below the toolbar's repo widget.
+    func popRepoMenu(below anchor: NSView) {
+        repoMenu().popUp(below: anchor)
+    }
+
     /// `-open repomenu:<file>`: the repo menu as text, one item a line ("✓" for the one showing, then its title,
     /// subtitle and whether it has a mark), since an open menu can't be pictured.
     func writeRepoMenuReport(to path: String) {

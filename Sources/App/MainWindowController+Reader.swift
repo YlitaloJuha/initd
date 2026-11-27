@@ -72,7 +72,7 @@ extension MainWindowController {
     /// A localhost link in a markdown file opens beside the app, as a script's local address does.
     func openInSideBrowser(_ url: URL) {
         browser.load(url.absoluteString)
-        if browserItem.isCollapsed { browserItem.animator().isCollapsed = false }
+        showTool(.browser)
     }
 
     // MARK: Menu enabling

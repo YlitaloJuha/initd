@@ -60,28 +60,29 @@ enum Theme {
     static let removed = color(Swatch.removed) // deletions and errors
     static let modified = color(Swatch.modified)
 
-    // Syntax: VS Code's Dark Modern / Light Modern token colours (their Dark+ / Light+ rules), read from the theme files.
-    static let syntaxKeyword = dynamic(dark: 0xC586C0, light: 0xAF00DB) // control flow and imports: if, return, import
-    static let syntaxString = dynamic(dark: 0xCE9178, light: 0xA31515)
-    static let syntaxComment = dynamic(dark: 0x6A9955, light: 0x008000)
-    static let syntaxNumber = dynamic(dark: 0xB5CEA8, light: 0x098658)
-    static let syntaxStorage = dynamic(dark: 0x569CD6, light: 0x0000FF) // declarations and modifiers: func, let, class, public
-    static let syntaxConstant = dynamic(dark: 0x569CD6, light: 0x0000FF) // true, false, nil, self; shell options
-    static let syntaxFunction = dynamic(dark: 0xDCDCAA, light: 0x795E26) // function names and calls, decorators
-    static let syntaxType = dynamic(dark: 0x4EC9B0, light: 0x267F99) // types and classes
-    static let syntaxVariable = dynamic(dark: 0x9CDCFE, light: 0x001080) // shell, make and SCSS variables
-    static let syntaxKey = dynamic(dark: 0x9CDCFE, light: 0x0451A5) // JSON keys
-    static let syntaxProperty = dynamic(dark: 0x9CDCFE, light: 0xE50000) // HTML and JSX attributes, CSS properties
-    static let syntaxTag = dynamic(dark: 0x569CD6, light: 0x800000) // HTML and XML tags, YAML keys, markdown headings
-    static let syntaxTagPunctuation = dynamic(dark: 0x808080, light: 0x800000) // < > </ />
-    static let syntaxSelector = dynamic(dark: 0xD7BA7D, light: 0x800000) // CSS selectors
-    static let syntaxValue = dynamic(dark: 0xCE9178, light: 0x0451A5) // CSS values and colours
-    static let syntaxAttributeValue = dynamic(dark: 0xCE9178, light: 0x0000FF) // HTML attribute values, YAML plain values
-    static let syntaxEscape = dynamic(dark: 0xD7BA7D, light: 0xEE0000) // \n inside a string
-    static let syntaxRegex = dynamic(dark: 0xD16969, light: 0x811F3F)
-    static let syntaxListMarker = dynamic(dark: 0x6796E6, light: 0x0451A5) // markdown list and quote markers
-    static let lineNumber = dynamic(dark: 0x6E7681, light: 0x6E7681) // editorLineNumber.foreground
-    static let lineNumberActive = dynamic(dark: 0xCCCCCC, light: 0x171184) // editorLineNumber.activeForeground
+    // Syntax. Dark: JetBrains' Darcula (New UI) colours. Light: VS Code's Light Modern (its Light+ rules).
+    // Darcula's keyword orange sits near the accent's hue; it appears only inside code, never on interface.
+    static let syntaxKeyword = dynamic(dark: 0xCF8E6D, light: 0xAF00DB) // control flow and imports: if, return, import
+    static let syntaxString = dynamic(dark: 0x6AAB73, light: 0xA31515)
+    static let syntaxComment = dynamic(dark: 0x7A7E85, light: 0x008000)
+    static let syntaxNumber = dynamic(dark: 0x2AACB8, light: 0x098658)
+    static let syntaxStorage = dynamic(dark: 0xCF8E6D, light: 0x0000FF) // declarations and modifiers: func, let, class, public
+    static let syntaxConstant = dynamic(dark: 0xCF8E6D, light: 0x0000FF) // true, false, nil, self; shell options
+    static let syntaxFunction = dynamic(dark: 0x56A8F5, light: 0x795E26) // function names and calls, decorators
+    static let syntaxType = dynamic(dark: 0x16BAAC, light: 0x267F99) // types and classes
+    static let syntaxVariable = dynamic(dark: 0xC77DBB, light: 0x001080) // shell, make and SCSS variables
+    static let syntaxKey = dynamic(dark: 0xC77DBB, light: 0x0451A5) // JSON keys
+    static let syntaxProperty = dynamic(dark: 0xBABABA, light: 0xE50000) // HTML and JSX attributes, CSS properties
+    static let syntaxTag = dynamic(dark: 0xD5B778, light: 0x800000) // HTML and XML tags, YAML keys, markdown headings
+    static let syntaxTagPunctuation = dynamic(dark: 0xD5B778, light: 0x800000) // < > </ />
+    static let syntaxSelector = dynamic(dark: 0xD5B778, light: 0x800000) // CSS selectors
+    static let syntaxValue = dynamic(dark: 0x6AAB73, light: 0x0451A5) // CSS values and colours
+    static let syntaxAttributeValue = dynamic(dark: 0x6AAB73, light: 0x0000FF) // HTML attribute values, YAML plain values
+    static let syntaxEscape = dynamic(dark: 0xCF8E6D, light: 0xEE0000) // \n inside a string
+    static let syntaxRegex = dynamic(dark: 0x42C3D4, light: 0x811F3F)
+    static let syntaxListMarker = dynamic(dark: 0x56A8F5, light: 0x0451A5) // markdown list and quote markers
+    static let lineNumber = dynamic(dark: 0x6F737A, light: 0x6E7681) // the gutter's line numbers
+    static let lineNumberActive = dynamic(dark: 0xA1A3AB, light: 0x171184) // the caret's line number
 
     /// "dark" (default), "light" or "system".
     static var appearance: NSAppearance? {

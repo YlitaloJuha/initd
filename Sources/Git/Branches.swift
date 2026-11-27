@@ -71,6 +71,13 @@ final class BranchController: NSObject, NSMenuDelegate {
         menu.popUp(above: view)
     }
 
+    /// Opens the menu below the toolbar's branch widget.
+    func popUp(below view: NSView) {
+        guard repo != nil else { return }
+        rebuild()
+        menu.popUp(below: view)
+    }
+
     /// Opens the menu near the bottom left of the window, where the status bar's branch item is.
     func popUp(in window: NSWindow?) {
         guard repo != nil, let view = window?.contentView else { return }

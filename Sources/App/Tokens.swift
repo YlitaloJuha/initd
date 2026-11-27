@@ -27,8 +27,11 @@ import CoreGraphics
 //   Tooltips     .tip("Text", action: #selector(…)) in SwiftUI, view.addTip(…) in AppKit: our panel, with the menu
 //                command's shortcut as keycaps. Never .help() or toolTip for something with a shortcut.
 //   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette ·
-//                island 10 the panes. Panes are islands on the frame, Metric.islandGap apart; sidebar row fills are
-//                rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
+//                island 8 the editor and tool windows. They are islands on the frame, Metric.islandGap (6) apart;
+//                sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
+//   Layout       JetBrains style: main toolbar (repo, branch, search everywhere, run) on the frame; tool-window
+//                strips (Metric.toolStrip) on both edges; one tool window per side (left, right, bottom) around the
+//                editor island; status bar along the foot.
 //   Motion       Motion.<duration> with Animation.token(curve, duration). Check reduce motion: fade instead of move.
 //
 // RULES
@@ -102,7 +105,26 @@ enum Metric {
     /// How far a sidebar row's hover and selection fill stays in from the pane's edges; the fill is rounded.
     static let rowFillInset: CGFloat = 4
     /// The frame between and around the islands.
-    static let islandGap: CGFloat = 4
+    static let islandGap: CGFloat = 6
+    /// The tool-window strips on the window's left and right edges: their width, and the square of each button.
+    static let toolStrip: CGFloat = 40
+    static let toolButton: CGFloat = 30
+    /// A tool window's header: its title and actions.
+    static let toolHeader: CGFloat = 32
+    /// The narrowest and widest the left and right tool windows get, and the shortest a bottom one gets.
+    static let leftPanelMin: CGFloat = 220
+    static let leftPanelMax: CGFloat = 420
+    static let rightPanelMin: CGFloat = 320
+    static let bottomPanelMin: CGFloat = 120
+    /// The size each side's tool window opens at the first time, before the user has dragged it.
+    static let leftPanelWidth: CGFloat = 240
+    static let rightPanelWidth: CGFloat = 360
+    static let bottomPanelHeight: CGFloat = 200
+    /// The main toolbar's widgets (repo, branch, run configuration, search everywhere): their height, the widest a
+    /// widget's name runs before it truncates, and the search field's width.
+    static let toolbarWidget: CGFloat = 26
+    static let toolbarWidgetMax: CGFloat = 200
+    static let searchEverywhere: CGFloat = 300
     static let treeLeading: CGFloat = 4
     /// Indent per tree level.
     static let indent: CGFloat = 12
@@ -205,8 +227,8 @@ enum Radius {
     static let l: CGFloat = 8
     /// The palette panel.
     static let xl: CGFloat = 10
-    /// The islands: the sidebar, the main area and the right pane, each a rounded shape on the frame.
-    static let island: CGFloat = 10
+    /// The islands: the editor and each tool window, a rounded card on the frame.
+    static let island: CGFloat = 8
 }
 
 /// Line widths.

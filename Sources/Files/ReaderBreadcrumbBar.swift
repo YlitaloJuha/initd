@@ -169,7 +169,7 @@ final class BreadcrumbBar: NSView {
             stack.addArrangedSubview(button)
         }
         for (offset, heading) in headings.enumerated() {
-            stack.addArrangedSubview(Self.separator())
+            if !crumbs.isEmpty || offset > 0 { stack.addArrangedSubview(Self.separator()) }
             let button = CrumbButton(title: heading, symbol: "number", current: crumbs.count + offset == last)
             button.setAccessibilityLabel("\(heading), show the headings")
             button.onPress = { [weak self, weak button] in

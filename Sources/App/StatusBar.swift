@@ -66,8 +66,12 @@ final class StatusBarModel: ObservableObject {
     // The open file
     @Published var selection: TextSelection?
     @Published var language: String?
+    /// Its path, repo › folder › file, at the bar's left end.
+    @Published var path: [Crumb] = []
 
     /// Actions. A slot whose action is nil is plain text. Each receives a view to hang a menu from.
+    /// A segment of the path: its index.
+    var onCrumb: ((Int, NSView) -> Void)?
     var onBranch: ((NSView) -> Void)?
     var onChanges: (() -> Void)?
     var onRuns: ((NSView) -> Void)?
@@ -78,30 +82,15 @@ final class StatusBarModel: ObservableObject {
     var onPermissionMode: ((NSView) -> Void)?
 }
 
-/// The 22 pt bar across the bottom of the window, VS Code style: `callout` text with tabular digits in `muted`,
-/// `text` and a `hover` fill under the pointer. Left, the repo: branch, sync, changes. Right, Claude, then what
-/// is running, then the open file.
+/// The 22 pt bar across the bottom of the window, JetBrains style: `callout` text with tabular digits in `muted`,
+/// `text` and a `hover` fill under the pointer. Left, the open file's path. Right, Claude, what is running, the
+/// repo's sync and changes, then the open file's position and language. The branch is in the toolbar.
 struct StatusBarView: View {
     @ObservedObject var model: StatusBarModel
 
     var body: some View {
         HStack(spacing: Space.xxs) {
-            if let branch = model.branch {
-                StatusItem(
-                    symbol: model.branchIsReadOnly ? "lock" : "arrow.triangle.branch",
-                    text: model.branchIsReadOnly ? "\(branch) · read-only" : branch,
-                    help: model.branchIsReadOnly ? "Viewing a colleague's branch, read-only. Switch branch" : "Switch branch, or look at a colleague's",
-                    label: "Branch \(branch)" + (model.branchIsReadOnly ? ", read-only" : ""),
-                    mono: true, maxWidth: Metric.statusBranchMax, action: model.onBranch
-                )
-            }
-            if model.branch != nil, let sync = StatusText.sync(ahead: model.ahead, behind: model.behind) {
-                let help = StatusText.syncHelp(ahead: model.ahead, behind: model.behind, hasUpstream: model.hasUpstream)
-                StatusItem(text: sync, help: help, label: help)
-            }
-            if model.branch != nil, let changes = StatusText.changes(model.changes) {
-                StatusItem(dot: .themeModified, text: changes, help: "Uncommitted changes. Show them", label: "\(changes) files", action: model.onChanges.map { open in { _ in open() } })
-            }
+            path
             Spacer(minLength: Space.m)
             claude
             if let name = model.model {
@@ -123,6 +112,13 @@ struct StatusBarView: View {
             if model.scripts.ticks(at: Date()) {
                 TimelineView(.periodic(from: .now, by: 1)) { context in scripts(at: context.date) }
             }
+            if model.branch != nil, let sync = StatusText.sync(ahead: model.ahead, behind: model.behind) {
+                let help = StatusText.syncHelp(ahead: model.ahead, behind: model.behind, hasUpstream: model.hasUpstream)
+                StatusItem(text: sync, help: help, label: help)
+            }
+            if model.branch != nil, let changes = StatusText.changes(model.changes) {
+                StatusItem(dot: .themeModified, text: changes, help: "Uncommitted changes. Show them", label: "\(changes) files", action: model.onChanges.map { open in { _ in open() } })
+            }
             if let selection = model.selection {
                 StatusItem(text: StatusText.position(selection), help: "Line and column in the open file", label: StatusText.positionLabel(selection))
             }
@@ -134,6 +130,24 @@ struct StatusBarView: View {
         .frame(height: Metric.statusBar)
         .frame(maxWidth: .infinity)
         .background(Color.themeFrame) // on the frame, below the islands: no line needed
+    }
+
+    /// The open file's path: each segment lists its folder's files, the file itself lists those beside it.
+    @ViewBuilder private var path: some View {
+        let crumbs = model.path
+        ForEach(Array(crumbs.enumerated()), id: \.offset) { index, crumb in
+            if index > 0 {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: IconSize.small))
+                    .foregroundStyle(Color.themeFaint)
+                    .accessibilityHidden(true)
+            }
+            StatusItem(symbol: crumb.isFile ? "doc" : nil, text: crumb.title,
+                       help: crumb.isFile ? "Files beside \(crumb.title)" : "Files in \(crumb.title)",
+                       label: crumb.isFile ? "\(crumb.title), show files beside it" : "\(crumb.title), show its files",
+                       tint: index == crumbs.count - 1 ? .themeText : nil, maxWidth: Metric.statusBranchMax,
+                       action: model.onCrumb.map { open in { view in open(index, view) } })
+        }
     }
 
     /// The running scripts, each named with its clock; once none runs, the last result until it goes quiet.

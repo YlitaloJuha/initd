@@ -8,8 +8,9 @@ extension MainWindowController {
     /// Go ▸ Files (or its own item): show the Files tab and give the tree keyboard focus.
     @objc func focusFileTree(_ sender: Any?) {
         let tree = fileTree
-        guard store.mode != .files || tree.outline.window == nil else { return tree.focus() }
-        store.mode = .files
+        let showing = tools.layout.isShown(.files)
+        showTool(.files)
+        guard !showing || tree.outline.window == nil else { return tree.focus() }
         // The tab's views are built on the next pass; focus once the tree is in the window and listed.
         DispatchQueue.main.async { tree.script { tree.focus() } }
     }
@@ -90,7 +91,7 @@ extension MainWindowController {
     /// The explorer's part of `validateMenuItem`; nil for items that are not the explorer's. Commands on the tree's
     /// selection work only while the Files tab is showing, so a key never acts on a row the user cannot see.
     func validateFilesMenuItem(_ item: NSMenuItem) -> Bool? {
-        let treeShowing = store.mode == .files && !sidebarItem.isCollapsed && main.overlay == nil
+        let treeShowing = tools.layout.isShown(.files) && main.overlay == nil
         switch item.action {
         case #selector(focusFileTree(_:)):
             return true
