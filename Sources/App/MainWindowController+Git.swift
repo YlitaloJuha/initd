@@ -59,6 +59,18 @@ extension MainWindowController {
         case "pushmenu": // the menu bar cannot be pictured: say whether Session ▸ Push would be enabled now
             let item = NSMenuItem(title: "Push", action: #selector(pushBranch(_:)), keyEquivalent: "")
             chat.appendNote("Session ▸ Push is " + (validateMenuItem(item) ? "enabled" : "disabled") + ".")
+        // The Commit tool window without a mouse: "commitmessage:<text>" writes the message, "committick:<path>"
+        // flips a file's tick, "commitnow" presses Commit once the changes are read (a second on).
+        case "commitmessage": files.message = argument.replacingOccurrences(of: "\\n", with: "\n")
+        case "committick":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [files] in
+                if files.ticked.contains(argument) { files.ticked.remove(argument) } else { files.ticked.insert(argument) }
+            }
+        case "commitnow":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                Task { await self.files.commit(andPush: false) {} }
+            }
         case "switch": branches.pick(named: argument)
         case "branches": branches.popUp(in: window)
         default: return false

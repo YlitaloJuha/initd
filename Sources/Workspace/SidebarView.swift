@@ -32,7 +32,7 @@ struct SidebarView: View {
                         // The session's own worktree when it has one, else the repo's folder.
                         if let repo = store.activeWorkingCopy {
                             if store.mode == .changes {
-                                ScrollView { ChangesList(files: files) }
+                                ChangesList(files: files) // scrolls its file list itself; the message stays at the foot
                             } else {
                                 ScriptsList(runs: runs)
                                 FilesPane(repo: repo, files: files, run: run)
