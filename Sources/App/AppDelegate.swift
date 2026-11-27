@@ -7,6 +7,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     private var appearanceObserver: NSObjectProtocol?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Every tooltip (AppKit's toolTip and SwiftUI's help) goes through this one default. Registered, not set,
+        // so a delay the user chose for all apps still wins.
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": Int(Motion.tooltipDelay * 1000)])
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
         let controller = MainWindowController(store: store)

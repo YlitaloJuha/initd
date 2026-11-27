@@ -37,6 +37,9 @@ import CoreGraphics
 //   - Row heights are 22, 28 or 40. Uppercase only through TextStyle.label. Mono only for code, paths, branches,
 //     commands, git letters and hashes. Digits that change use monospaced digits.
 //   - Never animate hover, selection, typing, user scroll, screen or file swaps, refreshes or theme changes.
+//   - Motion only says where something came from or that its state changed: a popover grows out of the control
+//     that opened it, a chevron turns, a card rises into its place. Nothing moves for decoration.
+//   - A list never reorders under the pointer. A new order (recents, ranking by use) shows the next time it opens.
 //   - One 1 pt border per pane edge. No boxes inside boxes, no shadows on rows, no left accent bars.
 //   - Call Theme.style(textView) on every text view. Once a file uses only tokens, list it in TokenUsageTests.
 
@@ -280,6 +283,9 @@ enum Motion {
     static let shimmer = 2.0
     /// How long the line you jumped to stays marked in the reader. It goes at once, without fading.
     static let lineMark = 1.5
+    /// The wait before the first tooltip: long enough that passing over an icon shows nothing, short enough that
+    /// resting on it does. Once one is showing, AppKit shows the next icon's tooltip at once.
+    static let tooltipDelay = 0.5
     /// How far a card rises as it appears.
     static let rise: CGFloat = 8
     /// The scale an overlay starts from.
