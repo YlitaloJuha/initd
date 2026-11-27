@@ -267,8 +267,55 @@ final class ReaderStateTests: XCTestCase {
         state.open(.diff, path: "/r/b", keep: false)
         state.close(0)
         state.open(.file, path: "/r/c", keep: false)
+        state.open(.compare, path: "/r/c", keep: true, compare: ReaderCompare(base: "b1", head: "h1", file: "c", label: "#12", detail: "pull request #12"))
         let data = try JSONEncoder().encode(state)
         XCTAssertEqual(try JSONDecoder().decode(ReaderState.self, from: data), state)
+    }
+
+    func testTabsSavedBeforeCompareTabsStillRead() throws {
+        let saved = #"{"tabs":[{"kind":"file","path":"/r/a","isPreview":false,"topLine":3}],"activeIndex":0,"back":[],"forward":[],"closed":[]}"#
+        let state = try JSONDecoder().decode(ReaderState.self, from: Data(saved.utf8))
+        XCTAssertEqual(state.active?.path, "/r/a")
+        XCTAssertNil(state.active?.compare)
+    }
+
+    // MARK: A pull request's files
+
+    private let twelve = ReaderCompare(base: "b1", head: "h1", file: "cart.ts", label: "#12", detail: "pull request #12, main ← chore/ci-cache")
+    private let eleven = ReaderCompare(base: "b2", head: "h2", file: "cart.ts", label: "#11", detail: "pull request #11, main ← feat/vat")
+
+    func testACompareTabIsItsOwnTabBesideTheFileAndItsDiff() {
+        var state = ReaderState()
+        state.open(.file, path: "/r/cart.ts", keep: true)
+        state.open(.diff, path: "/r/cart.ts", keep: true)
+        state.open(.compare, path: "/r/cart.ts", keep: false, compare: twelve)
+        XCTAssertEqual(state.tabs.map(\.id), ["file:/r/cart.ts", "diff:/r/cart.ts", "compare:/r/cart.ts"])
+        XCTAssertEqual(state.active?.compare, twelve)
+        XCTAssertNil(state.tabs[0].compare)
+    }
+
+    func testTheSameFileFromAnotherPullRequestRepointsItsTab() {
+        var state = ReaderState()
+        state.open(.compare, path: "/r/cart.ts", keep: true, compare: twelve)
+        state.open(.file, path: "/r/other.ts", keep: true)
+        state.open(.compare, path: "/r/cart.ts", keep: false, compare: eleven)
+        XCTAssertEqual(state.tabs.count, 2, "one compare tab per file")
+        XCTAssertEqual(state.active?.compare, eleven)
+        state.open(.compare, path: "/r/cart.ts", keep: false)
+        XCTAssertEqual(state.active?.compare, eleven, "opening without a compare leaves it as it is")
+    }
+
+    func testAClosedCompareTabComesBackPointingWhereItDid() {
+        var state = ReaderState()
+        state.open(.compare, path: "/r/cart.ts", keep: true, compare: twelve)
+        state.open(.file, path: "/r/other.ts", keep: true)
+        state.close(0)
+        XCTAssertEqual(state.reopenClosed()?.compare, twelve)
+
+        state.close(state.activeIndex ?? 0)
+        XCTAssertEqual(state.active?.path, "/r/other.ts")
+        XCTAssertEqual(state.goBack()?.kind, .compare)
+        XCTAssertEqual(state.active?.compare, twelve, "back to a closed compare tab")
     }
 
     // MARK: Layout

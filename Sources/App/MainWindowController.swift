@@ -39,8 +39,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let status: StatusBarModel
     let runs: RunManager
     let activity: ActivityModel
+    /// The Pull Requests tool window's lists, details and page (MainWindowController+PullRequests.swift).
     let pullRequests: PullRequestStore
-    let deskActions: DeskActions
     /// The repo's sessions as tabs above the conversation (MainWindowController+Sessions.swift).
     let sessionTabs: SessionTabStrip
     let files: FilesModel
@@ -65,7 +65,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let runs = RunManager()
         let activity = ActivityModel()
         let pullRequests = PullRequestStore()
-        let deskActions = DeskActions()
         let status = StatusBarModel()
 
         let files = FilesModel()
@@ -79,12 +78,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         sidebarItem.canCollapse = true
         sidebarItem.holdingPriority = .defaultLow + 1
 
-        let desk = PaneHost(rootView: PullRequestDesk(store: pullRequests) { deskActions.discuss?($0) })
         // Before there are repos: first launch, or "no repos" (WorkspaceGate, FirstLaunch.swift).
         let welcome = PaneHost(rootView: WorkspaceGate(workspace: store) { Color.themeBackground })
         let reader = ReaderViewController()
         let sessionTabs = SessionTabStrip()
-        let main = MainAreaViewController(reader: reader, sessionTabs: sessionTabs, conversation: chat, overlays: [.desk: desk, .welcome: welcome])
+        let main = MainAreaViewController(reader: reader, sessionTabs: sessionTabs, conversation: chat, overlays: [.welcome: welcome])
         let mainItem = NSSplitViewItem(viewController: main)
         mainItem.minimumThickness = Metric.paneMinWidth
         mainItem.holdingPriority = .defaultLow - 1
@@ -175,7 +173,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.runs = runs
         self.activity = activity
         self.pullRequests = pullRequests
-        self.deskActions = deskActions
         self.sessionTabs = sessionTabs
         self.files = files
         self.pins = pins
@@ -223,7 +220,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private func wire() {
-        deskActions.discuss = { [weak self] request in self?.discuss(request) }
         NotificationCenter.default.addObserver(forName: .askClaude, object: nil, queue: .main) { [weak self] note in
             guard let prompt = note.object as? String else { return }
             self?.ask(prompt, remote: note.userInfo?["remote"] as? Bool ?? false)
@@ -278,7 +274,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         palette.provider = { [weak self] in self?.paletteItems() ?? [] }
         palette.onAsk = { [weak self] text in
             guard let self else { return }
-            if self.store.showingPullRequests, let repo = self.store.activeRepo { self.store.selectedID = repo.id }
             DispatchQueue.main.async { self.chat.send(text) }
         }
         wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
@@ -294,10 +289,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             return
         case .scanning, .ready:
             break
-        }
-        if store.showingPullRequests {
-            showOverview(.desk, title: "Pull requests")
-            return
         }
         // Conversations saved before sessions come over once the repos are known (a no-op after the first time).
         chat.migrateSessions(repos: store.repos, pins: pins)
@@ -412,18 +403,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         DispatchQueue.main.async { self.chat.show(session: record, repo: repo) }
     }
 
-    func discuss(_ request: PullRequest) {
-        guard let repo = store.repos.first(where: { $0.name == request.repoName }) else {
-            NSWorkspace.shared.open(request.url) // not cloned here: open it on GitHub instead
-            return
-        }
-        store.selectedID = repo.id
-        main.reveal(.conversation)
-        DispatchQueue.main.async {
-            self.chat.send("Look at pull request #\(request.number) (\(request.title)) with gh. Tell me what it changes, any risks, and what I should check before it merges.")
-        }
-    }
-
     /// Any conversation started, stopped, began waiting, or came into or out of view.
     func activityChanged() {
         syncNeedsYou()
@@ -509,7 +488,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     /// The tree and the changes list highlight what the reader has in front.
     private func syncOpenPath() {
-        guard let tab = reader.active, let repo = reader.repo, repo.id == store.activeWorkingCopy?.id, let root = reader.rootPath,
+        // A pull request's version of a file is not the file in the tree.
+        guard let tab = reader.active, tab.kind != .compare, let repo = reader.repo, repo.id == store.activeWorkingCopy?.id, let root = reader.rootPath,
               let inside = ReaderPaths.relative(tab.path, to: root)
         else {
             if files.openPath != nil { files.openPath = nil }
@@ -569,12 +549,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     // MARK: Actions (reached through the responder chain from menus and toolbar)
-
-    @objc func showPullRequests(_ sender: Any?) {
-        store.mode = .pullRequests
-        store.selectedID = WorkspaceStore.pullRequestsID
-        Task { await pullRequests.load() }
-    }
 
     @objc func showFiles(_ sender: Any?) { showTool(.files) }
 
@@ -675,7 +649,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 /// Lets the strips, built before the window controller exists, call into it.
 final class StripActions {
     var toggle: ((ToolWindow) -> Void)?
-    var pullRequests: (() -> Void)?
 }
 
 /// The window's panes as islands: the dividers are the frame showing through a gap, not lines.
@@ -707,9 +680,4 @@ extension NSView {
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
     }
-}
-
-/// Lets the SwiftUI desk call back into the window controller, which does not exist yet when the view is built.
-final class DeskActions {
-    var discuss: ((PullRequest) -> Void)?
 }

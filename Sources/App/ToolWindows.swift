@@ -8,8 +8,6 @@ final class ToolWindowState: ObservableObject {
     /// Every change is applied at once (`onChange`), after the value is in place, so what it sets off reads the new one.
     @Published var layout = ToolWindowLayout() { didSet { if layout != oldValue { onChange?(layout) } } }
     var onChange: ((ToolWindowLayout) -> Void)?
-    /// The pull requests screen is in the editor island: its strip button reads as selected while it is.
-    @Published var showingPullRequests = false
     /// Things in a tool window that want a look while it is hidden: a dot on its strip button.
     @Published var marked: Set<ToolWindow> = []
 }
@@ -22,18 +20,11 @@ struct ToolStrip: View {
     @ObservedObject var state: ToolWindowState
     let top: [ToolWindow]
     var bottom: [ToolWindow] = []
-    /// The pull requests screen, on the left strip.
-    var showsPullRequests = false
     let toggle: (ToolWindow) -> Void
-    var pullRequests: () -> Void = {}
 
     var body: some View {
         VStack(spacing: Space.xs) {
             ForEach(top, id: \.self) { button($0) }
-            if showsPullRequests {
-                StripButton(symbol: "arrow.triangle.pull", label: "Pull requests", selected: state.showingPullRequests, marked: false, action: pullRequests)
-                    .tip("Pull requests", action: #selector(MainWindowController.showPullRequests(_:)))
-            }
             Spacer(minLength: Space.m)
             ForEach(bottom, id: \.self) { button($0) }
         }

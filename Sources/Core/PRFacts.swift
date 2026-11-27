@@ -1,10 +1,15 @@
 import Foundation
 
-/// An open pull request as GitHub reports it. Only facts: nothing here was written by a model.
+/// A pull request as GitHub reports it. Only facts: nothing here was written by a model.
 struct PullRequest: Identifiable, Equatable {
     /// The combined state of a PR's checks (GitHub's status check rollup).
     enum Checks: Equatable {
         case none, passed, running, failed
+    }
+
+    /// GitHub's `PullRequestState`. A closed PR that was merged is `merged`, never `closed`.
+    enum State: String, CaseIterable, Codable {
+        case open = "OPEN", merged = "MERGED", closed = "CLOSED"
     }
 
     enum ReviewDecision: String {
@@ -77,6 +82,10 @@ struct PullRequest: Identifiable, Equatable {
     let requestEvents: [RequestEvent]
     /// GitHub asks the viewer for a review, directly or through one of their teams (`review-requested:@me`).
     var requestedFromViewer = false
+    /// The branch the changes are on. A fork's branch keeps its own name: `crossRepository` says it lives elsewhere.
+    var headRef = ""
+    var state: State = .open
+    var crossRepository = false
 
     var id: String { "\(repo)#\(number)" }
     var repoName: String { repo.split(separator: "/").last.map(String.init) ?? repo }
@@ -105,10 +114,10 @@ struct PRPage: Equatable {
 enum PRQuery {
     static let fragment = """
     fragment pr on PullRequest {
-      number title url isDraft createdAt updatedAt body
+      number title url isDraft createdAt updatedAt body state
       author { login }
       repository { nameWithOwner }
-      baseRefName
+      baseRefName headRefName isCrossRepository
       additions deletions changedFiles
       reviewDecision mergeable
       statusCheckRollup {
@@ -137,16 +146,28 @@ enum PRQuery {
     }
     """ + "\n" + fragment
 
-    /// Arguments for `gh`. `state` is "open" or "closed" (`-prState closed` shows recently closed ones instead).
-    static func arguments(state: String = "open") -> [String] {
-        let open = state != "closed"
-        let qualifier = open ? "is:open" : "is:closed"
+    /// The search words for a state. GitHub's `is:closed` includes merged PRs; the Closed filter means closed without
+    /// merging, as JetBrains has it.
+    static func qualifier(_ state: PullRequest.State) -> String {
+        switch state {
+        case .open: return "is:open"
+        case .merged: return "is:merged"
+        case .closed: return "is:closed is:unmerged"
+        }
+    }
+
+    /// How many of each search to read: the open ones are what you work on; merged and closed ones are looked up.
+    static func first(_ state: PullRequest.State) -> Int { state == .open ? 40 : 25 }
+
+    /// Arguments for `gh`: one call for the pull requests in `state` that involve you or ask for your review.
+    static func arguments(state: PullRequest.State = .open) -> [String] {
+        let qualifier = qualifier(state)
         return [
             "api", "graphql",
             "-f", "query=\(query)",
             "-f", "involved=is:pr \(qualifier) involves:@me archived:false sort:updated-desc",
             "-f", "requested=is:pr \(qualifier) review-requested:@me archived:false sort:updated-desc",
-            "-F", "first=\(open ? 40 : 6)",
+            "-F", "first=\(first(state))",
         ]
     }
 }
@@ -277,9 +298,12 @@ private struct Response: Decodable {
         let createdAt: Date?
         let updatedAt: Date?
         let body: String?
+        let state: String?
         let author: Login?
         let repository: Name?
         let baseRefName: String?
+        let headRefName: String?
+        let isCrossRepository: Bool?
         let additions: Int?
         let deletions: Int?
         let changedFiles: Int?
@@ -294,7 +318,7 @@ private struct Response: Decodable {
         var pullRequest: PullRequest? {
             guard let number, let title, let url = url.flatMap(URL.init(string:)), let repo = repository?.nameWithOwner else { return nil }
             let checks = (statusCheckRollup?.contexts?.nodes ?? []).compactMap { $0?.check }
-            return PullRequest(
+            var request = PullRequest(
                 number: number, title: title, url: url, repo: repo,
                 author: author?.login ?? "ghost", body: body ?? "", isDraft: isDraft ?? false,
                 createdAt: createdAt ?? .distantPast, updatedAt: updatedAt ?? createdAt ?? .distantPast,
@@ -321,6 +345,10 @@ private struct Response: Decodable {
                     return .init(reviewer: reviewer, at: at)
                 }
             )
+            request.headRef = headRefName ?? ""
+            request.state = state.flatMap(PullRequest.State.init) ?? .open
+            request.crossRepository = isCrossRepository ?? false
+            return request
         }
     }
 

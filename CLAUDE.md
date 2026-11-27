@@ -31,7 +31,7 @@ servers, completion or multi-cursor, and no terminal emulator.
 | `Sources/Git` | Branch menu, summaries cache |
 | `Sources/Workspace` | Repo scan, the left tool window (Project, Commit, Branches, Pull Requests), first launch |
 | `Sources/Health` | The repo checks' results and settings, shown in the Problems tool window (`ProblemsPanel` in `ToolWindows.swift`) |
-| `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | PR desk, pinned context, side browser |
+| `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | The Pull Requests tool window (list, details, create form; actions in `MainWindowController+PullRequests.swift`, rules in `Core/PRList.swift`, `PRDetails`, `PRGit`, `PRPublish`), pinned context, side browser |
 | `Tests` | Logic tests; they compile `Sources/Core` directly, the app never launches |
 | `scripts` | Build, fixture workspace, screenshots, pressing controls |
 | `design-board` | Old web mock-ups. Reference only; do not build on it |
@@ -77,6 +77,12 @@ one), `earlier` (opens the menu at the end of the tabs: open and put-aside sessi
 as text), `selecttab:<n>` and `closetab:<n>` (a tab clicked, or its ✕), `repomenu:<file>` (the repo menu as text),
 `sessionsheet` (the new-session sheet), `splitoff`, `startsession:<branch>|<message>` (starts one as the sheet would: a
 worktree in `.claude/worktrees/` when a branch is named).
+Pull requests without GitHub: `-prFixture YES` (the fixture's lists and one pull request in full; nothing is ever published),
+then `-open "tool:pullRequests"`, `prfilter:<open|merged|closed|mine|review>`, `prsearch:<text>`, `pr:demo#12`, `prfile:<name>`
+(its diff in the editor), `prconversation`, `prreview:<text>`, `prcreate`, `prdraft` (✦ Write with Claude, a recorded answer).
+Branches: `-open "tool:branches"`, then `branchfilter:<text>`, `branchaction:<branch>|<checkout|new=…|commits|compare|rename=…|
+delete|delete=go|delete=force|push|update|select>`, `branchnew[:<name>]`, `branchfetch`, `branchreport:<file>`, `branchworking`
+(as if Claude were working in the repo).
 Tool windows: `tool:<name>` (files, changes, branches, pullRequests, editor, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
 `searchfield` and `doubleshift` (open the palette as the toolbar field and ⇧⇧ do), `runwidget` (its ▶), `runmenu:<file>`
 and `framereport:<file>` (the run menu and the islands' frames as text). Pictures of things a screenshot can't catch:

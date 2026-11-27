@@ -7,7 +7,9 @@ import Foundation
 /// `ReaderViewController` how to load it (`ReaderDocument.load`) and how to label it (`TabItemView`).
 struct ReaderTab: Codable, Equatable {
     /// `review` is the turn review of a repo: its path is the repo's folder, one review tab per repo.
-    enum Kind: String, Codable { case file, diff, review }
+    /// `compare` is a file as a pull request changes it (`compare` says between which commits): one per file, so
+    /// opening the same file from another pull request points that tab at it.
+    enum Kind: String, Codable { case file, diff, review, compare }
 
     var kind: Kind
     /// Absolute path of the file.
@@ -16,11 +18,27 @@ struct ReaderTab: Codable, Equatable {
     var isPreview: Bool
     /// The first visible line (1-based, in the text as shown) when the tab was last left.
     var topLine: Int = 1
+    /// What a `compare` tab shows; nil for every other kind.
+    var compare: ReaderCompare?
 
     var id: String { Self.id(kind, path) }
     var name: String { (path as NSString).lastPathComponent }
 
     static func id(_ kind: Kind, _ path: String) -> String { kind.rawValue + ":" + path }
+}
+
+/// Which two commits a `compare` tab diffs, and how its tab names them: `git diff base...head -- <file>`, from where
+/// the branch left its base to its head, as GitHub shows a pull request.
+struct ReaderCompare: Codable, Equatable {
+    let base: String
+    let head: String
+    /// The file as git names it inside the repo. Kept here rather than worked out from the tab's path, which need
+    /// not exist on disk (a file the pull request adds) and so may be spelt differently from the repo's folder.
+    let file: String
+    /// After the file's name on the tab: "#12".
+    let label: String
+    /// The tab's tooltip: "pull request #12, main ← chore/ci-cache".
+    let detail: String
 }
 
 /// A place to go back or forward to: a tab and the line at the top of it.
@@ -62,15 +80,16 @@ struct ReaderState: Codable, Equatable {
 
     // MARK: Opening and switching
 
-    /// Opens a file or a diff and makes it the active tab.
-    mutating func open(_ kind: ReaderTab.Kind, path: String, keep: Bool) {
+    /// Opens a file or a diff and makes it the active tab. A `compare` tab already open takes the new `compare`.
+    mutating func open(_ kind: ReaderTab.Kind, path: String, keep: Bool, compare: ReaderCompare? = nil) {
         if let existing = index(of: kind, path: path) {
             if keep { tabs[existing].isPreview = false }
+            if let compare { tabs[existing].compare = compare }
             activate(existing)
             return
         }
         let from = location
-        let tab = ReaderTab(kind: kind, path: path, isPreview: !keep)
+        let tab = ReaderTab(kind: kind, path: path, isPreview: !keep, compare: compare)
         if !keep, let preview = tabs.firstIndex(where: \.isPreview) {
             tabs[preview] = tab
             activeIndex = preview
@@ -183,7 +202,7 @@ struct ReaderState: Codable, Equatable {
     mutating func reopenClosed() -> ReaderTab? {
         while let tab = closed.popLast() {
             guard index(of: tab.kind, path: tab.path) == nil else { continue }
-            open(tab.kind, path: tab.path, keep: true)
+            open(tab.kind, path: tab.path, keep: true, compare: tab.compare)
             setTopLine(tab.topLine)
             return active
         }
@@ -224,7 +243,9 @@ struct ReaderState: Codable, Equatable {
                 activeIndex = existing
             } else {
                 let at = activeIndex.map { $0 + 1 } ?? tabs.count
-                tabs.insert(ReaderTab(kind: next.kind, path: next.path, isPreview: false), at: at)
+                // A closed compare tab comes back pointing where it did.
+                let compare = closed.last { $0.id == next.id }?.compare
+                tabs.insert(ReaderTab(kind: next.kind, path: next.path, isPreview: false, compare: compare), at: at)
                 activeIndex = at
             }
             setTopLine(next.line)

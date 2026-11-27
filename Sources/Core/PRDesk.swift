@@ -1,9 +1,10 @@
 import Foundation
 
-/// Who is waiting on whom: the sections of the pull request desk and what each row says, decided by rules.
+/// Who is waiting on whom on an open pull request, and the facts that say so, decided by rules. The Pull Requests
+/// tool window's rows (`PRList`) take their review state from here.
 enum PRDesk {
     enum Section: Int, CaseIterable, Identifiable {
-        case waitingOnYou, waitingOnOthers, ready, drafts, involved, closed
+        case waitingOnYou, waitingOnOthers, ready, drafts, involved
 
         var id: Int { rawValue }
 
@@ -14,7 +15,6 @@ enum PRDesk {
             case .ready: return "Ready to merge"
             case .drafts: return "Drafts"
             case .involved: return "Involved"
-            case .closed: return "Recently closed"
             }
         }
     }
@@ -73,7 +73,7 @@ enum PRDesk {
 
     // MARK: Rows
 
-    /// A short fact on the second line of a row, with how it should look.
+    /// A short fact about a pull request, with how it should look.
     struct Fact: Equatable {
         enum Tone: Equatable { case good, bad, neutral, strong }
         enum Mark: Equatable { case passed, failed, running }
@@ -81,53 +81,6 @@ enum PRDesk {
         let text: String
         var tone: Tone = .neutral
         var mark: Mark?
-    }
-
-    struct Row: Identifiable, Equatable {
-        let request: PullRequest
-        let place: Place
-        let depth: ReviewDepth
-        /// Checks, review state, conflicts: in this order, the ones that apply.
-        let facts: [Fact]
-        /// "+120 −14 · 3 files"
-        let size: String
-        /// "2d": how long ago it was opened.
-        let age: String
-        let ageDetail: String
-
-        var id: String { request.id }
-    }
-
-    struct Group: Identifiable, Equatable {
-        let section: Section
-        let rows: [Row]
-        var id: Int { section.rawValue }
-    }
-
-    /// The sections that have something in them, in order. Waiting sections put the longest wait first;
-    /// the rest show the most recently updated first. Closed PRs go in one list.
-    static func groups(_ requests: [PullRequest], viewer: String, now: Date, closed: Bool = false) -> [Group] {
-        let rows = requests.map { request -> Row in
-            let place = closed ? Place(section: .closed, waitingSince: nil) : place(request, viewer: viewer)
-            return Row(
-                request: request, place: place, depth: ReviewDepth(request),
-                facts: facts(request, place: place, viewer: viewer, now: now),
-                size: "+\(PRPaths.count(request.additions)) −\(PRPaths.count(request.deletions)) · \(PRPaths.count(request.changedFiles)) \(request.changedFiles == 1 ? "file" : "files")",
-                age: PRAge.short(from: request.createdAt, to: now),
-                ageDetail: "Opened \(PRAge.long(from: request.createdAt, to: now)) ago, updated \(PRAge.long(from: request.updatedAt, to: now)) ago"
-            )
-        }
-        return Section.allCases.compactMap { section in
-            let members = rows.filter { $0.place.section == section }
-            guard !members.isEmpty else { return nil }
-            let waiting = section == .waitingOnYou || section == .waitingOnOthers
-            let sorted = members.sorted { a, b in
-                if waiting, let x = a.place.waitingSince, let y = b.place.waitingSince, x != y { return x < y }
-                if a.request.updatedAt != b.request.updatedAt { return a.request.updatedAt > b.request.updatedAt }
-                return a.id < b.id
-            }
-            return Group(section: section, rows: sorted)
-        }
     }
 
     /// Checks, then the review state as it concerns the viewer, then conflicts.

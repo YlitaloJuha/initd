@@ -6,7 +6,7 @@ import Foundation
 enum OneShotStore {
     struct Entry: Codable, Equatable {
         var value: String
-        /// "branches", "pull-requests" …
+        /// "branches", "pull-request-draft" …
         var job: String
         /// The model that answered, from the CLI's own report.
         var model: String?

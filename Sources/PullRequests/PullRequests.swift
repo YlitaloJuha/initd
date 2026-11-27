@@ -1,69 +1,163 @@
-import SwiftUI
+import AppKit
 
-/// Open pull requests that involve you, across every repo. The facts come from one `gh` call and the review depth
-/// is computed here (both in `Sources/Core`); a model adds one line per PR and, when several wait on you, two
-/// sentences on which to take first. The model's text is always second: the desk works without it.
+/// The Pull Requests tool window's data and where it stands: the pull requests GitHub gave for each state, those
+/// read in full, the page in front (the list, one pull request, the create form) and the list's filters. It lives
+/// as long as the window, so the tool window opens where it was left. Facts come from `gh` (or fixture files); the
+/// rules that read and narrow them are in Sources/Core (`PRPage`, `PRList`, `PRDetails`, `PRPublish`).
 final class PullRequestStore: ObservableObject {
-    @Published private(set) var groups: [PRDesk.Group] = []
-    @Published private(set) var summaries: [String: String] = [:]
-    @Published private(set) var overview: String?
-    @Published private(set) var isLoading = false
-    @Published private(set) var loaded = false
+    enum Page: Equatable {
+        case list
+        /// One pull request, by id (`owner/repo#12`).
+        case details(String)
+        case create
+    }
+
+    /// What the last action said, under the actions of the page it was pressed on.
+    struct Note: Equatable {
+        let text: String
+        var failed = false
+        /// Still going: "Fetching the pull request…".
+        var working = false
+    }
+
+    @Published var page: Page = .list
+    @Published var filter = PRList.Filter()
+    @Published private(set) var pages: [PullRequest.State: PRPage] = [:]
+    @Published private(set) var loading: Set<PullRequest.State> = []
     @Published private(set) var problem: GitHubProblem?
+    @Published private(set) var details: [String: PRDetails] = [:]
+    @Published private(set) var detailsLoading: Set<String> = []
+    @Published private(set) var detailsProblem: [String: String] = [:]
+    @Published var note: Note?
+    /// What you are writing in each pull request's review box, by id.
+    @Published var reviewText: [String: String] = [:]
+    @Published var form = PRCreate.Form()
+    /// The branches the form offers: yours (head) and the remote's (base); and whether the head is on the remote.
+    @Published var heads: [String] = []
+    @Published var bases: [String] = []
+    @Published var headPushed = true
+    @Published var drafting = false
+    /// A review or a new pull request on its way to GitHub.
+    @Published var publishing = false
+    /// The commits each pull request's diffs run between, by id and head commit, once fetched.
+    var ranges: [String: (base: String, head: String)] = [:]
+    /// A part of the details page to bring into view once (`reviewBox`).
+    @Published var scrollTarget: String?
+    static let reviewBox = "review"
+
+    /// Who is looking, as GitHub said.
+    var viewer: String { pages[.open]?.viewer ?? pages.values.first?.viewer ?? "" }
+    /// Fixture files carry the moment they describe, so ages in pictures do not drift.
+    var now: Date { pages[filter.state]?.now ?? pages.values.compactMap(\.now).first ?? Date() }
+    var loaded: Bool { pages[filter.state] != nil }
+    var isLoading: Bool { loading.contains(filter.state) }
+
+    func requests(_ state: PullRequest.State) -> [PullRequest] { pages[state]?.requests ?? [] }
+
+    /// `home`: the repo in front, whose pull requests are numbered without its name.
+    func rows(home: String?) -> [PRList.Row] {
+        PRList.rows(requests(filter.state), filter: filter, viewer: viewer, now: now, home: home)
+    }
+
+    func request(id: String) -> PullRequest? {
+        for state in PullRequest.State.allCases { if let found = pages[state]?.requests.first(where: { $0.id == id }) { return found } }
+        return nil
+    }
+
+    /// The pull request in full when `gh pr view` answered, else what the list knew.
+    func shown(id: String) -> PRDetails? {
+        details[id] ?? request(id: id).map(PRDetails.init(summary:))
+    }
+
     /// What GitHub left out, in words.
-    @Published private(set) var notes: [String] = []
-    /// Repo names cloned in this workspace: "Ask Claude About It" works only for those.
-    @Published private(set) var cloned: Set<String> = []
-    private(set) var viewer = ""
-    private var overviewKey: String?
-
-    /// `-prState closed` shows recently closed ones instead (useful when nothing is open).
-    var closed: Bool { UserDefaults.standard.string(forKey: "prState") == "closed" }
-
-    @MainActor
-    func load() async {
-        guard !isLoading else { return }
-        isLoading = true
-        // `nil` only for the fixture's loading state, which stays loading so it can be pictured.
-        guard let result = await Self.read(state: closed ? "closed" : "open") else { return }
-        isLoading = false
-        switch result {
-        case .failure(let problem):
-            self.problem = problem
-            groups = []
-            overview = nil
-            notes = []
-        case .success(let page):
-            problem = nil
-            viewer = page.viewer
-            cloned = Set((NSApp.delegate as? AppDelegate)?.store.repos.map(\.name) ?? [])
-            groups = PRDesk.groups(page.requests, viewer: page.viewer, now: page.now ?? Date(), closed: closed)
-            notes = (page.truncated ? ["Only the most recently updated pull requests are shown."] : [])
-                + page.warnings.prefix(2).map { "GitHub left some out: \($0)" }
-            loaded = true
-            await summarise()
-        }
-        loaded = true
+    var notes: [String] {
+        guard let page = pages[filter.state] else { return [] }
+        return (page.truncated ? ["Only the most recently updated pull requests are shown."] : [])
+            + page.warnings.prefix(2).map { "GitHub left some out: \($0)" }
     }
 
     // MARK: Reading
 
-    /// Where the desk reads from. `-prFixture YES` reads `<workspaceRoot>/prs.json` and never calls `gh`;
-    /// `-prFixture loading|empty|signedOut|missing|error` shows that state instead.
-    private enum Source {
-        case github, file(URL), state(String)
+    /// Reads one state's list. Without `force`, a list read already stays as it is. A read under way is waited
+    /// for, not started again.
+    @MainActor
+    func load(_ state: PullRequest.State, force: Bool = false) async {
+        if let running = reading[state] {
+            await running.value
+            if !force { return }
+        }
+        guard force || pages[state] == nil else { return }
+        let task = Task { @MainActor in
+            self.loading.insert(state)
+            // `nil` only for the fixture's loading state, which stays loading so it can be pictured.
+            guard let result = await Self.read(state) else { return }
+            self.loading.remove(state)
+            switch result {
+            case .failure(let problem):
+                self.problem = problem
+            case .success(let page):
+                self.problem = nil
+                self.pages[state] = page
+            }
+        }
+        reading[state] = task
+        await task.value
+        reading[state] = nil
+    }
 
-        static var current: Source {
-            // `-ghStatus missing|signedOut` fakes the GitHub CLI everywhere, the desk included.
-            if let faked = UserDefaults.standard.string(forKey: "ghStatus"), Requirements.faked(faked) != nil { return .state(faked) }
-            guard let value = UserDefaults.standard.string(forKey: "prFixture"), !["no", "false", "0"].contains(value.lowercased()) else { return .github }
-            guard ["yes", "true", "1"].contains(value.lowercased()) else { return .state(value) }
-            let root = UserDefaults.standard.string(forKey: "workspaceRoot") ?? ""
-            return .file(URL(fileURLWithPath: root).appendingPathComponent("prs.json"))
+    private var reading: [PullRequest.State: Task<Void, Never>] = [:]
+
+    /// Reads one pull request in full. Its page shows the list's facts until this answers.
+    @MainActor
+    func loadDetails(id: String, force: Bool = false) async {
+        guard let request = request(id: id), !detailsLoading.contains(id), force || details[id] == nil else { return }
+        detailsLoading.insert(id)
+        let result = await Self.readDetails(request)
+        detailsLoading.remove(id)
+        switch result {
+        case .success(let found):
+            details[id] = found
+            detailsProblem[id] = nil
+        case .failure(let problem):
+            detailsProblem[id] = problem.text
         }
     }
 
-    private static func read(state: String) async -> Result<PRPage, GitHubProblem>? {
+    /// The refresh button: the list in front again, and the pull request in front when there is one.
+    @MainActor
+    func refresh() async {
+        if case .details(let id) = page {
+            await load(request(id: id)?.state ?? filter.state, force: true)
+            await loadDetails(id: id, force: true)
+        } else {
+            await load(filter.state, force: true)
+        }
+    }
+
+    // MARK: Where the facts come from
+
+    /// `-prFixture YES` reads files written by scripts/fixture.sh and never calls `gh`: `<workspaceRoot>/prs.json` for
+    /// the open list, `pull-requests/merged.json` and `closed.json`, `pull-requests/<owner>-<repo>-<n>.json` for one
+    /// pull request in full. `-prFixture loading|empty|signedOut|missing|error` shows that state instead.
+    enum Source {
+        case github, files(URL), state(String)
+
+        static var current: Source {
+            // `-ghStatus missing|signedOut` fakes the GitHub CLI everywhere, this tool window included.
+            if let faked = UserDefaults.standard.string(forKey: "ghStatus"), Requirements.faked(faked) != nil { return .state(faked) }
+            guard let value = UserDefaults.standard.string(forKey: "prFixture"), !["no", "false", "0"].contains(value.lowercased()) else { return .github }
+            guard ["yes", "true", "1"].contains(value.lowercased()) else { return .state(value) }
+            return .files(URL(fileURLWithPath: UserDefaults.standard.string(forKey: "workspaceRoot") ?? ""))
+        }
+
+        /// True for anything but GitHub itself: nothing is ever published from fixture data.
+        static var isFake: Bool {
+            if case .github = current { return false }
+            return true
+        }
+    }
+
+    private static func read(_ state: PullRequest.State) async -> Result<PRPage, GitHubProblem>? {
         switch Source.current {
         case .state(let name):
             switch name {
@@ -73,7 +167,9 @@ final class PullRequestStore: ObservableObject {
             case "missing": return .failure(.missing)
             default: return .failure(.failed("error connecting to api.github.com"))
             }
-        case .file(let url):
+        case .files(let root):
+            let name = state == .open ? "prs.json" : "pull-requests/\(state.title.lowercased()).json"
+            let url = root.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url) else { return .failure(.failed("No fixture file at \(url.path).")) }
             return PRPage.decode(data).mapError { _ in .failed("The fixture file is not a GitHub answer.") }
         case .github:
@@ -88,337 +184,36 @@ final class PullRequestStore: ObservableObject {
         }
     }
 
-    // MARK: Summaries
+    /// Why one pull request could not be read, in words.
+    private struct Unread: Error {
+        let text: String
+        init(_ text: String) { self.text = text }
+    }
 
-    /// Lines already answered come from the cache; the rest, in desk order and at most twelve, share one call.
-    /// A PR the answer leaves out is not asked about again straight away.
-    @MainActor
-    private func summarise() async {
-        let rows = groups.flatMap(\.rows)
-        let job = PRSummaries.job
-        var found: [String: String] = [:]
-        var missing: [(id: String, item: ItemsJob.Item, key: String)] = []
-        for row in rows {
-            let item = PRSummaries.item(row.request)
-            let key = job.key(item)
-            if let text = OneShotCache.shared.value(for: key) {
-                found[row.id] = text
-            } else if !OneShotRunner.recentlyFailed(key) {
-                missing.append((row.id, item, key))
+    private static func readDetails(_ request: PullRequest) async -> Result<PRDetails, Unread> {
+        switch Source.current {
+        case .state:
+            var summary = PRDetails(summary: request)
+            summary.complete = true
+            return .success(summary)
+        case .files(let root):
+            let name = request.repo.replacingOccurrences(of: "/", with: "-") + "-\(request.number).json"
+            guard let data = try? Data(contentsOf: root.appendingPathComponent("pull-requests/" + name)) else {
+                // A fixture pull request without a file of its own: the list's facts are all there is.
+                var summary = PRDetails(summary: request)
+                summary.complete = true
+                return .success(summary)
+            }
+            return PRDetails.decode(data, repo: request.repo).map { .success($0) } ?? .failure(Unread("The fixture file is not a gh answer."))
+        case .github:
+            let result = await Shell.run("gh", PRDetailsQuery.arguments(number: request.number, repo: request.repo), timeout: 30)
+            if let found = PRDetails.decode(Data(result.output.utf8), repo: request.repo) { return .success(found) }
+            let problem = GitHubProblem.classify(status: result.status, error: result.error)
+            switch problem {
+            case .missing: return .failure(Unread("The GitHub CLI is not installed."))
+            case .signedOut: return .failure(Unread("Sign in to GitHub with gh auth login."))
+            case .failed(let line): return .failure(Unread("The GitHub CLI said: \(line)"))
             }
         }
-        summaries = found
-
-        let request = closed ? nil : PRSummaries.overview(rows, viewer: viewer)
-        overviewKey = request?.key
-        overview = request.flatMap { OneShotCache.shared.value(for: $0.key) } // a sentence about other facts would be wrong now
-
-        async let lines: Void = summariseLines(Array(missing.prefix(12)))
-        async let sentence: Void = summariseOverview(overview == nil ? request : nil)
-        _ = await (lines, sentence)
-    }
-
-    @MainActor
-    private func summariseLines(_ batch: [(id: String, item: ItemsJob.Item, key: String)]) async {
-        let job = PRSummaries.job
-        guard !batch.isEmpty, case .success(let reply) = await OneShotRunner.run(job.request(batch.map(\.item))) else { return }
-        let answers = job.answers(reply.object, for: batch.map(\.item))
-        let share = reply.costUSD.map { $0 / Double(batch.count) }
-        for entry in batch {
-            if let text = answers[entry.item.name] {
-                OneShotCache.shared.set(text, for: entry.key, job: job.job, model: reply.model, costUSD: share)
-                summaries[entry.id] = text
-            } else {
-                OneShotRunner.markFailed(entry.key)
-            }
-        }
-    }
-
-    @MainActor
-    private func summariseOverview(_ request: OneShotRequest?) async {
-        guard let request, case .success(let reply) = await OneShotRunner.run(request),
-              let text = PRSummaries.overviewAnswer(reply.object)
-        else { return }
-        OneShotCache.shared.set(text, for: request.key, job: request.job, model: reply.model, costUSD: reply.costUSD)
-        if overviewKey == request.key { overview = text }
-    }
-}
-
-// MARK: - The desk
-
-struct PullRequestDesk: View {
-    @ObservedObject var store: PullRequestStore
-    /// Start a conversation about a PR in its local repo, when there is one.
-    var discuss: (PullRequest) -> Void
-
-    @State private var showInvolved = false
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .center, spacing: Space.s) {
-                    Text(store.closed ? "Recently closed pull requests that involve you" : "Open pull requests that involve you")
-                        .textStyle(TextStyle.caption)
-                        .foregroundStyle(Color.themeMuted)
-                    if store.isLoading { ProgressView().controlSize(.mini) }
-                    Spacer()
-                    if store.problem == nil { // a problem offers "Try again" instead
-                        Button("Refresh") { Task { await store.load() } }
-                            .buttonStyle(.flat(.ghost, .compact))
-                            .disabled(store.isLoading)
-                            .padding(.trailing, -Metric.buttonPadCompact) // the label, not the fill, sits on the column edge
-                    }
-                }
-                .frame(minHeight: Metric.buttonCompact)
-                ScreenHeader(headline, subtitle: subtitle)
-                    .padding(.top, Space.xs)
-
-                if let problem = store.problem {
-                    problemNote(problem)
-                }
-                ForEach(store.groups) { group in
-                    section(group)
-                }
-                if !store.notes.isEmpty, store.problem == nil {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        ForEach(store.notes, id: \.self) { Text($0).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted) }
-                    }
-                    .padding(.top, Space.x3)
-                }
-            }
-            .frame(maxWidth: Metric.readingWidth, alignment: .leading)
-            .padding(.horizontal, Metric.readingMinSide)
-            .padding(.vertical, Space.x3)
-            .frame(maxWidth: .infinity)
-        }
-        .background(Color.themeBackground)
-        .tint(Color.themeText)
-        .task { await store.load() }
-    }
-
-    // MARK: Header
-
-    private var rows: [PRDesk.Row] { store.groups.flatMap(\.rows) }
-
-    /// The facts, in one sentence: how many need you. Problems say what is wrong instead.
-    private var headline: String {
-        switch store.problem {
-        case .missing: return "Pull requests need the GitHub CLI."
-        case .signedOut: return "Sign in to GitHub to see pull requests."
-        case .failed: return "Couldn't read pull requests."
-        case nil: break
-        }
-        if !store.loaded { return "Reading pull requests…" }
-        if rows.isEmpty { return store.closed ? "Nothing closed recently." : "Nothing open involves you." }
-        if store.closed { return rows.count == 1 ? "One recently closed." : "\(rows.count) recently closed." }
-        switch store.groups.first(where: { $0.section == .waitingOnYou })?.rows.count ?? 0 {
-        case 0: return "Nothing needs you."
-        case 1: return "One pull request needs you."
-        case let count: return "\(count) pull requests need you."
-        }
-    }
-
-    /// The model's overview when there is one; the empty desk says what would show here.
-    private var subtitle: String? {
-        guard store.problem == nil else { return nil }
-        if store.loaded, rows.isEmpty, !store.closed {
-            return "Pull requests you wrote, review, are assigned to or are mentioned in show here."
-        }
-        return store.overview
-    }
-
-    @ViewBuilder private func problemNote(_ problem: GitHubProblem) -> some View {
-        switch problem {
-        // The same note wherever pull requests would show (GitHubStatusNote.swift).
-        case .missing, .signedOut:
-            GitHubStatusNote(state: problem == .missing ? .missing : .signedOut, saysWhy: false) {
-                RequirementsModel.shared.check()
-                Task { await store.load() }
-            }
-            .padding(.top, Space.xs)
-        case .failed:
-            failedNote(problem)
-        }
-    }
-
-    @ViewBuilder private func failedNote(_ problem: GitHubProblem) -> some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            Group {
-                switch problem {
-                case .missing:
-                    Text(markdown: "initd reads pull requests through the GitHub CLI. Install it with `brew install gh`, sign in with `gh auth login`, then try again.")
-                case .signedOut:
-                    Text(markdown: "Run `gh auth login` in Terminal, then try again. initd only reads pull requests; it never changes them.")
-                case .failed(let message):
-                    Text(verbatim: "The GitHub CLI said: \(message)")
-                }
-            }
-            .textStyle(TextStyle.reading)
-            .foregroundStyle(Color.themeMuted)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-
-            Button("Try again") { Task { await store.load() } }
-                .buttonStyle(.flat(.secondary, .compact))
-                .disabled(store.isLoading)
-        }
-        .padding(.top, Space.xs)
-    }
-
-    // MARK: Sections
-
-    @ViewBuilder private func section(_ group: PRDesk.Group) -> some View {
-        let collapsible = group.section == .involved
-        VStack(spacing: Space.xs) {
-            if collapsible {
-                SectionHeader(group.section.title, count: group.rows.count, detail: showInvolved ? nil : "mentioned, assigned or commented", inset: 0, isExpanded: $showInvolved)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(showInvolved ? "Hide involved" : "Show involved")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { showInvolved.toggle() }
-            } else {
-                SectionHeader(group.section.title, count: group.rows.count, inset: 0)
-            }
-            Hairline()
-        }
-        .padding(.top, Space.x3)
-        .padding(.bottom, Space.xs)
-
-        if !collapsible || showInvolved {
-            ForEach(group.rows) { row in
-                rowView(row)
-            }
-        }
-    }
-
-    // MARK: Rows
-
-    /// Three lines: the title with where and when; the facts and the review depth; the model's line, if any.
-    private func rowView(_ row: PRDesk.Row) -> some View {
-        let request = row.request
-        return VStack(alignment: .leading, spacing: Space.xxs) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                Text(request.title)
-                    .textStyle(TextStyle.body.weight(.semibold))
-                    .foregroundStyle(Color.themeText)
-                    .lineLimit(1)
-                Spacer(minLength: Space.m)
-                Text(verbatim: "\(request.repoName)#\(request.number)")
-                    .textStyle(TextStyle.mono)
-                    .foregroundStyle(Color.themeMuted)
-                    .lineLimit(1)
-                    .fixedSize()
-                Text(request.isMine(store.viewer) ? "you" : request.author)
-                    .textStyle(TextStyle.caption)
-                    .foregroundStyle(Color.themeMuted)
-                    .lineLimit(1)
-                    .fixedSize()
-                Text(row.age)
-                    .textStyle(TextStyle.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(Color.themeMuted)
-                    .fixedSize()
-                    .tip(row.ageDetail)
-                    .accessibilityLabel(row.ageDetail)
-                actions(request)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                facts(row)
-                    .textStyle(TextStyle.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Space.m)
-                // Why this depth, on hover: the reason stays out of the way until asked for.
-                Text(row.depth.tier.rawValue)
-                    .textStyle(TextStyle.callout.weight(.medium))
-                    .foregroundStyle(row.depth.tier == .careful ? Color.themeModified : Color.themeMuted)
-                    .fixedSize()
-                    .tip(row.depth.explanation)
-            }
-            if let summary = store.summaries[row.id] {
-                Text(summary)
-                    .textStyle(TextStyle.callout)
-                    .foregroundStyle(Color.themeMuted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .flatRow(outdent: Metric.rowOutdent, radius: Radius.m)
-        .onTapGesture(count: 2) { NSWorkspace.shared.open(request.url) }
-        .contextMenu { menuItems(request) }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(request.title), \(request.repoName)#\(request.number), \(row.depth.tier.rawValue)")
-        .accessibilityAction(named: "Open on GitHub") { NSWorkspace.shared.open(request.url) }
-    }
-
-    /// Checks, review state and conflicts, then the size; each fact in its own colour, words always present.
-    /// Spaces inside a fact do not break, so a line wraps only between facts.
-    private func facts(_ row: PRDesk.Row) -> Text {
-        let request = row.request
-        func unbroken(_ text: String) -> String { text.replacingOccurrences(of: " ", with: "\u{00A0}") }
-        var parts: [Text] = row.facts.map { fact in
-            let colour = colour(fact.tone)
-            let words = Text(verbatim: unbroken(fact.text)).foregroundStyle(colour)
-            guard let mark = fact.mark else { return words }
-            return Text(Image(systemName: symbol(mark))).foregroundStyle(colour) + Text(verbatim: "\u{00A0}") + words
-        }
-        parts.append(
-            Text(verbatim: "+" + PRPaths.count(request.additions)).foregroundStyle(Color.themeAdded)
-                + Text(verbatim: "\u{00A0}−" + PRPaths.count(request.deletions)).foregroundStyle(Color.themeRemoved)
-        )
-        parts.append(Text(verbatim: unbroken("\(PRPaths.count(request.changedFiles)) \(request.changedFiles == 1 ? "file" : "files")")).foregroundStyle(Color.themeMuted))
-        let separator = Text(verbatim: " · ").foregroundStyle(Color.themeMuted)
-        return parts.dropFirst().reduce(parts[0]) { $0 + separator + $1 }
-    }
-
-    private func colour(_ tone: PRDesk.Fact.Tone) -> Color {
-        switch tone {
-        case .good: return .themeAdded
-        case .bad: return .themeRemoved
-        case .strong: return .themeText
-        case .neutral: return .themeMuted
-        }
-    }
-
-    private func symbol(_ mark: PRDesk.Fact.Mark) -> String {
-        switch mark {
-        case .passed: return "checkmark"
-        case .failed: return "xmark"
-        case .running: return "circle.dotted"
-        }
-    }
-
-    private func actions(_ request: PullRequest) -> some View {
-        Menu { menuItems(request) } label: {
-            Image(systemName: "ellipsis").font(.system(size: IconSize.glyph))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .foregroundStyle(Color.themeMuted)
-        .fixedSize()
-        .tip("Actions")
-        .accessibilityLabel("Actions for \(request.repoName)#\(request.number)")
-    }
-
-    @ViewBuilder private func menuItems(_ request: PullRequest) -> some View {
-        let cloned = store.cloned.contains(request.repoName)
-        Button("Open on GitHub") { NSWorkspace.shared.open(request.url) }
-        Button("Copy Link") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(request.url.absoluteString, forType: .string)
-        }
-        Button { discuss(request) } label: {
-            Text("Ask Claude About It")
-            if !cloned { Text("Not cloned in this workspace") }
-        }
-        .disabled(!cloned)
-    }
-}
-
-private extension Text {
-    /// Inline Markdown, so commands show in the code font.
-    init(markdown: String) {
-        self.init((try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown))
     }
 }

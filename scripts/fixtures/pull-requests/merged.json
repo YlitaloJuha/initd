@@ -1,0 +1,53 @@
+{
+  "fixtureNow": "2026-11-24T12:00:00Z",
+  "data": {
+    "viewer": { "login": "tess" },
+    "involved": {
+      "issueCount": 3,
+      "nodes": [
+        {
+          "number": 8, "state": "MERGED", "headRefName": "feat/billing-seed", "isCrossRepository": false,
+          "title": "Seed sample orders for every region", "url": "https://github.com/example/demo/pull/8", "isDraft": false,
+          "createdAt": "2026-11-17T09:00:00Z", "updatedAt": "2026-11-20T16:00:00Z",
+          "body": "The seed script took one region at a time; now `--region all` fills every one.",
+          "author": { "login": "tess" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 38, "deletions": 6, "changedFiles": 2, "reviewDecision": "APPROVED", "mergeable": "UNKNOWN",
+          "statusCheckRollup": { "state": "SUCCESS", "contexts": { "totalCount": 1, "nodes": [ { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS" } ] } },
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [ { "author": { "login": "aiko" }, "state": "APPROVED", "submittedAt": "2026-11-20T11:00:00Z" } ] },
+          "timelineItems": { "nodes": [] },
+          "files": { "totalCount": 2, "nodes": [
+            { "path": "scripts/seed_db.py", "changeType": "MODIFIED", "additions": 30, "deletions": 6 },
+            { "path": "README.md", "changeType": "MODIFIED", "additions": 8, "deletions": 0 } ] }
+        },
+        {
+          "number": 5, "state": "MERGED", "headRefName": "docs/architecture", "isCrossRepository": false,
+          "title": "Write down the request path", "url": "https://github.com/example/demo/pull/5", "isDraft": false,
+          "createdAt": "2026-11-10T09:00:00Z", "updatedAt": "2026-11-12T10:00:00Z",
+          "body": "A short note on how a request reaches the cart, for new people.",
+          "author": { "login": "jonas" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 24, "deletions": 0, "changedFiles": 1, "reviewDecision": "APPROVED", "mergeable": "UNKNOWN",
+          "statusCheckRollup": null,
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [ { "author": { "login": "tess" }, "state": "APPROVED", "submittedAt": "2026-11-12T09:30:00Z" } ] },
+          "timelineItems": { "nodes": [] },
+          "files": { "totalCount": 1, "nodes": [ { "path": "docs/architecture.md", "changeType": "ADDED", "additions": 24, "deletions": 0 } ] }
+        },
+        {
+          "number": 4, "state": "MERGED", "headRefName": "chore/pin-python", "isCrossRepository": false,
+          "title": "Pin Python to 3.12", "url": "https://github.com/example/billing/pull/4", "isDraft": false,
+          "createdAt": "2026-11-03T09:00:00Z", "updatedAt": "2026-11-04T08:00:00Z",
+          "body": "CI picked up 3.13 and two dependencies broke.",
+          "author": { "login": "aiko" }, "repository": { "nameWithOwner": "example/billing" }, "baseRefName": "main",
+          "additions": 2, "deletions": 1, "changedFiles": 1, "reviewDecision": "APPROVED", "mergeable": "UNKNOWN",
+          "statusCheckRollup": { "state": "SUCCESS", "contexts": { "totalCount": 1, "nodes": [ { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS" } ] } },
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [ { "author": { "login": "tess" }, "state": "APPROVED", "submittedAt": "2026-11-03T15:00:00Z" } ] },
+          "timelineItems": { "nodes": [] },
+          "files": { "totalCount": 1, "nodes": [ { "path": "pyproject.toml", "changeType": "MODIFIED", "additions": 2, "deletions": 1 } ] }
+        }
+      ]
+    },
+    "requested": { "issueCount": 0, "nodes": [] }
+  }
+}

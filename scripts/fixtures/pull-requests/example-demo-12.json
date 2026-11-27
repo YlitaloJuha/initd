@@ -1,0 +1,78 @@
+{
+  "additions": 14,
+  "author": { "id": "U_aiko", "is_bot": false, "login": "aiko", "name": "Aiko" },
+  "baseRefName": "main",
+  "baseRefOid": "3f1c9a7e52b04d8e9a61c0f2d7b5e4a3c8f9d201",
+  "body": "Adds `actions/cache` for pip and npm so CI stops downloading every package on each run.\n\nOn my fork the build went from about six minutes to two.\n\n- The cache is keyed on `requirements.txt` and `package-lock.json`, so a dependency change starts it afresh.\n- A branch without its own cache falls back to the one on `main`.\n\nLocal builds are unchanged.",
+  "changedFiles": 1,
+  "closedAt": null,
+  "comments": [
+    {
+      "id": "IC_1", "author": { "login": "jonas" }, "authorAssociation": "MEMBER",
+      "body": "Nice. Does the key change when a lockfile does?",
+      "createdAt": "2026-11-21T14:00:00Z", "includesCreatedEdit": false, "isMinimized": false, "minimizedReason": "",
+      "reactionGroups": [], "url": "https://github.com/example/demo/pull/12#issuecomment-1", "viewerDidAuthor": false
+    },
+    {
+      "id": "IC_2", "author": { "login": "aiko" }, "authorAssociation": "MEMBER",
+      "body": "Yes: the second commit keys it on both lockfiles.",
+      "createdAt": "2026-11-21T15:10:00Z", "includesCreatedEdit": false, "isMinimized": false, "minimizedReason": "",
+      "reactionGroups": [], "url": "https://github.com/example/demo/pull/12#issuecomment-2", "viewerDidAuthor": false
+    }
+  ],
+  "commits": [
+    {
+      "authoredDate": "2026-11-21T08:40:00Z",
+      "authors": [ { "email": "aiko@example.com", "id": "U_aiko", "login": "aiko", "name": "Aiko" } ],
+      "committedDate": "2026-11-21T08:40:00Z",
+      "messageBody": "", "messageHeadline": "Cache pip and npm downloads in CI",
+      "oid": "5d2a8c41e7f09b3d6a1e4c7f0b2d5a8e3c6f9b14"
+    },
+    {
+      "authoredDate": "2026-11-21T15:00:00Z",
+      "authors": [ { "email": "aiko@example.com", "id": "U_aiko", "login": "aiko", "name": "Aiko" } ],
+      "committedDate": "2026-11-21T15:00:00Z",
+      "messageBody": "A dependency change now starts the cache afresh.", "messageHeadline": "Key the cache on both lockfiles",
+      "oid": "9b2e4d6f8a0c1e3b5d7f9a2c4e6b8d0f1a3c5e7b"
+    }
+  ],
+  "createdAt": "2026-11-21T09:00:00Z",
+  "deletions": 2,
+  "files": [ { "path": ".github/workflows/ci.yml", "additions": 14, "deletions": 2, "changeType": "MODIFIED" } ],
+  "headRefName": "chore/ci-cache",
+  "headRefOid": "9b2e4d6f8a0c1e3b5d7f9a2c4e6b8d0f1a3c5e7b",
+  "headRepositoryOwner": { "id": "O_example", "login": "example" },
+  "isCrossRepository": false,
+  "isDraft": false,
+  "labels": [ { "id": "L_ci", "name": "ci", "description": "Continuous integration", "color": "ededed" } ],
+  "latestReviews": [
+    {
+      "id": "R_1", "author": { "login": "jonas" }, "authorAssociation": "MEMBER",
+      "body": "Looks right to me. I'd still like Tess to check the workflow, since it runs with the deploy secrets.",
+      "submittedAt": "2026-11-22T09:00:00Z", "includesCreatedEdit": false, "reactionGroups": [], "state": "COMMENTED",
+      "commit": { "oid": "9b2e4d6f8a0c1e3b5d7f9a2c4e6b8d0f1a3c5e7b" }
+    }
+  ],
+  "mergeable": "MERGEABLE",
+  "mergedAt": null,
+  "number": 12,
+  "reviewDecision": "REVIEW_REQUIRED",
+  "reviewRequests": [ { "__typename": "User", "login": "tess" } ],
+  "reviews": [
+    {
+      "id": "R_1", "author": { "login": "jonas" }, "authorAssociation": "MEMBER",
+      "body": "Looks right to me. I'd still like Tess to check the workflow, since it runs with the deploy secrets.",
+      "submittedAt": "2026-11-22T09:00:00Z", "includesCreatedEdit": false, "reactionGroups": [], "state": "COMMENTED",
+      "commit": { "oid": "9b2e4d6f8a0c1e3b5d7f9a2c4e6b8d0f1a3c5e7b" }
+    }
+  ],
+  "state": "OPEN",
+  "statusCheckRollup": [
+    { "__typename": "CheckRun", "completedAt": "2026-11-21T15:06:00Z", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/example/demo/actions/runs/101/job/1", "name": "build", "startedAt": "2026-11-21T15:01:00Z", "status": "COMPLETED", "workflowName": "CI" },
+    { "__typename": "CheckRun", "completedAt": "2026-11-21T15:07:00Z", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/example/demo/actions/runs/101/job/2", "name": "test", "startedAt": "2026-11-21T15:01:00Z", "status": "COMPLETED", "workflowName": "CI" },
+    { "__typename": "CheckRun", "completedAt": "2026-11-21T15:02:00Z", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/example/demo/actions/runs/101/job/3", "name": "lint", "startedAt": "2026-11-21T15:01:00Z", "status": "COMPLETED", "workflowName": "CI" }
+  ],
+  "title": "Cache dependencies in CI",
+  "updatedAt": "2026-11-23T15:00:00Z",
+  "url": "https://github.com/example/demo/pull/12"
+}

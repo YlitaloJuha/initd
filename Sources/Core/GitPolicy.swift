@@ -25,10 +25,13 @@ enum GitPolicy {
 
     /// What the Pull Request button sends.
     static let pullRequest = """
-    Open a pull request for the current branch: commit anything uncommitted, push, then create the pull request with a \
-    clear title and a short description of what changed and why. If one already exists, push and give me its link. \
-    Don't ask me to confirm; reply with the link.
+    Open a pull request for the current branch: commit anything uncommitted, push, then create the pull request with \
+    \(pullRequestWriting). If one already exists, push and give me its link. Don't ask me to confirm; reply with the link.
     """
+
+    /// What a pull request should say, wherever Claude writes one: in a turn (`pullRequest`) or in the Pull
+    /// Requests tool window's form (`PRCreate.draftRequest`).
+    static let pullRequestWriting = "a clear title and a short description of what changed and why"
 
     /// What takes a git subcommand out of "routine": short flags (also inside a cluster such as `-fd`) and long options
     /// (also abbreviated, as git accepts `--ex` for `--exec`) that run a program, write a file, discard work or rewrite

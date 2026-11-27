@@ -42,13 +42,10 @@ final class WorkspaceStore: ObservableObject {
     /// The left tool window's content: Project (files), Commit (changes), Branches or Pull Requests.
     enum SidebarMode: Hashable { case files, changes, branches, pullRequests }
 
-    /// A selection that is not a repo: the pull request desk.
-    static let pullRequestsID = "initd.pull-requests"
     private static let rootKey = "workspaceRoot"
 
     var selected: Repo? { repos.first { $0.id == selectedID } }
-    var showingPullRequests: Bool { selectedID == Self.pullRequestsID }
-    /// The repo the Files list and ⌘K act on, even while the pull request desk is showing.
+    /// The repo the Files list and ⌘K act on, even while nothing is selected (the welcome screen).
     var activeRepo: Repo? { selected ?? repos.first { $0.id == lastRepoID } }
 
     /// Re-reads branches after a switch.

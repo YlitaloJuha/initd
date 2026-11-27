@@ -13,6 +13,9 @@ rm -rf "$ws"; mkdir -p "$ws"; ws=$(cd "$ws" && pwd)
 # What `-prFixture YES` shows instead of asking GitHub: a `gh api graphql` answer for the user "tess". Copied before
 # any `cd`, while a relative path to this script still resolves.
 cp "${0:a:h}/fixture-prs.json" "$ws/prs.json"
+# The Pull Requests tool window's other fixtures: the merged and closed lists, one pull request in full as
+# `gh pr view --json` prints it (example-demo-12.json), and a recorded answer for ✦ Write with Claude (draft.json).
+cp -R "${0:a:h}/fixtures/pull-requests" "$ws/pull-requests"
 # The bar chart Claude reads in the image-read stream, taken from that recording, so the file it names exists.
 chart=$(grep -o '"data":"[^"]*"' "${0:a:h}/fixtures/stream/image-read.jsonl" | head -1 | cut -d'"' -f4)
 

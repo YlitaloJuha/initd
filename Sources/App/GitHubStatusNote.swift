@@ -93,13 +93,14 @@ struct GitHubStatusNote: View {
     }
 
     private var text: String {
+        // Reviews and new pull requests are published only from their own buttons, after a confirmation.
         if !saysWhy {
             return state == .missing
-                ? "Install it with Homebrew (brew install gh), then sign in with gh auth login. initd only reads pull requests; it never changes them."
-                : "Run gh auth login in Terminal. initd only reads pull requests; it never changes them."
+                ? "Install it with Homebrew (brew install gh), then sign in with gh auth login. initd changes nothing on GitHub unless you confirm it."
+                : "Run gh auth login in Terminal. initd changes nothing on GitHub unless you confirm it."
         }
         return state == .missing
             ? "Pull requests need the GitHub CLI. Install it with Homebrew (brew install gh), then sign in with gh auth login."
-            : "Sign in to the GitHub CLI to see pull requests: run gh auth login in Terminal. initd only reads pull requests; it never changes them."
+            : "Sign in to the GitHub CLI to see pull requests: run gh auth login in Terminal. initd changes nothing on GitHub unless you confirm it."
     }
 }

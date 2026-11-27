@@ -1,0 +1,28 @@
+{
+  "fixtureNow": "2026-11-24T12:00:00Z",
+  "data": {
+    "viewer": { "login": "tess" },
+    "involved": {
+      "issueCount": 1,
+      "nodes": [
+        {
+          "number": 14, "state": "CLOSED", "headRefName": "spike/nightly-cart-cache", "isCrossRepository": false,
+          "title": "Try a nightly cache of cart totals", "url": "https://github.com/example/demo/pull/14", "isDraft": false,
+          "createdAt": "2026-11-14T09:00:00Z", "updatedAt": "2026-11-18T13:00:00Z",
+          "body": "An experiment: totals cached overnight. Closed in favour of rounding per line.",
+          "author": { "login": "aiko" }, "repository": { "nameWithOwner": "example/demo" }, "baseRefName": "main",
+          "additions": 120, "deletions": 14, "changedFiles": 3, "reviewDecision": "CHANGES_REQUESTED", "mergeable": "UNKNOWN",
+          "statusCheckRollup": { "state": "FAILURE", "contexts": { "totalCount": 1, "nodes": [ { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE" } ] } },
+          "reviewRequests": { "nodes": [] },
+          "latestOpinionatedReviews": { "nodes": [ { "author": { "login": "tess" }, "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-16T10:00:00Z" } ] },
+          "timelineItems": { "nodes": [] },
+          "files": { "totalCount": 3, "nodes": [
+            { "path": "src/cart.ts", "changeType": "MODIFIED", "additions": 60, "deletions": 14 },
+            { "path": "src/cache.ts", "changeType": "ADDED", "additions": 52, "deletions": 0 },
+            { "path": "config/settings.yml", "changeType": "MODIFIED", "additions": 8, "deletions": 0 } ] }
+        }
+      ]
+    },
+    "requested": { "issueCount": 0, "nodes": [] }
+  }
+}
