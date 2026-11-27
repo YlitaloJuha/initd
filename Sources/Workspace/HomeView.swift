@@ -46,10 +46,13 @@ struct HomeView: View {
             } else {
                 VStack(spacing: 0) {
                     EmptyState(symbol: "house", title: "No home repo yet", detail: "Name a repo “home”, or select one and choose File ▸ Use Selected Repo as Home.")
-                    HomeLessons(home: nil) { reload += 1 }
-                        .frame(maxWidth: Metric.readingWidth, alignment: .leading)
-                        .padding(.horizontal, Metric.readingMinSide)
-                        .id(reload)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HomeLessons(home: nil) { reload += 1 }
+                        HomeRetro(home: nil, repos: store.repos, defaultRepo: store.activeRepo?.id)
+                    }
+                    .frame(maxWidth: Metric.readingWidth, alignment: .leading)
+                    .padding(.horizontal, Metric.readingMinSide)
+                    .id(reload)
                 }
                 .padding(.top, Space.x5)
             }
@@ -81,6 +84,7 @@ struct HomeView: View {
             }
 
             HomeLessons(home: home) { reload += 1 }
+            HomeRetro(home: home, repos: sessionRepos, defaultRepo: defaultSeenBy)
 
             section("Skills", count: skills.count)
             // A skill is Claude's own file whether it is a SKILL.md in a folder or a single markdown file.

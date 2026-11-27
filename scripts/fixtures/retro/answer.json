@@ -1,0 +1,8 @@
+{
+  "proposals": [
+    {"text": "Run the tests with make check; the Makefile has no test target.", "scope": "repo", "evidence": ["s1"], "why": "make test failed three times with “No rule to make target” before make check worked."},
+    {"text": "When a test fails, fix the code under test, not the test, unless I say the test is wrong.", "scope": "all", "evidence": ["s3", "s6"], "why": "You undid a turn that edited cart.test.ts and asked for lineTotal to be fixed instead."},
+    {"text": "Seed the database only with scripts/seed.sh, and run it with --dry-run first.", "scope": "repo", "evidence": ["s4", "s5"], "why": "You declined a hand-written seed file and asked for the script's dry run."},
+    {"text": "Never push; say the work is ready and leave pushing to me.", "scope": "all", "evidence": ["s2"], "why": "A push to main was blocked."}
+  ]
+}

@@ -12,6 +12,14 @@ extension MainWindowController {
         case "screen": store.selectedID = argument == "team" ? WorkspaceStore.teamID : WorkspaceStore.homeScreenID
         // "remember:<text>" opens the Remember sheet with that text, for the repo shown (`-repo demo`).
         case "remember": showRemember(argument)
+        // "retro": Home, with the retro run for the repo shown (`-repo demo`). With `-retroFixture <folder>` it reads
+        // that folder's conversations and answer.json, so no model is called (scripts/fixtures/retro).
+        case "retro":
+            store.selectedID = WorkspaceStore.homeScreenID
+            guard let repo = store.activeRepo ?? store.repos.first else { return true }
+            RetroModel.shared.repoID = repo.id
+            let home = store.home?.url
+            Task { await RetroModel.shared.run(repo: repo, home: home) }
         // Needs-you states, the Dock count and Next That Needs You: see MainWindowController+NeedsYou.swift.
         case "needs", "needsreport", "next": return needsYouLaunchAction(name, argument)
         default: return false
