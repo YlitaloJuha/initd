@@ -36,7 +36,8 @@ struct SidebarView: View {
                     case .repos:
                         sessionList
                     case .files:
-                        if let repo = store.activeRepo {
+                        // The session's own worktree when it has one, else the repo's folder.
+                        if let repo = store.activeWorkingCopy {
                             ChangesList(files: files)
                             ScriptsList(runs: runs)
                             FilesPane(repo: repo, files: files, run: run)

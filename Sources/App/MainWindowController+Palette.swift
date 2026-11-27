@@ -6,7 +6,7 @@ extension MainWindowController: PaletteHost {
         // A diff in the reader still has a file behind it, for `:42` and `@`.
         let open = files.openPath.map { $0.hasPrefix("diff:") ? String($0.dropFirst("diff:".count)) : $0 }
         let showAll = UserDefaults.standard.bool(forKey: "showIgnoredFiles")
-        return PaletteContext(repo: store.activeRepo, openFile: open, skipping: showAll ? [] : SkippedFolders.names)
+        return PaletteContext(repo: store.activeWorkingCopy, openFile: open, skipping: showAll ? [] : SkippedFolders.names)
     }
 
     /// Everything that searches as you type. Add a new kind of result here (see PaletteSources.swift).

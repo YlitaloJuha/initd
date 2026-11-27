@@ -22,6 +22,11 @@ extension ChatViewController {
         case _ where conversation.target.isReadOnly:
             session.deny(request, message: "This conversation is read-only: the user is looking at someone else's branch, and initd does not allow \(request.toolName) here. Answer from what you can read.")
             audit(request, allowed: false, by: .readOnly, in: conversation)
+        case "Bash" where conversation.record.hasOwnWorkingCopy
+            && request.input["command"]?.string.map({ SessionWorktree.leavesBranch($0, branch: conversation.record.branch) }) == true:
+            // A session on its own branch stays on it: its worktree is that branch.
+            session.deny(request, message: SessionWorktree.stayMessage(branch: conversation.record.branch ?? "its branch"))
+            audit(request, allowed: false, by: .ownBranch, in: conversation)
         case "Bash" where request.input["command"]?.string.map({ GitPolicy.autoAllows($0, remote: conversation.remoteGranted) }) == true:
             // Commits are Claude's job and never wait for a click; pushes only in a turn the user started with a button.
             session.allow(request)

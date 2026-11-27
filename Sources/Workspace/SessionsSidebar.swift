@@ -9,6 +9,10 @@ final class SidebarActions: ObservableObject {
     var archive: ((SessionRecord) -> Void)?
     var rename: ((SessionRecord) -> Void)?
     var reopen: ((SessionRecord) -> Void)?
+    /// A new session that starts knowing this one's conversation (the new-session sheet, with a parent).
+    var splitOff: ((SessionRecord) -> Void)?
+    /// Puts a session on its own branch aside, removing its worktree when nothing would be lost.
+    var finish: ((SessionRecord) -> Void)?
     /// Opens the repo menu above the picker at the bottom.
     var repoMenu: ((NSView) -> Void)?
 }
@@ -45,7 +49,12 @@ struct SessionList: View {
                     .contextMenu {
                         if !item.record.isEmpty {
                             Button("Rename…") { actions.rename?(item.record) }
-                            Button("Archive") { actions.archive?(item.record) }
+                            if !item.record.isReadOnly { Button("Split Off…") { actions.splitOff?(item.record) } }
+                            if item.record.hasOwnWorkingCopy {
+                                Button("Finish…") { actions.finish?(item.record) }
+                            } else {
+                                Button("Archive") { actions.archive?(item.record) }
+                            }
                         }
                     }
             }
@@ -107,7 +116,7 @@ struct SessionRow: View {
                     .foregroundStyle(faded ? Color.themeMuted : selected ? Color.themeStrong : Color.themeText)
                 mark
                 Spacer(minLength: Space.xs)
-                if let branch = record.branch {
+                if record.hasOwnWorkingCopy, let branch = record.branch {
                     Text(branch).textStyle(TextStyle.mono).foregroundStyle(Color.themeFaint).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: Metric.sidebarBranch, alignment: .trailing)
                 } else if !record.isEmpty {

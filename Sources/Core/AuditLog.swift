@@ -15,6 +15,8 @@ enum AuditDecider: Equatable {
     case gitPolicy(rule: String)
     /// Refused because the conversation is read-only.
     case readOnly
+    /// Refused because it would move a session's own worktree off its branch.
+    case ownBranch
     /// Refused because the question's input could not be read, so nobody saw it.
     case unreadableQuestion
     /// Refused because the user stopped the turn while it was waiting.
@@ -29,6 +31,7 @@ enum AuditDecider: Equatable {
         case .notification: return "notification"
         case .gitPolicy(let rule): return "gitPolicy:" + rule
         case .readOnly: return "readOnlyAutoDeny"
+        case .ownBranch: return "ownBranchAutoDeny"
         case .unreadableQuestion: return "unreadableQuestion"
         case .stopped: return "stopDeniedPending"
         case .cliRule(let reason): return "cliRule:" + reason
@@ -44,6 +47,7 @@ enum AuditDecider: Equatable {
         case "notification": return "You, from a notification"
         case "gitPolicy": return "Git rules, without asking" + (rest.isEmpty ? "" : " (\(rest))")
         case "readOnlyAutoDeny": return "Read-only rule"
+        case "ownBranchAutoDeny": return "Own-branch rule"
         case "unreadableQuestion": return "Unreadable question"
         case "stopDeniedPending": return "You stopped the turn"
         case "cliRule": return "Claude Code's own rule" + (rest.isEmpty ? "" : " (\(rest))")

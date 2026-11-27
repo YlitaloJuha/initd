@@ -56,9 +56,14 @@ enum RepoScan {
         }
     }
 
-    /// Reads `.git/HEAD` directly. A worktree's `.git` is a file, so its branch reads as unknown.
+    /// Reads `.git/HEAD` directly. In a worktree `.git` is a file naming its git folder; HEAD is read there.
     static func branch(of repo: URL) -> String? {
-        let head = repo.appendingPathComponent(".git/HEAD")
+        let dotGit = repo.appendingPathComponent(".git")
+        var head = dotGit.appendingPathComponent("HEAD")
+        if let pointer = try? String(contentsOf: dotGit, encoding: .utf8),
+           let folder = SessionWorktree.gitDir(dotGitFile: pointer, in: repo.path) {
+            head = URL(fileURLWithPath: folder).appendingPathComponent("HEAD")
+        }
         guard let text = try? String(contentsOf: head, encoding: .utf8) else { return nil }
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "ref: refs/heads/"

@@ -153,6 +153,8 @@ enum Metric {
     static let composerMax: CGFloat = 168
     static let sendButton: CGFloat = 24
     static let paletteWidth: CGFloat = 600
+    /// Sheets over the window (the new-session sheet).
+    static let sheetWidth: CGFloat = 520
     static let paletteField: CGFloat = 48
     static let paletteMaxRows = 9
     static let windowMin = CGSize(width: 720, height: 480)

@@ -17,7 +17,11 @@ extension ChatViewController {
     func save(_ conversation: Conversation) {
         guard !Self.startsFresh, !conversation.transcript.entries.isEmpty, let data = conversation.transcript.encoded() else { return }
         var record = conversation.record
-        if let id = conversation.session.sessionID { record.cliSessionID = id }
+        // Until a split-off session's own id arrives, its process holds the parent's: that one is not this session's.
+        if let id = conversation.session.sessionID, id != record.forkFrom {
+            record.cliSessionID = id
+            record.forkFrom = nil
+        }
         // A session with only notes in it (a push, a preview) has nothing of its own to keep.
         guard !record.isEmpty else { return }
         sessions.update(record, transcript: data)

@@ -267,10 +267,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         chat.migrateSessions(repos: store.repos, pins: pins)
         let repo = store.selected
         window?.title = repo?.name ?? "initd"
-        branches.show(repo)
-        reader.show(repo: repo)
-        main.show(nil)
-        refreshChanges()
+        // The session first: whether it has a worktree of its own decides where files, changes and git are read.
         if let repo, let id = store.pendingSessionID, let record = chat.sessions.record(id), record.repo == repo.id {
             store.pendingSessionID = nil
             chat.show(session: record, repo: repo, home: store.home?.url)
@@ -279,6 +276,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         } else {
             chat.showNothing()
         }
+        store.sessionWorkingCopy = Self.ownWorkingCopy(of: chat.current, showingRepo: repo != nil)
+        let place = repo == nil ? nil : store.activeWorkingCopy
+        branches.show(place)
+        reader.show(repo: place)
+        main.show(nil)
+        refreshChanges()
         pins.activeKey = chat.current?.target.id
         syncOpenPath()
         updateFileStatus()
@@ -286,6 +289,28 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             pendingPrompt = nil
             chat.send(prompt)
         }
+    }
+
+    /// The worktree of a session on its own branch, as a repo for the reader, Files and git; nil otherwise.
+    static func ownWorkingCopy(of conversation: Conversation?, showingRepo: Bool) -> Repo? {
+        guard showingRepo, let conversation, conversation.record.hasOwnWorkingCopy else { return nil }
+        let url = conversation.target.workingCopy
+        return Repo(url: url, branch: RepoScan.branch(of: url) ?? conversation.record.branch, nameOverride: conversation.target.repo.name)
+    }
+
+    /// The session in front changed without the repo changing (⌘N, a reopened or archived session): files, changes
+    /// and git move to its working copy if it has its own.
+    func followWorkingCopy() {
+        guard let repo = store.selected else { return }
+        let place = Self.ownWorkingCopy(of: chat.current, showingRepo: true)
+        guard place != store.sessionWorkingCopy else { return }
+        store.sessionWorkingCopy = place
+        let target = place ?? repo
+        branches.show(target)
+        reader.show(repo: target)
+        refreshChanges()
+        syncOpenPath()
+        updateFileStatus()
     }
 
     /// An overview screen takes the whole main area; the repo's reader and conversation wait behind it.
@@ -322,7 +347,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func refreshChanges() {
-        let repo = store.activeRepo
+        let repo = store.activeWorkingCopy
         Task { @MainActor in
             await files.refresh(repo)
             // A new repo's refresh forgets the open path; the reader still knows it.
@@ -387,7 +412,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         // Diffs come with a path inside the active repo.
         NotificationCenter.default.addObserver(forName: .openDiff, object: nil, queue: .main) { [weak self] note in
-            guard let self, let path = note.object as? String, let repo = self.store.activeRepo else { return }
+            guard let self, let path = note.object as? String, let repo = self.store.activeWorkingCopy else { return }
             self.openInReader(.diff, path: repo.url.appendingPathComponent(path).path, keep: note.userInfo?["keep"] as? Bool ?? false)
         }
         NotificationCenter.default.addObserver(forName: .revealInFiles, object: nil, queue: .main) { [weak self] _ in
@@ -429,17 +454,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     /// may live in another one). A file in no repo opens among the active repo's tabs.
     func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil) {
         let path = ReaderPaths.normal(path)
+        // A file in the session's own worktree opens there; the repo it belongs to is already the one showing.
+        if let own = store.sessionWorkingCopy, ReaderPaths.relative(path, to: ReaderPaths.normal(own.url.path)) != nil {
+            main.reveal(.reader)
+            reader.open(kind, path: path, in: own, keep: keep, line: line, anchor: anchor)
+            return
+        }
         let roots = store.repos.map { (root: ReaderPaths.normal($0.url.path), repo: $0) }
         let owner = ReaderPaths.owner(of: path, among: roots.map(\.root)).flatMap { root in roots.first { $0.root == root }?.repo }
-        guard let repo = owner ?? store.activeRepo else { return }
-        if store.selectedID != repo.id { store.selectedID = repo.id }
+        guard let repo = owner ?? store.activeWorkingCopy else { return }
+        if store.selectedID != repo.id, store.repos.contains(where: { $0.id == repo.id }) { store.selectedID = repo.id }
         main.reveal(.reader)
         reader.open(kind, path: path, in: repo, keep: keep, line: line, anchor: anchor)
     }
 
     /// The tree and the changes list highlight what the reader has in front.
     private func syncOpenPath() {
-        guard let tab = reader.active, let repo = reader.repo, repo.id == store.activeRepo?.id, let root = reader.rootPath,
+        guard let tab = reader.active, let repo = reader.repo, repo.id == store.activeWorkingCopy?.id, let root = reader.rootPath,
               let inside = ReaderPaths.relative(tab.path, to: root)
         else {
             if files.openPath != nil { files.openPath = nil }
@@ -546,9 +577,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         chat.focusComposer()
     }
 
+    /// Session ▸ New Session (⌘N): the sheet that asks for the first message, the model and whether it gets a branch.
     @objc func newSession(_ sender: Any?) {
-        main.reveal(.conversation)
-        chat.newSession()
+        presentNewSession()
+    }
+
+    /// Session ▸ Split Off Session: a new session that starts knowing the one in front.
+    @objc func splitOffSession(_ sender: Any?) {
+        guard let record = chat.current?.record else { return }
+        presentNewSession(parent: record)
+    }
+
+    /// Session ▸ Finish Session: puts a session on its own branch aside, its worktree too when nothing would be lost.
+    @objc func finishSessionInFront(_ sender: Any?) {
+        guard let record = chat.current?.record else { return }
+        finishSession(record)
     }
 
     /// Session ▸ Archive Session: puts the session in front aside, under Earlier Sessions.

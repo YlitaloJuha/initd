@@ -4,9 +4,11 @@ import Combine
 struct Repo: Identifiable, Hashable {
     let url: URL
     var branch: String?
+    /// A worktree is named for its repo, not for its folder.
+    var nameOverride: String?
 
     var id: String { url.path }
-    var name: String { url.lastPathComponent }
+    var name: String { nameOverride ?? url.lastPathComponent }
 }
 
 /// Every repo under one workspace folder. Scanning reads `.git/HEAD` directly, so it never spawns a process.
@@ -19,6 +21,11 @@ final class WorkspaceStore: ObservableObject {
     @Published var mode: SidebarMode = .repos
     /// A session to show the next time the selected repo is shown (a session row in another repo was clicked).
     var pendingSessionID: String?
+    /// The worktree of the session in front, when it has one of its own (`MainWindowController.followWorkingCopy`).
+    @Published var sessionWorkingCopy: Repo?
+    /// Where files are read and git runs for what is in front: the session's own worktree, else the repo's folder.
+    /// The session list, the repo picker and Health stay with the repo (`activeRepo`).
+    var activeWorkingCopy: Repo? { sessionWorkingCopy ?? activeRepo }
     /// Path of the home repo; an empty string means "none", nil means "pick the repo called home".
     @Published private(set) var homeID: Repo.ID? = UserDefaults.standard.string(forKey: "homeRepo")
 

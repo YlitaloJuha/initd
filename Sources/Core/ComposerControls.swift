@@ -175,9 +175,14 @@ extension SessionAssembler {
 
     /// The whole argument list of a `claude` process: the base flags, the session to resume, the assembled launch
     /// (one `--settings`, one `--permission-mode`, model and effort) and any extra flags for testing.
-    static func processArguments(resume sessionID: String?, launch: SessionLaunch, extra: [String] = []) -> [String] {
+    /// `fork`: resume a copy of the session under a new id (a session split off from another), leaving the original
+    /// as it was.
+    static func processArguments(resume sessionID: String?, fork: Bool = false, launch: SessionLaunch, extra: [String] = []) -> [String] {
         var arguments = baseArguments
-        if let sessionID, !sessionID.isEmpty { arguments += ["--resume", sessionID] }
+        if let sessionID, !sessionID.isEmpty {
+            arguments += ["--resume", sessionID]
+            if fork { arguments.append("--fork-session") }
+        }
         return arguments + launch.arguments + extra
     }
 }

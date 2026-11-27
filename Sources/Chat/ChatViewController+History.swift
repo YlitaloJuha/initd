@@ -52,11 +52,19 @@ extension ChatViewController {
             conversation.record.archived = true
             drop(conversation)
         } else {
-            var record = record
+            var record = sessions.record(record.id) ?? record // as it is now, not as the caller last saw it
             record.archived = true
             sessions.update(record)
         }
         onActivity?()
+    }
+
+    /// The session's worktree was removed (Finish): it is an ordinary session in the repo's folder from now on, and
+    /// keeps its branch's name for the record.
+    func worktreeRemoved(_ id: String) {
+        guard var record = conversations[id]?.record ?? sessions.record(id) else { return }
+        record.workingCopy = record.repo
+        if let conversation = conversations[id] { conversation.record = record } else { sessions.update(record) }
     }
 
     /// Renames a session; an empty name gives it back its first message as title.

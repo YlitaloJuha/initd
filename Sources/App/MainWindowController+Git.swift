@@ -14,24 +14,26 @@ extension MainWindowController {
         if store.selectedID != repo.id { store.selectedID = repo.id }
         DispatchQueue.main.async {
             self.showSelection()
-            guard let target = self.chat.current?.target else { return }
-            guard !self.isClaudeWorking(in: repo) else {
-                self.note("Not pushed: Claude is working in this repo. Push when it has finished.", in: target)
+            // The session's own branch when it has one: its worktree is where that branch is checked out.
+            guard let target = self.chat.current?.target, let place = self.store.activeWorkingCopy else { return }
+            guard !self.isClaudeWorking(in: place) else {
+                self.note("Not pushed: Claude is working here. Push when it has finished.", in: target)
                 return
             }
-            guard PushState.shared.begin(repo.id) else { return } // already pushing
+            guard PushState.shared.begin(place.id) else { return } // already pushing
             Task { @MainActor in
-                let outcome = await GitPush.run(in: repo.url)
-                PushState.shared.end(repo.id)
+                let outcome = await GitPush.run(in: place.url)
+                PushState.shared.end(place.id)
                 self.note(outcome.text, in: target)
                 self.refreshChanges()
             }
         }
     }
 
-    /// True while a conversation about this repo has a turn running, or is waiting for an answer.
+    /// True while a session working in this folder (a repo's own, or a session's worktree) has a turn running, or is
+    /// waiting for an answer.
     func isClaudeWorking(in repo: Repo) -> Bool {
-        chat.conversations.values.contains { $0.target.repo.id == repo.id && $0.isRunning }
+        chat.conversations.values.contains { $0.target.workingCopy.path == repo.url.path && $0.isRunning }
     }
 
     /// A note in the repo's own conversation, even if another one has come to the front in the meantime.
@@ -83,9 +85,13 @@ extension MainWindowController: NSMenuItemValidation {
         // Undo Last Turn: only the latest turn, not while one runs, and only while its Claude session is open.
         if item.action == #selector(undoLastTurn(_:)) { return main.overlay == nil && chat.canUndoLastTurn }
         if item.action == #selector(archiveSession(_:)) { return main.overlay == nil && chat.current.map { !$0.record.isEmpty } == true }
+        if item.action == #selector(splitOffSession(_:)) {
+            return main.overlay == nil && chat.current.map { !$0.record.isEmpty && !$0.target.isReadOnly } == true
+        }
+        if item.action == #selector(finishSessionInFront(_:)) { return main.overlay == nil && chat.current?.record.hasOwnWorkingCopy == true }
         if item.action == #selector(reviewLastTurn(_:)) || item.action == #selector(showDecisions(_:)) { return main.overlay == nil && chat.current != nil }
         guard item.action == #selector(pushBranch(_:)) else { return true }
-        guard let repo = store.activeRepo else { return false }
+        guard let repo = store.activeWorkingCopy else { return false }
         return !isClaudeWorking(in: repo) && !PushState.shared.pushing.contains(repo.id)
     }
 }

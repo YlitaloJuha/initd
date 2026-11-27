@@ -96,6 +96,17 @@ final class ComposerControlsTests: XCTestCase {
         XCTAssertEqual(value(after: "--permission-mode", in: argv), "plan")
     }
 
+    /// A split-off session resumes a copy of its parent: `--fork-session` goes with `--resume`, and never alone.
+    func testForkGoesOnlyWithResume() {
+        let inputs = SessionInputs(repoName: "demo", repoPath: "/Users/dev/demo", homePath: nil, readOnly: nil)
+        let launch = SessionAssembler.launch(inputs, LaunchOptions(permissionMode: "default"))
+        let forked = SessionAssembler.processArguments(resume: "parent-1", fork: true, launch: launch)
+        XCTAssertEqual(value(after: "--resume", in: forked), "parent-1")
+        XCTAssertTrue(forked.contains("--fork-session"))
+        XCTAssertFalse(SessionAssembler.processArguments(resume: nil, fork: true, launch: launch).contains("--fork-session"))
+        XCTAssertFalse(SessionAssembler.processArguments(resume: "parent-1", launch: launch).contains("--fork-session"))
+    }
+
     func testConversationMetaRoundTrip() throws {
         let meta = ConversationMeta(model: "claude-sonnet-5-5", effort: "high")
         let data = try JSONEncoder().encode(meta)

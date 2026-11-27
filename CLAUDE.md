@@ -64,7 +64,8 @@ line in both directions), `-open "send:<text>"` (a second message), `-open newSe
 (then `reviewby:file`, `reviewunfold:chapter-2`); use a fresh `INITD_WS`, since the fake turn edits the fixture repo.
 The retro on Home without a model: `-retroFixture "$PWD/scripts/fixtures/retro" -open retro -repo demo` (saved conversations
 and a recorded answer). Sessions: `-open sessions` (a made-up list: a split-off session, a read-only one, two put aside),
-`earlier` (unfolds them), `repomenu:<file>` (the repo menu as text). Pictures of things a screenshot can't catch:
+`earlier` (unfolds them), `repomenu:<file>` (the repo menu as text), `sessionsheet` (the new-session sheet), `splitoff`,
+`startsession:<branch>|<message>` (starts one as the sheet would: a worktree in `.claude/worktrees/` when a branch is named). Pictures of things a screenshot can't catch:
 `iconsheet:<file.png>` (every icon), `tipsheet:<file.png>` (tooltips with their keycaps). Fixtures are real recorded lines
 with paths rewritten to `/Users/dev`; a test fails if one contains another home path.
 

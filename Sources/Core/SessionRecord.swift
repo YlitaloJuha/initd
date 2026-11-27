@@ -33,6 +33,9 @@ struct SessionRecord: Codable, Equatable, Identifiable {
     var author: String?
     /// The agent's own session id, to resume it.
     var cliSessionID: String?
+    /// For a session split off from another: the parent's agent session, copied (forked) on the first launch so this
+    /// one starts knowing the conversation so far. Cleared once this session has an id of its own.
+    var forkFrom: String?
     /// Put aside: listed under Earlier, its process ended.
     var archived: Bool
     /// How many messages the user sent.
@@ -66,13 +69,15 @@ struct SessionRecord: Codable, Equatable, Identifiable {
     var isReadOnly: Bool { readOnlyRef != nil }
     /// True when the session runs in a worktree of its own, not in the repo's folder.
     var hasOwnWorkingCopy: Bool { workingCopy != repo }
-    /// Nothing sent yet: a draft that is never written to disk.
-    var isEmpty: Bool { turns == 0 && title.isEmpty }
+    /// Nothing sent yet and nothing made for it: a draft that is never written to disk. A session with a worktree of
+    /// its own is kept from the start, so its folder is never forgotten.
+    var isEmpty: Bool { turns == 0 && title.isEmpty && !hasOwnWorkingCopy }
 
     /// What the sidebar calls it.
     var displayTitle: String {
         if !title.isEmpty { return title }
         if let readOnlyRef { return readOnlyRef }
+        if let branch, hasOwnWorkingCopy { return branch }
         return "New session"
     }
 

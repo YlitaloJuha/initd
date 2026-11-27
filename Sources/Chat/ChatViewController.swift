@@ -231,6 +231,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         // The house rules and the read-only notice show in the empty conversation, and go into the transcript
         // above the first message (`startTurn`).
         _ = restore(conversation)
+        // Split off and not yet started: its first launch takes a copy of the parent's Claude session.
+        if record.cliSessionID == nil, let parent = record.forkFrom { conversation.session.resume(parent, fork: true) }
         return conversation
     }
 

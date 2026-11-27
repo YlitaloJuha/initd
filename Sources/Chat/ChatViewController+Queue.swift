@@ -123,6 +123,24 @@ extension ChatViewController {
         }
     }
 
+    /// A turn ended in a folder other sessions share: the first session waiting there goes now (`SessionOrder.blocking`).
+    func wakeSessionsWaiting(after conversation: Conversation) {
+        guard !conversation.isRunning, !conversation.target.isReadOnly else { return }
+        let folder = conversation.target.workingCopy
+        guard let next = conversations.values.first(where: { other in
+                  other !== conversation && !other.isRunning && !other.target.isReadOnly && other.target.workingCopy == folder
+                      && !other.queue.held && other.queue.visible.contains { $0.state == .waiting }
+              }),
+              let first = next.queue.visible.first(where: { $0.state == .waiting }),
+              let item = next.queue.remove(first.id)
+        else { return }
+        if next === current { refreshQueue() }
+        DispatchQueue.main.async { [weak self, weak next] in
+            guard let self, let next else { return }
+            self.send(item.text, remote: item.remote, in: next)
+        }
+    }
+
     func queueProcessEnded(_ conversation: Conversation) {
         conversation.queue.processEnded()
         if conversation === current { refreshQueue() }

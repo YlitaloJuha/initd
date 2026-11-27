@@ -56,9 +56,14 @@ final class ClaudeSession {
     deinit { process?.terminate() }
 
     /// Continue an earlier conversation: the next launch of the process resumes this session.
-    func resume(_ id: String) {
-        if process == nil { sessionID = id }
+    func resume(_ id: String, fork: Bool = false) {
+        guard process == nil else { return }
+        sessionID = id
+        forking = fork
     }
+
+    /// The next launch resumes a copy of `sessionID` under a new id; cleared once the CLI says which.
+    private var forking = false
 
     /// Looks in the usual install locations; a GUI app does not inherit the shell's PATH.
     /// Debug builds take `-claudeExecutable <path>` first, so a fake CLI can stand in for tests and screenshots.
@@ -200,7 +205,7 @@ final class ClaudeSession {
         // asked afresh each time so a relaunch follows what the user chose since.
         // `-claudeArguments "--debug"` passes extra flags to every session, for testing.
         let extra = (UserDefaults.standard.string(forKey: "claudeArguments") ?? "").split(separator: " ").map(String.init)
-        let arguments = SessionAssembler.processArguments(resume: sessionID, launch: launch(permissionMode), extra: extra)
+        let arguments = SessionAssembler.processArguments(resume: sessionID, fork: forking, launch: launch(permissionMode), extra: extra)
 
         let process = Process()
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
@@ -263,6 +268,7 @@ final class ClaudeSession {
                 sawInit = true
                 unconfirmed = []
                 if !info.sessionID.isEmpty { sessionID = info.sessionID }
+                forking = false // the copy has its own id now; a relaunch resumes that
             case .turnDone:
                 turnOpen = false
             case .commandLifecycle(_, "started"):

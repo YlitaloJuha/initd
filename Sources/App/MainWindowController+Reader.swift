@@ -141,7 +141,7 @@ extension MainWindowController {
     /// `snapshot:[<seconds>|]<file.png>` draws the window into a file: both for when the display is asleep or the
     /// accessibility API cannot see into a background window. `statusdemo` fills Claude's status bar slots.
     func readerLaunchAction(_ name: String, _ argument: String) -> Bool {
-        let repo = store.activeRepo
+        let repo = store.activeWorkingCopy
         func url(_ path: String) -> URL? { repo.map { $0.url.appendingPathComponent(path) } }
         switch name {
         case "file", "preview":

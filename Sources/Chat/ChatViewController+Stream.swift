@@ -153,6 +153,7 @@ extension ChatViewController {
         if footer != nil { recordTurn(in: conversation, durationMs: footer?.durationMs) } // ChatViewController+Review.swift
         // A queued message going out next means the work is not done yet: no "done" notice.
         let continues = queueAfterTurn(stopped ? .stopped : (result.isError || error != nil) ? .failed : .succeeded, in: conversation)
+        if !continues { wakeSessionsWaiting(after: conversation) }
         if !result.isError && result.localCommand == nil && !continues {
             onAttention?("\(conversation.target.repo.name) is done", lastLine(of: conversation), conversation.target.id, false)
         }

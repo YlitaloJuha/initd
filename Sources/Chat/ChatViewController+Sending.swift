@@ -38,6 +38,16 @@ extension ChatViewController {
             enqueue(prompt, remote: remote, in: conversation)
             return
         }
+        // Sessions in the repo's own folder take turns: this one waits while another works there.
+        let running = conversations.values.filter(\.isRunning).map { ($0.target.id, $0.target.workingCopy.path, $0.target.isReadOnly) }
+        if let blocker = SessionOrder.blocking(conversation.target.id, workingCopy: conversation.target.workingCopy.path,
+                                               readOnly: conversation.target.isReadOnly, running: running),
+           let other = conversations[blocker] {
+            enqueue(prompt, remote: remote, in: conversation)
+            add(.note(kind: .info, text: "Waits for “\(other.record.displayTitle)” to finish: sessions in the repo's own folder take turns. "
+                + "A session on its own branch runs beside them."), to: conversation, forceScroll: conversation === current)
+            return
+        }
         // A slash command goes out alone; what was pinned waits for the next real message.
         let outgoing = prompt.hasPrefix("/") ? nil : outgoingContext(for: conversation)
         append(prompt + "\n", ChatStyle.prompt, to: conversation, forceScroll: true)

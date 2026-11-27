@@ -54,6 +54,19 @@ extension MainWindowController {
         case "newSession": chat.newSession() // as Session ▸ New Conversation, also while a turn runs: archives this one
         case "history": chat.previewHistory() // three made-up earlier conversations, listed by the empty conversation
         case "sessions": chat.previewSessions() // a made-up list in the sidebar: a split-off session, a read-only one, two put aside
+        case "sessionsheet": presentNewSession() // the new-session sheet, as ⌘N
+        case "splitoff": splitOffSession(nil) // the sheet, split off from the session in front
+        case "startsession": // "startsession:<branch>|<message>": starts one as the sheet would; no branch when <branch> is empty
+            let bits = argument.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard let repo = store.activeRepo else { break }
+            let branch = bits.first.flatMap { $0.isEmpty ? nil : $0 }
+            Task { @MainActor in
+                let base = repo.branch ?? "HEAD"
+                if let problem = await self.startSession(NewSessionModel.Request(
+                    repo: repo, parent: nil, message: bits.count > 1 ? bits[1] : "", model: nil, effort: nil, branch: branch.map { ($0, base) })) {
+                    NSLog("startsession: %@", problem)
+                }
+            }
         case "earlier": sidebarActions.showEarlier = true // unfolds Earlier in the sidebar
         case "repomenu": writeRepoMenuReport(to: argument) // "repomenu:<file>": the repo menu's items as text (a menu can't be pictured)
         case "reopen": chat.previewReopen(argument) // "reopen:2": the second most recent earlier conversation
