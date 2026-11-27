@@ -43,13 +43,15 @@ struct Hex: Hashable {
 enum Swatch {
     // MARK: Surfaces
 
-    /// The editor island: the file viewer, overview screens, the conversation.
+    /// The centre island (the conversation, overview screens) and the editor.
     static let background = Hex(dark: 0x1E1F22, light: 0xFFFFFF)
-    /// Tool-window islands: the panels left, right and below the editor.
-    static let side = Hex(dark: 0x292B2E, light: 0xF8F8F8)
+    /// Tool-window islands: the panels left, right and below. In dark the same grey as the centre, as JetBrains Air
+    /// draws its session list and its conversation; the frame around them is what sets them apart.
+    static let side = Hex(dark: 0x1E1F22, light: 0xF8F8F8)
     /// The frame behind the islands: the toolbar, the tool-window strips, the status bar and the gaps between the
-    /// islands. At least 1.2:1 from both island fills, so each island reads as its own shape.
-    static let frame = Hex(dark: 0x0A0A0B, light: 0xE0E0E0)
+    /// islands. A step lighter than the islands, as Air's toolbar is (not a near-black), and at least 1.2:1 from
+    /// both island fills, so each island reads as its own shape.
+    static let frame = Hex(dark: 0x2D2F33, light: 0xE0E0E0)
     /// Composer, palette, popovers, flat fields, cards.
     static let raised = Hex(dark: 0x2E3034, light: 0xF3F3F3)
     /// Fill of secondary buttons and tags.
@@ -160,8 +162,10 @@ enum SavedColour {
     /// Text colours a transcript may contain, in the order a match is tried. `Theme` adds the syntax colours.
     static let inks: [Hex] = [Swatch.text, Swatch.strong, Swatch.muted, Swatch.faint, Swatch.accent, Swatch.link, Swatch.added, Swatch.removed, Swatch.modified]
     /// Fill colours a transcript may contain.
+    /// Not `side`: a transcript never paints it, and in dark it is the background's grey, so the two could not be told
+    /// apart when read back.
     static let fills: [Hex] = [
-        Swatch.background, Swatch.side, Swatch.raised, Swatch.codeBackground, Swatch.selection, Swatch.border, Swatch.inputBorder, Swatch.promptFill, Swatch.accentWash,
+        Swatch.background, Swatch.raised, Swatch.codeBackground, Swatch.selection, Swatch.border, Swatch.inputBorder, Swatch.promptFill, Swatch.accentWash,
     ]
 
     /// Text colours that earlier builds wrote, and the token that now stands for each.
@@ -177,7 +181,7 @@ enum SavedColour {
         0x2F3133: Swatch.selection, 0xE8E8E8: Swatch.selection,
         0xFAF2EF: Swatch.accentWash, // light, before the wash was derived (Nov 2026)
         // dark, VS Code Dark Modern, before the Islands palette (Nov 2026)
-        0x1F1F1F: Swatch.background, 0x181818: Swatch.side, 0x252526: Swatch.raised, 0x2C2C2C: Swatch.codeBackground,
+        0x1F1F1F: Swatch.background, 0x181818: Swatch.background, 0x252526: Swatch.raised, 0x2C2C2C: Swatch.codeBackground,
         0x37373D: Swatch.selection, 0x2B2B2B: Swatch.border, 0x3D3D3D: Swatch.inputBorder, 0x282828: Swatch.promptFill,
         0x352A26: Swatch.accentWash,
     ]

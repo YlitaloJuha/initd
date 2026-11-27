@@ -24,10 +24,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     var shiftMonitor: Any?
     /// The bottom tool window gets its first height when it first opens; after that it keeps the user's.
     var bottomSized = false
+    /// The right tool window (usually the editor) gets its width the first time it opens in a launch.
+    var rightSized = false
     /// The open file's path, kept while the reader is out of view so the status bar can show it again.
     var readerPath: [Crumb] = []
-    /// The reader, the ways in, or an overview screen over them.
+    /// The centre: the conversation, or an overview screen over it.
     let main: MainAreaViewController
+    /// The editor tool window: the reader, or the ways in while no file is open.
+    let editor: EditorViewController
     let reader: ReaderViewController
     let root: WindowRootViewController
     /// The status bar's slots. Claude's slots are set by the packages that know them (see `StatusBarModel`).
@@ -84,12 +88,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         })
         let reader = ReaderViewController()
         let homeRepo = PaneHost(rootView: HomeView(store: store))
-        let main = MainAreaViewController(reader: reader, overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .health: Self.makeHealthPane(workspace: store, activity: activity)])
+        let main = MainAreaViewController(reader: reader, conversation: chat,
+                                          overlays: [.desk: desk, .home: home, .homeRepo: homeRepo, .health: Self.makeHealthPane(workspace: store, activity: activity)])
         let mainItem = NSSplitViewItem(viewController: main)
         mainItem.minimumThickness = Metric.paneMinWidth
         mainItem.holdingPriority = .defaultLow - 1
+        let editor = EditorViewController(reader: reader)
 
-        // Below the editor: run output and problems.
+        // Below the conversation: run output and problems.
         let runOutput = RunOutputViewController()
         let problems = PaneHost(rootView: ProblemsPanel { NSApp.sendAction(#selector(MainWindowController.showHealth(_:)), to: nil, from: nil) })
         let bottomPanel = ToolPanelHost([.run: runOutput, .problems: problems])
@@ -98,7 +104,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         bottomItem.canCollapse = true
         bottomItem.holdingPriority = .defaultLow + 1
 
-        // The editor above the bottom tool window, as one column between the left and right ones.
+        // The conversation above the bottom tool window, as one column between the left and right ones.
         let centre = IslandSplitViewController()
         centre.splitView = FlatSplitView()
         centre.splitView.isVertical = false
@@ -109,14 +115,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         centreItem.minimumThickness = Metric.paneMinWidth
         centreItem.holdingPriority = .defaultLow - 1
 
-        // Right of the editor: Claude, pins and the browser.
+        // Right of the conversation: the editor, pins and the browser.
         let pins = PinStore()
         let pinned = PaneHost(rootView: PinsPanel(
             store: pins,
             openFile: { NotificationCenter.default.post(name: .openFile, object: $0) },
             openPage: { [weak browser] in browser?.load($0) }
         ))
-        let rightPanel = ToolPanelHost([.chat: chat, .pins: pinned, .browser: browser])
+        let rightPanel = ToolPanelHost([.editor: editor, .pins: pinned, .browser: browser])
         let rightItem = NSSplitViewItem(viewController: rightPanel)
         rightItem.minimumThickness = Metric.rightPanelMin
         rightItem.canCollapse = true
@@ -132,9 +138,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
         let tools = ToolWindowState()
         let stripActions = StripActions()
-        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.files, .changes, .sessions], bottom: [.run, .problems], showsPullRequests: true,
+        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .changes], bottom: [.run, .problems], showsPullRequests: true,
                                                      toggle: { stripActions.toggle?($0) }, pullRequests: { stripActions.pullRequests?() }))
-        let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.chat, .pins, .browser], toggle: { stripActions.toggle?($0) }))
+        let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.editor, .pins, .browser], toggle: { stripActions.toggle?($0) }))
         let root = WindowRootViewController(split: split, leftStrip: leftStrip.view, rightStrip: rightStrip.view, status: status)
         let window = NSWindow(contentViewController: root)
         // Flat black chrome: the toolbar on the frame. The title stays out of it so the widgets never move; the repo
@@ -165,6 +171,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.tools = tools
         self.stripActions = stripActions
         self.main = main
+        self.editor = editor
         self.reader = reader
         self.root = root
         self.status = status
@@ -474,6 +481,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self?.updateFileStatus()
         }
         reader.onChange = { [weak self] in
+            self?.editor.update()
             self?.main.update()
             self?.syncOpenPath()
         }

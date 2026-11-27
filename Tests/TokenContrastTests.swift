@@ -166,7 +166,8 @@ final class TokenContrastTests: XCTestCase {
             // Dark Modern, before the Islands palette.
             (0xCCCCCC, S.text, false), (0xE6E6E6, S.strong, false), (0xA1A1A1, S.muted, false), (0x878787, S.faint, false),
             (0x4DAAFC, S.link, false), (0xE06C75, S.removed, false),
-            (0x1F1F1F, S.background, true), (0x181818, S.side, true), (0x252526, S.raised, true), (0x2C2C2C, S.codeBackground, true),
+            // The old sidebar grey maps to the background: transcripts never paint `side` (see `SavedColour.fills`).
+            (0x1F1F1F, S.background, true), (0x181818, S.background, true), (0x252526, S.raised, true), (0x2C2C2C, S.codeBackground, true),
             (0x37373D, S.selection, true), (0x2B2B2B, S.border, true), (0x3D3D3D, S.inputBorder, true), (0x282828, S.promptFill, true),
             (0x352A26, S.accentWash, true),
         ]

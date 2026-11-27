@@ -27,11 +27,13 @@ import CoreGraphics
 //   Tooltips     .tip("Text", action: #selector(…)) in SwiftUI, view.addTip(…) in AppKit: our panel, with the menu
 //                command's shortcut as keycaps. Never .help() or toolTip for something with a shortcut.
 //   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette ·
-//                island 8 the editor and tool windows. They are islands on the frame, Metric.islandGap (6) apart;
-//                sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
-//   Layout       JetBrains style: main toolbar (repo, branch, search everywhere, run) on the frame; tool-window
-//                strips (Metric.toolStrip) on both edges; one tool window per side (left, right, bottom) around the
-//                editor island; status bar along the foot.
+//                island 8 the conversation and tool windows. They are islands on the frame, Metric.islandGap (6)
+//                apart; sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
+//   Layout       JetBrains Air style: main toolbar (repo, branch, search everywhere, run) on the frame; tool-window
+//                strips (Metric.toolStrip) on both edges; the conversation is the centre island, with one tool window
+//                per side around it (sessions, project or commit left; the editor, pins or browser right; run or
+//                problems below). The editor opens with the first file and folds away with the last tab; status bar
+//                along the foot.
 //   Motion       Motion.<duration> with Animation.token(curve, duration). Check reduce motion: fade instead of move.
 //
 // RULES
@@ -116,9 +118,10 @@ enum Metric {
     static let leftPanelMax: CGFloat = 420
     static let rightPanelMin: CGFloat = 320
     static let bottomPanelMin: CGFloat = 120
-    /// The size each side's tool window opens at the first time, before the user has dragged it.
+    /// The size each side's tool window opens at the first time, before the user has dragged it. The right one (the
+    /// editor) takes a share of the window, since code wants room beside the conversation.
     static let leftPanelWidth: CGFloat = 240
-    static let rightPanelWidth: CGFloat = 360
+    static let editorShare: CGFloat = 0.42
     static let bottomPanelHeight: CGFloat = 200
     /// The main toolbar's widgets (repo, branch, run configuration, search everywhere): their height, the widest a
     /// widget's name runs before it truncates, and the search field's width.

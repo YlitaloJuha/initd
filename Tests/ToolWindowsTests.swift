@@ -3,27 +3,29 @@ import XCTest
 final class ToolWindowsTests: XCTestCase {
     // MARK: Layout
 
-    func testOpensWithTheProjectAndClaude() {
+    func testOpensWithSessionsAndNoEditor() {
         let layout = ToolWindowLayout()
-        XCTAssertEqual(layout[.left], .files)
-        XCTAssertEqual(layout[.right], .chat)
+        XCTAssertEqual(layout[.left], .sessions)
+        XCTAssertNil(layout[.right], "the editor opens with the first file")
+        XCTAssertEqual(layout.remembered(.right), .editor)
         XCTAssertNil(layout[.bottom])
     }
 
     func testShowingAToolReplacesTheOneOnItsSide() {
         var layout = ToolWindowLayout()
+        layout.show(.editor)
         layout.show(.changes)
         XCTAssertEqual(layout[.left], .changes)
-        XCTAssertFalse(layout.isShown(.files))
-        XCTAssertEqual(layout[.right], .chat, "other sides stay as they were")
+        XCTAssertFalse(layout.isShown(.sessions))
+        XCTAssertEqual(layout[.right], .editor, "other sides stay as they were")
     }
 
     func testPressingTheShownToolHidesItsSide() {
         var layout = ToolWindowLayout()
-        layout.toggle(.files)
-        XCTAssertNil(layout[.left])
         layout.toggle(.sessions)
-        XCTAssertEqual(layout[.left], .sessions)
+        XCTAssertNil(layout[.left])
+        layout.toggle(.files)
+        XCTAssertEqual(layout[.left], .files)
     }
 
     func testTogglingASideBringsBackItsLastTool() {

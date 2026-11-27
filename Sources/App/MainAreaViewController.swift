@@ -1,30 +1,33 @@
 import AppKit
 import SwiftUI
 
-/// The editor island: the reader (tabs, breadcrumb, document), the ways in when no file is open, or an overview
-/// screen over it (Home, pull requests, health).
+/// The centre island, JetBrains Air style: the conversation, or an overview screen over it (Home, pull requests,
+/// health). Code is not here: the reader lives in the editor tool window on the right (`EditorViewController`),
+/// which opens when a file or diff opens and folds away when its last tab closes.
 ///
-/// The conversation lives in the right tool window (Claude). This keeps the reader-and-conversation vocabulary the
-/// rest of the window speaks (`reveal(.conversation)`, `visible`, Reader Only) and passes the conversation's part to
-/// the window through `conversationShown` and `showConversation`.
+/// This keeps the reader-and-conversation vocabulary the rest of the window speaks (`reveal(.reader)`, `visible`,
+/// Reader Only) and passes the editor's part to the window through `editorShown` and `showEditor`.
 final class MainAreaViewController: NSViewController {
     enum Overlay: Hashable { case desk, home, homeRepo, health }
 
     let reader: ReaderViewController
+    private let conversation: NSViewController
     private let overlays: [Overlay: NSViewController]
-    private let empty = PaneHost(rootView: EditorEmptyState())
 
     /// The overview screen in front, if any.
     private(set) var overlay: Overlay?
     private(set) var visible = ReaderLayout.Visible(reader: false, conversation: true)
     /// Called when the reader or the conversation appears or goes.
     var onVisibilityChange: (() -> Void)?
-    /// Whether the Claude tool window shows, and a way to show or hide it. Set by the window controller.
-    var conversationShown: () -> Bool = { true }
-    var showConversation: (Bool) -> Void = { _ in }
+    /// Whether the editor tool window shows, and a way to show or hide it. Set by the window controller.
+    var editorShown: () -> Bool = { false }
+    var showEditor: (Bool) -> Void = { _ in }
+    /// Whether the reader had tabs at the last update, so closing the last one can fold the editor away.
+    private var hadTabs = false
 
-    init(reader: ReaderViewController, overlays: [Overlay: NSViewController]) {
+    init(reader: ReaderViewController, conversation: NSViewController, overlays: [Overlay: NSViewController]) {
         self.reader = reader
+        self.conversation = conversation
         self.overlays = overlays
         super.init(nibName: nil, bundle: nil)
     }
@@ -33,62 +36,88 @@ final class MainAreaViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func loadView() {
-        let root = FlatView(Theme.background)
-        for child in [reader, empty] + Array(overlays.values) {
+        // The conversation is held by frame, not by constraints: the composer's preferred width must not widen the
+        // island or the window (see `FrameHostView`).
+        let root = FrameHostView(fill: Theme.background)
+        addChild(conversation)
+        root.host(conversation.view)
+        for child in overlays.values {
             addChild(child)
-            child.view.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(child.view)
-            NSLayoutConstraint.activate([
-                child.view.topAnchor.constraint(equalTo: root.topAnchor),
-                child.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-                child.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-                child.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            ])
+            child.view.isHidden = true
+            root.host(child.view)
         }
-        for controller in overlays.values { controller.view.isHidden = true }
         view = root
-        apply()
     }
 
     // MARK: What shows
 
-    /// An overview screen over the editor, or nil for the reader.
+    /// An overview screen over the conversation, or nil for the conversation.
     func show(_ overlay: Overlay?) {
         loadViewIfNeeded()
         self.overlay = overlay
         for (kind, controller) in overlays { controller.view.isHidden = kind != overlay }
+        conversation.view.isHidden = overlay != nil
         update()
     }
 
-    /// Brings the reader or the conversation into view: the conversation opens the Claude tool window.
+    /// Brings the reader or the conversation into view: the reader opens the editor tool window; the conversation is
+    /// always the centre.
     func reveal(_ pane: ReaderLayout.Focus) {
-        if pane == .conversation, !conversationShown() { showConversation(true) }
+        if pane == .reader, !editorShown() { showEditor(true) }
         update()
     }
 
-    /// View ▸ Reader Only: hide or show the Claude tool window.
+    /// View ▸ Reader Only, now "editor beside the conversation or not": hide or show the editor tool window.
     func toggleReaderOnly() {
-        showConversation(!conversationShown())
+        showEditor(!editorShown())
         update()
     }
 
-    /// True while the reader is showing and the conversation is not.
-    var conversationHidden: Bool { overlay == nil && visible.reader && !visible.conversation }
+    /// The conversation is the centre, so it is never hidden behind the reader.
+    var conversationHidden: Bool { false }
 
-    /// Works out what shows: the reader while it has tabs, the conversation while its tool window shows.
+    /// Works out what shows: the reader while the editor shows and has tabs; the conversation unless a screen
+    /// covers it. Closing the last tab folds the editor away.
     func update() {
         guard isViewLoaded else { return }
-        let next = ReaderLayout.Visible(reader: reader.hasTabs, conversation: conversationShown())
+        let hasTabs = reader.hasTabs
+        if hadTabs, !hasTabs, editorShown() { showEditor(false) }
+        hadTabs = hasTabs
+        let next = ReaderLayout.Visible(reader: hasTabs && editorShown(), conversation: overlay == nil)
         let changed = next != visible
         visible = next
-        apply()
         if changed { onVisibilityChange?() }
     }
+}
 
-    private func apply() {
-        let covered = overlay != nil
-        reader.view.isHidden = covered || !visible.reader
-        empty.view.isHidden = covered || visible.reader
+/// The editor tool window: the reader (tabs, breadcrumb, document), or the ways in while no file is open.
+final class EditorViewController: NSViewController {
+    let reader: ReaderViewController
+    private let empty = PaneHost(rootView: EditorEmptyState())
+
+    init(reader: ReaderViewController) {
+        self.reader = reader
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func loadView() {
+        let root = FrameHostView(fill: Theme.background)
+        for child in [reader, empty] {
+            addChild(child)
+            root.host(child.view)
+        }
+        view = root
+        update()
+    }
+
+    /// The reader while it has tabs, the empty state otherwise.
+    func update() {
+        guard isViewLoaded else { return }
+        reader.view.isHidden = !reader.hasTabs
+        empty.view.isHidden = reader.hasTabs
     }
 }
 

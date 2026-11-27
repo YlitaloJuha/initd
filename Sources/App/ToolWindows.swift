@@ -141,8 +141,18 @@ final class ToolPanelHost: NSViewController {
 /// like to be (the composer's preferred width) must not widen the island or the window. The split decides; the
 /// panel fits.
 final class FrameHostView: NSView {
+    private let fill: NSColor
+
+    init(fill: NSColor = Theme.side) {
+        self.fill = fill
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
     override func draw(_ dirtyRect: NSRect) {
-        Theme.side.setFill()
+        fill.setFill()
         bounds.fill()
     }
 

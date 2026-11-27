@@ -9,17 +9,17 @@ The human reads (files, diffs, rendered markdown) and Claude writes. It is not a
 2. Summaries before detail.
 3. Quiet until something needs you.
 4. Fast and light: native AppKit and SwiftUI, nothing blocks the main thread, no web views for interface.
-5. It looks like a JetBrains IDE in the Islands dark theme: a main toolbar (repo, branch, search everywhere, run) on
-   a near-black frame, tool-window strips on both edges, and the editor and each tool window as rounded islands a
-   small gap apart, with Darcula syntax colours. Colours come only from `Theme`; no translucency, no system accent.
-   The orange accent is reserved for Claude and for things that need the user.
+5. It looks like JetBrains Air: the conversation is the centre, with sessions on the left and code opening on the
+   right when you open a file. A main toolbar (repo, branch, search everywhere, run) and tool-window strips sit on a
+   grey frame a step lighter than the rounded islands, with Darcula syntax colours. Colours come only from `Theme`;
+   no translucency, no system accent. The orange accent is reserved for Claude and for things that need the user.
 6. Deterministic where it can be: rules that must hold are code (for example `GitPolicy`), not prompt text.
 
 ## Map
 
 | Path | What lives there |
 | --- | --- |
-| `Sources/App` | Window, menus, settings, Cmd-K palette, launch options. The IDE frame: `MainToolbar.swift` (repo, branch, search everywhere, run widgets), `ToolWindows.swift` (strips, panel hosts, run output), `MainWindowController+ToolWindows.swift` (which tool window shows, ⇧⇧, the run widget; the rules are `Core/ToolWindowLayout.swift`), `MainAreaViewController.swift` (the editor island and the window's root). Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views) |
+| `Sources/App` | Window, menus, settings, Cmd-K palette, launch options. The IDE frame: `MainToolbar.swift` (repo, branch, search everywhere, run widgets), `ToolWindows.swift` (strips, panel hosts, run output), `MainWindowController+ToolWindows.swift` (which tool window shows, ⇧⇧, the run widget; the rules are `Core/ToolWindowLayout.swift`), `MainAreaViewController.swift` (the centre island with the conversation, the editor tool window, and the window's root). Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views) |
 | `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run` |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; records, order and storage in `Core/SessionRecord.swift`, `SessionStore.swift`) |
 | `Sources/Files` | File tree, run / run-with-parameters, changes list, file and diff viewer, syntax colours |

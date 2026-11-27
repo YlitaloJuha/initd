@@ -16,11 +16,11 @@ extension MainWindowController {
         stripActions.toggle = { [weak self] tool in self?.toggleTool(tool) }
         stripActions.pullRequests = { [weak self] in self?.togglePullRequests() }
 
-        // The Claude tool window is where the conversation shows.
-        main.conversationShown = { [weak self] in self?.tools.layout.isShown(.chat) ?? true }
-        main.showConversation = { [weak self] show in
+        // The conversation is the centre; code opens in the editor tool window on the right.
+        main.editorShown = { [weak self] in self?.tools.layout.isShown(.editor) ?? false }
+        main.showEditor = { [weak self] show in
             guard let self else { return }
-            if show { self.tools.layout.show(.chat) } else if self.tools.layout.isShown(.chat) { self.tools.layout.hide(.right) }
+            if show { self.tools.layout.show(.editor) } else if self.tools.layout.isShown(.editor) { self.tools.layout.hide(.right) }
         }
         // Code that picks a left tab by `store.mode` (Go ▸ Files, Reveal in Files) shows that tool window.
         store.$mode.sink { [weak self] mode in
@@ -79,18 +79,27 @@ extension MainWindowController {
         rightPanel.show(layout[.right])
         bottomPanel.show(layout[.bottom])
         let opensBottom = layout[.bottom] != nil && bottomItem.isCollapsed
+        let opensRight = layout[.right] != nil && rightItem.isCollapsed
+        // The editor's first opening is not animated: the animation would end at the old width, over the one we set.
+        let sizesRight = opensRight && !rightSized
         for (item, shown) in [(sidebarItem, layout[.left] != nil), (rightItem, layout[.right] != nil), (bottomItem, layout[.bottom] != nil)] where item.isCollapsed == shown {
-            if animate, !Theme.reduceMotion { item.animator().isCollapsed = !shown } else { item.isCollapsed = !shown }
+            let still = sizesRight && item === rightItem
+            if animate, !Theme.reduceMotion, !still { item.animator().isCollapsed = !shown } else { item.isCollapsed = !shown }
         }
         if opensBottom, !bottomSized {
             bottomSized = true
             DispatchQueue.main.async { [weak self] in self?.sizeBottomPanel() }
         }
+        if opensRight, !rightSized {
+            rightSized = true
+            DispatchQueue.main.async { [weak self] in self?.sizeRightPanel() }
+        }
         main.update()
     }
 
-    /// The first time the window opens, before any size was kept, the left and right tool windows take their usual
-    /// widths. Screenshot runs (`-windowSize`) always start from them, so pictures do not depend on the last run.
+    /// The first time the window opens, before any size was kept, the left tool window takes its usual width.
+    /// Screenshot runs (`-windowSize`) always start from it, so pictures do not depend on the last run. The right
+    /// one starts folded away and gets its width when it first opens (`sizeRightPanel`).
     private func applyDefaultSizes() {
         let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         let key = "toolWindowsSized"
@@ -99,7 +108,15 @@ extension MainWindowController {
         UserDefaults.standard.set(true, forKey: key)
         window?.layoutIfNeeded()
         split.setPosition(Metric.leftPanelWidth, ofDividerAt: 0)
-        split.setPosition(split.bounds.width - Metric.rightPanelWidth - split.dividerThickness, ofDividerAt: 1)    }
+    }
+
+    /// The editor opens at its usual share of the window, leaving the conversation its reading column.
+    private func sizeRightPanel() {
+        guard let split = (rightItem.viewController.parent as? NSSplitViewController)?.splitView else { return }
+        window?.layoutIfNeeded()
+        let width = max(Metric.rightPanelMin, (split.bounds.width * Metric.editorShare).rounded())
+        split.setPosition(split.bounds.width - width - split.dividerThickness, ofDividerAt: 1)
+    }
 
     private func sizeBottomPanel() {
         guard let split = (bottomItem.viewController.parent as? NSSplitViewController)?.splitView else { return }

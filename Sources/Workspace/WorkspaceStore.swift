@@ -18,8 +18,8 @@ final class WorkspaceStore: ObservableObject {
     @Published var selectedID: Repo.ID? {
         didSet { if selected != nil { lastRepoID = selectedID } }
     }
-    /// The left tool window opens on the project tree, as an IDE does.
-    @Published var mode: SidebarMode = .files
+    /// The left tool window opens on the sessions, as JetBrains Air does: the conversation is the centre.
+    @Published var mode: SidebarMode = .repos
     /// A session to show the next time the selected repo is shown (a session row in another repo was clicked).
     var pendingSessionID: String?
     /// The worktree of the session in front, when it has one of its own (`MainWindowController.followWorkingCopy`).

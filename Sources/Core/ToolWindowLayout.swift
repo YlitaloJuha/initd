@@ -1,13 +1,14 @@
 import Foundation
 
-/// The panels around the editor, JetBrains style: each belongs to one side of the window, and each side shows at
-/// most one at a time. A strip of icons on the window's edge shows or hides them.
+/// The panels around the conversation, JetBrains Air style: the conversation is always the centre, and each tool
+/// window belongs to one side of it. Each side shows at most one at a time; a strip of icons on the window's edge
+/// shows or hides them. Code is a tool window too (the editor, on the right), opened when you open a file.
 enum ToolWindow: String, CaseIterable, Codable {
-    // Left of the editor.
-    case files, changes, sessions
-    // Right of the editor.
-    case chat, pins, browser
-    // Below the editor.
+    // Left of the conversation.
+    case sessions, files, changes
+    // Right of the conversation.
+    case editor, pins, browser
+    // Below the conversation.
     case run, problems
 
     enum Side: String, CaseIterable, Codable { case left, right, bottom }
@@ -15,7 +16,7 @@ enum ToolWindow: String, CaseIterable, Codable {
     var side: Side {
         switch self {
         case .files, .changes, .sessions: return .left
-        case .chat, .pins, .browser: return .right
+        case .editor, .pins, .browser: return .right
         case .run, .problems: return .bottom
         }
     }
@@ -26,7 +27,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .files: return "Project"
         case .changes: return "Commit"
         case .sessions: return "Sessions"
-        case .chat: return "Claude"
+        case .editor: return "Editor"
         case .pins: return "Pins"
         case .browser: return "Browser"
         case .run: return "Run"
@@ -40,7 +41,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .files: return "folder"
         case .changes: return "arrow.triangle.branch"
         case .sessions: return "clock.arrow.circlepath"
-        case .chat: return "bubble.left"
+        case .editor: return "doc.text"
         case .pins: return "pin"
         case .browser: return "globe"
         case .run: return "play.fill"
@@ -55,10 +56,10 @@ struct ToolWindowLayout: Equatable {
     private var shown: [ToolWindow.Side: ToolWindow]
     private var last: [ToolWindow.Side: ToolWindow]
 
-    /// The layout a window opens with: the project tree on the left, Claude on the right, nothing below.
-    init(left: ToolWindow? = .files, right: ToolWindow? = .chat, bottom: ToolWindow? = nil) {
+    /// The layout a window opens with: sessions on the left, nothing on the right until a file opens, nothing below.
+    init(left: ToolWindow? = .sessions, right: ToolWindow? = nil, bottom: ToolWindow? = nil) {
         shown = [:]
-        last = [.left: .files, .right: .chat, .bottom: .run]
+        last = [.left: .sessions, .right: .editor, .bottom: .run]
         for tool in [left, right, bottom].compactMap({ $0 }) { show(tool) }
     }
 
