@@ -40,7 +40,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     /// The left tool window's content: Sessions, Project (files) or Commit (changes).
-    enum SidebarMode: Hashable { case repos, files, changes }
+    enum SidebarMode: Hashable { case repos, files, changes, branches, pullRequests }
 
     /// A sidebar row that is not a repo: the pull request desk.
     static let pullRequestsID = "initd.pull-requests"

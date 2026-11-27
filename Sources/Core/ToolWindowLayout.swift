@@ -5,7 +5,7 @@ import Foundation
 /// shows or hides them. Code is a tool window too (the editor, on the right), opened when you open a file.
 enum ToolWindow: String, CaseIterable, Codable {
     // Left of the conversation.
-    case sessions, files, changes
+    case sessions, files, changes, branches, pullRequests
     // Right of the conversation.
     case editor, pins, browser
     // Below the conversation.
@@ -15,7 +15,7 @@ enum ToolWindow: String, CaseIterable, Codable {
 
     var side: Side {
         switch self {
-        case .files, .changes, .sessions: return .left
+        case .files, .changes, .sessions, .branches, .pullRequests: return .left
         case .editor, .pins, .browser: return .right
         case .run, .problems: return .bottom
         }
@@ -27,6 +27,8 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .files: return "Project"
         case .changes: return "Commit"
         case .sessions: return "Sessions"
+        case .branches: return "Branches"
+        case .pullRequests: return "Pull Requests"
         case .editor: return "Editor"
         case .pins: return "Pins"
         case .browser: return "Browser"
@@ -39,8 +41,10 @@ enum ToolWindow: String, CaseIterable, Codable {
     var symbol: String {
         switch self {
         case .files: return "folder"
-        case .changes: return "arrow.triangle.branch"
+        case .changes: return "smallcircle.filled.circle" // a commit on its line (IconArt's commit)
         case .sessions: return "clock.arrow.circlepath"
+        case .branches: return "arrow.triangle.branch"
+        case .pullRequests: return "arrow.triangle.pull"
         case .editor: return "doc.text"
         case .pins: return "pin"
         case .browser: return "globe"

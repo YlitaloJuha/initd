@@ -28,6 +28,10 @@ struct SidebarView: View {
                     switch store.mode {
                     case .repos:
                         sessionList
+                    case .branches:
+                        BranchesPanel(store: store)
+                    case .pullRequests:
+                        PullRequestsPanel(store: store)
                     case .files, .changes:
                         // The session's own worktree when it has one, else the repo's folder.
                         if let repo = store.activeWorkingCopy {
@@ -57,6 +61,8 @@ struct SidebarView: View {
         case .files: return ToolWindow.files.title
         case .changes: return ToolWindow.changes.title
         case .repos: return ToolWindow.sessions.title
+        case .branches: return ToolWindow.branches.title
+        case .pullRequests: return ToolWindow.pullRequests.title
         }
     }
 

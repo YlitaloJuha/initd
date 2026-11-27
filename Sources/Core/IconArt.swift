@@ -46,7 +46,7 @@ enum IconArt {
         "clock.arrow.circlepath": .history, "ellipsis": .more, "xmark": .close, "sidebar.leading": .sidebarLeft,
         "sidebar.trailing": .sidebarRight, "arrow.clockwise": .refresh, "arrow.up": .push, "magnifyingglass": .search,
         "text.magnifyingglass": .search, "terminal": .terminal, "lock": .lock, "globe": .globe, "checkmark": .check,
-        "trash": .trash, "bubble.left": .chat, "text.bubble": .chat,
+        "trash": .trash, "bubble.left": .chat, "text.bubble": .chat, "smallcircle.filled.circle": .commit,
     ]
 
     static func parts(_ name: Name) -> [Part] {

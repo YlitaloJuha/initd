@@ -61,6 +61,8 @@ extension MainWindowController {
         case .files: return .files
         case .changes: return .changes
         case .repos: return .sessions
+        case .branches: return .branches
+        case .pullRequests: return .pullRequests
         }
     }
 
@@ -69,6 +71,8 @@ extension MainWindowController {
         case .files: return .files
         case .changes: return .changes
         case .sessions: return .repos
+        case .branches: return .branches
+        case .pullRequests: return .pullRequests
         default: return nil
         }
     }

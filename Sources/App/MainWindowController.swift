@@ -133,8 +133,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
         let tools = ToolWindowState()
         let stripActions = StripActions()
-        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .changes], bottom: [.run, .problems], showsPullRequests: true,
-                                                     toggle: { stripActions.toggle?($0) }, pullRequests: { stripActions.pullRequests?() }))
+        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .changes, .branches, .pullRequests], bottom: [.run, .problems],
+                                                     toggle: { stripActions.toggle?($0) }))
         let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.editor, .pins, .browser], toggle: { stripActions.toggle?($0) }))
         let root = WindowRootViewController(split: split, leftStrip: leftStrip.view, rightStrip: rightStrip.view, status: status)
         let window = NSWindow(contentViewController: root)
