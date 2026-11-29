@@ -22,6 +22,8 @@ struct TabStripItem: Equatable {
     var closeName: String?
     /// A title that is a sentence (a session's first message) loses its end, not its middle as a file name does.
     var truncatesTail = false
+    /// The tab's width when the strip decides it (session tabs shrinking to fit, `SessionTabs.fit`); else its own.
+    var width: CGFloat?
 }
 
 /// What the chip at the end of the strip says while the conversation is out of view.
@@ -245,6 +247,12 @@ final class TabStripView: NSView {
         DispatchQueue.main.async { [weak self] in self?.onMove?(current.source, destination) }
     }
 
+    /// A tab's own width for this item, for a strip that decides how its tabs fit (`SessionTabStrip`).
+    static func naturalWidth(_ item: TabStripItem) -> CGFloat { TabItemView.naturalWidth(item) }
+
+    /// The width the tabs have, between the strip's start and its actions, at the last layout.
+    var roomForTabs: CGFloat { scroll.frame.width }
+
     @objc private func askPressed() { onAsk?() }
     @objc private func pinPressed() { onPin?() }
     @objc private func chipPressed() { onShowConversation?() }
@@ -338,13 +346,7 @@ private final class TabItemView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private func refresh() {
-        let colour = item.deleted ? Theme.removed : isActive ? Theme.strong : Theme.muted
-        var font = Theme.font(TextStyle.body)
-        if item.isPreview { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-        let title = NSMutableAttributedString(string: item.title, attributes: [.font: font, .foregroundColor: colour])
-        if let suffix = item.suffix {
-            title.append(NSAttributedString(string: " " + suffix, attributes: [.font: Theme.font(TextStyle.caption), .foregroundColor: Theme.muted]))
-        }
+        let title = Self.title(item, colour: item.deleted ? Theme.removed : isActive ? Theme.strong : Theme.muted)
         // The cut goes in the attributed text itself: the field's own line break mode does not reach it.
         let cut = NSMutableParagraphStyle()
         cut.lineBreakMode = item.truncatesTail ? .byTruncatingTail : .byTruncatingMiddle
@@ -363,9 +365,24 @@ private final class TabItemView: NSView {
         setAccessibilityLabel(item.accessibilityName ?? "Tab \(item.title)")
         setAccessibilityValue(item.unsaved ? "Unsaved" : item.isPreview ? "Preview" : nil)
         setAccessibilitySelected(isActive)
-        let natural = Space.s + Space.xs + IconSize.box + Metric.iconGap + ceil(title.size().width) + Metric.tabCloseSlot
-        width.constant = min(Metric.tabMaxWidth, max(Metric.tabMinWidth, natural))
+        width.constant = item.width ?? Self.naturalWidth(item)
         needsDisplay = true
+    }
+
+    private static func title(_ item: TabStripItem, colour: NSColor) -> NSMutableAttributedString {
+        var font = Theme.font(TextStyle.body)
+        if item.isPreview { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+        let title = NSMutableAttributedString(string: item.title, attributes: [.font: font, .foregroundColor: colour])
+        if let suffix = item.suffix {
+            title.append(NSAttributedString(string: " " + suffix, attributes: [.font: Theme.font(TextStyle.caption), .foregroundColor: Theme.muted]))
+        }
+        return title
+    }
+
+    /// The tab's own width: its whole title, between the narrowest and widest a tab gets.
+    static func naturalWidth(_ item: TabStripItem) -> CGFloat {
+        let natural = Space.s + Space.xs + IconSize.box + Metric.iconGap + ceil(title(item, colour: Theme.text).size().width) + Metric.tabCloseSlot
+        return min(Metric.tabMaxWidth, max(Metric.tabMinWidth, natural))
     }
 
     override func draw(_ dirtyRect: NSRect) {

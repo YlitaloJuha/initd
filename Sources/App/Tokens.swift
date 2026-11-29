@@ -93,6 +93,9 @@ enum Metric {
     static let tabMinWidth: CGFloat = 80
     static let tabMaxWidth: CGFloat = 200
     static let tabCloseSlot: CGFloat = 28
+    /// Session tabs above the conversation shrink to this (their titles cut) before one moves into the ⋯ menu:
+    /// enough for the icon, a few words and the close slot.
+    static let sessionTabMinWidth: CGFloat = 120
     /// How far the pointer moves with the button down before a press becomes a drag (reordering tabs).
     static let dragThreshold: CGFloat = 4
     /// The reader and the conversation each keep at least this width; with less room for both, one shows at a time.
@@ -144,6 +147,9 @@ enum Metric {
     static let iconGap: CGFloat = 6
     /// Width of the reading column: chat, markdown, pull requests.
     static let readingWidth: CGFloat = 720
+    /// The widest a one-line answer field in the conversation runs (a question's "Other…"): about the width of a
+    /// short sentence, so it reads as an answer to an option, not a second message box.
+    static let answerFieldMax: CGFloat = 420
     /// Minimum space either side of the reading column.
     static let readingMinSide: CGFloat = 24
     /// The name column of a two-column row (a label, then its value).

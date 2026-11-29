@@ -42,6 +42,10 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
     /// The text column's width at the last layout; rows are measured again when it changes.
     private var laidOutColumn: CGFloat = 0
+    /// The transcript's visible height at the last layout, and whether it followed the end at the last scroll, so a
+    /// change of height (the working line coming and going) keeps the end in view when it was.
+    private var pinnedHeight: CGFloat = 0
+    private var wasPinned = true
     /// Whether sessions saved before costs were kept have had theirs worked out this launch (+Store).
     var costsBackfilled = false
     /// "Working for 24 s · Running make test" above the composer while the turn in front runs (+Working).
@@ -73,7 +77,10 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         // Rows coming into view get their real heights before they are drawn.
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
-            self?.settleRowHeights()
+            guard let self else { return }
+            self.settleRowHeights()
+            // A scroll (not the view changing height) says whether the conversation follows its end.
+            if self.scrollView.contentView.bounds.height == self.pinnedHeight { self.wasPinned = self.isScrolledToEnd }
         }
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.background
@@ -171,6 +178,16 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
             if pinned { scrollToEnd() } else { scrollBack(to: anchor) }
             settleRowHeights()
             if pinned { scrollToEnd() }
+        }
+        // The working line appearing (or the composer growing) takes room from the bottom of the transcript; the
+        // view keeps its top where it was, so the end would slide under them. Followed the end before: still does.
+        let height = scrollView.contentView.bounds.height
+        if height != pinnedHeight {
+            pinnedHeight = height
+            if wasPinned {
+                scrollToEnd()
+                revealLiveQuery()
+            }
         }
     }
 
@@ -318,6 +335,25 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         let end = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: 0, y: table.frame.height + clip.bounds.height), size: clip.bounds.size))
         guard clip.bounds.origin.y != end.origin.y else { return }
         clip.scroll(to: NSPoint(x: 0, y: end.origin.y))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    /// Scrolls the least that shows the whole row; a row taller than the view shows its top.
+    func reveal(_ row: Int) {
+        guard row >= 0, row < table.numberOfRows else { return }
+        let clip = scrollView.contentView
+        let insets = scrollView.contentInsets
+        let rect = table.rect(ofRow: row)
+        let room = clip.bounds.height - insets.top - insets.bottom
+        var y = clip.bounds.minY
+        if rect.height > room || rect.minY < y + insets.top {
+            y = rect.minY - insets.top
+        } else if rect.maxY > clip.bounds.maxY - insets.bottom {
+            y = rect.maxY + insets.bottom - clip.bounds.height
+        }
+        let target = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: 0, y: y), size: clip.bounds.size))
+        guard abs(clip.bounds.minY - target.minY) >= 0.5 else { return }
+        clip.scroll(to: NSPoint(x: 0, y: target.minY))
         scrollView.reflectScrolledClipView(clip)
     }
 

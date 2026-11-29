@@ -75,7 +75,7 @@ extension MainWindowController {
             } else {
                 Self.writeMenuReport(sessionsMenu(), to: argument)
             }
-        case "tabreport": // "tabreport:<file>[|<seconds>]": the session tabs as text (">" the active one, mark, kind, title, tooltip), after a wait if given
+        case "tabreport": // "tabreport:<file>[|<seconds>]": the session tabs as text (">" the active one, "tab" or "menu" for where it shows, mark, kind, title, tooltip), after a wait if given
             let parts = argument.split(separator: "|").map(String.init)
             DispatchQueue.main.asyncAfter(deadline: .now() + (parts.count > 1 ? Double(parts[1]) ?? 0 : 0)) { [weak self] in
                 self?.writeTabReport(to: parts.first ?? argument)

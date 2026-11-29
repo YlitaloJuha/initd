@@ -23,10 +23,25 @@ extension ChatViewController {
         conversation.queryState = nil
         add(.query(query), to: conversation, forceScroll: conversation === current)
         setDoing(WorkingLine.waiting, tool: conversation.doingToolID, in: conversation)
+        if conversation === current {
+            // Once the row has its fields and the working line has taken its room: the whole row, buttons included.
+            DispatchQueue.main.async { [weak self, weak conversation] in
+                guard let self, let conversation, conversation === self.current else { return }
+                self.view.layoutSubtreeIfNeeded()
+                self.revealLiveQuery()
+            }
+        }
         guard conversation === current, !query.isPlan, composer.text.isEmpty,
               let window = view.window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: composer)
         else { return }
         window.makeFirstResponder(table)
+    }
+
+    /// Shows the whole of the waiting question's or plan's row (its top, when it is taller than the view).
+    func revealLiveQuery() {
+        guard let conversation = current, let pending = conversation.pendingAnswer, !pending.isPermission,
+              let index = QueryRows.live(in: conversation.transcript.entries, pendingID: pending.request.requestID) else { return }
+        reveal(index)
     }
 
     /// Whether the row at `index` is the live one, and whether it takes the keys.

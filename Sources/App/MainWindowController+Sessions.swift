@@ -43,6 +43,7 @@ extension MainWindowController {
         let tabs = repo.map { SessionTabs.tabs(chat.sessions.records, repo: $0.id, current: chat.sessions.currentID, states: states) } ?? []
         sessionTabs.update(tabs, active: main.overlay == nil ? chat.sessions.currentID : nil)
         if main.showsSessionTabs != !tabs.isEmpty { main.showsSessionTabs = !tabs.isEmpty }
+        updateGlim() // a screen over the conversation (or none) decides whether the status bar says "Waiting for you"
     }
 
     /// A tab was clicked: its session comes forward, as a notification or Next That Needs You brings one.
@@ -103,11 +104,12 @@ extension MainWindowController {
     }
 
     /// `-open tabreport:<file>`: the strip as text, since a tooltip can't be pictured: whether it shows, then one tab
-    /// a line (">" for the active one, its mark, kind, title and tooltip).
+    /// a line (">" for the active one, "tab" or "menu" for where it shows, its mark, kind, title and tooltip).
     func writeTabReport(to path: String) {
         syncSessionTabs()
         let lines = sessionTabs.tabs.map { tab in
-            [tab.id == sessionTabs.active ? ">" : " ", tab.mark.rawValue, "\(tab.kind)", tab.title, tab.tooltip.replacingOccurrences(of: "\n", with: " / ")]
+            [tab.id == sessionTabs.active ? ">" : " ", sessionTabs.shown.contains(tab.id) ? "tab" : "menu", tab.mark.rawValue, "\(tab.kind)", tab.title,
+             tab.tooltip.replacingOccurrences(of: "\n", with: " / ")]
                 .joined(separator: " | ")
         }
         let shown = "strip " + (main.showsSessionTabs ? "shown" : "hidden") + ", screen " + (main.overlay.map { "\($0)" } ?? "none")

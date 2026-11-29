@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The live line at the end of the running turn, just above the composer: Glim acting out what Claude is doing
-/// (`Glim.Action`), then "Working for 24 s · Running make test". The seconds count once a second. With Reduce Motion
+/// (`Glim.Action`), then "Working for 24 s · Running make test"; while an answer waits, only "Waiting for you". The seconds count once a second. With Reduce Motion
 /// on, Glim stands still and the count steps every five seconds, so the line is not ticking all the time. It goes
 /// when the turn ends: the turn's footer then has its time and cost.
 /// The words come from the stream (`WorkingLine`, set in +Stream and +Permissions).
@@ -19,7 +19,9 @@ extension ChatViewController {
         let step: TimeInterval = Theme.reduceMotion ? 5 : 1
         var elapsed = Date().timeIntervalSince(started)
         elapsed -= elapsed.truncatingRemainder(dividingBy: step)
-        workingLine.show(WorkingLine.text(elapsed: elapsed, doing: doing), action: conversation.doing == nil ? .thinking : conversation.doingAction)
+        let shown = WorkingLine.shown(elapsed: elapsed, doing: doing, action: conversation.doing == nil ? .thinking : conversation.doingAction,
+                                      waiting: conversation.pendingAnswer != nil && !conversation.stopRequested)
+        workingLine.show(shown.text, action: shown.action)
         workingLine.isHidden = false
         guard workingTimer == nil else { return }
         // Shown whole steps of the turn's own clock, so every tick moves the count by one step.

@@ -87,6 +87,20 @@ final class SessionCostTests: XCTestCase {
         XCTAssertEqual(WorkingLine.text(elapsed: 125, doing: WorkingLine.thinking), "Working for 2 min 5 s · Thinking")
     }
 
+    func testWhileAnAnswerWaitsTheLineSaysOnlyThat() {
+        let waiting = WorkingLine.shown(elapsed: 3, doing: WorkingLine.waiting, action: .thinking, waiting: true)
+        XCTAssertEqual(waiting.text, "Waiting for you", "no clock and no “Working for” while the turn waits")
+        XCTAssertEqual(waiting.action, .waiting, "Glim in its waiting pose")
+        let working = WorkingLine.shown(elapsed: 3, doing: "Running make test", action: .running, waiting: false)
+        XCTAssertEqual(working.text, "Working for 3 s · Running make test")
+        XCTAssertEqual(working.action, .running)
+    }
+
+    func testTheStatusBarSaysWaitingOnlyWhileTheConversationIsOutOfView() {
+        XCTAssertFalse(WorkingLine.statusSaysWaiting(conversationInView: true), "the working line says it there")
+        XCTAssertTrue(WorkingLine.statusSaysWaiting(conversationInView: false))
+    }
+
     func testWhatAToolCallIsDoing() {
         let root = "/Users/dev/demo"
         func doing(_ name: String, _ input: [String: JSONValue]) -> String {
