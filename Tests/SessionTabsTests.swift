@@ -148,4 +148,36 @@ final class SessionTabsTests: XCTestCase {
         XCTAssertTrue(tabs[1].tooltip.contains("Split off from “parent”"))
         XCTAssertFalse(tabs[0].tooltip.contains("Split off"))
     }
+
+    // MARK: Which tabs fit
+
+    func testTabsThatFitKeepTheirNaturalWidths() {
+        let fit = SessionTabs.fit(natural: [150, 180.6, 90], room: 600, minimum: 120, selected: 1)
+        XCTAssertEqual(fit.shown, [0, 1, 2])
+        XCTAssertEqual(fit.widths, [150, 180, 90], "whole points")
+    }
+
+    func testTabsShrinkTogetherWidestFirstBeforeAnyMovesToTheMenu() {
+        let fit = SessionTabs.fit(natural: [200, 200, 100], room: 400, minimum: 120, selected: 0)
+        XCTAssertEqual(fit.shown, [0, 1, 2])
+        XCTAssertEqual(fit.widths, [150, 150, 100], "the wide ones are cut to one width; the narrow one keeps its own")
+        XCTAssertLessThanOrEqual(fit.widths.reduce(0, +), 400)
+    }
+
+    func testTabsThatDoNotFitAtTheirMinimumMoveToTheMenuFromTheEnd() {
+        let fit = SessionTabs.fit(natural: Array(repeating: 200, count: 6), room: 500, minimum: 120, selected: 1)
+        XCTAssertEqual(fit.shown, [0, 1, 2, 3], "four fit at 120; the last two go into the menu")
+        XCTAssertEqual(fit.widths, [125, 125, 125, 125], "never a tab clipped part way")
+    }
+
+    func testTheSelectedTabAlwaysShowsInTheLastPlace() {
+        let fit = SessionTabs.fit(natural: Array(repeating: 200, count: 6), room: 500, minimum: 120, selected: 5)
+        XCTAssertEqual(fit.shown, [0, 1, 2, 5], "in the place of the last tab that would have shown")
+        let narrow = SessionTabs.fit(natural: [200, 200, 200], room: 60, minimum: 120, selected: 2)
+        XCTAssertEqual(narrow.shown, [2], "with no room for one, the selected one still shows")
+    }
+
+    func testNoTabsFitNothing() {
+        XCTAssertEqual(SessionTabs.fit(natural: [], room: 300, minimum: 120, selected: nil), SessionTabs.Fit(shown: [], widths: []))
+    }
 }

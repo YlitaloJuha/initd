@@ -65,11 +65,50 @@ final class SessionTabStrip: NSView {
         guard tabs != self.tabs || active != self.active else { return }
         self.tabs = tabs
         self.active = active
-        strip.update(tabs.map(Self.item), active: active.flatMap { id in tabs.firstIndex { $0.id == id } })
+        refit()
+    }
+
+    /// The tabs on the strip, left to right; the others (`overflow`) are only in the ⋯ menu, for want of room.
+    private(set) var shown: [String] = []
+    var overflow: [String] { tabs.map(\.id).filter { !shown.contains($0) } }
+    /// The room the tabs were fitted to; they are fitted again when it changes.
+    private var fittedRoom: CGFloat = -1
+
+    /// Puts on the strip the tabs that fit (`SessionTabs.fit`): shrunk to fit, the rest in the ⋯ menu, the one in front
+    /// always shown. Before the first layout there is no room to go by, so every tab shows at its own width.
+    private func refit() {
+        let room = strip.roomForTabs
+        fittedRoom = room
+        let items = tabs.map(Self.item)
+        let natural = items.map { Double(TabStripView.naturalWidth($0)) }
+        let fit = room > 0
+            ? SessionTabs.fit(natural: natural, room: Double(room), minimum: Double(Metric.sessionTabMinWidth),
+                              selected: active.flatMap { id in tabs.firstIndex { $0.id == id } })
+            : SessionTabs.Fit(shown: Array(items.indices), widths: natural)
+        shown = fit.shown.map { tabs[$0].id }
+        let fitted = zip(fit.shown, fit.widths).map { index, width -> TabStripItem in
+            var item = items[index]
+            item.width = CGFloat(width)
+            return item
+        }
+        strip.update(fitted, active: active.flatMap { shown.firstIndex(of: $0) })
+        let hidden = tabs.count - shown.count
+        more.addTip(hidden > 0 ? "All sessions: \(hidden) more open, and those put aside" : "All sessions: open ones and those put aside")
+        more.setAccessibilityValue(hidden > 0 ? "\(hidden) more open" : nil) // the label stays "All sessions" to press it by
+    }
+
+    override func layout() {
+        super.layout()
+        guard strip.roomForTabs != fittedRoom else { return }
+        // Once the strip inside has its new width; fitting changes the tabs, which must not happen mid-layout.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.strip.roomForTabs != self.fittedRoom else { return }
+            self.refit()
+        }
     }
 
     private func id(at index: Int) -> String? {
-        tabs.indices.contains(index) ? tabs[index].id : nil
+        shown.indices.contains(index) ? shown[index] : nil
     }
 
     private static func item(_ tab: SessionTabs.Tab) -> TabStripItem {

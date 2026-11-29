@@ -62,6 +62,51 @@ enum SessionTabs {
         return index > 0 ? tabs[index - 1] : nil
     }
 
+    // MARK: Which tabs fit
+
+    /// The tabs the strip shows, by index, and each one's width.
+    struct Fit: Equatable {
+        let shown: [Int]
+        let widths: [Double]
+    }
+
+    /// Which tabs fit in `room` points, JetBrains style. Every tab at its natural width when they all fit; else they
+    /// shrink together, the widest first, down to `minimum` (a tab narrower than that keeps its width), their titles
+    /// cut; and when even that is too wide, tabs from the end go into the ⋯ menu, keeping their order, until the rest
+    /// fit. The selected tab always shows, taking the last place when it would have gone. Widths are whole points.
+    static func fit(natural: [Double], room: Double, minimum: Double, selected: Int?) -> Fit {
+        let all = Array(natural.indices)
+        guard !all.isEmpty else { return Fit(shown: [], widths: []) }
+        let selected = selected.flatMap { natural.indices.contains($0) ? $0 : nil }
+        func floors(_ shown: [Int]) -> Double { shown.reduce(0) { $0 + min(natural[$1], minimum) } }
+        var shown = all
+        var count = all.count
+        while count > 1 {
+            shown = Array(all.prefix(count))
+            if let selected, !shown.contains(selected) { shown[shown.count - 1] = selected }
+            if floors(shown) <= room { break }
+            count -= 1
+        }
+        if count == 1 { shown = [selected ?? 0] }
+        return Fit(shown: shown, widths: shrink(shown.map { natural[$0] }, room: room, minimum: minimum))
+    }
+
+    /// Widths that fit `room`: all natural when they fit, else every tab cut to one cap (never below its floor of
+    /// `minimum` or its own width), the largest cap that fits.
+    private static func shrink(_ natural: [Double], room: Double, minimum: Double) -> [Double] {
+        let whole = natural.map { $0.rounded(.down) }
+        guard whole.reduce(0, +) > room else { return whole }
+        func widths(_ cap: Int) -> [Double] { whole.map { max(min($0, minimum.rounded(.down)), min($0, Double(cap))) } }
+        // The largest whole cap that fits: the total grows with the cap.
+        var low = 0
+        var high = Int(whole.max() ?? 0)
+        while low < high {
+            let cap = (low + high + 1) / 2
+            if widths(cap).reduce(0, +) <= room { low = cap } else { high = cap - 1 }
+        }
+        return widths(low)
+    }
+
     static func startedFirst(_ a: SessionRecord, _ b: SessionRecord) -> Bool {
         (a.created, a.id) < (b.created, b.id)
     }

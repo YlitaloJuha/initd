@@ -78,6 +78,7 @@ final class OtherRow: NSView {
     private let onReturn: () -> Void
     private let glyph = NSImageView()
     let field = FlatTextField(placeholder: "Other…")
+    private lazy var fieldWidth = field.widthAnchor.constraint(equalToConstant: Metric.answerFieldMax)
 
     var isOn = false {
         didSet { if isOn != oldValue { updateGlyph() } }
@@ -97,12 +98,14 @@ final class OtherRow: NSView {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        // Below required, so a row not yet given its width does not break the marks' constraints.
+        fieldWidth.priority = .init(999)
         NSLayoutConstraint.activate([
             // On the options' marks: they sit `Space.xs` into the column.
             glyph.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.xs),
             glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
             field.leadingAnchor.constraint(equalTo: glyph.trailingAnchor, constant: Space.s),
-            field.trailingAnchor.constraint(equalTo: trailingAnchor),
+            fieldWidth,
             field.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         updateGlyph()
@@ -110,6 +113,13 @@ final class OtherRow: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// As wide as the options' text column, up to `answerFieldMax`: across a wide row it read as a message box.
+    override func layout() {
+        let width = min(Metric.answerFieldMax, max(0, bounds.width - Space.xs - IconSize.small - Space.s))
+        if fieldWidth.constant != width { fieldWidth.constant = width }
+        super.layout()
+    }
 
     var text: String {
         get { field.field.stringValue }

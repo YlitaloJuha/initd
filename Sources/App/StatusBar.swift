@@ -23,6 +23,9 @@ final class StatusBarModel: ObservableObject {
         /// No clock here: the turn's time is on the working line above the composer, the one place it lives.
         case working
         case waiting
+        /// Waiting, with the conversation in view: the accent mark without words, since the working line above the
+        /// composer says it (`WorkingLine.statusSaysWaiting`).
+        case waitingInView
         /// The turn finished and has not been looked at.
         case review
         case failed
@@ -32,7 +35,7 @@ final class StatusBarModel: ObservableObject {
             switch self {
             case .ready: return .quiet
             case .working: return .working
-            case .waiting: return .needsYou
+            case .waiting, .waitingInView: return .needsYou
             case .review: return .ready
             case .failed: return .failed
             }
@@ -177,6 +180,8 @@ struct StatusBarView: View {
         switch model.claude {
         case .waiting:
             StatusItem(glim: .needsYou, text: "Waiting for you", help: "Claude is waiting for your answer", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
+        case .waitingInView:
+            StatusItem(glim: .needsYou, text: "", help: "Claude is waiting for your answer in the conversation", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
         case .working:
             StatusItem(glim: .working, text: "Working", help: "Claude is working", label: "Claude is working", action: model.onClaude)
         case .review:

@@ -11,7 +11,9 @@ extension MainWindowController {
             claude = Self.claudeState(forced)
         } else if let conversation = chat.current {
             let entry = needsYou.entries[conversation.target.id]
-            claude = Self.claudeState(Glim.state(entry?.state ?? .idle))
+            let state = Self.claudeState(Glim.state(entry?.state ?? .idle))
+            let inView = main.overlay == nil && !main.conversationHidden
+            claude = state == .waiting && !WorkingLine.statusSaysWaiting(conversationInView: inView) ? .waitingInView : state
         } else {
             claude = nil
         }

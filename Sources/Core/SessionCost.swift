@@ -58,6 +58,18 @@ enum WorkingLine {
         return head + " · " + doing
     }
 
+    /// What the line says and what Glim acts out. While a permission, question or plan waits for the user, the turn is
+    /// not working, so the line says only that it waits, with Glim in its waiting pose and no clock.
+    static func shown(elapsed: TimeInterval, doing: String?, action: Glim.Action, waiting: Bool) -> (text: String, action: Glim.Action) {
+        waiting ? (Self.waiting, .waiting) : (text(elapsed: elapsed, doing: doing), action)
+    }
+
+    /// Whether the status bar's Claude slot spells out "Waiting for you". Not while the conversation is in view: the
+    /// working line above the composer says it there, and a state lives in one place. The slot keeps its accent mark.
+    static func statusSaysWaiting(conversationInView: Bool) -> Bool {
+        !conversationInView
+    }
+
     static let thinking = "Thinking"
     static let replying = "Writing the reply"
     static let compacting = "Compacting the conversation"
