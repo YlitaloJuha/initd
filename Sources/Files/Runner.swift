@@ -13,7 +13,23 @@ final class RunManager: ObservableObject {
 
     @Published private(set) var list = ScriptRunList()
     /// Every run, as something the toolbar's run widget can repeat.
-    @Published private(set) var configurations = RunConfigurationList()
+    @Published private(set) var configurations = RunConfigurationList() { didSet { saveConfigurations() } }
+    /// The repo whose run configurations the widget shows; each repo keeps its own, saved between launches.
+    var repoPath: String? {
+        didSet {
+            guard repoPath != oldValue else { return }
+            let key = repoPath.map { RunConfigurationList.defaultsKey(repo: $0) }
+            loading = true
+            configurations = RunConfigurationList.decode(key.flatMap { UserDefaults.standard.data(forKey: $0) })
+            loading = false
+        }
+    }
+    private var loading = false
+
+    private func saveConfigurations() {
+        guard !loading, let repoPath, let data = configurations.encoded() else { return }
+        UserDefaults.standard.set(data, forKey: RunConfigurationList.defaultsKey(repo: repoPath))
+    }
 
     /// The run widget's ▶: the chosen configuration again.
     @discardableResult

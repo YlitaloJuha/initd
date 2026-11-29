@@ -161,6 +161,7 @@ extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let decided = validateReaderMenuItem(item) { return decided }
         if let decided = validateFilesMenuItem(item) { return decided }
+        if let decided = validateToolWindowMenuItem(item) { return decided }
         // Go ▸ Next That Needs You: only when some other conversation waits, failed or has an unread result.
         if item.action == #selector(showNextNeedingYou(_:)) { return nextNeedingYou != nil }
         if item.action == #selector(togglePlanFirst(_:)) {

@@ -162,8 +162,8 @@ struct EmptyConversationView: View {
                 Text("Message").padding(.trailing, Space.m)
                 Kbd("⌘K")
                 Text("Search or ask").padding(.trailing, Space.m)
-                Kbd("⌘2")
-                Text("Files")
+                Kbd("⌘1")
+                Text("Project")
             }
             .textStyle(TextStyle.caption)
             .foregroundStyle(Color.themeFaint)

@@ -96,3 +96,108 @@ struct ToolWindowLayout: Equatable {
         }
     }
 }
+
+// MARK: - Shortcuts
+
+extension ToolWindow {
+    /// ⌘ and this key shows the tool window, or hides its side when it already shows, as JetBrains IDEs do: ⌘1 Project,
+    /// ⌘0 Commit, ⌘9 Git (here Branches), ⌘4 Run, ⌘6 Problems. The rest take free numbers near their JetBrains
+    /// cousins: ⌘2 Pins (Bookmarks), ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests.
+    var shortcut: String {
+        switch self {
+        case .files: return "1"
+        case .pins: return "2"
+        case .editor: return "3"
+        case .run: return "4"
+        case .browser: return "5"
+        case .problems: return "6"
+        case .pullRequests: return "7"
+        case .branches: return "9"
+        case .changes: return "0"
+        }
+    }
+}
+
+// MARK: - Saving
+
+/// Saved as names (`{"shown": {"left": "files"}, "last": {...}}`) so old data stays readable when tools change. A name
+/// that is no longer a tool, or a tool saved on the wrong side, falls back to that side's default; a side with no
+/// shown entry was hidden and stays hidden.
+extension ToolWindowLayout: Codable {
+    private enum CodingKeys: String, CodingKey { case shown, last }
+
+    init(from decoder: Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let savedLast = (try? container.decodeIfPresent([String: String].self, forKey: .last)) ?? [:]
+        for side in ToolWindow.Side.allCases {
+            if let tool = Self.tool(savedLast[side.rawValue], on: side) { last[side] = tool }
+        }
+        guard let savedShown = try? container.decodeIfPresent([String: String].self, forKey: .shown) else { return }
+        for side in ToolWindow.Side.allCases {
+            guard let name = savedShown[side.rawValue] else {
+                hide(side)
+                continue
+            }
+            if let tool = Self.tool(name, on: side) { show(tool) }
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(Dictionary(uniqueKeysWithValues: shown.map { ($0.key.rawValue, $0.value.rawValue) }), forKey: .shown)
+        try container.encode(Dictionary(uniqueKeysWithValues: last.map { ($0.key.rawValue, $0.value.rawValue) }), forKey: .last)
+    }
+
+    private static func tool(_ name: String?, on side: ToolWindow.Side) -> ToolWindow? {
+        guard let tool = name.flatMap(ToolWindow.init(rawValue:)), tool.side == side else { return nil }
+        return tool
+    }
+
+    /// The saved layout as a new launch opens it. The right side opens only with something to show: the editor with
+    /// a file, the browser with a page. Each still comes back to that side when it is shown again.
+    func forLaunch() -> ToolWindowLayout {
+        var layout = self
+        if let right = layout[.right], right == .editor || right == .browser { layout.hide(.right) }
+        return layout
+    }
+}
+
+/// The sizes the user dragged the tool windows to: the left one's width, the right one's share of the window (so
+/// the editor keeps its proportion when the window changes size), and the bottom one's height. Nil is never dragged.
+struct ToolWindowSizes: Codable, Equatable {
+    var leftWidth: Double?
+    var editorShare: Double?
+    var bottomHeight: Double?
+
+    /// A share outside this would leave the conversation or the editor too narrow to read.
+    static let shareRange = 0.15...0.8
+
+    /// The saved share, kept within `shareRange`, or nil when none was saved.
+    var clampedEditorShare: Double? { editorShare.map { min(max($0, Self.shareRange.lowerBound), Self.shareRange.upperBound) } }
+}
+
+/// What the window saves of its frame's tool windows between launches.
+struct SavedToolWindows: Codable, Equatable {
+    var layout = ToolWindowLayout()
+    var sizes = ToolWindowSizes()
+
+    init(layout: ToolWindowLayout = ToolWindowLayout(), sizes: ToolWindowSizes = ToolWindowSizes()) {
+        self.layout = layout
+        self.sizes = sizes
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        layout = (try? container.decodeIfPresent(ToolWindowLayout.self, forKey: .layout)) ?? ToolWindowLayout()
+        sizes = (try? container.decodeIfPresent(ToolWindowSizes.self, forKey: .sizes)) ?? ToolWindowSizes()
+    }
+
+    /// Saved data as it was written, or the defaults when there is none or it cannot be read.
+    static func decode(_ data: Data?) -> SavedToolWindows {
+        guard let data, let saved = try? JSONDecoder().decode(SavedToolWindows.self, from: data) else { return SavedToolWindows() }
+        return saved
+    }
+
+    func encoded() -> Data? { try? JSONEncoder().encode(self) }
+}
