@@ -374,13 +374,14 @@ private struct BranchDetailRows: View {
         case .failed(_, let text)?:
             line(text, colour: Color.themeRemoved, wraps: true)
         case .commits(let commits, let more)?:
-            line(BranchCommand.commitsHeading(commits.count, more: more, current: model.currentName), colour: Color.themeMuted)
+            line(BranchCommand.commitsHeading(commits.count, more: more), colour: Color.themeMuted,
+                 help: BranchCommand.commitsDetail(commits.count, more: more, current: model.currentName))
             ForEach(commits) { commit in
                 commitRow(commit)
                 if model.showsFiles(of: commit) { commitFiles(commit) }
             }
         case .files(let files)?:
-            line(BranchCommand.filesHeading(files.count, current: model.currentName), colour: Color.themeMuted)
+            line(BranchCommand.filesHeading(files.count), colour: Color.themeMuted, help: BranchCommand.filesDetail(files.count, current: model.currentName))
             ForEach(files) { file in
                 DiffFileRow(file: file, level: level, selected: model.selection == "compare:\(ref.id):\(file.path)") {
                     model.openDiff(file, comparing: ref)
@@ -396,13 +397,15 @@ private struct BranchDetailRows: View {
         let toggle = { Task { await model.toggleFiles(of: commit) } }
         return BranchTreeRow(level: level, chevron: open, onChevron: { _ = toggle() }) {
             Icon("smallcircle.filled.circle").foregroundStyle(Color.themeMuted).accessibilityHidden(true)
-            Text(commit.subject).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
-            Spacer(minLength: Space.xs)
-            Text(commit.hash).textStyle(TextStyle.mono).foregroundStyle(Color.themeMuted).fixedSize()
+            // The subject has the row to itself, three levels in; its hash and body are in the tooltip.
+            Text(commit.subject).textStyle(TextStyle.body).foregroundStyle(Color.themeText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .flatRow()
         .onTapGesture { _ = toggle() }
-        .tip(commit.body.isEmpty ? commit.subject : commit.subject + "\n\n" + commit.body)
+        .tip(commit.subject + "\n" + commit.hash + (commit.body.isEmpty ? "" : "\n\n" + commit.body))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Commit \(commit.hash), \(commit.subject)")
         .accessibilityValue(open ? "unfolded" : "folded")
@@ -430,14 +433,16 @@ private struct BranchDetailRows: View {
     }
 
     /// The heading on one line, cut in the middle; git's refusal in full, over as many lines as it takes.
-    private func line(_ text: String, colour: Color, wraps: Bool = false, level: Int? = nil) -> some View {
-        BranchTreeRow(level: level ?? self.level) {
+    /// `help`: the line in full, as its tooltip.
+    @ViewBuilder private func line(_ text: String, colour: Color, wraps: Bool = false, level: Int? = nil, help: String? = nil) -> some View {
+        let row = BranchTreeRow(level: level ?? self.level) {
             Text(text).textStyle(TextStyle.caption).foregroundStyle(colour)
                 .lineLimit(wraps ? 6 : 1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: wraps)
                 .padding(.vertical, wraps ? Space.xxs : 0)
         }
+        if let help { row.tip(help).accessibilityLabel(help) } else { row }
     }
 }
 

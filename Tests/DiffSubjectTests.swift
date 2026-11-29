@@ -5,8 +5,8 @@ import XCTest
 final class DiffSubjectTests: XCTestCase {
     func testWorkingTreeDiffsAgainstHeadAndFallsBackForAnUntrackedFile() {
         let subject = DiffSubject(.workingTree, file: "src/cart.ts")
-        XCTAssertEqual(subject.arguments, ["diff", "--no-color", "HEAD", "--", "src/cart.ts"])
-        XCTAssertEqual(subject.fallback, ["diff", "--no-color", "--no-index", "--", "/dev/null", "src/cart.ts"])
+        XCTAssertEqual(subject.arguments, ["diff", "--no-color", DiffSubject.wholeFile, "HEAD", "--", "src/cart.ts"])
+        XCTAssertEqual(subject.fallback, ["diff", "--no-color", DiffSubject.wholeFile, "--no-index", "--", "/dev/null", "src/cart.ts"])
         XCTAssertEqual(subject.label, "diff")
         XCTAssertEqual(subject.detail, "changes since the last commit")
         XCTAssertTrue(subject.followsDisk)
@@ -14,7 +14,7 @@ final class DiffSubjectTests: XCTestCase {
 
     func testACommitIsShownAgainstItsFirstParent() {
         let subject = DiffSubject(.commit(hash: "a1b2c3d4e5f6", subject: "Round each line"), file: "src/cart.ts")
-        XCTAssertEqual(subject.arguments, ["show", "--format=", "--no-color", "-M", "--diff-merges=first-parent", "a1b2c3d4e5f6", "--", "src/cart.ts"])
+        XCTAssertEqual(subject.arguments, ["show", "--format=", "--no-color", DiffSubject.wholeFile, "-M", "--diff-merges=first-parent", "a1b2c3d4e5f6", "--", "src/cart.ts"])
         XCTAssertNil(subject.fallback, "a commit's diff never falls back to the disk")
         XCTAssertEqual(subject.label, "a1b2c3d")
         XCTAssertEqual(subject.detail, "commit a1b2c3d: Round each line")
@@ -31,7 +31,7 @@ final class DiffSubjectTests: XCTestCase {
 
     func testComparingBranchesIsTheBranchAgainstTheCurrentOne() {
         let subject = DiffSubject(.refs(from: "feat/readme-steps", to: "main"), file: "config/settings.yml")
-        XCTAssertEqual(subject.arguments, ["diff", "--no-color", "-M", "feat/readme-steps", "main", "--", "config/settings.yml"])
+        XCTAssertEqual(subject.arguments, ["diff", "--no-color", DiffSubject.wholeFile, "-M", "feat/readme-steps", "main", "--", "config/settings.yml"])
         XCTAssertEqual(subject.label, "main")
         XCTAssertEqual(subject.detail, "main compared with feat/readme-steps")
         XCTAssertEqual(subject.empty, "This file is the same in main and feat/readme-steps.")
@@ -40,7 +40,7 @@ final class DiffSubjectTests: XCTestCase {
 
     func testAPullRequestIsTheThreeDotDiff() {
         let subject = DiffSubject(.pullRequest(number: 12, base: "b1", head: "h1", branches: "main ← chore/ci-cache"), file: "ci.yml")
-        XCTAssertEqual(subject.arguments, ["diff", "--no-color", "-M", "b1...h1", "--", "ci.yml"])
+        XCTAssertEqual(subject.arguments, ["diff", "--no-color", DiffSubject.wholeFile, "-M", "b1...h1", "--", "ci.yml"])
         XCTAssertEqual(subject.label, "#12")
         XCTAssertEqual(subject.detail, "pull request #12, main ← chore/ci-cache")
     }

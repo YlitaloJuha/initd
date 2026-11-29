@@ -37,24 +37,28 @@ struct DiffSubject: Codable, Equatable {
     /// The paths after `--`: both names of a renamed file, so git still sees the rename.
     private var paths: [String] { (oldFile.map { [$0] } ?? []) + [file] }
 
+    /// The whole file as context, so the editor shows all of it and folds the unchanged runs itself (`DiffLayout`).
+    /// Longer files than this come back as hunks with gaps, which the editor marks as lines left out.
+    static let wholeFile = "--unified=100000"
+
     /// The git arguments for the diff.
     var arguments: [String] {
         switch sides {
         case .workingTree:
-            return ["diff", "--no-color", "HEAD", "--"] + paths
+            return ["diff", "--no-color", Self.wholeFile, "HEAD", "--"] + paths
         case .commit(let hash, _):
             // `show` handles a first commit (all added) and, with first-parent, a merge, which plain `diff A^ A` can't.
-            return ["show", "--format=", "--no-color", "-M", "--diff-merges=first-parent", hash, "--"] + paths
+            return ["show", "--format=", "--no-color", Self.wholeFile, "-M", "--diff-merges=first-parent", hash, "--"] + paths
         case .refs(let from, let to):
-            return ["diff", "--no-color", "-M", from, to, "--"] + paths
+            return ["diff", "--no-color", Self.wholeFile, "-M", from, to, "--"] + paths
         case .pullRequest(_, let base, let head, _):
-            return ["diff", "--no-color", "-M", "\(base)...\(head)", "--"] + paths
+            return ["diff", "--no-color", Self.wholeFile, "-M", "\(base)...\(head)", "--"] + paths
         }
     }
 
     /// When the diff prints nothing, what to run instead: an untracked file is all new, which `git diff HEAD` leaves out.
     var fallback: [String]? {
-        sides == .workingTree ? ["diff", "--no-color", "--no-index", "--", "/dev/null", file] : nil
+        sides == .workingTree ? ["diff", "--no-color", Self.wholeFile, "--no-index", "--", "/dev/null", file] : nil
     }
 
     /// The quiet word after the file's name on its tab: "diff", "a1b2c3d", "main", "#12".

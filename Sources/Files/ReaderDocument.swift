@@ -6,7 +6,9 @@ enum ReaderDocument {
     /// Code or rendered markdown. `headings` and `offsets` are empty for code. `source` is a markdown file's own
     /// text, coloured, for the Source view; nil for code.
     case text(NSAttributedString, prose: Bool, lines: Int, headings: [MarkdownHeading], offsets: [Int?], source: NSAttributedString?)
-    case diff(NSAttributedString)
+    case diff(DiffDocument)
+    /// A pull request's details (`ReaderTab.Kind.pullRequest`), drawn by the Pull Requests area: its id.
+    case pullRequest(String)
     /// The turn review (`ReviewDocument`), with what it was built from.
     case review(NSAttributedString, ReviewModel)
     case image(NSImage, pixels: NSSize, bytes: Int)
@@ -26,7 +28,7 @@ enum ReaderDocument {
         case .image(_, let pixels, let bytes): return StatusText.image(width: Int(pixels.width), height: Int(pixels.height), bytes: bytes)
         case .tooLarge(let bytes): return StatusText.bytes(bytes)
         case .review(_, let model): return model.summary
-        case .diff, .notText, .missing: return nil
+        case .diff, .pullRequest, .notText, .missing: return nil
         }
     }
 
@@ -67,6 +69,8 @@ enum ReaderDocument {
             return Loaded(document: .missing)
         case .diff:
             return Loaded(document: await diff(tab.path, root: root))
+        case .pullRequest:
+            return Loaded(document: .pullRequest(ReaderPaths.pullRequestID(tab.path)))
         case .compare:
             return Loaded(document: await compare(tab, root: root))
         case .file:
@@ -193,41 +197,11 @@ enum ReaderDocument {
         } else if !result.ok {
             return .diff(note(subject.failure + ": " + result.error.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        return .diff(render(diff: result.output, empty: subject.empty))
+        return .diff(DiffDocument.make(diff: result.output, fileName: (subject.file as NSString).lastPathComponent, empty: subject.empty))
     }
 
     @MainActor
-    private static func note(_ text: String) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: Theme.attributes(TextStyle.body, color: Theme.muted))
+    private static func note(_ text: String) -> DiffDocument {
+        DiffDocument.note(DiffDocument.muted(text))
     }
-
-    @MainActor
-    private static func render(diff: String, empty: String) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let code = codeAttributes
-        var inHunk = false
-        for line in diff.components(separatedBy: "\n") {
-            var attributes = code
-            if line.hasPrefix("@@") {
-                inHunk = true
-                attributes[.foregroundColor] = Theme.muted
-            } else if !inHunk {
-                continue // file headers: the tab and breadcrumb already say which file this is
-            } else if line.hasPrefix("+") {
-                attributes[.foregroundColor] = Theme.added
-                attributes[.lineBand] = Theme.added.withAlphaComponent(DiffBand.alpha)
-            } else if line.hasPrefix("-") {
-                attributes[.foregroundColor] = Theme.removed
-                attributes[.lineBand] = Theme.removed.withAlphaComponent(DiffBand.alpha)
-            }
-            out.append(NSAttributedString(string: line + "\n", attributes: attributes))
-        }
-        if out.length == 0 { return note(empty) }
-        return out
-    }
-}
-
-/// How strongly an added or removed line is tinted.
-private enum DiffBand {
-    static let alpha: CGFloat = 0.13
 }

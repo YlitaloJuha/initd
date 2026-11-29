@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// The Pull Requests tool window's actions: showing it, a pull request's details, a changed file as a diff in the
 /// editor, Check out, the conversation as a page in the editor, Claude's look at it, publishing a review, and the
@@ -8,7 +9,7 @@ import AppKit
 ///   -open prs                   show the tool window (as `tool:pullRequests` does)
 ///   -open prfilter:<name>       open, merged, closed, mine or review (the last two toggle)
 ///   -open prsearch:<text>       type in the search field
-///   -open pr:<id>               a pull request's details, by `demo#12` or `example/demo#12`
+///   -open pr:<id>               a pull request as a tab in the editor, by `demo#12` or `example/demo#12`
 ///   -open prfile:<file>         that pull request's file as a diff in the editor (fetches what it needs): its path,
 ///                               its name, or its place in the list from 1
 ///   -open prconversation        its conversation as a page in the editor
@@ -25,12 +26,29 @@ extension MainWindowController {
         Task { await pullRequests.load(pullRequests.filter.state) }
     }
 
-    /// A pull request's details in the tool window, read in full.
+    /// A pull request's details as a tab in the editor, read in full; the list stays in the tool window with its row
+    /// marked. It opens among the tabs of the repo that holds it when that repo is cloned here.
     func showPullRequest(_ id: String) {
-        showTool(.pullRequests)
         pullRequests.note = nil
-        pullRequests.page = .details(id)
+        pullRequests.selected = id
+        guard let repo = pullRequests.request(id: id).flatMap({ localRepo(for: $0.repo) }) ?? store.activeWorkingCopy else { return }
+        if store.selectedID != repo.id, store.repos.contains(where: { $0.id == repo.id }) { store.selectedID = repo.id }
+        main.reveal(.reader)
+        reader.open(.pullRequest, path: ReaderPaths.pullRequestPath(id), in: repo, keep: true)
         Task { await pullRequests.loadDetails(id: id) }
+    }
+
+    /// The editor draws a pull request's tab with the details page, and names it in its tooltip.
+    func wirePullRequestTabs() {
+        reader.document.pullRequestView = { [weak self] id in
+            guard let self else { return nil }
+            let page = NSHostingView(rootView: PullRequestDetailsPage(model: self.pullRequests, workspace: self.store, id: id))
+            page.sizingOptions = []
+            return page
+        }
+        reader.pullRequestTitle = { [weak self] id in
+            self?.pullRequests.request(id: id).map { "#\($0.number) \($0.title)" }
+        }
     }
 
     /// The repo in this workspace that holds a pull request, by the repo's name.
@@ -349,11 +367,11 @@ extension MainWindowController {
         return true
     }
 
-    /// The pull request on the details page, once it has been read in full (launch actions wait for it).
+    /// The pull request last opened in the editor, once it has been read in full (launch actions wait for it).
     @MainActor
     private func pullRequestInFront() async -> PRDetails? {
         for _ in 0..<50 {
-            if case .details(let id) = pullRequests.page, let details = pullRequests.details[id] { return details }
+            if let id = pullRequests.selected, let details = pullRequests.details[id] { return details }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         return nil

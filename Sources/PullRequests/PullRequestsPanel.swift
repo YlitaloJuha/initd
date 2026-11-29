@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// The Pull Requests tool window, JetBrains style: the pull requests that involve you, narrowed by state, by yours and
-/// by your review asked for, and searched; one pull request's details in the same window, with a back arrow to the
-/// list, whose files open as diffs in the editor; and a form for a new one. The data and the page in front are the
-/// window's `PullRequestStore`, so the tool window opens where it was left.
+/// by your review asked for, and searched; a click opens one as a tab in the editor (`PullRequestDetailsPage`), its
+/// row staying marked here; and a form for a new one. The data and the page in front are the window's
+/// `PullRequestStore`, so the tool window opens where it was left.
 struct PullRequestsPanel: View {
     @ObservedObject var store: WorkspaceStore
 
@@ -22,7 +22,6 @@ private struct PullRequestsPages: View {
         Group {
             switch model.page {
             case .list: PullRequestList(model: model, workspace: workspace)
-            case .details(let id): PullRequestDetailsPage(model: model, workspace: workspace, id: id)
             case .create: PullRequestCreatePage(model: model, workspace: workspace)
             }
         }
@@ -71,7 +70,7 @@ private struct PullRequestList: View {
                             .padding(.vertical, Space.m)
                     }
                     ForEach(rows) { row in
-                        PullRequestRow(row: row, workspace: workspace) { open(row) }
+                        PullRequestRow(row: row, workspace: workspace, selected: model.selected == row.id) { open(row) }
                     }
                     ForEach(model.notes, id: \.self) { note in
                         Text(note).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted)
@@ -167,6 +166,8 @@ private struct FilterBar: View {
 private struct PullRequestRow: View {
     let row: PRList.Row
     let workspace: WorkspaceStore
+    /// Open in the editor now.
+    let selected: Bool
     let open: () -> Void
 
     var body: some View {
@@ -195,7 +196,7 @@ private struct PullRequestRow: View {
             .padding(.horizontal, Metric.sidebarInset)
             .frame(height: Metric.rowTwoLine)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .flatRow()
+            .flatRow(selected: selected)
         }
         .buttonStyle(.plain)
         .tip([row.checks == .none ? nil : row.checksText, row.review.map { $0.text.prefix(1).uppercased() + $0.text.dropFirst() }, row.updatedDetail]
@@ -203,7 +204,7 @@ private struct PullRequestRow: View {
         .contextMenu { PullRequestMenu(request: row.request, workspace: workspace) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.spoken)
-        .accessibilityHint("Shows its details")
+        .accessibilityHint("Opens it in the editor")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { open() }
         .accessibilityAction(named: "Open on GitHub") { NSWorkspace.shared.open(row.request.url) }
@@ -334,12 +335,13 @@ private struct ProblemNote: View {
 /// A page's top bar: back to the list, the page's name, and its actions.
 struct PageBar<Actions: View>: View {
     let title: String
-    let back: () -> Void
+    /// The back arrow's action; nil leaves the arrow out (a pull request in the editor has no list to go back to).
+    var back: (() -> Void)?
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
         HStack(spacing: Space.xs) {
-            HeaderAction(symbol: "chevron.left", label: "Back to the list", action: back)
+            if let back { HeaderAction(symbol: "chevron.left", label: "Back to the list", action: back) }
             Text(title).textStyle(TextStyle.callout.weight(.medium)).foregroundStyle(Color.themeText).lineLimit(1)
             Spacer(minLength: Space.xs)
             actions()

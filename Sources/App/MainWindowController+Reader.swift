@@ -74,6 +74,10 @@ extension MainWindowController {
         CodeLayout.toggleWrap()
     }
 
+    /// Go ▸ Next Change (F7) and Previous Change (⇧F7), and the diff bar's arrows: the diff in front's changes.
+    @objc func nextChange(_ sender: Any?) { reader.moveToChange(forward: true) }
+    @objc func previousChange(_ sender: Any?) { reader.moveToChange(forward: false) }
+
     /// View ▸ Markdown Source: the markdown file in front as its own text, or rendered again.
     @objc func toggleMarkdownSource(_ sender: Any?) {
         reader.setMarkdownMode(MarkdownMode.current == .source ? .preview : .source)
@@ -125,6 +129,10 @@ extension MainWindowController {
         case #selector(toggleWordWrap(_:)):
             item.state = CodeLayout.wrapsCode ? .on : .off
             return readerInView && reader.canToggleWrap
+        case #selector(nextChange(_:)):
+            return readerInView && reader.canMoveToChange(forward: true)
+        case #selector(previousChange(_:)):
+            return readerInView && reader.canMoveToChange(forward: false)
         case #selector(toggleMarkdownSource(_:)):
             item.state = MarkdownMode.current == .source ? .on : .off
             return readerInView && reader.showsMarkdown
@@ -241,6 +249,14 @@ extension MainWindowController {
             status.model = "Opus"
             status.context = 0.62
             status.permissionMode = "Ask before edits"
+        case "diffnext", "diffprev", "diffunfold":
+            // A diff's F7 or ⇧F7 ("diffnext:2" presses it twice), or Expand all ("diffunfold"; "diffunfold:off" folds
+            // again), once the diff in front has loaded.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                if name == "diffunfold" { self.reader.document.unfoldAll(argument != "off"); return }
+                for _ in 0..<(Int(argument) ?? 1) { self.reader.moveToChange(forward: name == "diffnext") }
+            }
         case "wrap": // "wrap:on" or "wrap:off" sets View ▸ Word Wrap; "wrap" flips it
             if argument.isEmpty || (argument == "on") != CodeLayout.wrapsCode { CodeLayout.toggleWrap() }
         case "markdown": // "markdown:source" or "markdown:preview", as the breadcrumb's switch does

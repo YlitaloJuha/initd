@@ -41,6 +41,15 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     var onOpenExternally: (() -> Void)?
     /// The document's context menu, before it shows: the reader adds "Comment on Lines…" in a review.
     var onMenu: ((NSMenu) -> NSMenu)?
+    /// A pull request's details for its tab, by id: the Pull Requests area draws them.
+    var pullRequestView: ((String) -> NSView?)?
+    /// A diff's folds or the change it is at moved: the bar above it says where it is.
+    var onDiffChanged: (() -> Void)?
+
+    /// The diff shown, when the document is one.
+    private(set) var diff: DiffDocument?
+    /// The row of the change last moved to with the previous and next change buttons (F7, ⇧F7).
+    private var diffRow: Int?
 
     private let scrollView = NSTextView.scrollableTextView()
     var textView: NSTextView { scrollView.documentView as! NSTextView }
@@ -167,7 +176,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         let width: CGFloat
         if isProse {
             width = max(Space.x3, floor((scrollView.contentSize.width - Metric.readingWidth) / 2))
-        } else if isCode {
+        } else if isCode || diff?.layout != nil {
             // The ruler draws its numbers half a gutter in from its edge; the other half is this inset.
             width = Metric.gutterGap / 2
         } else {
@@ -199,6 +208,11 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         setGutterMarks(nil) // the reader works them out again for the new text
         isMarkdown = false
         followsWrapSetting = false
+        let sameDiff = diff.map { old in if case .diff(let new) = document { old.layout?.changes.count == new.layout?.changes.count } else { false } } ?? false
+        if !sameDiff { diffRow = nil } // a reload of the same diff keeps its place among the changes
+        diff = nil
+        ruler?.diff = nil
+        textView.linkTextAttributes = [.foregroundColor: Theme.link, .cursor: NSCursor.pointingHand]
 
         switch document {
         case .text(let text, let prose, _, let headings, let offsets, let source):
@@ -216,10 +230,18 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
             }
             isMarkdown = prose && source != nil
             applyWrap(keepingPlace: false)
-        case .diff(let text), .review(let text, _):
+        case .diff(let document):
+            showDiff(document)
+        case .review(let text, _):
             followsWrapSetting = true
             showText(text, prose: false, code: false)
             applyWrap(keepingPlace: false)
+        case .pullRequest(let id):
+            if let page = pullRequestView?(id) {
+                showHosted(page)
+            } else {
+                showMessage(EmptyState(symbol: "arrow.triangle.pull", title: "This pull request is not in the list any more", detail: "Open it again from the Pull Requests tool window."))
+            }
         case .image(let image, _, _):
             showImage(image)
         case .tooLarge(let bytes):
@@ -363,17 +385,22 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     }
 
     private func showMessage(_ state: EmptyState) {
+        let host = NSHostingView(rootView: state)
+        host.sizingOptions = []
+        current = nil
+        showHosted(host)
+    }
+
+    /// A view of its own in place of the text: a message, or a pull request's details.
+    private func showHosted(_ host: NSView) {
         isProse = false
         isCode = false
-        current = nil
         headings = []
         headingOffsets = []
         use(readOnlyStorage, buffer: nil)
         textView.textStorage?.setAttributedString(NSAttributedString())
         scrollView.isHidden = true
         imageArea.isHidden = true
-        let host = NSHostingView(rootView: state)
-        host.sizingOptions = []
         host.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host)
         NSLayoutConstraint.activate([
@@ -383,6 +410,79 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
             host.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
         message = host
+    }
+
+    // MARK: Diffs
+
+    private var ruler: LineNumberRuler? { scrollView.verticalRulerView as? LineNumberRuler }
+
+    /// A diff: its rows as text, their numbers in the gutter, the folds as quiet links.
+    private func showDiff(_ document: DiffDocument) {
+        diff = document
+        followsWrapSetting = true
+        showText(document.text, prose: false, code: false)
+        ruler?.diff = document.layout
+        scrollView.rulersVisible = document.layout != nil
+        textView.linkTextAttributes = [.foregroundColor: Theme.muted, .cursor: NSCursor.pointingHand]
+        updateInsets()
+        applyWrap(keepingPlace: false)
+    }
+
+    /// The diff again after a fold opened or closed, where the reader was, at the same change.
+    private func replaceDiff(_ next: DiffDocument) {
+        let change = diffRow.flatMap { diff?.layout?.changeIndex(at: $0) }
+        let y = scrollView.contentView.bounds.origin.y
+        // The line at the top, by its numbers: rows above it may open or close, so its place in the text moves.
+        let top = topLine - 1
+        let numbers = diff?.layout?.rows.indices.contains(top) == true ? diff?.layout?.rows[top].numbers : nil
+        current = .diff(next)
+        diff = next
+        textView.textStorage?.setAttributedString(next.text)
+        ruler?.diff = next.layout
+        diffRow = change.flatMap { next.layout?.changes.indices.contains($0) == true ? next.layout?.changes[$0] : nil }
+        if let diffRow {
+            scroll(toLine: diffRow + 1, placement: .third, select: false)
+        } else if let numbers, numbers.old != nil || numbers.new != nil,
+                  let row = next.layout?.rows.firstIndex(where: { $0.numbers.old == numbers.old && $0.numbers.new == numbers.new }) {
+            scroll(toLine: row + 1, placement: .top, select: false)
+        } else {
+            scrollTo(y: y)
+        }
+        onDiffChanged?()
+    }
+
+    /// Opens one fold (a click on it) or all of them.
+    func unfold(_ id: Int) {
+        guard let diff else { return }
+        replaceDiff(diff.unfolding(id))
+    }
+
+    func unfoldAll(_ all: Bool) {
+        guard let diff, diff.layout != nil else { return }
+        replaceDiff(diff.unfoldingAll(all))
+    }
+
+    /// Whether there is a change to move to, down (F7) or up (⇧F7).
+    func canMoveToChange(forward: Bool) -> Bool {
+        guard let layout = diff?.layout else { return false }
+        return (forward ? layout.nextChange(after: diffRow) : layout.previousChange(before: diffRow)) != nil
+    }
+
+    /// The next or previous change, a third of the way down the view, with the caret on its first line.
+    func moveToChange(forward: Bool) {
+        guard let layout = diff?.layout,
+              let row = forward ? layout.nextChange(after: diffRow) : layout.previousChange(before: diffRow) else { return }
+        diffRow = row
+        scroll(toLine: row + 1, placement: .third, select: false)
+        if let text = textView.textStorage?.string as NSString? { textView.setSelectedRange(NSRange(location: Self.start(ofLine: row + 1, in: text), length: 0)) }
+        onDiffChanged?()
+    }
+
+    /// "2 of 5 changes" once moved to one; "5 changes" before.
+    var diffPosition: String? {
+        guard let layout = diff?.layout else { return nil }
+        guard let row = diffRow, let index = layout.changeIndex(at: row) else { return layout.changeSummary }
+        return "\(index + 1) of \(layout.changeSummary)"
     }
 
     // MARK: Where we are
@@ -552,6 +652,10 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
         guard let url else { return false }
+        if let fold = DiffDocument.fold(from: url) {
+            unfold(fold)
+            return true
+        }
         // Copy on a code block's caption: the code rides on the link's own text.
         if TranscriptLink(url) == .copy {
             guard let storage = textView.textStorage, charIndex < storage.length,

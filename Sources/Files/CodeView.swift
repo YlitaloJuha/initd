@@ -43,6 +43,15 @@ final class LineNumberRuler: NSRulerView {
     /// Lines changed since the last commit: a 3 pt bar at the gutter's right edge (added green, modified amber) and
     /// a small red wedge where lines were deleted, as VS Code does.
     var marks: GutterMarks? { didSet { if marks != oldValue { needsDisplay = true } } }
+    /// A diff's rows, one per line of the text: the old and new numbers drawn in two columns, and what changed as a
+    /// bar at the gutter's edge. Nil draws ordinary line numbers.
+    var diff: DiffLayout? {
+        didSet {
+            guard diff != oldValue else { return }
+            updateThickness()
+            needsDisplay = true
+        }
+    }
 
     init(textView: NSTextView, scrollView: NSScrollView) {
         self.textView = textView
@@ -136,7 +145,7 @@ final class LineNumberRuler: NSRulerView {
     private func updateThickness() {
         guard let storage = textView?.textStorage else { return }
         let digits = String(lines.lineCount(length: storage.length)).count
-        let thickness = max(32, CGFloat(digits) * 7 + 16)
+        let thickness = diff.map { Self.diffColumns($0).total } ?? max(32, CGFloat(digits) * 7 + 16)
         if thickness != ruleThickness, let scrollView {
             // Re-tiling moves the clip view; keep the text where the reader left it.
             let top = scrollView.contentView.bounds.origin.y
@@ -168,6 +177,10 @@ final class LineNumberRuler: NSRulerView {
         let starts = lines.starts
         let end = NSMaxRange(characters)
 
+        if let diff {
+            drawDiffNumbers(diff, from: lines.line(containing: characters.location), to: end, font: font, baselineOffset: baselineOffset)
+            return
+        }
         var line = lines.line(containing: characters.location)
         while line < starts.count {
             let start = starts[line]
@@ -181,6 +194,53 @@ final class LineNumberRuler: NSRulerView {
             let width = label.size(withAttributes: attributes).width
             label.draw(at: NSPoint(x: ruleThickness - 8 - width, y: y), withAttributes: attributes)
             if let marks, !marks.isEmpty { drawMark(for: line + 1, marks: marks, fragment: fragment, origin: origin, textView: textView) }
+            line += 1
+        }
+    }
+
+    /// Where a diff's two columns of numbers end, and the gutter's whole width: old numbers, a gap, new numbers.
+    private static func diffColumns(_ diff: DiffLayout) -> (old: CGFloat, new: CGFloat, total: CGFloat) {
+        let digit: CGFloat = 7
+        let old = CGFloat(max(String(diff.maxOld).count, 2)) * digit + Space.s
+        let new = old + Space.m + CGFloat(max(String(diff.maxNew).count, 2)) * digit
+        return (old, new, new + Space.s + Stroke.ring * 2)
+    }
+
+    /// A diff's gutter: each row's old and new numbers, and a bar for what changed (green inserted, red deleted,
+    /// amber a changed block), as JetBrains' unified diff has them.
+    private func drawDiffNumbers(_ diff: DiffLayout, from first: Int, to end: Int, font: NSFont, baselineOffset: CGFloat) {
+        guard let textView, let manager = textView.layoutManager, let length = textView.textStorage?.length else { return }
+        let origin = textView.textContainerOrigin
+        let columns = Self.diffColumns(diff)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.lineNumber]
+        let starts = lines.starts
+        var line = first
+        while line < starts.count, line < diff.rows.count {
+            let start = starts[line]
+            guard start < length, start <= end else { break }
+            let fragment = manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: start), effectiveRange: nil)
+            let y = convert(NSPoint(x: 0, y: fragment.minY + baselineOffset + origin.y), from: textView).y - font.ascender
+            let row = diff.rows[line]
+            for (number, right) in [(row.numbers.old, columns.old), (row.numbers.new, columns.new)] {
+                guard let number else { continue }
+                let label = String(number) as NSString
+                label.draw(at: NSPoint(x: right - label.size(withAttributes: attributes).width, y: y), withAttributes: attributes)
+            }
+            let colour: NSColor? = switch row.change {
+            case .inserted: Theme.added
+            case .deleted: Theme.removed
+            case .changedBefore, .changedAfter: Theme.modified
+            case .unchanged: nil
+            }
+            if let colour {
+                // The whole paragraph, wrapped or not.
+                let paragraph = manager.glyphRange(forCharacterRange: NSRange(location: start, length: (line + 1 < starts.count ? starts[line + 1] : length) - start), actualCharacterRange: nil)
+                let last = manager.lineFragmentRect(forGlyphAt: max(paragraph.location, NSMaxRange(paragraph) - 1), effectiveRange: nil)
+                let top = convert(NSPoint(x: 0, y: fragment.minY + origin.y), from: textView).y
+                let bottom = convert(NSPoint(x: 0, y: last.maxY + origin.y), from: textView).y
+                colour.setFill()
+                NSRect(x: ruleThickness - Stroke.ring * 2, y: min(top, bottom), width: Stroke.ring * 2, height: abs(bottom - top)).fill()
+            }
             line += 1
         }
     }

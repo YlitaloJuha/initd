@@ -30,6 +30,8 @@ final class ReaderViewController: NSViewController {
     /// A link to a local server (`http://localhost:8000`) in a markdown file: the side browser. Without it the
     /// system opens the address.
     var onLocalLink: ((URL) -> Void)?
+    /// A pull request tab's tooltip: "#12 Cache the CI dependencies", by the pull request's id.
+    var pullRequestTitle: ((String) -> String?)?
 
     private(set) var repo: Repo?
     /// The repo's folder, spelt as the tabs' paths are (`ReaderPaths.normal`).
@@ -154,6 +156,9 @@ final class ReaderViewController: NSViewController {
         crumbs.onHeading = { [weak self] anchor in self?.showHeadingMenu(from: anchor) }
         crumbs.onMarkdownMode = { [weak self] mode in self?.setMarkdownMode(mode) }
         crumbs.onToggleWrap = { CodeLayout.toggleWrap() }
+        crumbs.onChange = { [weak self] forward in self?.moveToChange(forward: forward) }
+        crumbs.onUnfoldAll = { [weak self] all in self?.document.unfoldAll(all) }
+        document.onDiffChanged = { [weak self] in self?.updateCrumbs() }
         NotificationCenter.default.addObserver(forName: .codeWrapChanged, object: nil, queue: .main) { [weak self] _ in
             self?.updateCrumbs()
         }
@@ -396,15 +401,23 @@ final class ReaderViewController: NSViewController {
         // The letter is the file's state on disk now; a revision's diff is about something else, so it has none.
         let letter = tab.followsDisk ? rootPath.flatMap { ReaderPaths.relative(tab.path, to: $0) }.flatMap { gitLetter?($0) } : nil
         let headings = document.isMarkdown ? lastHeadingPath : []
-        // A review is the whole repo: no path to show, and its scope switch needs the room.
-        let path = tab.kind == .review ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
+        // A diff says how much it changes in its own bar.
+        if case .diff(let diff)? = shown { summary = diff.summary }
+        // A review is the whole repo and a pull request is not a file: no path to show.
+        let path = tab.kind == .review || tab.kind == .pullRequest ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
         // The path is the status bar's (its left end, JetBrains style); this bar keeps the headings and switches.
         onPath?(path)
         crumbs.update(crumbs: [], headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
         var controls = BreadcrumbBar.Controls()
         if shown != nil {
             if document.isMarkdown { controls.markdownMode = MarkdownMode.current }
-            if document.followsWrapSetting { controls.wraps = CodeLayout.wrapsCode }
+            if let diff = document.diff, diff.layout != nil, let position = document.diffPosition {
+                controls.diff = .init(position: position, canPrevious: document.canMoveToChange(forward: false),
+                                      canNext: document.canMoveToChange(forward: true),
+                                      allUnfolded: diff.hasFolds || diff.allUnfolded ? diff.allUnfolded : nil, wraps: CodeLayout.wrapsCode)
+            } else if document.followsWrapSetting {
+                controls.wraps = CodeLayout.wrapsCode
+            }
         }
         if tab.kind == .review, let repo {
             let request = reviews[repo.id]
@@ -420,6 +433,14 @@ final class ReaderViewController: NSViewController {
     var canToggleWrap: Bool { loaded?.id == state.active?.id && document.followsWrapSetting }
     /// True while a markdown file is in front.
     var showsMarkdown: Bool { loaded?.id == state.active?.id && document.isMarkdown }
+
+    /// Go ▸ Next Change (F7) and Previous Change (⇧F7) in the diff in front.
+    func canMoveToChange(forward: Bool) -> Bool { loaded?.id == state.active?.id && document.canMoveToChange(forward: forward) }
+
+    func moveToChange(forward: Bool) {
+        guard canMoveToChange(forward: forward) else { return }
+        document.moveToChange(forward: forward)
+    }
 
     /// Preview | Source for the markdown file in front. With unsaved edits, the Preview shows the edited text.
     func setMarkdownMode(_ mode: MarkdownMode) {
@@ -476,6 +497,11 @@ final class ReaderViewController: NSViewController {
             let scope = repo.flatMap { reviews[$0.id]?.scope } ?? .uncommitted
             return TabStripItem(id: tab.id, title: "Review", suffix: scope.title.lowercased(), tooltip: "What changed: \(scope.title.lowercased())",
                                 symbol: "checklist", isPreview: false, changed: false, deleted: false)
+        }
+        if tab.kind == .pullRequest {
+            let id = ReaderPaths.pullRequestID(tab.path)
+            return TabStripItem(id: tab.id, title: tab.name, suffix: nil, tooltip: pullRequestTitle?(id) ?? "Pull request \(id)",
+                                symbol: "arrow.triangle.pull", isPreview: tab.isPreview, changed: false, deleted: false)
         }
         // Every diff takes its words from its subject; a working-tree diff's subject is the file against HEAD.
         let subject = tab.kind == .compare ? tab.compare : tab.kind == .diff ? DiffSubject(.workingTree, file: tab.name) : nil
@@ -633,6 +659,7 @@ final class ReaderViewController: NSViewController {
         add("Close Others", enabled: state.tabs.count > 1) { [weak self] in self?.close { $0.closeOthers(than: index) } }
         add("Close Tabs to the Right", enabled: index < state.tabs.count - 1) { [weak self] in self?.close { $0.closeToTheRight(of: index) } }
         add("Keep Open", enabled: tab.isPreview) { [weak self] in self?.mutate { $0.keep(index) } }
+        if tab.kind == .pullRequest { return menu } // not a file: nothing to copy or reveal
         menu.addItem(.separator())
         add("Copy Path") { Self.copy(tab.path) }
         add("Copy Relative Path") { [weak self] in Self.copy(self?.relativePath(tab.path) ?? tab.path) }
