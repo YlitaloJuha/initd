@@ -56,6 +56,20 @@ final class Conversation {
     var pendingAnswer: PendingAnswer?
     /// The request behind `pendingAnswer`, whatever its kind.
     var pending: PermissionRequest? { pendingAnswer?.request }
+    /// A waiting question's answers picked so far and its row's fields and buttons, for the request `id`, so a row
+    /// drawn again keeps them (a field keeps its text and its focus). Read through `ChatViewController.queryState`.
+    var queryState: QueryState?
+
+    final class QueryState {
+        let id: String
+        var draft: QuestionDraft?
+        var views: [String: NSView] = [:]
+
+        init(id: String, draft: QuestionDraft?) {
+            self.id = id
+            self.draft = draft
+        }
+    }
     /// The next message starts in plan mode: Claude plans, then asks (ExitPlanMode) before changing anything.
     /// Turns itself off once a plan is approved.
     var planFirst = false

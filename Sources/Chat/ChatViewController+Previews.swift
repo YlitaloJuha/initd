@@ -46,16 +46,53 @@ extension ChatViewController {
 
     /// Opens the latest answered permission back to its preview, as a click on its line does. Waits for one to be
     /// answered (a fake turn answered by `answerask`), checking every half second for up to a minute.
-    func previewOpenAsk(tries: Int = 120) {
+    func previewOpenAsk(query: Bool = false, tries: Int = 120) {
         guard let conversation = current else { return }
         let entries = conversation.transcript.entries
-        if let index = entries.indices.last(where: { if case .ask(let ask) = entries[$0] { return ask.isAnswered } else { return false } }) {
+        let answered: (TranscriptEntry) -> Bool = { entry in
+            switch entry {
+            case .ask(let ask): !query && ask.isAnswered
+            case .query(let asked): query && asked.isAnswered
+            default: false
+            }
+        }
+        if let index = entries.indices.last(where: { answered(entries[$0]) }) {
             conversation.transcript.expanded.insert(index)
             redraw(index, in: conversation)
             return
         }
         guard tries > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.previewOpenAsk(tries: tries - 1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.previewOpenAsk(query: query, tries: tries - 1) }
+    }
+
+    /// Answers the question or plan waiting in front, step by step as its keys and buttons would (launch action
+    /// `answerquery`). Waits for one, checking every half second for up to a minute.
+    func previewAnswerQuery(_ steps: [String], after delay: Double, tries: Int = 120) {
+        guard let conversation = current, let pending = conversation.pendingAnswer, !pending.isPermission,
+              let index = conversation.transcript.query(requestID: pending.request.requestID)?.index else {
+            guard tries > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.previewAnswerQuery(steps, after: delay, tries: tries - 1) }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak conversation] in
+            guard let self, let conversation, conversation.pending?.requestID == pending.request.requestID else { return }
+            for step in steps {
+                let (name, value) = step.firstIndex(of: "=").map { (String(step[..<$0]), String(step[step.index(after: $0)...])) } ?? (step, "")
+                switch name {
+                case "send", "approve": self.confirmQuery(in: conversation)
+                case "skip": self.perform(.skipQuestion, in: conversation)
+                case "keep": self.perform(.keepPlanning(feedback: value), in: conversation)
+                case "words": self.send(value, in: conversation)
+                case "other":
+                    let state = self.queryState(pending, in: conversation)
+                    guard let draft = state.draft, let other = state.views[TranscriptRenderer.otherKey(draft.focused)] as? OtherRow else { continue }
+                    other.text = value
+                    NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: other.field.field)
+                default:
+                    if let number = Int(name) { self.pickNumber(number, row: index, in: conversation) }
+                }
+            }
+        }
     }
 
     func previewQuestion() {
@@ -83,14 +120,6 @@ extension ChatViewController {
         """
         let request = PermissionRequest(requestID: "preview", toolName: "ExitPlanMode", input: ["plan": .string(plan)], suggestions: [])
         showPreview(prompt: "Add a health check endpoint.", request: request)
-    }
-
-    /// Writes the pane's and the card's sizes into the conversation, to check a layout at a given width.
-    func measureCard() {
-        view.layoutSubtreeIfNeeded()
-        let card = view.subviews.compactMap { $0 as? NSStackView }.first?.arrangedSubviews.first { $0 is AnswerCard }
-        let size = card.map { "\(Int($0.frame.width)) × \(Int($0.frame.height)) pt" } ?? "none"
-        appendNote("Pane \(Int(view.frame.width)) pt wide; card \(size)")
     }
 
     private func showPreview(prompt: String, request: PermissionRequest) {

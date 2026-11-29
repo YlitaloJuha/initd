@@ -71,6 +71,10 @@ enum TranscriptRowEstimate {
         case .images: Metric.turnImage + Space.xs + TextStyle.caption.lineHeight + Space.xs
         case .ask(let ask) where ask.isAnswered && !expanded: TextStyle.callout.lineHeight
         case .ask(let ask): TextStyle.mono.lineHeight * CGFloat(ask.preview.lines.count + 1) + TextStyle.body.lineHeight * 3 + Metric.button + 2 * Metric.blockPadV
+        case .query(let query) where query.isAnswered && !expanded: TextStyle.callout.lineHeight
+        case .query(let query):
+            if case .plan(let markdown) = query.kind { self.markdown(markdown ?? "", width: width) + TextStyle.body.lineHeight * 2 + Metric.button }
+            else { query.questions.reduce(TextStyle.body.lineHeight + Metric.button) { $0 + TextStyle.body.lineHeight * CGFloat(2 + 2 * $1.options.count) + Metric.button } }
         case .legacy: 600
         }
         return ceil(gap + body)
@@ -176,6 +180,11 @@ final class TranscriptTableView: NSTableView, NSMenuItemValidation {
 
     override var acceptsFirstResponder: Bool { true }
 
+    override func keyDown(with event: NSEvent) {
+        if selector?.onKey(event) == true { return }
+        super.keyDown(with: event)
+    }
+
     @objc func copy(_ sender: Any?) { selector?.copySelection() }
     override func selectAll(_ sender: Any?) { selector?.selectAll() }
     @objc func performFindPanelAction(_ sender: Any?) { selector?.performFind(sender) }
@@ -212,6 +221,7 @@ final class TranscriptRowTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if selector?.onKey(event) == true { return }
         userSelecting = true
         super.keyDown(with: event)
         userSelecting = false
@@ -297,20 +307,21 @@ final class TranscriptTextCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private var top: CGFloat = 0
-    /// Views laid over the line the text keeps for them (`.transcriptButtons`): a waiting permission's answers.
-    private var buttons: NSView?
+    /// Views laid over the lines the text keeps for them (`.transcriptButtons`), by the line's key: a waiting
+    /// permission's answers, a question's "Other" fields and its buttons.
+    private var kept: [String: NSView] = [:]
 
-    /// `text` is the entry as `TranscriptRenderer` made it, ending in a newline. `buttons` go on its buttons line.
-    func show(_ text: NSAttributedString, buttons: NSView? = nil) {
+    /// `text` is the entry as `TranscriptRenderer` made it, ending in a newline. `views` go on the lines kept for
+    /// them, by key. A view already shown here stays where it is in the view tree, so a field keeps its focus when
+    /// the row is drawn again.
+    func show(_ text: NSAttributedString, views: [String: NSView] = [:]) {
         let parts = Self.parts(text)
         top = parts.top
         textView.textStorage?.setAttributedString(parts.shown)
         textView.setAccessibilityLabel(parts.shown.string.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120).description)
-        if self.buttons !== buttons {
-            self.buttons?.removeFromSuperview()
-            self.buttons = buttons
-            if let buttons { addSubview(buttons) }
-        }
+        for (key, view) in kept where views[key] !== view { view.removeFromSuperview() }
+        for (_, view) in views where view.superview !== self { addSubview(view) }
+        kept = views
         needsLayout = true
     }
 
@@ -319,28 +330,32 @@ final class TranscriptTextCell: NSTableCellView {
         textView.frame = bounds
         let inset = NSSize(width: TranscriptColumn.inset(for: bounds.width), height: top)
         if textView.textContainerInset != inset { textView.textContainerInset = inset }
-        placeButtons()
+        placeViews()
     }
 
-    /// Puts the buttons on the line kept for them, at the start of the text column.
-    private func placeButtons() {
-        guard let buttons, let storage = textView.textStorage, let layout = textView.layoutManager, let container = textView.textContainer else { return }
-        var kept: NSRange?
-        storage.enumerateAttribute(.transcriptButtons, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
-            if value != nil { kept = range; stop.pointee = true }
-        }
-        guard let kept else {
-            buttons.isHidden = true
-            return
+    /// Puts each view on the line kept for it, across the text column.
+    private func placeViews() {
+        guard !kept.isEmpty, let storage = textView.textStorage, let layout = textView.layoutManager, let container = textView.textContainer else { return }
+        var lines: [String: NSRange] = [:]
+        storage.enumerateAttribute(.transcriptButtons, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if let key = value as? String, lines[key] == nil { lines[key] = range }
         }
         layout.ensureLayout(for: container)
-        let glyph = layout.glyphIndexForCharacter(at: kept.location)
-        let line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
         let origin = textView.textContainerOrigin
-        // The line is a button tall (its paragraph's line height); its spacing above stays room.
-        let inText = NSRect(x: origin.x, y: line.maxY - Metric.button + origin.y, width: TranscriptColumn.textWidth(for: bounds.width), height: Metric.button)
-        buttons.frame = convert(inText, from: textView)
-        buttons.isHidden = false
+        for (key, view) in kept {
+            guard let range = lines[key] else {
+                view.isHidden = true
+                continue
+            }
+            let glyph = layout.glyphIndexForCharacter(at: range.location)
+            let line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            // The line is as tall as its view (its paragraph's line height); its spacing above stays room.
+            let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+            let height = style.map { $0.maximumLineHeight > 0 ? $0.maximumLineHeight : line.height } ?? line.height
+            let inText = NSRect(x: origin.x, y: line.maxY - height + origin.y, width: TranscriptColumn.textWidth(for: bounds.width), height: height)
+            view.frame = convert(inText, from: textView)
+            view.isHidden = false
+        }
     }
 
     /// TextKit leaves out the spacing above a container's first line and below its last, and a final newline would

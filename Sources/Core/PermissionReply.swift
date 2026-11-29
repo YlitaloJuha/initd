@@ -43,6 +43,11 @@ enum DenyMessage {
         return reason.isEmpty ? declined : "The user declined this and said: \(reason)"
     }
 
+    /// Several questions answered with one message typed in the composer: Claude reads the words itself.
+    static func ownWords(_ text: String) -> String {
+        "The user answered in their own words instead of picking options: \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
     /// "Keep planning" with the user's feedback. The CLI keeps the session in plan mode and asks for a revised plan.
     static func keepPlanning(feedback: String) -> String {
         let feedback = feedback.trimmingCharacters(in: .whitespacesAndNewlines)

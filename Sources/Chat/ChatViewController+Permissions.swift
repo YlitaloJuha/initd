@@ -37,14 +37,11 @@ extension ChatViewController {
     }
 
     private func wait(for pending: PendingAnswer, in conversation: Conversation) {
-        if case .plan(let plan) = pending.kind, let markdown = plan.markdown {
-            // The plan goes in the transcript, where it can be read at length and stays afterwards.
-            append("Claude's plan\n", ChatStyle.note, to: conversation)
-            append(ChatStyle.markdown(markdown), to: conversation)
-            append("\n", ChatStyle.body, to: conversation)
-        }
         conversation.pendingAnswer = pending
-        if pending.isPermission {
+        if !pending.isPermission {
+            // A question or plan waits in the conversation too, where it was asked, answerable in place.
+            showQuery(pending, in: conversation)
+        } else {
             // A permission waits in the conversation, where it happened, with a preview of what it would do.
             let ask = PermissionAsk(pending.request, root: conversation.target.workingCopy.path, readFile: Self.previewText)
             add(.ask(ask), to: conversation, forceScroll: conversation === current)
@@ -98,11 +95,26 @@ extension ChatViewController {
             session.respond(request, QuestionReply.allow(input: request.input, questions: questions, answers: answers))
             let summary = QuestionReply.summary(questions: questions, answers: answers)
             audit(request, allowed: true, by: byUser, note: "Answered: \(summary)", in: conversation)
-            append("You answered · \(summary)\n", ChatStyle.note, to: conversation)
+            let values = answers.map { $0.isAnswered ? $0.value : "" }
+            if !answeredQuery(request, .answered, answers: values, in: conversation) {
+                append("You answered · \(summary)\n", ChatStyle.note, to: conversation)
+            }
+        case (.ownWords(let text), .question(let questions)):
+            switch TypedAnswer.make(text, for: .questions(questions)) {
+            case .answers(let answers): session.respond(request, QuestionReply.allow(input: request.input, questions: questions, answers: answers))
+            case .decline(let message): session.deny(request, message: message)
+            case .keepPlanning: return
+            }
+            audit(request, allowed: true, by: byUser, note: "Answered in their own words: \(text)", in: conversation)
+            if !answeredQuery(request, .ownWords, note: text, in: conversation) {
+                append("You answered · \(text)\n", ChatStyle.note, to: conversation)
+            }
         case (.skipQuestion, .question):
             session.deny(request, message: DenyMessage.skippedQuestion)
             audit(request, allowed: false, by: byUser, note: "Skipped the question", in: conversation)
-            append("You skipped Claude's question; it will go on with its best judgement.\n", ChatStyle.note, to: conversation)
+            if !answeredQuery(request, .skipped, in: conversation) {
+                append("You skipped Claude's question; it will go on with its best judgement.\n", ChatStyle.note, to: conversation)
+            }
         case (.approvePlan, .plan):
             session.allow(request)
             audit(request, allowed: true, by: byUser, note: "Approved the plan", in: conversation)
@@ -110,12 +122,16 @@ extension ChatViewController {
             session.setPermissionMode(ClaudeSession.defaultPermissionMode)
             conversation.planFirst = false
             conversation.planModeFromToggle = false
-            append("You approved the plan. Claude starts building.\n", ChatStyle.note, to: conversation)
-        case (.keepPlanning(let feedback), .plan):
+            if !answeredQuery(request, .approved, in: conversation) {
+                append("You approved the plan. Claude starts building.\n", ChatStyle.note, to: conversation)
+            }
+        case (.keepPlanning(let feedback), .plan), (.ownWords(let feedback), .plan):
             session.deny(request, message: DenyMessage.keepPlanning(feedback: feedback))
             audit(request, allowed: false, by: byUser, note: "Keep planning. " + feedback, in: conversation)
             let notes = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
-            append("You asked Claude to keep planning" + (notes.isEmpty ? "" : " · \(notes)") + "\n", ChatStyle.note, to: conversation)
+            if !answeredQuery(request, .keptPlanning, note: notes, in: conversation) {
+                append("You asked Claude to keep planning" + (notes.isEmpty ? "" : " · \(notes)") + "\n", ChatStyle.note, to: conversation)
+            }
         default:
             return
         }
@@ -142,11 +158,17 @@ extension ChatViewController {
         return true
     }
 
-    /// ⌘↩ is Yes and ⌥⌘↩ Always allow, wherever focus is in the window, as ⌘↩ was on the card. Plain Return stays the
-    /// composer's: the composer is usable while a request waits, and a stray Return must not approve anything.
+    /// ⌘↩ is Yes and ⌥⌘↩ Always allow, wherever focus is in the window, as ⌘↩ was on the card; for a question it
+    /// sends the answers, for a plan it starts building. Plain Return stays the composer's: the composer is usable
+    /// while a request waits, and a stray Return must not approve anything.
     func permissionKey(_ event: NSEvent) -> Bool {
-        guard current?.pendingAnswer?.isPermission == true, event.charactersIgnoringModifiers == "\r" else { return false }
+        guard let conversation = current, let pending = conversation.pendingAnswer, event.charactersIgnoringModifiers == "\r" else { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if !pending.isPermission {
+            guard flags == [.command] else { return false }
+            confirmQuery(in: conversation)
+            return true
+        }
         if flags == [.command] { return answerWaitingPermission(.yes) }
         if flags == [.command, .option] { return answerWaitingPermission(.always) }
         return false
@@ -175,8 +197,8 @@ extension ChatViewController {
         return try? String(contentsOfFile: path, encoding: .utf8)
     }
 
-    /// Notification buttons answer a permission without bringing the window forward. Questions and plans need the
-    /// card, so they are left waiting.
+    /// Notification buttons answer a permission without bringing the window forward. Questions and plans need their
+    /// row, so they are left waiting.
     func answer(allow: Bool, conversationID: String? = nil) {
         let conversation = conversationID.flatMap { conversations[$0] } ?? current
         guard let conversation, conversation.pendingAnswer?.isPermission == true else { return }

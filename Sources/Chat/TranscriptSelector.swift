@@ -15,6 +15,9 @@ final class TranscriptSelector: NSObject, NSTextFinderClient {
     var shownText: (Int) -> NSString = { _ in "" }
     /// Lays out the rows around the view after a scroll, so the ones in view have their real heights.
     var settle: () -> Void = {}
+    /// A key pressed with focus in the conversation (a row's text, or the table): true when it was used, for
+    /// a waiting question's number keys and Return.
+    var onKey: (NSEvent) -> Bool = { _ in false }
 
     private(set) var selection: TranscriptSelection?
     let finder = NSTextFinder()

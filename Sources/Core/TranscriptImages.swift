@@ -216,6 +216,13 @@ enum TranscriptExport {
             case .ask(let ask):
                 out += "**\(ask.isAnswered ? ask.foldedLine : ask.title)**\n\n"
                 if !ask.preview.lines.isEmpty { out += fenced(AskText.previewText(ask.preview), indent: "") + "\n" }
+            case .query(let query):
+                out += "**\(query.title)**\n\n"
+                for question in query.questions {
+                    out += "\(question.question)\n\n" + question.options.map { "- \($0.label)" + ($0.description.isEmpty ? "" : ": \($0.description)") }.joined(separator: "\n") + "\n\n"
+                }
+                if case .plan(let markdown?) = query.kind { out += markdown + "\n\n" }
+                if query.isAnswered { out += "*\(query.foldedLine)*\n\n" }
             case .legacy:
                 out += "*(Saved by an earlier version as rich text.)*\n\n"
             }

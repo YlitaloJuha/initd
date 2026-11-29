@@ -106,9 +106,8 @@ extension MainWindowController {
             if let repo = store.activeRepo { pin(Pin(kind: .file, title: "README.md", value: repo.url.appendingPathComponent("README.md").path)) }
             pin(Pin(kind: .page, title: "CI run 88213", value: "http://localhost:8000/runs/88213"))
         case "question": chat.previewQuestion() // AskUserQuestion: two questions, one with several answers
-        case "plan": chat.previewPlan() // ExitPlanMode: the plan in the transcript, the card below
+        case "plan": chat.previewPlan() // ExitPlanMode: the plan as a row in the conversation, with its buttons
         case "planfirst": chat.composer.planFirst = true; chat.current?.planFirst = true; chat.refresh()
-        case "measurecard": chat.measureCard() // the pane's width and the card's size, written into the conversation
         // Composer controls and Claude's status (MainWindowController+Status.swift).
         case "composer": // "composer:model" or "composer:effort" opens that menu
             if argument == "effort" { chat.composer.showEffortMenu(nil) } else { chat.composer.showModelMenu(nil) }
@@ -187,6 +186,13 @@ extension MainWindowController {
             let button: ChatViewController.AskButton = parts.first == "no" ? .no : parts.first == "always" ? .always : .yes
             answerWhenAsked(button, after: parts.count > 1 ? Double(parts[1]) ?? 0 : 0, tries: 120)
         case "openask": chat.previewOpenAsk() // opens the latest answered permission back to its preview
+        // "answerquery:1,3,send|2": once a question or plan waits in front, that many seconds on, does each step as the
+        // keys and buttons would: a number picks, "other=<text>" types into the focused question's Other, "send",
+        // "skip", "approve", "keep=<notes>", "words=<text>" (a message from the composer)
+        case "answerquery":
+            let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            chat.previewAnswerQuery(parts.first?.split(separator: ",").map(String.init) ?? [], after: parts.count > 1 ? Double(parts[1]) ?? 0 : 0)
+        case "openquery": chat.previewOpenAsk(query: true) // opens the latest answered question or plan back to what it asked
         case "undomenu": // the menu bar cannot be pictured: say whether Session ▸ Undo Last Turn is enabled now
             whenTurnRecorded { [weak self] in
                 guard let self else { return }

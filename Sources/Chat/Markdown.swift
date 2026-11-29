@@ -137,6 +137,8 @@ enum TranscriptLink: Equatable {
     case full
     /// An answered permission's line: opens it back to its preview, or folds it again (the entry's index).
     case ask(Int)
+    /// An option in a waiting question's row: the entry's index, the question's and the option's position.
+    case choose(Int, Int, Int)
 
     static let scheme = "initd-transcript"
 
@@ -150,6 +152,7 @@ enum TranscriptLink: Equatable {
         case .diff(let entry, let file): URL(string: "\(Self.scheme)://diff/\(entry)/\(file)")!
         case .full: URL(string: "\(Self.scheme)://full")!
         case .ask(let entry): URL(string: "\(Self.scheme)://ask/\(entry)")!
+        case .choose(let entry, let question, let option): URL(string: "\(Self.scheme)://choose/\(entry)/\(question)/\(option)")!
         }
     }
 
@@ -164,6 +167,7 @@ enum TranscriptLink: Equatable {
         case "diff" where numbers.count == 2: self = .diff(numbers[0], numbers[1])
         case "full": self = .full
         case "ask" where numbers.count == 1: self = .ask(numbers[0])
+        case "choose" where numbers.count == 3: self = .choose(numbers[0], numbers[1], numbers[2])
         case "copy": self = .copy
         default: return nil
         }
