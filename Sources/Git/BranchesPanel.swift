@@ -5,7 +5,7 @@ import SwiftUI
 /// remote's branches, foldable; Worktrees gives each working copy's folder, its branch and the session that works
 /// there. A branch's menu checks out, makes, renames, deletes, pushes and updates with plain git, on the user's click;
 /// double-click checks out. Show Commits and Compare with Current fold the branch's commits or differing files out
-/// under its row. While Claude works in the repo, checkout, update, delete and push wait, and the row says why.
+/// under its row; a commit folds out its own files, and a file opens its diff in the editor. While Claude works in the repo, checkout, update, delete and push wait, and the row says why.
 struct BranchesPanel: View {
     @ObservedObject var store: WorkspaceStore
 
@@ -359,8 +359,9 @@ private struct BranchRow: View {
     }
 }
 
-/// What is folded out under a branch: a line saying what the list is, then its commits or files. The reader shows
-/// only a file's uncommitted changes, so these rows open nothing.
+/// What is folded out under a branch: a line saying what the list is, then its commits or files. A commit's click
+/// folds its changed files out under it; a file's click opens its diff in the editor (against the commit's parent,
+/// or the branch against the current one), as JetBrains does.
 private struct BranchDetailRows: View {
     @ObservedObject var model: BranchesModel
     let ref: BranchRef
@@ -375,30 +376,53 @@ private struct BranchDetailRows: View {
         case .commits(let commits, let more)?:
             line(BranchCommand.commitsHeading(commits.count, more: more, current: model.currentName), colour: Color.themeMuted)
             ForEach(commits) { commit in
-                BranchTreeRow(level: level) {
-                    Icon("smallcircle.filled.circle").foregroundStyle(Color.themeMuted).accessibilityHidden(true)
-                    Text(commit.subject).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
-                    Spacer(minLength: Space.xs)
-                    Text(commit.hash).textStyle(TextStyle.mono).foregroundStyle(Color.themeMuted).fixedSize()
-                }
-                .tip(commit.body.isEmpty ? commit.subject : commit.subject + "\n\n" + commit.body)
-                .accessibilityElement(children: .combine)
+                commitRow(commit)
+                if model.showsFiles(of: commit) { commitFiles(commit) }
             }
         case .files(let files)?:
             line(BranchCommand.filesHeading(files.count, current: model.currentName), colour: Color.themeMuted)
             ForEach(files) { file in
-                BranchTreeRow(level: level) {
-                    FileIconView(kind: FileKind.of(path: file.path, isDirectory: false))
-                    Text(file.name).textStyle(TextStyle.body).foregroundStyle(colour(file.status)).lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                    if !file.folder.isEmpty {
-                        Text(file.folder).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).truncationMode(.head)
-                    }
-                    Spacer(minLength: Space.xs)
-                    Text(file.status).textStyle(TextStyle.monoStrong).foregroundStyle(colour(file.status)).fixedSize()
+                DiffFileRow(file: file, level: level, selected: model.selection == "compare:\(ref.id):\(file.path)") {
+                    model.openDiff(file, comparing: ref)
                 }
-                .tip(file.oldPath.map { "Renamed from \($0)" } ?? file.path)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(file.path), \(statusName(file.status))")
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func commitRow(_ commit: BranchCommit) -> some View {
+        let open = model.showsFiles(of: commit)
+        let toggle = { Task { await model.toggleFiles(of: commit) } }
+        return BranchTreeRow(level: level, chevron: open, onChevron: { _ = toggle() }) {
+            Icon("smallcircle.filled.circle").foregroundStyle(Color.themeMuted).accessibilityHidden(true)
+            Text(commit.subject).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
+            Spacer(minLength: Space.xs)
+            Text(commit.hash).textStyle(TextStyle.mono).foregroundStyle(Color.themeMuted).fixedSize()
+        }
+        .flatRow()
+        .onTapGesture { _ = toggle() }
+        .tip(commit.body.isEmpty ? commit.subject : commit.subject + "\n\n" + commit.body)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Commit \(commit.hash), \(commit.subject)")
+        .accessibilityValue(open ? "unfolded" : "folded")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Shows the files it changed")
+        .accessibilityAction { _ = toggle() }
+    }
+
+    @ViewBuilder private func commitFiles(_ commit: BranchCommit) -> some View {
+        switch model.commitFiles[commit.hash] {
+        case .loading?:
+            line("Loading…", colour: Color.themeFaint, level: level + 1)
+        case .failed(let text)?:
+            line(text, colour: Color.themeRemoved, wraps: true, level: level + 1)
+        case .files(let files)?:
+            if files.isEmpty { line("No files changed", colour: Color.themeFaint, level: level + 1) }
+            ForEach(files) { file in
+                DiffFileRow(file: file, level: level + 1, selected: model.selection == "commit:\(commit.hash):\(file.path)") {
+                    model.openDiff(file, in: commit)
+                }
             }
         case nil:
             EmptyView()
@@ -406,8 +430,8 @@ private struct BranchDetailRows: View {
     }
 
     /// The heading on one line, cut in the middle; git's refusal in full, over as many lines as it takes.
-    private func line(_ text: String, colour: Color, wraps: Bool = false) -> some View {
-        BranchTreeRow(level: level) {
+    private func line(_ text: String, colour: Color, wraps: Bool = false, level: Int? = nil) -> some View {
+        BranchTreeRow(level: level ?? self.level) {
             Text(text).textStyle(TextStyle.caption).foregroundStyle(colour)
                 .lineLimit(wraps ? 6 : 1)
                 .truncationMode(.middle)
@@ -415,17 +439,47 @@ private struct BranchDetailRows: View {
                 .padding(.vertical, wraps ? Space.xxs : 0)
         }
     }
+}
 
-    private func colour(_ status: String) -> Color {
-        switch status {
+/// A changed file under a commit or a comparison: its name in the colour of its change, its folder, its letter.
+/// A click opens its diff in the editor.
+private struct DiffFileRow: View {
+    let file: FileDifference
+    let level: Int
+    let selected: Bool
+    let open: () -> Void
+
+    var body: some View {
+        BranchTreeRow(level: level) {
+            FileIconView(kind: FileKind.of(path: file.path, isDirectory: false))
+            Text(file.name).textStyle(TextStyle.body).foregroundStyle(colour).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+            if !file.folder.isEmpty {
+                Text(file.folder).textStyle(TextStyle.caption).foregroundStyle(selected ? Color.themeText : Color.themeMuted)
+                    .lineLimit(1).truncationMode(.head)
+            }
+            Spacer(minLength: Space.xs)
+            Text(file.status).textStyle(TextStyle.monoStrong).foregroundStyle(colour).fixedSize()
+        }
+        .flatRow(selected: selected)
+        .onTapGesture(perform: open)
+        .tip(file.oldPath.map { "Renamed from \($0)" } ?? file.path)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(file.path), \(statusName)")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint("Opens its diff")
+        .accessibilityAction { open() }
+    }
+
+    private var colour: Color {
+        switch file.status {
         case "A", "C": return Color.themeAdded
         case "D": return Color.themeRemoved
         default: return Color.themeModified
         }
     }
 
-    private func statusName(_ status: String) -> String {
-        switch status {
+    private var statusName: String {
+        switch file.status {
         case "A": return "added"
         case "C": return "copied"
         case "D": return "deleted"

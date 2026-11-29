@@ -76,7 +76,8 @@ extension MainWindowController {
         // The Branches tool window without a mouse (`tool:branches` shows it). Each waits for the git of the one
         // before it. "branchfilter:<text>" types into its search field; "branchaction:<branch>|<action>" does what
         // the branch's menu does (`BranchesModel.launch`: checkout, new=<name>, commits, compare, rename=<name>,
-        // delete, delete=go, delete=force, push, update); "branchnew" or "branchnew:<name>" is the toolbar's New
+        // delete, delete=go, delete=force, push, update; and for diffs commit=<hash or n>, commitfile=<hash or n>:<path>,
+        // comparefile=<path>); "branchnew" or "branchnew:<name>" is the toolbar's New
         // branch…; "branchfetch" its Fetch; "branchreport:<file>" writes the groups and the last note as text.
         case "branchfilter":
             let model = BranchesModel.of(store)

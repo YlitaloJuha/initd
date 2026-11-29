@@ -56,12 +56,8 @@ extension MainWindowController {
             pullRequests.note = .init(text: problem.text, failed: true)
         case .success(let range):
             pullRequests.note = nil
-            let compare = ReaderCompare(base: range.base, head: range.head, file: path, label: "#\(details.number)",
-                                        detail: "pull request #\(details.number), \(details.branches)")
-            // In the pull request's repo by name: a file it adds is not on disk, so its path cannot say which repo.
-            if store.selectedID != repo.id { store.selectedID = repo.id }
-            main.reveal(.reader)
-            reader.open(.compare, path: ReaderPaths.normal(repo.url.appendingPathComponent(path).path), in: repo, keep: false, compare: compare)
+            let subject = DiffSubject(.pullRequest(number: details.number, base: range.base, head: range.head, branches: details.branches), file: path)
+            openRevisionDiff(subject, in: repo)
         }
     }
 

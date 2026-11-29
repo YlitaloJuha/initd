@@ -267,7 +267,7 @@ final class ReaderStateTests: XCTestCase {
         state.open(.diff, path: "/r/b", keep: false)
         state.close(0)
         state.open(.file, path: "/r/c", keep: false)
-        state.open(.compare, path: "/r/c", keep: true, compare: ReaderCompare(base: "b1", head: "h1", file: "c", label: "#12", detail: "pull request #12"))
+        state.open(.compare, path: "/r/c", keep: true, compare: DiffSubject(.pullRequest(number: 12, base: "b1", head: "h1", branches: ""), file: "c"))
         let data = try JSONEncoder().encode(state)
         XCTAssertEqual(try JSONDecoder().decode(ReaderState.self, from: data), state)
     }
@@ -281,8 +281,8 @@ final class ReaderStateTests: XCTestCase {
 
     // MARK: A pull request's files
 
-    private let twelve = ReaderCompare(base: "b1", head: "h1", file: "cart.ts", label: "#12", detail: "pull request #12, main ← chore/ci-cache")
-    private let eleven = ReaderCompare(base: "b2", head: "h2", file: "cart.ts", label: "#11", detail: "pull request #11, main ← feat/vat")
+    private let twelve = DiffSubject(.pullRequest(number: 12, base: "b1", head: "h1", branches: "main ← chore/ci-cache"), file: "cart.ts")
+    private let eleven = DiffSubject(.pullRequest(number: 11, base: "b2", head: "h2", branches: "main ← feat/vat"), file: "cart.ts")
 
     func testACompareTabIsItsOwnTabBesideTheFileAndItsDiff() {
         var state = ReaderState()

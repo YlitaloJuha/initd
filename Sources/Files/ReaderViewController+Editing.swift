@@ -15,7 +15,7 @@ extension ReaderViewController {
     /// The edit buffer for a file tab's code or markdown, made when the tab first shows. Nil for what cannot be
     /// edited: diffs, reviews, images, and files that would not save byte for byte (`TextFileFormat.read`).
     func editBuffer(for tab: ReaderTab, _ result: ReaderDocument) -> EditBuffer? {
-        guard tab.kind == .file, case .text(let text, let prose, _, _, _, let source) = result, !prose || source != nil else { return nil }
+        guard tab.isEditable, case .text(let text, let prose, _, _, _, let source) = result, !prose || source != nil else { return nil }
         if let existing = buffers[tab.path] {
             if checkDisk(existing) != .reload { return existing }
             buffers[tab.path] = nil // nothing unsaved and the file changed: start again from the disk

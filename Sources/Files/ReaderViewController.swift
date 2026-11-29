@@ -225,9 +225,9 @@ final class ReaderViewController: NSViewController {
         restoreBackups(in: repo)
     }
 
-    /// Opens a file or a diff in a repo (the repo whose tree the file is in). A pull request's file (`compare`) open
-    /// already for another pull request is pointed at this one and loads again.
-    func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil, compare: ReaderCompare? = nil) {
+    /// Opens a file or a diff in a repo (the repo whose tree the file is in). A file at some revision (`compare`) open
+    /// already for another commit, branch or pull request is pointed at this one and loads again.
+    func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil, compare: DiffSubject? = nil) {
         show(repo: repo)
         if line != nil || anchor != nil { target = (ReaderTab.id(kind, path), line, anchor) }
         let wasActive = state.active?.id == ReaderTab.id(kind, path)
@@ -280,8 +280,8 @@ final class ReaderViewController: NSViewController {
         let current = state
         pruneBuffers()
         strip.update(current.tabs.map { item($0) }, active: current.activeIndex)
-        // A review is its repo folder, not a file; a pull request's file is two commits, which never change.
-        watcher.watch(current.tabs.filter { $0.kind == .file || $0.kind == .diff }.map(\.path))
+        // A review is its repo folder, not a file; a revision's file names commits, which never change.
+        watcher.watch(current.tabs.filter(\.followsDisk).map(\.path))
         updateDiskBar()
         guard let tab = current.active else {
             loaded = nil
@@ -393,7 +393,8 @@ final class ReaderViewController: NSViewController {
             warning = InstructionGauge.isOver(lines)
             help = InstructionGauge.help
         }
-        let letter = rootPath.flatMap { ReaderPaths.relative(tab.path, to: $0) }.flatMap { gitLetter?($0) }
+        // The letter is the file's state on disk now; a revision's diff is about something else, so it has none.
+        let letter = tab.followsDisk ? rootPath.flatMap { ReaderPaths.relative(tab.path, to: $0) }.flatMap { gitLetter?($0) } : nil
         let headings = document.isMarkdown ? lastHeadingPath : []
         // A review is the whole repo: no path to show, and its scope switch needs the room.
         let path = tab.kind == .review ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
@@ -476,15 +477,23 @@ final class ReaderViewController: NSViewController {
             return TabStripItem(id: tab.id, title: "Review", suffix: scope.title.lowercased(), tooltip: "What changed: \(scope.title.lowercased())",
                                 symbol: "checklist", isPreview: false, changed: false, deleted: false)
         }
+        // Every diff takes its words from its subject; a working-tree diff's subject is the file against HEAD.
+        let subject = tab.kind == .compare ? tab.compare : tab.kind == .diff ? DiffSubject(.workingTree, file: tab.name) : nil
         if tab.kind == .compare {
-            return TabStripItem(id: tab.id, title: tab.name, suffix: tab.compare?.label ?? "diff",
-                                tooltip: ReaderPaths.display(tab.path, root: rootPath) + " · " + (tab.compare?.detail ?? "a pull request's changes"),
-                                symbol: "arrow.triangle.pull", isPreview: tab.isPreview, changed: false, deleted: false)
+            let symbol: String
+            switch subject?.sides {
+            case .pullRequest?: symbol = "arrow.triangle.pull"
+            case .refs?: symbol = "arrow.triangle.branch"
+            default: symbol = "smallcircle.filled.circle"
+            }
+            return TabStripItem(id: tab.id, title: tab.name, suffix: subject?.label ?? "diff",
+                                tooltip: ReaderPaths.display(tab.path, root: rootPath) + " · " + (subject?.detail ?? "an earlier version's changes"),
+                                symbol: symbol, isPreview: tab.isPreview, changed: false, deleted: false)
         }
         let symbol = tab.kind == .diff ? "plusminus" : DocumentKind.of(tab.name) == .image ? "photo" : "doc"
         return TabStripItem(
-            id: tab.id, title: tab.name, suffix: tab.kind == .diff ? "diff" : nil,
-            tooltip: ReaderPaths.display(tab.path, root: rootPath) + (tab.kind == .diff ? " · changes since the last commit" : ""),
+            id: tab.id, title: tab.name, suffix: subject?.label,
+            tooltip: ReaderPaths.display(tab.path, root: rootPath) + (subject.map { " · " + $0.detail } ?? ""),
             symbol: symbol, isPreview: tab.isPreview, changed: changed.contains(tab.id), deleted: tab.kind == .file && deleted.contains(tab.path),
             unsaved: tab.kind == .file && buffers[tab.path]?.isDirty == true
         )

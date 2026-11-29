@@ -172,22 +172,28 @@ enum ReaderDocument {
     private static func diff(_ path: String, root: URL?) async -> ReaderDocument {
         let folder = root ?? URL(fileURLWithPath: path).deletingLastPathComponent()
         let relative = ReaderPaths.relative(path, to: ReaderPaths.normal(folder.path)) ?? (path as NSString).lastPathComponent
-        var result = await Shell.run("git", ["diff", "HEAD", "--", relative], in: folder)
-        if result.output.isEmpty { // untracked: the whole file is new
-            result = await Shell.run("git", ["diff", "--no-index", "--", "/dev/null", relative], in: folder)
-        }
-        return .diff(render(diff: result.output))
+        return await diff(DiffSubject(.workingTree, file: relative), in: folder)
     }
 
-    /// One file as a pull request changes it: `git diff base...head`, between the commits the tab names.
+    /// One file at some revision: a commit, two branches or a pull request, as the tab's subject names it.
     @MainActor
     private static func compare(_ tab: ReaderTab, root: URL?) async -> ReaderDocument {
-        guard let compare = tab.compare, let root else {
-            return .diff(note("Open this file again from the Pull Requests tool window to see its changes."))
+        guard let subject = tab.compare, let root else {
+            return .diff(note("Open this file again from the Branches or Pull Requests tool window to see its changes."))
         }
-        let result = await Shell.run("git", PRGit.diff(base: compare.base, head: compare.head, path: compare.file), in: root)
-        guard result.ok else { return .diff(note("git couldn't show this pull request's changes: \(result.error.trimmingCharacters(in: .whitespacesAndNewlines))")) }
-        return .diff(render(diff: result.output, empty: "No changes to this file in the pull request."))
+        return await diff(subject, in: root)
+    }
+
+    /// The one way a diff is read: the subject's git, its fallback when that prints nothing, then bands.
+    @MainActor
+    private static func diff(_ subject: DiffSubject, in folder: URL) async -> ReaderDocument {
+        var result = await Shell.run("git", subject.arguments, in: folder)
+        if result.output.isEmpty, let fallback = subject.fallback { // untracked: the whole file is new
+            result = await Shell.run("git", fallback, in: folder)
+        } else if !result.ok {
+            return .diff(note(subject.failure + ": " + result.error.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        return .diff(render(diff: result.output, empty: subject.empty))
     }
 
     @MainActor
@@ -196,7 +202,7 @@ enum ReaderDocument {
     }
 
     @MainActor
-    private static func render(diff: String, empty: String = "No changes since the last commit.") -> NSAttributedString {
+    private static func render(diff: String, empty: String) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let code = codeAttributes
         var inHunk = false

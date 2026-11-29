@@ -22,12 +22,6 @@ enum PRGit {
     /// The commit the last fetch brought.
     static let fetched = ["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"]
 
-    /// One file's changes as the pull request has them: from where the branch left its base to its head, the same
-    /// three-dot diff GitHub shows.
-    static func diff(base: String, head: String, path: String) -> [String] {
-        ["diff", "--no-color", "\(base)...\(head)", "--", path]
-    }
-
     /// How to get each side of the diff: the commit GitHub named when it is here, else a fetch. The head is fetched
     /// by its pull request ref first (forks too) and by branch name if the remote has no such ref; the base by name.
     enum Source: Equatable {

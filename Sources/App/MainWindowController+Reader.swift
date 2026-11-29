@@ -144,6 +144,15 @@ extension MainWindowController {
         return nil
     }
 
+    /// A file's diff at some revision (a commit, two branches, a pull request) in the editor, read-only. The working
+    /// copy is named rather than found from the path: a file the revision adds or deletes need not be on disk.
+    func openRevisionDiff(_ subject: DiffSubject, in repo: Repo) {
+        // A session's worktree is not one of the repos: its repo is selected already.
+        if store.selectedID != repo.id, store.repos.contains(where: { $0.id == repo.id }) { store.selectedID = repo.id }
+        main.reveal(.reader)
+        reader.open(.compare, path: ReaderPaths.normal(repo.url.appendingPathComponent(subject.file).path), in: repo, keep: false, compare: subject)
+    }
+
     /// `file:<path>` and `preview:<path>` open a preview tab, as a click in the tree does; `tabs:<a>,<b>` opens
     /// kept tabs with the last in front; `diff:<path>` the changes in a file; `line:<path>:<n>` and
     /// `anchor:<path>#<heading>` open at a place. `back`, `forward`, `closetab`, `closeall`, `nexttab`, `reopen`, `keep`,
