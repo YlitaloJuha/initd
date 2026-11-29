@@ -23,6 +23,12 @@ final class BranchesModel: ObservableObject {
         }
     }
 
+    enum CommitFiles: Equatable {
+        case loading
+        case files([FileDifference])
+        case failed(String)
+    }
+
     /// How the last action went, in a line or two at the foot of the window.
     struct Note: Equatable {
         let text: String
@@ -39,6 +45,8 @@ final class BranchesModel: ObservableObject {
     /// Folded groups: "local", "remote", "worktrees", and "remote:<name>" for one remote.
     @Published var folded: Set<String> = []
     @Published private(set) var details: [String: Detail] = [:]
+    /// The files a commit changed, folded out under its row in a branch's commits, by the commit's hash.
+    @Published private(set) var commitFiles: [String: CommitFiles] = [:]
     /// What runs now, as "Checking out main…"; one action at a time.
     @Published private(set) var running: String?
     @Published var note: Note?
@@ -101,6 +109,7 @@ final class BranchesModel: ObservableObject {
         if shownPlace != place.id {
             shownPlace = place.id
             details = [:]
+            commitFiles = [:]
             selection = nil
             note = nil
         }
@@ -147,6 +156,47 @@ final class BranchesModel: ObservableObject {
         case .files:
             details[ref.id] = .files(BranchList.differences(result.output))
         }
+    }
+
+    // MARK: Diffs
+
+    /// Folds a commit's changed files out under its row, or away again. A commit never changes, so files once read
+    /// are kept.
+    func toggleFiles(of commit: BranchCommit) async {
+        switch commitFiles[commit.hash] {
+        case .files?, .loading?:
+            folded.formSymmetricDifference(["commit:" + commit.hash])
+            return
+        case .failed?, nil:
+            break
+        }
+        folded.remove("commit:" + commit.hash)
+        commitFiles[commit.hash] = .loading
+        guard let place else { return }
+        let result = await Shell.run("git", BranchCommand.commitFiles(commit.hash), in: place.url)
+        commitFiles[commit.hash] = result.ok ? .files(BranchList.differences(result.output)) : .failed(BranchList.message(result.error))
+    }
+
+    /// True while the commit's files are folded out.
+    func showsFiles(of commit: BranchCommit) -> Bool {
+        commitFiles[commit.hash] != nil && !folded.contains("commit:" + commit.hash)
+    }
+
+    /// A file as a commit changed it, against the commit's parent, in the editor.
+    func openDiff(_ file: FileDifference, in commit: BranchCommit) {
+        selection = "commit:\(commit.hash):\(file.path)"
+        open(DiffSubject(.commit(hash: commit.hash, subject: commit.subject), file: file.path, oldFile: file.oldPath))
+    }
+
+    /// A file as the branch has it against the current branch, in the editor.
+    func openDiff(_ file: FileDifference, comparing ref: BranchRef) {
+        selection = "compare:\(ref.id):\(file.path)"
+        open(DiffSubject(.refs(from: currentName, to: ref.name), file: file.path, oldFile: file.oldPath))
+    }
+
+    private func open(_ subject: DiffSubject) {
+        guard let place else { return }
+        controller?.openRevisionDiff(subject, in: place)
     }
 
     // MARK: Actions
@@ -314,7 +364,9 @@ final class BranchesModel: ObservableObject {
 
     /// `-open "branchaction:<branch>|<action>"`, as the row's menu would: checkout, new (the sheet) or new=<name>
     /// (made and checked out) or branch=<name> (made only), commits, compare, rename or rename=<name>, delete (the
-    /// sheet), delete=go (Delete pressed, box unticked) or delete=force (box ticked), push, update, select.
+    /// sheet), delete=go (Delete pressed, box unticked) or delete=force (box ticked), push, update, select. Diffs:
+    /// commit=<hash or n> folds a commit's files out (n counts from the newest, 1), commitfile=<hash or n>:<path>
+    /// opens that file's diff in the commit, comparefile=<path> its diff against the current branch.
     func launch(_ action: String, on name: String) async {
         if !loaded { await reload() }
         guard let ref = refs.first(where: { $0.name == name }) else {
@@ -338,8 +390,37 @@ final class BranchesModel: ObservableObject {
         case "push": await push(ref)
         case "update": await update()
         case "select": break
+        case "commit": // commit=<hash, or 1 for the newest>: its files folded out under it
+            if let value, let commit = await commit(value, of: ref) { await toggleFiles(of: commit) }
+        case "commitfile": // commitfile=<hash or n>:<path>: that file's diff in the commit
+            let bits = (value ?? "").split(separator: ":", maxSplits: 1).map(String.init)
+            guard bits.count == 2, let commit = await commit(bits[0], of: ref) else { return }
+            if !showsFiles(of: commit) { await toggleFiles(of: commit) }
+            guard case .files(let files)? = commitFiles[commit.hash], let file = files.first(where: { $0.path == bits[1] }) else {
+                note = Note(text: "\(bits[1]) isn't among commit \(commit.hash)'s files.", failed: true)
+                return
+            }
+            openDiff(file, in: commit)
+        case "comparefile": // comparefile=<path>: that file's diff, the branch against the current one
+            if details[ref.id]?.kind != .files { await toggle(.files, for: ref) }
+            guard case .files(let files)? = details[ref.id], let path = value, let file = files.first(where: { $0.path == path }) else {
+                note = Note(text: "\(value ?? "That file") doesn't differ from \(currentName).", failed: true)
+                return
+            }
+            openDiff(file, comparing: ref)
         default: run(BranchAction(rawValue: parts.first ?? "") ?? .checkout, on: ref)
         }
+    }
+
+    /// One of the branch's commits for a launch action, by its hash or its place (1 is the newest); its commits are
+    /// folded out first.
+    private func commit(_ key: String, of ref: BranchRef) async -> BranchCommit? {
+        if details[ref.id]?.kind != .commits { await toggle(.commits, for: ref) }
+        guard case .commits(let commits, _)? = details[ref.id] else { return nil }
+        if key.count < 4, let place = Int(key), commits.indices.contains(place - 1) { return commits[place - 1] }
+        if let found = commits.first(where: { $0.hash.hasPrefix(key) || key.hasPrefix($0.hash) }) { return found }
+        note = Note(text: "No commit \(key) among \(ref.name)'s.", failed: true)
+        return nil
     }
 
     /// `-open branchreport:<file>`: the groups, folds and the last note as text, for checking without a picture.
@@ -362,7 +443,14 @@ final class BranchesModel: ObservableObject {
 
     private func detailLines(_ ref: BranchRef) -> [String] {
         switch details[ref.id] {
-        case .commits(let commits, _): return commits.map { "      commit \($0.hash) \($0.subject)" }
+        case .commits(let commits, _):
+            return commits.flatMap { commit -> [String] in
+                var lines = ["      commit \(commit.hash) \(commit.subject)"]
+                if showsFiles(of: commit), case .files(let files)? = commitFiles[commit.hash] {
+                    lines += files.map { "        file \($0.status) \($0.path)" }
+                }
+                return lines
+            }
         case .files(let files): return files.map { "      file \($0.status) \($0.path)" }
         case .failed(_, let text): return ["      failed: \(text)"]
         case .loading: return ["      loading"]

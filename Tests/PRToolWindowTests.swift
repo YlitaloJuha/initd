@@ -201,7 +201,8 @@ final class PRToolWindowTests: XCTestCase {
             ["fetch", "--no-tags", "--quiet", "origin", "refs/heads/chore/ci-cache"],
         ]), "the pull request's own ref first, then the branch by name")
         XCTAssertEqual(PRGit.baseSource(base: "main", oid: "", present: true), .fetch([["fetch", "--no-tags", "--quiet", "origin", "refs/heads/main"]]))
-        XCTAssertEqual(PRGit.diff(base: "b", head: "h", path: "a b.txt"), ["diff", "--no-color", "b...h", "--", "a b.txt"])
+        XCTAssertEqual(DiffSubject(.pullRequest(number: 12, base: "b", head: "h", branches: ""), file: "a b.txt").arguments,
+                       ["diff", "--no-color", "-M", "b...h", "--", "a b.txt"])
     }
 
     func testCheckOut() {

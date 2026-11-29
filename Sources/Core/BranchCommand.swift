@@ -123,6 +123,12 @@ enum BranchCommand {
         ["diff", "--name-status", "-z", "-M", "HEAD", ref, "--"]
     }
 
+    /// The files one commit changed against its first parent, as `DiffSubject` diffs them: a first commit adds all
+    /// of its files, a merge shows what it brought in.
+    static func commitFiles(_ hash: String) -> [String] {
+        ["show", "--format=", "--name-status", "-z", "-M", "--diff-merges=first-parent", hash, "--"]
+    }
+
     // MARK: Words
 
     /// The heading over a folded-out branch: "3 commits beyond main", "No commits beyond main".

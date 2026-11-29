@@ -82,7 +82,9 @@ then `-open "tool:pullRequests"`, `prfilter:<open|merged|closed|mine|review>`, `
 (its diff in the editor), `prconversation`, `prreview:<text>`, `prcreate`, `prdraft` (✦ Write with Claude, a recorded answer).
 Branches: `-open "tool:branches"`, then `branchfilter:<text>`, `branchaction:<branch>|<checkout|new=…|commits|compare|rename=…|
 delete|delete=go|delete=force|push|update|select>`, `branchnew[:<name>]`, `branchfetch`, `branchreport:<file>`, `branchworking`
-(as if Claude were working in the repo).
+(as if Claude were working in the repo). Diffs of a revision in the editor (read-only; what is compared is `Core/DiffSubject.swift`):
+`branchaction:origin/fix/cart-rounding|commitfile=1:src/cart.ts` (a commit's file against its parent; `commit=<hash or n>`
+only folds its files out) and `branchaction:main|comparefile=README.md` (a branch's file against the current branch).
 Tool windows: `tool:<name>` (files, changes, branches, pullRequests, editor, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
 `searchfield` and `doubleshift` (open the palette as the toolbar field and ⇧⇧ do), `runwidget` (its ▶), `runmenu:<file>`
 and `framereport:<file>` (the run menu and the islands' frames as text). Pictures of things a screenshot can't catch:
