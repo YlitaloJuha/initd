@@ -8,20 +8,20 @@ extension MainWindowController {
     func updateGlim() {
         let claude: StatusBarModel.ClaudeState?
         if let forced = attention.forcedState {
-            claude = Self.claudeState(forced, since: Date())
+            claude = Self.claudeState(forced)
         } else if let conversation = chat.current {
             let entry = needsYou.entries[conversation.target.id]
-            claude = Self.claudeState(Glim.state(entry?.state ?? .idle), since: entry?.since)
+            claude = Self.claudeState(Glim.state(entry?.state ?? .idle))
         } else {
             claude = nil
         }
         if status.claude != claude { status.claude = claude }
     }
 
-    private static func claudeState(_ state: Glim.State, since: Date?) -> StatusBarModel.ClaudeState {
+    private static func claudeState(_ state: Glim.State) -> StatusBarModel.ClaudeState {
         switch state {
         case .quiet: return .ready
-        case .working: return .working(since: since)
+        case .working: return .working
         case .needsYou: return .waiting
         case .ready: return .review
         case .failed: return .failed
