@@ -27,6 +27,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     var bottomSized = false
     /// The right tool window (usually the editor) gets its width the first time it opens in a launch.
     var rightSized = false
+    /// The left tool window gets its width the first time it opens in a launch, too (it may start hidden).
+    var leftSized = false
+    /// Saves the dragged sizes once a drag or a window resize settles (MainWindowController+ToolWindows.swift).
+    var sizeSave: DispatchWorkItem?
     /// The open file's path, kept while the reader is out of view so the status bar can show it again.
     var readerPath: [Crumb] = []
     /// The centre: the conversation, or an overview screen over it.
@@ -105,7 +109,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         centre.splitView.isVertical = false
         centre.splitView.dividerStyle = .thick
         centre.splitViewItems = [mainItem, bottomItem]
-        centre.splitView.autosaveName = "initd.islands.centre"
         let centreItem = NSSplitViewItem(viewController: centre)
         centreItem.minimumThickness = Metric.paneMinWidth
         centreItem.holdingPriority = .defaultLow - 1
@@ -128,10 +131,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         split.splitView.isVertical = true
         split.splitView.dividerStyle = .thick
         split.splitViewItems = [sidebarItem, centreItem, rightItem]
-        split.splitView.autosaveName = "initd.islands"
         for item in [sidebarItem, mainItem, bottomItem, rightItem] { item.viewController.view.makeIsland() }
 
         let tools = ToolWindowState()
+        // The tool windows as the last launch left them (sizes follow in `wireToolWindows`).
+        if Self.remembersLayout { tools.layout = Self.savedToolWindows.layout.forLaunch() }
         let stripActions = StripActions()
         let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.files, .changes, .branches, .pullRequests], bottom: [.run, .problems],
                                                      toggle: { stripActions.toggle?($0) }))

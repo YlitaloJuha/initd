@@ -119,4 +119,75 @@ final class ToolWindowsTests: XCTestCase {
         list.choose("not there")
         XCTAssertEqual(list.selected, older)
     }
+
+    func testRunConfigurationsSurviveSaving() {
+        var list = RunConfigurationList()
+        list.record(config("serve.sh", ["sh", "/repo/serve.sh"]))
+        list.record(config("test.py", ["python3", "/repo/test.py"]))
+        list.choose(list.items[1].id)
+        let restored = RunConfigurationList.decode(list.encoded())
+        XCTAssertEqual(restored, list)
+        XCTAssertEqual(restored.selected?.title, "serve.sh", "the chosen one comes back chosen")
+        XCTAssertEqual(RunConfigurationList.decode(nil), RunConfigurationList())
+        XCTAssertEqual(RunConfigurationList.decode(Data("not json".utf8)), RunConfigurationList())
+        XCTAssertNotEqual(RunConfigurationList.defaultsKey(repo: "/a"), RunConfigurationList.defaultsKey(repo: "/b"))
+    }
+
+    // MARK: Saving the layout
+
+    func testLayoutSurvivesSaving() {
+        var layout = ToolWindowLayout()
+        layout.show(.branches)
+        layout.show(.pins)
+        layout.show(.problems)
+        layout.hide(.bottom)
+        let saved = SavedToolWindows(layout: layout, sizes: ToolWindowSizes(leftWidth: 300, editorShare: 0.5, bottomHeight: 180))
+        let restored = SavedToolWindows.decode(saved.encoded())
+        XCTAssertEqual(restored, saved)
+        XCTAssertEqual(restored.layout[.left], .branches)
+        XCTAssertNil(restored.layout[.bottom], "a hidden side stays hidden")
+        XCTAssertEqual(restored.layout.remembered(.bottom), .problems)
+    }
+
+    func testUnknownOrMovedToolNamesFallBackToDefaults() {
+        let json = #"{"layout": {"shown": {"left": "sessions", "right": "files", "bottom": "problems"}, "last": {"left": "gone", "right": "run"}}, "sizes": {"leftWidth": 260}}"#
+        let restored = SavedToolWindows.decode(Data(json.utf8))
+        XCTAssertEqual(restored.layout[.left], .files, "a removed tool falls back to the side's default")
+        XCTAssertEqual(restored.layout.remembered(.left), .files)
+        XCTAssertNil(restored.layout[.right], "a tool saved on the wrong side is not shown there")
+        XCTAssertEqual(restored.layout.remembered(.right), .editor)
+        XCTAssertEqual(restored.layout[.bottom], .problems)
+        XCTAssertEqual(restored.sizes, ToolWindowSizes(leftWidth: 260))
+    }
+
+    func testMissingOrBrokenSavedDataIsTheDefault() {
+        XCTAssertEqual(SavedToolWindows.decode(nil), SavedToolWindows())
+        XCTAssertEqual(SavedToolWindows.decode(Data("{".utf8)), SavedToolWindows())
+        XCTAssertEqual(SavedToolWindows.decode(Data(#"{"layout": 3, "sizes": "big"}"#.utf8)), SavedToolWindows())
+    }
+
+    func testTheEditorAndBrowserOpenOnlyWithSomethingToShow() {
+        for tool in [ToolWindow.editor, .browser] {
+            var layout = ToolWindowLayout()
+            layout.show(tool)
+            let launched = layout.forLaunch()
+            XCTAssertNil(launched[.right])
+            XCTAssertEqual(launched.remembered(.right), tool)
+        }
+        var pins = ToolWindowLayout()
+        pins.show(.pins)
+        XCTAssertEqual(pins.forLaunch()[.right], .pins)
+    }
+
+    func testEditorShareIsKeptReadable() {
+        XCTAssertEqual(ToolWindowSizes(editorShare: 0.99).clampedEditorShare, ToolWindowSizes.shareRange.upperBound)
+        XCTAssertEqual(ToolWindowSizes(editorShare: 0.5).clampedEditorShare, 0.5)
+        XCTAssertNil(ToolWindowSizes().clampedEditorShare)
+    }
+
+    func testEveryToolHasItsOwnShortcut() {
+        let keys = ToolWindow.allCases.map(\.shortcut)
+        XCTAssertEqual(Set(keys).count, keys.count)
+        XCTAssertEqual([ToolWindow.files, .changes, .branches, .run, .problems].map(\.shortcut), ["1", "0", "9", "4", "6"])
+    }
 }

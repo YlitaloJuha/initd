@@ -295,6 +295,8 @@ extension MainWindowController {
             ("New session", #selector(newSession(_:))),
             ("Pull requests that involve you", #selector(showPullRequests(_:))),
             ("Show or hide the sidebar", #selector(toggleSidebarPane(_:))),
+            (ToolWindow.files.title, toggleAction(for: .files)), // a tool-window strip button
+            (ToolWindow.changes.title, toggleAction(for: .changes)),
             ("Claude reviews the diff, writes the messages and commits. Nothing is pushed.", #selector(commitChanges(_:))),
             ("A session in another repo needs you", nil),
         ]

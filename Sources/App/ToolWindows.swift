@@ -36,7 +36,7 @@ struct ToolStrip: View {
 
     private func button(_ tool: ToolWindow) -> some View {
         StripButton(symbol: tool.symbol, label: tool.title, selected: state.layout.isShown(tool), marked: state.marked.contains(tool)) { toggle(tool) }
-            .tip(tool.title)
+            .tip(tool.title, action: MainWindowController.toggleAction(for: tool))
     }
 }
 

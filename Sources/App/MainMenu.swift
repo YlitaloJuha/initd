@@ -92,6 +92,12 @@ enum MainMenu {
     private static func view(_ m: NSMenu) {
         add(m, "Toggle Sidebar", #selector(MainWindowController.toggleSidebarPane(_:)), "s", [.command, .control])
         add(m, "Toggle Browser", #selector(MainWindowController.toggleBrowser(_:)), "b", [.command, .shift])
+        // ⌘ and a number shows a tool window, or hides its side when it already shows, as in JetBrains IDEs.
+        m.addItem(submenu("Tool Windows") { tools in
+            for tool in ToolWindow.allCases {
+                add(tools, tool.title, MainWindowController.toggleAction(for: tool), tool.shortcut)
+            }
+        })
         add(m, "Reader Only", #selector(MainWindowController.toggleReaderOnly(_:)), "r", [.command, .option])
         add(m, "Show Status Bar", #selector(MainWindowController.toggleStatusBar(_:)))
         add(m, "Show or Hide Skipped Folders", #selector(MainWindowController.toggleIgnoredFiles(_:)))
@@ -122,7 +128,7 @@ enum MainMenu {
         m.addItem(.separator())
         add(m, "Next That Needs You", #selector(MainWindowController.showNextNeedingYou(_:)), "j") // ⌘J
         m.addItem(.separator())
-        add(m, "Files", #selector(MainWindowController.focusFileTree(_:)), "2")
+        add(m, "Files", #selector(MainWindowController.focusFileTree(_:))) // ⌘2 is Pins now (View ▸ Tool Windows)
         add(m, "Pull Requests", #selector(MainWindowController.showPullRequests(_:)), "p", [.command, .shift])
         add(m, "Problems", #selector(MainWindowController.showProblems(_:)), "h", [.command, .shift])
     }

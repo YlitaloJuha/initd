@@ -86,6 +86,9 @@ delete|delete=go|delete=force|push|update|select>`, `branchnew[:<name>]`, `branc
 `branchaction:origin/fix/cart-rounding|commitfile=1:src/cart.ts` (a commit's file against its parent; `commit=<hash or n>`
 only folds its files out) and `branchaction:main|comparefile=README.md` (a branch's file against the current branch).
 Tool windows: `tool:<name>` (files, changes, branches, pullRequests, editor, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
+`toolsizes:<left width>,<right share>,<bottom height>` (drags the dividers), `toolkey:<digit>` (⌘ and a digit through the main menu;
+⌘1 Project, ⌘0 Commit, ⌘9 Branches, ⌘4 Run, ⌘6 Problems, ⌘2 Pins, ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests). The layout, the
+split sizes and each repo's run configurations are saved and restored on the next launch; runs with `-windowSize` neither read nor write them.
 `searchfield` and `doubleshift` (open the palette as the toolbar field and ⇧⇧ do), `runwidget` (its ▶), `runmenu:<file>`
 and `framereport:<file>` (the run menu and the islands' frames as text). Pictures of things a screenshot can't catch:
 `iconsheet:<file.png>` (every icon), `tipsheet:<file.png>` (tooltips with their keycaps). Fixtures are real recorded lines

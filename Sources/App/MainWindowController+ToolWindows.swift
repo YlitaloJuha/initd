@@ -6,13 +6,19 @@ import Carbon.HIToolbox
 ///
 ///   -open tool:<name>          show a tool window (files, changes, branches, pullRequests, editor, pins, browser, run, problems)
 ///   -open hidetool:<side>      hide a side (left, right, bottom)
+///   -open toolsizes:<l>,<s>,<b> drag the dividers: left width, right share of the window, bottom height
+///   -open toolkey:<digit>      ⌘ and a digit through the main menu (⌘1 Project, ⌘0 Commit, …)
+/// The layout and sizes are saved and restored on the next launch, except in screenshot runs with `-windowSize`.
 ///   -open searchfield          press the toolbar's search field (opens the palette)
 ///   -open doubleshift          tap Shift twice, as the key monitor would see it
 ///   -open runwidget            press the run widget's ▶
 ///   -open runmenu:<file>       the run widget's menu as text, one item a line
 extension MainWindowController {
     func wireToolWindows() {
-        tools.onChange = { [weak self] layout in self?.applyToolWindows(layout, animate: true) }
+        tools.onChange = { [weak self] layout in
+            self?.applyToolWindows(layout, animate: true)
+            self?.saveToolWindows { $0.layout = layout }
+        }
         stripActions.toggle = { [weak self] tool in self?.toggleTool(tool) }
 
         // The conversation is the centre; code opens in the editor tool window on the right.
@@ -22,7 +28,8 @@ extension MainWindowController {
             if show { self.tools.layout.show(.editor) } else if self.tools.layout.isShown(.editor) { self.tools.layout.hide(.right) }
         }
         // Code that picks a left tab by `store.mode` (Go ▸ Files, Reveal in Files) shows that tool window.
-        store.$mode.sink { [weak self] mode in
+        // Not the value it holds now: that is the store's default, and the restored layout decides the left side.
+        store.$mode.dropFirst().sink { [weak self] mode in
             guard let self, self.tools.layout[.left] != Self.tool(for: mode) else { return }
             self.tools.layout.show(Self.tool(for: mode))
         }.store(in: &bag)
@@ -31,8 +38,60 @@ extension MainWindowController {
         wireToolbar()
         wireDoubleShift()
         applyToolWindows(tools.layout, animate: false)
-        DispatchQueue.main.async { [weak self] in self?.applyDefaultSizes() }
+        // A drag of a divider, or the window resizing, is saved once it settles.
+        for split in [outerSplit, centreSplit].compactMap({ $0 }) {
+            NotificationCenter.default.publisher(for: NSSplitView.didResizeSubviewsNotification, object: split)
+                .sink { [weak self] _ in self?.scheduleSizeSave() }.store(in: &bag)
+        }
     }
+
+    // MARK: Remembering the layout
+
+    private static let savedKey = "toolWindows"
+
+    /// Screenshot runs (`-windowSize`) neither read nor write the saved layout, so pictures never depend on the last
+    /// run and never change what the next ordinary launch opens with.
+    static var remembersLayout: Bool {
+        UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["windowSize"] == nil
+    }
+
+    static var savedToolWindows: SavedToolWindows {
+        remembersLayout ? SavedToolWindows.decode(UserDefaults.standard.data(forKey: savedKey)) : SavedToolWindows()
+    }
+
+    /// Saved at every change rather than at quit: the app can end without being asked to quit.
+    private func saveToolWindows(_ change: (inout SavedToolWindows) -> Void) {
+        guard Self.remembersLayout else { return }
+        var saved = Self.savedToolWindows
+        change(&saved)
+        if let data = saved.encoded() { UserDefaults.standard.set(data, forKey: Self.savedKey) }
+    }
+
+    private func scheduleSizeSave() {
+        sizeSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveSizes() }
+        sizeSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    /// Each shown side's size as it is now. A folded side keeps the size it had, and a side not yet given its size
+    /// this launch has nothing of the user's to save.
+    private func saveSizes() {
+        saveToolWindows { saved in
+            if leftSized, !sidebarItem.isCollapsed {
+                saved.sizes.leftWidth = Double(sidebarItem.viewController.view.frame.width)
+            }
+            if rightSized, !rightItem.isCollapsed, let split = outerSplit, split.bounds.width > 0 {
+                saved.sizes.editorShare = Double(rightItem.viewController.view.frame.width / split.bounds.width)
+            }
+            if bottomSized, !bottomItem.isCollapsed {
+                saved.sizes.bottomHeight = Double(bottomItem.viewController.view.frame.height)
+            }
+        }
+    }
+
+    private var outerSplit: NSSplitView? { (sidebarItem.viewController.parent as? NSSplitViewController)?.splitView }
+    private var centreSplit: NSSplitView? { (bottomItem.viewController.parent as? NSSplitViewController)?.splitView }
 
     // MARK: Showing tool windows
 
@@ -43,6 +102,40 @@ extension MainWindowController {
     /// A strip button: shows the tool, or hides its side when it already shows.
     func toggleTool(_ tool: ToolWindow) {
         tools.layout.toggle(tool)
+    }
+
+    // MARK: Tool-window shortcuts (View ▸ Tool Windows; the keys are `ToolWindow.shortcut`)
+
+    // One action a tool, so each menu item has its own shortcut for the strip buttons' tooltips to show.
+    @objc func toggleProjectTool(_ sender: Any?) { toggleTool(.files) }
+    @objc func toggleCommitTool(_ sender: Any?) { toggleTool(.changes) }
+    @objc func toggleBranchesTool(_ sender: Any?) { toggleTool(.branches) }
+    @objc func togglePullRequestsTool(_ sender: Any?) { toggleTool(.pullRequests) }
+    @objc func toggleEditorTool(_ sender: Any?) { toggleTool(.editor) }
+    @objc func togglePinsTool(_ sender: Any?) { toggleTool(.pins) }
+    @objc func toggleBrowserTool(_ sender: Any?) { toggleTool(.browser) }
+    @objc func toggleRunTool(_ sender: Any?) { toggleTool(.run) }
+    @objc func toggleProblemsTool(_ sender: Any?) { toggleTool(.problems) }
+
+    static func toggleAction(for tool: ToolWindow) -> Selector {
+        switch tool {
+        case .files: return #selector(toggleProjectTool(_:))
+        case .changes: return #selector(toggleCommitTool(_:))
+        case .branches: return #selector(toggleBranchesTool(_:))
+        case .pullRequests: return #selector(togglePullRequestsTool(_:))
+        case .editor: return #selector(toggleEditorTool(_:))
+        case .pins: return #selector(togglePinsTool(_:))
+        case .browser: return #selector(toggleBrowserTool(_:))
+        case .run: return #selector(toggleRunTool(_:))
+        case .problems: return #selector(toggleProblemsTool(_:))
+        }
+    }
+
+    /// The tool-window part of `validateMenuItem`: a tick on the ones that show; nil for other items.
+    func validateToolWindowMenuItem(_ item: NSMenuItem) -> Bool? {
+        guard let tool = ToolWindow.allCases.first(where: { Self.toggleAction(for: $0) == item.action }) else { return nil }
+        item.state = tools.layout.isShown(tool) ? .on : .off
+        return true
     }
 
     static func tool(for mode: WorkspaceStore.SidebarMode) -> ToolWindow {
@@ -69,50 +162,53 @@ extension MainWindowController {
         if let left = layout[.left], let mode = Self.mode(for: left), store.mode != mode { store.mode = mode }
         rightPanel.show(layout[.right])
         bottomPanel.show(layout[.bottom])
-        let opensBottom = layout[.bottom] != nil && bottomItem.isCollapsed
-        let opensRight = layout[.right] != nil && rightItem.isCollapsed
-        // The editor's first opening is not animated: the animation would end at the old width, over the one we set.
-        let sizesRight = opensRight && !rightSized
+        // Each side gets its size the first time it shows in a launch: the saved one, or the usual one. After that
+        // the split keeps whatever the user drags it to.
+        let sizesLeft = layout[.left] != nil && !leftSized
+        let sizesRight = layout[.right] != nil && !rightSized
+        let sizesBottom = layout[.bottom] != nil && !bottomSized
         for (item, shown) in [(sidebarItem, layout[.left] != nil), (rightItem, layout[.right] != nil), (bottomItem, layout[.bottom] != nil)] where item.isCollapsed == shown {
-            let still = sizesRight && item === rightItem
+            // A side's first opening is not animated: the animation would end at the old size, over the one we set.
+            let still = (sizesLeft && item === sidebarItem) || (sizesRight && item === rightItem) || (sizesBottom && item === bottomItem)
             if animate, !Theme.reduceMotion, !still { item.animator().isCollapsed = !shown } else { item.isCollapsed = !shown }
         }
-        if opensBottom, !bottomSized {
-            bottomSized = true
-            DispatchQueue.main.async { [weak self] in self?.sizeBottomPanel() }
+        let sizes = Self.savedToolWindows.sizes
+        if sizesLeft {
+            leftSized = true
+            DispatchQueue.main.async { [weak self] in self?.sizeLeftPanel(sizes) }
         }
-        if opensRight, !rightSized {
+        if sizesBottom {
+            bottomSized = true
+            DispatchQueue.main.async { [weak self] in self?.sizeBottomPanel(sizes) }
+        }
+        if sizesRight {
             rightSized = true
-            DispatchQueue.main.async { [weak self] in self?.sizeRightPanel() }
+            DispatchQueue.main.async { [weak self] in self?.sizeRightPanel(sizes) }
         }
         main.update()
     }
 
-    /// The first time the window opens, before any size was kept, the left tool window takes its usual width.
-    /// Screenshot runs (`-windowSize`) always start from it, so pictures do not depend on the last run. The right
-    /// one starts folded away and gets its width when it first opens (`sizeRightPanel`).
-    private func applyDefaultSizes() {
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        let key = "toolWindowsSized"
-        guard !UserDefaults.standard.bool(forKey: key) || arguments["windowSize"] != nil,
-              let split = (sidebarItem.viewController.parent as? NSSplitViewController)?.splitView else { return }
-        UserDefaults.standard.set(true, forKey: key)
+    private func sizeLeftPanel(_ sizes: ToolWindowSizes) {
+        guard let split = outerSplit else { return }
         window?.layoutIfNeeded()
-        split.setPosition(Metric.leftPanelWidth, ofDividerAt: 0)
+        let width = sizes.leftWidth.map { min(max(CGFloat($0), Metric.leftPanelMin), Metric.leftPanelMax) } ?? Metric.leftPanelWidth
+        split.setPosition(width.rounded(), ofDividerAt: 0)
     }
 
-    /// The editor opens at its usual share of the window, leaving the conversation its reading column.
-    private func sizeRightPanel() {
-        guard let split = (rightItem.viewController.parent as? NSSplitViewController)?.splitView else { return }
+    /// The editor opens at its share of the window (the usual one leaves the conversation its reading column).
+    private func sizeRightPanel(_ sizes: ToolWindowSizes) {
+        guard let split = outerSplit else { return }
         window?.layoutIfNeeded()
-        let width = max(Metric.rightPanelMin, (split.bounds.width * Metric.editorShare).rounded())
+        let share = sizes.clampedEditorShare.map { CGFloat($0) } ?? Metric.editorShare
+        let width = max(Metric.rightPanelMin, (split.bounds.width * share).rounded())
         split.setPosition(split.bounds.width - width - split.dividerThickness, ofDividerAt: 1)
     }
 
-    private func sizeBottomPanel() {
-        guard let split = (bottomItem.viewController.parent as? NSSplitViewController)?.splitView else { return }
+    private func sizeBottomPanel(_ sizes: ToolWindowSizes) {
+        guard let split = centreSplit else { return }
         window?.layoutIfNeeded()
-        split.setPosition(split.bounds.height - Metric.bottomPanelHeight - split.dividerThickness, ofDividerAt: 0)
+        let height = max(Metric.bottomPanelMin, sizes.bottomHeight.map { CGFloat($0) } ?? Metric.bottomPanelHeight).rounded()
+        split.setPosition(split.bounds.height - height - split.dividerThickness, ofDividerAt: 0)
     }
 
     // MARK: The main toolbar
@@ -140,6 +236,7 @@ extension MainWindowController {
     func syncToolbar() {
         let model = toolbarModel
         let repo = store.activeRepo
+        runs.repoPath = repo?.url.path // its own run configurations
         if model.repo != repo?.name { model.repo = repo?.name }
         let others = activity.states.contains { $0.key != repo?.id && $0.value.state.needsYou }
         if model.otherRepoNeedsYou != others { model.otherRepoNeedsYou = others }
@@ -238,6 +335,30 @@ extension MainWindowController {
         case "hidetool":
             guard let side = ToolWindow.Side(rawValue: argument) else { break }
             tools.layout.hide(side)
+        case "toolsizes":
+            // "toolsizes:<left width>,<right share>,<bottom height>": drags the dividers there, as the user would
+            // (each side must show). Saved as a drag is.
+            let values = argument.split(separator: ",").compactMap { Double($0) }
+            guard values.count == 3 else { break }
+            let sizes = ToolWindowSizes(leftWidth: values[0], editorShare: values[1], bottomHeight: values[2])
+            // After a side that just opened has had its first size (queued by `applyToolWindows`).
+            DispatchQueue.main.async { [weak self] in
+                self?.sizeLeftPanel(sizes)
+                self?.sizeRightPanel(sizes)
+                self?.sizeBottomPanel(sizes)
+            }
+        case "toolkey":
+            // "toolkey:<digit>": the main menu's ⌘ and digit item, run as its key would run it. A background launch
+            // has no key window for the menu to send to, so it is sent to this window directly.
+            func find(_ menu: NSMenu?) -> NSMenuItem? {
+                for item in menu?.items ?? [] {
+                    if item.keyEquivalent == argument, item.keyEquivalentModifierMask == .command, item.action != nil { return item }
+                    if let found = find(item.submenu) { return found }
+                }
+                return nil
+            }
+            guard let item = find(NSApp.mainMenu), let action = item.action else { break }
+            if validateMenuItem(item) { NSApp.sendAction(action, to: self, from: item) }
         case "searchfield":
             toolbarModel.onSearch?()
         case "doubleshift":
@@ -257,7 +378,7 @@ extension MainWindowController {
                 lines.append("\(name) collapsed=\(item.isCollapsed) \(NSStringFromRect(item.viewController.view.frame))")
             }
             lines.append("editor \(NSStringFromRect(main.view.frame)) chat fitting \(NSStringFromSize(chat.view.fittingSize))")
-            lines.append("sized \(UserDefaults.standard.bool(forKey: "toolWindowsSized")) split parent \(String(describing: sidebarItem.viewController.parent.map { type(of: $0) }))")
+            lines.append("sized left=\(leftSized) right=\(rightSized) bottom=\(bottomSized) saved \(Self.savedToolWindows.sizes)")
             try? (lines.joined(separator: "\n") + "\n").write(toFile: argument, atomically: true, encoding: .utf8)
         case "runmenu":
             let lines = runMenu().items.map { item -> String in
