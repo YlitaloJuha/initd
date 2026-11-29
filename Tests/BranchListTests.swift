@@ -238,11 +238,15 @@ final class BranchListTests: XCTestCase {
     }
 
     func testHeadings() {
-        XCTAssertEqual(BranchCommand.commitsHeading(0, more: false, current: "main"), "No commits beyond main")
-        XCTAssertEqual(BranchCommand.commitsHeading(1, more: false, current: "main"), "1 commit beyond main")
-        XCTAssertEqual(BranchCommand.commitsHeading(50, more: true, current: "main"), "Latest 50 commits beyond main")
-        XCTAssertEqual(BranchCommand.filesHeading(2, current: "main"), "2 files differ from main")
-        XCTAssertEqual(BranchCommand.filesHeading(0, current: "main"), "Same files as main")
+        // Short enough for a row three levels into the tree; the tooltip names the branch.
+        XCTAssertEqual(BranchCommand.commitsHeading(0, more: false), "No commits ahead")
+        XCTAssertEqual(BranchCommand.commitsHeading(1, more: false), "1 commit ahead")
+        XCTAssertEqual(BranchCommand.commitsHeading(50, more: true), "Latest 50 commits ahead")
+        XCTAssertEqual(BranchCommand.commitsDetail(1, more: false, current: "feat/readme-steps"), "1 commit ahead of feat/readme-steps")
+        XCTAssertEqual(BranchCommand.commitsDetail(0, more: false, current: "main"), "No commits that main does not have")
+        XCTAssertEqual(BranchCommand.filesHeading(2), "2 files differ")
+        XCTAssertEqual(BranchCommand.filesDetail(2, current: "main"), "2 files differ from main")
+        XCTAssertEqual(BranchCommand.filesDetail(0, current: "main"), "Same files as main")
         XCTAssertEqual(BranchCommand.forceDeleteBox(unmerged: 1), "Delete it anyway and lose that commit unless another branch has them")
     }
 }

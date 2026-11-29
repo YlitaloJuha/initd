@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// One pull request in the Pull Requests tool window: what it is and where it goes, what you and Claude can do with
-/// it, its description, then its checks, reviewers, files and commits. A file opens as a diff in the editor; the
-/// conversation opens as a page there. The review box at the foot publishes only when you press a button and confirm.
+/// One pull request, as a tab in the editor (JetBrains opens it there too, leaving the tool window its list): what
+/// it is and where it goes, what you and Claude can do with it, its description, then its checks, reviewers, files
+/// and commits. A file opens as a diff in another editor tab; the conversation opens as a page there. The review box
+/// at the foot publishes only when you press a button and confirm.
 struct PullRequestDetailsPage: View {
     @ObservedObject var model: PullRequestStore
     let workspace: WorkspaceStore
@@ -12,18 +13,16 @@ struct PullRequestDetailsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageBar(title: model.request(id: id).map { "\($0.repoName)#\($0.number)" } ?? "Pull request", back: back) {
-                if model.detailsLoading.contains(id) { ProgressView().controlSize(.mini) }
-                HeaderAction(symbol: "arrow.clockwise", label: "Refresh") { Task { await model.refresh() } }
-                if let url = model.shown(id: id)?.url {
-                    HeaderAction(symbol: "arrow.up.right.square", label: "Open on GitHub") { NSWorkspace.shared.open(url) }
-                }
-            }
-            Hairline()
             if let pr = model.shown(id: id) {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
+                            PageBar(title: "\(pr.repoName)#\(pr.number)") {
+                                if model.detailsLoading.contains(id) { ProgressView().controlSize(.mini) }
+                                HeaderAction(symbol: "arrow.clockwise", label: "Refresh") { Task { await model.refresh(id: id) } }
+                                HeaderAction(symbol: "arrow.up.right.square", label: "Open on GitHub") { NSWorkspace.shared.open(pr.url) }
+                            }
+                            .padding(.top, Space.m)
                             DetailsHeader(pr: pr, depth: model.request(id: id).map(ReviewDepth.init), now: model.now)
                             DetailsActions(pr: pr, cloned: controller?.localRepo(for: pr.repo) != nil, workspace: workspace)
                             if let note = model.note { NoteLine(note: note).padding(.top, Space.s) }
@@ -36,6 +35,10 @@ struct PullRequestDetailsPage: View {
                                 ReviewBox(model: model, pr: pr, workspace: workspace).id(PullRequestStore.reviewBox)
                             }
                         }
+                        // A reading column, as a document has: lines of description and rows of files stay short enough to follow.
+                        .frame(maxWidth: Metric.readingWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Space.m)
                         .padding(.bottom, Space.l)
                     }
                     // Launch actions bring a part of the page into view (the review box).
@@ -46,18 +49,18 @@ struct PullRequestDetailsPage: View {
                     }
                 }
             } else {
-                Text("This pull request is not in the list any more.")
-                    .textStyle(TextStyle.callout)
-                    .foregroundStyle(Color.themeFaint)
-                    .padding(Metric.sidebarInset)
+                EmptyState(symbol: "arrow.triangle.pull", title: "This pull request is not in the list any more",
+                           detail: "Open it again from the Pull Requests tool window.")
             }
         }
-        .task(id: id) { await model.loadDetails(id: id) }
-    }
-
-    private func back() {
-        model.note = nil
-        model.page = .list
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color.themeBackground)
+        .tint(Color.themeText)
+        .task(id: id) {
+            // Opened from a saved tab after a relaunch: the list is read first, so the pull request can be found.
+            if model.request(id: id) == nil { await model.load(model.filter.state) }
+            await model.loadDetails(id: id)
+        }
     }
 
     @ViewBuilder private func description(_ pr: PRDetails) -> some View {

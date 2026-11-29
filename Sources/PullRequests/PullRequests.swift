@@ -1,14 +1,13 @@
 import AppKit
 
 /// The Pull Requests tool window's data and where it stands: the pull requests GitHub gave for each state, those
-/// read in full, the page in front (the list, one pull request, the create form) and the list's filters. It lives
-/// as long as the window, so the tool window opens where it was left. Facts come from `gh` (or fixture files); the
-/// rules that read and narrow them are in Sources/Core (`PRPage`, `PRList`, `PRDetails`, `PRPublish`).
+/// read in full, the page in front (the list or the create form), the pull request open in the editor, and the
+/// list's filters. It lives as long as the window, so the tool window opens where it was left. Facts come from `gh`
+/// (or fixture files); the rules that read and narrow them are in Sources/Core (`PRPage`, `PRList`, `PRDetails`,
+/// `PRPublish`).
 final class PullRequestStore: ObservableObject {
     enum Page: Equatable {
         case list
-        /// One pull request, by id (`owner/repo#12`).
-        case details(String)
         case create
     }
 
@@ -21,6 +20,8 @@ final class PullRequestStore: ObservableObject {
     }
 
     @Published var page: Page = .list
+    /// The pull request last opened in the editor, by id (`owner/repo#12`): its row stays marked in the list.
+    @Published var selected: String?
     @Published var filter = PRList.Filter()
     @Published private(set) var pages: [PullRequest.State: PRPage] = [:]
     @Published private(set) var loading: Set<PullRequest.State> = []
@@ -123,15 +124,17 @@ final class PullRequestStore: ObservableObject {
         }
     }
 
-    /// The refresh button: the list in front again, and the pull request in front when there is one.
+    /// The list's refresh button: the list in front again.
     @MainActor
     func refresh() async {
-        if case .details(let id) = page {
-            await load(request(id: id)?.state ?? filter.state, force: true)
-            await loadDetails(id: id, force: true)
-        } else {
-            await load(filter.state, force: true)
-        }
+        await load(filter.state, force: true)
+    }
+
+    /// A pull request's own refresh button: its list and the pull request read again.
+    @MainActor
+    func refresh(id: String) async {
+        await load(request(id: id)?.state ?? filter.state, force: true)
+        await loadDetails(id: id, force: true)
     }
 
     // MARK: Where the facts come from

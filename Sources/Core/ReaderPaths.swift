@@ -16,6 +16,17 @@ enum ReaderPaths {
         URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
+    /// A pull request's tab is not a file: its path is `pr:` and the pull request's id ("pr:example/demo#12"), so
+    /// its tab's name is "demo#12" and it never matches a path on disk.
+    static func pullRequestPath(_ id: String) -> String { pullRequestPrefix + id }
+
+    /// The pull request's id back from its tab's path.
+    static func pullRequestID(_ path: String) -> String {
+        path.hasPrefix(pullRequestPrefix) ? String(path.dropFirst(pullRequestPrefix.count)) : path
+    }
+
+    private static let pullRequestPrefix = "pr:"
+
     /// The repo that holds a file: the longest root that contains it as whole path components, so
     /// `/ws/demo-2/a.txt` belongs to `/ws/demo-2`, never to `/ws/demo`.
     static func owner(of path: String, among roots: [String]) -> String? {

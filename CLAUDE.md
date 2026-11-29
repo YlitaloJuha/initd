@@ -81,13 +81,16 @@ as text), `selecttab:<n>` and `closetab:<n>` (a tab clicked, or its ✕), `repom
 `sessionsheet` (the new-session sheet), `splitoff`, `startsession:<branch>|<message>` (starts one as the sheet would: a
 worktree in `.claude/worktrees/` when a branch is named).
 Pull requests without GitHub: `-prFixture YES` (the fixture's lists and one pull request in full; nothing is ever published),
-then `-open "tool:pullRequests"`, `prfilter:<open|merged|closed|mine|review>`, `prsearch:<text>`, `pr:demo#12`, `prfile:<name>`
-(its diff in the editor), `prconversation`, `prreview:<text>`, `prcreate`, `prdraft` (✦ Write with Claude, a recorded answer).
+then `-open "tool:pullRequests"`, `prfilter:<open|merged|closed|mine|review>`, `prsearch:<text>`, `pr:demo#12` (its details as
+a tab in the editor; the tool window keeps the list), `prfile:<name>` (its diff in another editor tab), `prconversation`,
+`prreview:<text>`, `prcreate`, `prdraft` (✦ Write with Claude, a recorded answer).
 Branches: `-open "tool:branches"`, then `branchfilter:<text>`, `branchaction:<branch>|<checkout|new=…|commits|compare|rename=…|
 delete|delete=go|delete=force|push|update|select>`, `branchnew[:<name>]`, `branchfetch`, `branchreport:<file>`, `branchworking`
 (as if Claude were working in the repo). Diffs of a revision in the editor (read-only; what is compared is `Sources/Core/DiffSubject.swift`):
 `branchaction:origin/fix/cart-rounding|commitfile=1:src/cart.ts` (a commit's file against its parent; `commit=<hash or n>`
 only folds its files out) and `branchaction:main|comparefile=README.md` (a branch's file against the current branch).
+Every diff shows the whole file with long unchanged runs folded (rows and folds: `Sources/Core/DiffLayout.swift`); `diffnext[:<n>]` and
+`diffprev` press F7 and ⇧F7, `diffunfold` (or `diffunfold:off`) presses Expand all, once the diff in front has loaded.
 Tool windows: `tool:<name>` (files, changes, branches, pullRequests, editor, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
 `toolsizes:<left width>,<right share>,<bottom height>` (drags the dividers), `toolkey:<digit>` (⌘ and a digit through the main menu;
 ⌘1 Project, ⌘0 Commit, ⌘9 Branches, ⌘4 Run, ⌘6 Problems, ⌘2 Pins, ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests). The layout, the

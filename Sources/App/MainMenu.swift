@@ -152,6 +152,11 @@ enum MainMenu {
         m.addItem(.separator())
         add(m, "Review Last Turn", #selector(MainWindowController.reviewLastTurn(_:)))
         add(m, "Undo Last Turn", #selector(MainWindowController.undoLastTurn(_:)), "z", [.command, .option])
+        m.addItem(.separator())
+        // F7 and ⇧F7, as in JetBrains IDEs: a diff's next and previous change.
+        add(m, "Next Change", #selector(MainWindowController.nextChange(_:)), String(UnicodeScalar(NSF7FunctionKey)!), [])
+        add(m, "Previous Change", #selector(MainWindowController.previousChange(_:)), String(UnicodeScalar(NSF7FunctionKey)!), [.shift])
+        m.addItem(.separator())
         add(m, "Show Decisions", #selector(MainWindowController.showDecisions(_:)))
         m.addItem(.separator())
         add(m, "Stop Claude", #selector(MainWindowController.stopSession(_:)), ".")

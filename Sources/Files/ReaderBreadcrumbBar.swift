@@ -14,9 +14,26 @@ final class BreadcrumbBar: NSView {
     var onToggleWrap: (() -> Void)?
     /// A review scope was chosen.
     var onReviewScope: ((ReviewScope) -> Void)?
+    /// A diff's previous or next change (true is next).
+    var onChange: ((Bool) -> Void)?
+    /// A diff's folds all opened (true) or folded again.
+    var onUnfoldAll: ((Bool) -> Void)?
+
+    /// A diff's own toolbar, on the left: previous and next change, where it is, its folds and Wrap.
+    struct DiffTools: Equatable {
+        /// "2 of 5 changes", "5 changes".
+        var position: String
+        var canPrevious: Bool
+        var canNext: Bool
+        /// Nil when nothing is folded away; else whether every fold is open.
+        var allUnfolded: Bool?
+        var wraps: Bool
+    }
 
     /// The switches on the right: what the document in front offers.
     struct Controls: Equatable {
+        /// The diff's toolbar; nil hides it. A diff's Wrap is in it rather than on the right.
+        var diff: DiffTools?
         /// Preview | Source, for markdown files; nil hides it.
         var markdownMode: MarkdownMode?
         /// Word wrap, for code; nil hides it.
@@ -28,6 +45,7 @@ final class BreadcrumbBar: NSView {
     }
 
     private let stack = NSStackView()
+    private let tools = NSStackView()
     private let controls = NSStackView()
     private let summary = NSTextField(labelWithString: "")
     private let letter = NSTextField(labelWithString: "")
@@ -46,17 +64,24 @@ final class BreadcrumbBar: NSView {
         controls.spacing = Space.s
         controls.alignment = .centerY
         controls.setContentCompressionResistancePriority(.required, for: .horizontal)
+        tools.orientation = .horizontal
+        tools.spacing = Space.xs
+        tools.alignment = .centerY
+        tools.setContentCompressionResistancePriority(.required, for: .horizontal)
         summary.font = Theme.font(TextStyle.caption, tabular: true)
         summary.textColor = Theme.muted
         summary.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         letter.font = Theme.font(TextStyle.monoStrong)
         letter.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for v in [stack, controls, summary, letter] as [NSView] {
+        for v in [tools, stack, controls, summary, letter] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Metric.sidebarInset),
+            // The diff's buttons sit in from the edge by half a button, so their hover fill lines up with the text.
+            tools.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.xs),
+            tools.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: tools.trailingAnchor, constant: Metric.sidebarInset - Space.xs),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -Space.l),
             controls.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -83,6 +108,8 @@ final class BreadcrumbBar: NSView {
         guard next != shownControls else { return }
         shownControls = next
         controls.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        tools.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if let diff = next.diff { addDiffTools(diff) }
         if let scope = next.reviewScope {
             for option in ReviewScope.allCases where option != .turn || next.turnAvailable {
                 let button = TextToggle(title: option.title, on: scope == option)
@@ -117,6 +144,41 @@ final class BreadcrumbBar: NSView {
             controls.addArrangedSubview(button)
         }
     }
+
+    /// ↑ ↓, "2 of 5 changes", Expand all and Wrap: JetBrains' diff toolbar, kept to what a read-only diff needs.
+    private func addDiffTools(_ diff: DiffTools) {
+        let previous = FlatButton(title: "Previous change", symbol: "arrow.up", kind: .ghost, size: .icon, target: self, action: #selector(previousChange))
+        previous.isEnabled = diff.canPrevious
+        previous.addTip("Previous change", action: #selector(MainWindowController.previousChange(_:)))
+        let next = FlatButton(title: "Next change", symbol: "arrow.down", kind: .ghost, size: .icon, target: self, action: #selector(nextChange))
+        next.isEnabled = diff.canNext
+        next.addTip("Next change", action: #selector(MainWindowController.nextChange(_:)))
+        let position = NSTextField(labelWithString: diff.position)
+        position.font = Theme.font(TextStyle.caption, tabular: true)
+        position.textColor = Theme.muted
+        position.setAccessibilityLabel("Changes: \(diff.position)")
+        for view in [previous, next, position] as [NSView] { tools.addArrangedSubview(view) }
+        tools.setCustomSpacing(Space.s, after: next)
+        tools.setCustomSpacing(Space.l, after: position)
+        if let all = diff.allUnfolded {
+            let button = TextToggle(title: "Expand all", on: all)
+            button.toolTip = all ? "Every unchanged line shows. Fold the long runs again" : "Show the unchanged lines that are folded away"
+            button.setAccessibilityLabel("Expand all")
+            button.setAccessibilityValue(all ? "on" : "off")
+            button.onPress = { [weak self] in self?.onUnfoldAll?(!all) }
+            tools.addArrangedSubview(button)
+            tools.setCustomSpacing(Space.m, after: button)
+        }
+        let wrap = TextToggle(title: "Wrap", on: diff.wraps)
+        wrap.toolTip = diff.wraps ? "Long lines wrap. Let them run on (⌥Z)" : "Long lines run on. Wrap them at the edge (⌥Z)"
+        wrap.setAccessibilityLabel("Word wrap")
+        wrap.setAccessibilityValue(diff.wraps ? "on" : "off")
+        wrap.onPress = { [weak self] in self?.onToggleWrap?() }
+        tools.addArrangedSubview(wrap)
+    }
+
+    @objc private func previousChange() { onChange?(false) }
+    @objc private func nextChange() { onChange?(true) }
 
     /// A short note in place of the summary for a few seconds ("Link target not found: docs/x.md").
     func showNote(_ text: String) {

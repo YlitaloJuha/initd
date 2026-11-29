@@ -132,21 +132,33 @@ enum BranchCommand {
     // MARK: Words
 
     /// The heading over a folded-out branch: "3 commits beyond main", "No commits beyond main".
-    static func commitsHeading(_ count: Int, more: Bool, current: String) -> String {
+    /// The line over a branch's folded-out commits, short enough for a row three levels in: "1 commit ahead".
+    /// The current branch's name is in `commitsDetail`, the line's tooltip.
+    static func commitsHeading(_ count: Int, more: Bool) -> String {
         switch count {
-        case 0: return "No commits beyond \(current)"
-        case 1: return "1 commit beyond \(current)"
-        default: return "\(more ? "Latest \(count)" : "\(count)") commits beyond \(current)"
+        case 0: return "No commits ahead"
+        case 1: return "1 commit ahead"
+        default: return "\(more ? "Latest \(count)" : "\(count)") commits ahead"
+        }
+    }
+
+    /// "1 commit ahead of main": the heading's tooltip, naming the branch it is counted against.
+    static func commitsDetail(_ count: Int, more: Bool, current: String) -> String {
+        count == 0 ? "No commits that \(current) does not have" : commitsHeading(count, more: more) + " of \(current)"
+    }
+
+    /// "2 files differ", "Same files": the line over a comparison's files; `filesDetail` names the branch.
+    static func filesHeading(_ count: Int) -> String {
+        switch count {
+        case 0: return "Same files"
+        case 1: return "1 file differs"
+        default: return "\(count) files differ"
         }
     }
 
     /// "2 files differ from main", "Same files as main".
-    static func filesHeading(_ count: Int, current: String) -> String {
-        switch count {
-        case 0: return "Same files as \(current)"
-        case 1: return "1 file differs from \(current)"
-        default: return "\(count) files differ from \(current)"
-        }
+    static func filesDetail(_ count: Int, current: String) -> String {
+        count == 0 ? "Same files as \(current)" : filesHeading(count) + " from \(current)"
     }
 
     /// What the delete dialog says about the branch's commits.

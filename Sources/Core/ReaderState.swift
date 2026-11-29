@@ -9,7 +9,8 @@ struct ReaderTab: Codable, Equatable {
     /// `review` is the turn review of a repo: its path is the repo's folder, one review tab per repo.
     /// `compare` is a file as some revision changes it (`compare` says which: a commit, two branches, a pull
     /// request): one per file, so opening the same file from another commit or pull request points that tab at it.
-    enum Kind: String, Codable { case file, diff, review, compare }
+    /// `pullRequest` is one pull request's details: its path is `ReaderPaths.pullRequestPath`, not a file.
+    enum Kind: String, Codable { case file, diff, review, compare, pullRequest }
 
     var kind: Kind
     /// Absolute path of the file.
