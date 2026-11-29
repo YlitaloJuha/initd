@@ -149,6 +149,12 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
             settled: transcript.openReply == index ? transcript.replySettled : nil
         )
         if case .review(let record) = entry { context.undo = undoAvailability(record, at: index, in: conversation) }
+        if case .query = entry, let pending = conversation.pendingAnswer {
+            let row = queryRowState(index, in: conversation)
+            context.live = row.live
+            context.keyed = row.keyed
+            if row.live { context.draft = queryState(pending, in: conversation).draft }
+        }
         let text = NSMutableAttributedString(attributedString: TranscriptRenderer.render(entry, index: index, previous: transcript.entry(index - 1)?.kind, context: context))
         conversation.rows.rendered[index] = text
         return text
@@ -203,7 +209,9 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
         }
         let cell = tableView.makeView(withIdentifier: TranscriptTextCell.identifier, owner: self) as? TranscriptTextCell ?? TranscriptTextCell(delegate: self)
         cell.textView.row = -1 // the new text is not a selection of its own
-        cell.show(renderedText(row, in: conversation), buttons: askButtons(for: entry, in: conversation))
+        var views = queryViews(for: entry, at: row, in: conversation)
+        if let ask = askButtons(for: entry, in: conversation), case .ask(let request) = entry { views[request.requestID] = ask }
+        cell.show(renderedText(row, in: conversation), views: views)
         cell.textView.selector = selector
         cell.textView.row = row
         selector.apply(to: cell.textView, row: row)
@@ -497,6 +505,8 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
             case .ask(let index):
                 if transcript.expanded.remove(index) == nil { transcript.expanded.insert(index) }
                 redraw(index, in: conversation)
+            case .choose(let index, let question, let option):
+                chooseOption(option, question: question, row: index, in: conversation)
             }
             return true
         }

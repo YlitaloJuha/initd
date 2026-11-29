@@ -69,6 +69,9 @@ More launch options for conversations: `-fakeLog <file>` (what the app wrote to 
 line in both directions), `-open "send:<text>"` (a second message), `-open newSession`. Turn review as a story without a model:
 `-reviewStoryFixture "$PWD/scripts/fixtures/review-story.json"` with the `turn-review.jsonl` stream and `-open "review:turn"`
 (then `reviewby:file`, `reviewunfold:chapter-2`); use a fresh `INITD_WS`, since the fake turn edits the fixture repo.
+Questions and plans are rows in the conversation: `-open question` or `-open plan`, then `answerquery:1,3,send[|<seconds>]`
+(numbers pick, `other=…`, `send`, `skip`, `approve`, `keep=…`, `words=…` a message from the composer) and `openquery`.
+While the display sleeps, `snapshot:<seconds>|<file.png>` draws the window instead of `shot.sh`'s screen picture.
 First launch: `-noWorkspace YES`. Repo checks: `-open problems` (or `problems:<repo>`, for example `plc-line`). Sessions
 are tabs above the conversation: `-open sessions` (a made-up list: a split-off session, one on its own branch, a read-only
 one, two put aside), `tabneeds:unread,working,-,permission,failed` (puts the tabs in those states, in tab order; `-` leaves

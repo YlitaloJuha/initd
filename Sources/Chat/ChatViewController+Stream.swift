@@ -95,7 +95,7 @@ extension ChatViewController {
         case .permissionWithdrawn(let id):
             guard conversation.pending?.requestID == id else { return }
             conversation.pendingAnswer = nil
-            if let index = conversation.transcript.answerAsk(requestID: id, .unanswered) { redraw(index, in: conversation) }
+            if let index = conversation.transcript.markUnanswered(requestID: id) { redraw(index, in: conversation) }
             stateChanged(conversation)
 
         case .permissionDenied(let denial):

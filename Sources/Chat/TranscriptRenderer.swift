@@ -16,6 +16,11 @@ enum TranscriptRenderer {
         var settled: Int?
         /// For a review block: whether "Undo turn" can be used now.
         var undo: TurnUndo.Availability?
+        /// For the question or plan waiting now: its row is live (options to click, lines kept for the fields and
+        /// buttons), with the answers picked so far. `keyed` when the number keys speak to it.
+        var live = false
+        var draft: QuestionDraft?
+        var keyed = false
     }
 
     static func render(_ entry: TranscriptEntry, index: Int, previous: TranscriptEntry.Kind?, context: Context) -> NSAttributedString {
@@ -33,6 +38,7 @@ enum TranscriptRenderer {
         case .legacy(let rtf): out = legacy(rtf)
         case .images: out = NSMutableAttributedString() // drawn by its own row (TranscriptImagesCell), not as text
         case .ask(let ask): out = self.ask(ask, index: index, expanded: context.expanded.contains(index))
+        case .query(let query): out = self.query(query, index: index, context: context)
         }
         if out.length == 0 || !out.mutableString.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: ChatStyle.reading)) }
         if entry.kind != .legacy { space(out, before: gap(after: previous, before: entry.kind)) }
@@ -49,6 +55,7 @@ enum TranscriptRenderer {
         case .prompt: Space.x4 + Metric.blockPadV
         case .reply: Space.l
         case .steps, .note, .output, .error, .turnEnd, .images, .ask: Space.m
+        case .query: Space.l
         case .review: previous == .turnEnd ? Space.s : Space.m
         case .legacy: 0
         }
@@ -235,6 +242,149 @@ enum TranscriptRenderer {
         buttons[.transcriptButtons] = ask.requestID
         out.append(NSAttributedString(string: "\u{200B}\n", attributes: buttons))
         return out
+    }
+
+    // MARK: Questions and plans
+
+    /// The key of the line kept for a question's "Other" field, and for the row's buttons.
+    static func otherKey(_ question: Int) -> String { "other/\(question)" }
+    static let actionsKey = "actions"
+
+    /// Claude's question or plan where it was asked. Waiting, it shows the questions with their options (each a link
+    /// that picks it, numbered for the keys) and a line for each "Other" field, or the plan itself; then a line for the
+    /// buttons, which the row's cell puts there as views. Answered, it is one line saying the answer, which opens back
+    /// to the questions or the plan.
+    private static func query(_ query: ClaudeQuery, index: Int, context: Context) -> NSMutableAttributedString {
+        let out = NSMutableAttributedString()
+        let expanded = context.expanded.contains(index)
+        if query.isAnswered || !context.live {
+            let line = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.callout, color: Theme.muted)) { $0.lineBreakMode = .byTruncatingTail }
+            let mark: (String, NSColor, String) = switch query.outcome {
+            case .answered, .ownWords, .approved: ("checkmark.circle", Theme.added, "Answered")
+            case .keptPlanning: ("arrow.uturn.backward.circle", Theme.muted, "Kept planning")
+            case .skipped: ("forward.circle", Theme.muted, "Skipped")
+            case .unanswered, nil: ("minus.circle", Theme.faint, "Not answered")
+            }
+            out.append(glyph(mark.0, color: mark.1, attributes: line, label: mark.2))
+            out.append(NSAttributedString(string: " ", attributes: line))
+            var link = line
+            link[.link] = TranscriptLink.ask(index).url
+            link[.cursor] = NSCursor.pointingHand
+            out.append(NSAttributedString(string: query.isAnswered ? query.foldedLine : query.title, attributes: link))
+            out.append(NSAttributedString(string: " ", attributes: line))
+            out.append(glyph(expanded ? "chevron.down" : "chevron.right", color: Theme.faint, attributes: line,
+                             label: expanded ? "Hide" : (query.isPlan ? "Show the plan" : "Show the questions")))
+            out.append(NSAttributedString(string: "\n", attributes: line))
+            guard expanded else { return out }
+            switch query.kind {
+            case .plan(let markdown): out.append(plan(markdown, root: context.root))
+            case .questions(let list):
+                let picked = query.answers ?? []
+                for (position, question) in list.enumerated() {
+                    out.append(questionBody(question, position: position, index: index, chosen: { option in
+                        picked.indices.contains(position) && Self.answer(picked[position], names: question.options[option].label)
+                    }, live: false, numbered: false))
+                }
+            }
+            return out
+        }
+
+        let title = Theme.attributes(TextStyle.body.weight(.semibold), color: Theme.strong)
+        out.append(glyph(query.isPlan ? "list.bullet.clipboard.fill" : "questionmark.bubble.fill", color: Theme.accent, attributes: title, label: "Needs you"))
+        out.append(NSAttributedString(string: " " + query.title + "\n", attributes: title))
+        let quiet = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.caption, color: Theme.muted)) { $0.paragraphSpacingBefore = Space.s }
+        switch query.kind {
+        case .plan(let markdown):
+            out.append(plan(markdown, root: context.root))
+            let explanation = markdown == nil
+                ? "Claude finished planning but sent no plan text."
+                : "Start building lets Claude change files. To keep planning, write what should change in the message box."
+            out.append(NSAttributedString(string: explanation + "\n", attributes: quiet))
+        case .questions(let list):
+            let draft = context.draft ?? QuestionDraft(list)
+            for (position, question) in list.enumerated() {
+                out.append(questionBody(question, position: position, index: index, chosen: { draft.isPicked($0, in: position) },
+                                        live: true, numbered: context.keyed && draft.focused == position))
+                out.append(keptLine(otherKey(position), height: Metric.button, before: Space.xxs))
+            }
+        }
+        out.append(keptLine(actionsKey, height: Metric.button, before: Space.m))
+        return out
+    }
+
+    /// True when a sent answer ("Tests, Lint" or one label) names this option.
+    private static func answer(_ value: String, names label: String) -> Bool {
+        value == label || value.components(separatedBy: ", ").contains(label) || value.contains(JSONValue.string(label).json)
+    }
+
+    /// A plan's markdown, as a reply is shown.
+    private static func plan(_ markdown: String?, root: URL?) -> NSMutableAttributedString {
+        guard let markdown else { return NSMutableAttributedString() }
+        let out = trimmed(ChatStyle.render(markdown, root: root))
+        restyleFirst(out) { $0.paragraphSpacingBefore = max($0.paragraphSpacingBefore, Space.s) }
+        return out
+    }
+
+    /// One question: its header, its text, then its options, each a line with its mark (a radio, or a box for
+    /// several answers) and its description below. Live, an option is a link that picks it, and the focused question
+    /// numbers its options for the keys.
+    private static func questionBody(_ question: UserQuestion, position: Int, index: Int, chosen: (Int) -> Bool,
+                                     live: Bool, numbered: Bool) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        if !question.header.isEmpty {
+            let header = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.label, color: Theme.muted)) { $0.paragraphSpacingBefore = Space.l }
+            out.append(NSAttributedString(string: question.header.uppercased() + "\n", attributes: header))
+        }
+        let text = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.body.weight(.semibold), color: Theme.strong)) {
+            $0.paragraphSpacingBefore = question.header.isEmpty ? Space.l : Space.xxs
+        }
+        out.append(NSAttributedString(string: question.question + "\n", attributes: text))
+        if question.multiSelect {
+            out.append(NSAttributedString(string: "Choose any that apply\n", attributes: Theme.attributes(TextStyle.caption, color: Theme.muted)))
+        }
+        let indent = IconSize.box + Space.m + Space.xs
+        for (option, choice) in question.options.enumerated() {
+            let on = chosen(option)
+            let row = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.body.weight(.medium), color: on ? Theme.strong : Theme.text)) {
+                $0.headIndent = indent
+                $0.firstLineHeadIndent = Space.xs
+                $0.paragraphSpacingBefore = option == 0 ? Space.s : Space.xs
+            }
+            let mark = question.multiSelect ? (on ? "checkmark.square.fill" : "square") : (on ? "largecircle.fill.circle" : "circle")
+            out.append(glyph(mark, color: on ? Theme.strong : Theme.muted, attributes: row, label: on ? "Chosen" : "Not chosen"))
+            var label = row
+            if live {
+                label[.link] = TranscriptLink.choose(index, position, option).url
+                label[.cursor] = NSCursor.pointingHand
+            }
+            if numbered, option < 9 {
+                var number = row
+                number[.font] = Theme.font(TextStyle.caption, tabular: true)
+                number[.foregroundColor] = Theme.faint
+                out.append(NSAttributedString(string: "  \(option + 1)", attributes: number))
+            }
+            out.append(NSAttributedString(string: "  " + choice.label + "\n", attributes: label))
+            // Claude sometimes repeats the label as the description; once is enough.
+            if !choice.description.isEmpty, choice.description != choice.label {
+                let detail = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.caption, color: Theme.muted)) {
+                    $0.headIndent = indent
+                    $0.firstLineHeadIndent = indent
+                }
+                out.append(NSAttributedString(string: choice.description + "\n", attributes: detail))
+            }
+        }
+        return out
+    }
+
+    /// A line kept for views the row's cell lays over it: one character no one sees, `height` tall.
+    private static func keptLine(_ key: String, height: CGFloat, before: CGFloat) -> NSAttributedString {
+        var line = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.body, color: Theme.text)) {
+            $0.minimumLineHeight = height
+            $0.maximumLineHeight = height
+            $0.paragraphSpacingBefore = before
+        }
+        line[.transcriptButtons] = key
+        return NSAttributedString(string: "\u{200B}\n", attributes: line)
     }
 
     /// A request's preview in a code block: a diff with the file's line numbers, its changed lines in bands and its

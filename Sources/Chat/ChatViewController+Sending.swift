@@ -31,6 +31,11 @@ extension ChatViewController {
         case .message:
             break
         }
+        // While a question or plan waits, a message is its answer in the user's own words.
+        if let pending = conversation.pendingAnswer, !pending.isPermission, !prompt.hasPrefix("/") {
+            perform(.ownWords(prompt), in: conversation)
+            return
+        }
         guard !conversation.isRunning else {
             enqueue(prompt, remote: remote, in: conversation)
             return
@@ -109,7 +114,7 @@ extension ChatViewController {
             conversation.session.deny(pending, message: DenyMessage.stopped)
             audit(pending, allowed: false, by: .stopped, in: conversation)
             conversation.pendingAnswer = nil
-            if let index = conversation.transcript.answerAsk(requestID: pending.requestID, .unanswered) { redraw(index, in: conversation) }
+            if let index = conversation.transcript.markUnanswered(requestID: pending.requestID) { redraw(index, in: conversation) }
         }
         conversation.session.interrupt()
         stateChanged(conversation)

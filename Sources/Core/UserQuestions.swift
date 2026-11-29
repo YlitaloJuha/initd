@@ -2,8 +2,8 @@ import Foundation
 
 /// One question from Claude's `AskUserQuestion` tool. The input is
 /// `{"questions":[{"question","header","options":[{"label","description"}],"multiSelect"}]}` (recorded, CLI 2.1.330).
-struct UserQuestion: Equatable {
-    struct Option: Equatable {
+struct UserQuestion: Codable, Equatable {
+    struct Option: Codable, Equatable {
         var label: String
         var description: String
     }

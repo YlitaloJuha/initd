@@ -7,7 +7,7 @@ import SwiftUI
 /// (position, language). Claude's slots are for the packages that know them: set them on
 /// `MainWindowController.status` and the bar follows.
 ///
-///     controller.status.claude = .working(since: turnStart)   // .waiting, .review, .failed, .ready (quiet), or nil to hide
+///     controller.status.claude = .working                     // .waiting, .review, .failed, .ready (quiet), or nil to hide
 ///                                                            // (MainWindowController+Glim.swift sets it from the needs-you state)
 ///     controller.status.model = "Opus"
 ///     controller.status.context = 0.62                       // the share of the context window in use
@@ -20,7 +20,8 @@ final class StatusBarModel: ObservableObject {
     enum ClaudeState: Equatable {
         /// Quiet: nothing runs (Glim alone, no words).
         case ready
-        case working(since: Date?)
+        /// No clock here: the turn's time is on the working line above the composer, the one place it lives.
+        case working
         case waiting
         /// The turn finished and has not been looked at.
         case review
@@ -176,14 +177,8 @@ struct StatusBarView: View {
         switch model.claude {
         case .waiting:
             StatusItem(glim: .needsYou, text: "Waiting for you", help: "Claude is waiting for your answer", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
-        case .working(let since):
-            if let since {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    StatusItem(glim: .working, text: "Working · " + StatusText.elapsed(Int(context.date.timeIntervalSince(since))), help: "Claude is working", label: "Claude is working", action: model.onClaude)
-                }
-            } else {
-                StatusItem(glim: .working, text: "Working", help: "Claude is working", label: "Claude is working", action: model.onClaude)
-            }
+        case .working:
+            StatusItem(glim: .working, text: "Working", help: "Claude is working", label: "Claude is working", action: model.onClaude)
         case .review:
             StatusItem(glim: .ready, text: "Ready for review", help: "Claude finished: the result is ready to read", label: "Claude finished, ready for review", action: model.onClaude)
         case .failed:

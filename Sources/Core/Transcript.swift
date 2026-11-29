@@ -82,8 +82,10 @@ enum TranscriptEntry: Codable, Equatable {
     case images([TranscriptImage])
     /// A tool request where it happened: waiting with its preview and answers, then folded to its answer.
     case ask(PermissionAsk)
+    /// Claude's question or plan where it was asked: live with its options or plan, then folded to its answer.
+    case query(ClaudeQuery)
 
-    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, review, legacy, images, ask }
+    enum Kind { case prompt, reply, steps, note, output, error, turnEnd, review, legacy, images, ask, query }
 
     var kind: Kind {
         switch self {
@@ -98,6 +100,7 @@ enum TranscriptEntry: Codable, Equatable {
         case .legacy: .legacy
         case .images: .images
         case .ask: .ask
+        case .query: .query
         }
     }
 
@@ -108,6 +111,7 @@ enum TranscriptEntry: Codable, Equatable {
         case .steps(let group): group.steps.map(\.title).joined(separator: "\n")
         case .images(let images): images.map(\.caption).joined(separator: "\n")
         case .ask(let ask): ask.isAnswered ? ask.foldedLine : ask.title
+        case .query(let query): query.isAnswered ? query.foldedLine : query.title
         case .turnEnd, .review, .legacy: ""
         }
     }
@@ -305,18 +309,56 @@ final class Transcript {
         return index
     }
 
-    /// Every request still waiting is marked as not answered (the turn ended, or the conversation was opened again
-    /// without its process). Returns the indexes that changed.
+    /// Every request still waiting, question and plan included, is marked as not answered (the turn ended, or the
+    /// conversation was opened again without its process). Returns the indexes that changed.
     @discardableResult
     func closeOpenAsks() -> [Int] {
         var changed: [Int] = []
         for index in entries.indices {
-            guard case .ask(var ask) = entries[index], !ask.isAnswered else { continue }
-            ask.answer = .unanswered
-            entries[index] = .ask(ask)
+            switch entries[index] {
+            case .ask(var ask) where !ask.isAnswered:
+                ask.answer = .unanswered
+                entries[index] = .ask(ask)
+            case .query(var query) where !query.isAnswered:
+                query.outcome = .unanswered
+                entries[index] = .query(query)
+            default:
+                continue
+            }
             changed.append(index)
         }
         return changed
+    }
+
+    // MARK: Questions and plans
+
+    /// The question's or plan's row, by the CLI's request id.
+    func query(requestID: String) -> (index: Int, query: ClaudeQuery)? {
+        for index in entries.indices.reversed() {
+            if case .query(let query) = entries[index], query.requestID == requestID { return (index, query) }
+        }
+        return nil
+    }
+
+    /// Records the answer to a waiting question or plan. Returns its index; nil when there is no such row or it was
+    /// answered.
+    @discardableResult
+    func answerQuery(requestID: String, _ outcome: ClaudeQuery.Outcome, answers: [String]? = nil, note: String? = nil) -> Int? {
+        guard let (index, query) = query(requestID: requestID), !query.isAnswered else { return nil }
+        var answered = query
+        answered.outcome = outcome
+        answered.answers = answers
+        let note = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        answered.note = note?.isEmpty == false ? note : nil
+        entries[index] = .query(answered)
+        expanded.remove(index) // answered, it folds to its line
+        return index
+    }
+
+    /// A request is answered, however: a permission's row or a question's, by request id. Nil when neither waits.
+    @discardableResult
+    func markUnanswered(requestID: String) -> Int? {
+        answerAsk(requestID: requestID, .unanswered) ?? answerQuery(requestID: requestID, .unanswered)
     }
 
     /// Ends the turn: the steps line takes its final glyph, and a footer goes at the end.
@@ -385,6 +427,8 @@ final class Transcript {
         var pictures: [PlacedPictures]?
         /// Tool requests shown in the conversation, kept beside `entries` for the same reason as pictures.
         var asks: [PlacedAsk]?
+        /// Claude's questions and plans, likewise.
+        var queries: [PlacedQuery]?
     }
 
     static let formatVersion = 1
@@ -413,10 +457,15 @@ final class Transcript {
         var kept: [TranscriptEntry] = []
         var placed: [PlacedPictures] = []
         var asks: [PlacedAsk] = []
+        var queries: [PlacedQuery] = []
         var files: [String: Data] = [:]
         for (index, entry) in entries.enumerated() {
             if case .ask(let ask) = entry {
                 asks.append(PlacedAsk(at: index, ask: ask))
+                continue
+            }
+            if case .query(let query) = entry {
+                queries.append(PlacedQuery(at: index, query: query))
                 continue
             }
             guard case .images(let images) = entry else {
@@ -436,7 +485,8 @@ final class Transcript {
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let saved = Saved(version: formatVersion, entries: kept, pictures: placed.isEmpty ? nil : placed, asks: asks.isEmpty ? nil : asks)
+        let saved = Saved(version: formatVersion, entries: kept, pictures: placed.isEmpty ? nil : placed, asks: asks.isEmpty ? nil : asks,
+                          queries: queries.isEmpty ? nil : queries)
         return (try? encoder.encode(saved)).map { SavedTranscript(json: $0, pictures: files) }
     }
 
@@ -449,7 +499,9 @@ final class Transcript {
         var entries = saved.entries
         // Each side entry goes back to its index in the whole conversation; lowest first, so every index already
         // counts the ones put back before it.
-        let placed = (saved.pictures ?? []).map { ($0.at, TranscriptEntry.images($0.images)) } + (saved.asks ?? []).map { ($0.at, TranscriptEntry.ask($0.ask)) }
+        let placed = (saved.pictures ?? []).map { ($0.at, TranscriptEntry.images($0.images)) }
+            + (saved.asks ?? []).map { ($0.at, TranscriptEntry.ask($0.ask)) }
+            + (saved.queries ?? []).map { ($0.at, TranscriptEntry.query($0.query)) }
         for (at, entry) in placed.sorted(by: { $0.0 < $1.0 }) {
             entries.insert(entry, at: min(max(0, at), entries.count))
         }
@@ -467,6 +519,12 @@ struct PlacedPictures: Codable, Equatable {
 struct PlacedAsk: Codable, Equatable {
     var at: Int
     var ask: PermissionAsk
+}
+
+/// A question or plan in the saved form, and its index in the whole conversation.
+struct PlacedQuery: Codable, Equatable {
+    var at: Int
+    var query: ClaudeQuery
 }
 
 /// What saving a transcript into a session's folder writes: its JSON, and picture files by name.
