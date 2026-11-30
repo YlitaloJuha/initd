@@ -306,7 +306,10 @@ final class BranchesModel: ObservableObject {
         let names = remotes
         await perform("Fetching…") { place in
             let result = await Shell.run("git", BranchCommand.fetch, in: place.url, timeout: 60)
-            guard result.ok else { return Note(text: "Git didn't fetch:\n" + BranchList.message(result.error), failed: true) }
+            guard result.ok else {
+                await IntentFeedback.failed(.fetch)
+                return Note(text: "Git didn't fetch:\n" + BranchList.message(result.error), failed: true)
+            }
             return Note(text: names.isEmpty ? "This repo has no remotes to fetch from." : "Fetched from \(ListFormatter.localizedString(byJoining: names)).")
         }
     }

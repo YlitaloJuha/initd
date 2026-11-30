@@ -26,6 +26,10 @@ import CoreGraphics
 //                one, the SF Symbol (13 pt regular in the 16 pt box) where not. Chevrons 10 semibold; dots 6 / 8.
 //   Tooltips     .tip("Text", action: #selector(…)) in SwiftUI, view.addTip(…) in AppKit: our panel, with the menu
 //                command's shortcut as keycaps. Never .help() or toolTip for something with a shortcut.
+//                Information (a count, a letter, a mark, a cost) gets a detail popover: .tip(TipDetail, load:) with the
+//                words from Core's TipText; `load` runs git off the main thread and fills it in. Text runs: `.tip` attribute.
+//   Intents      A button that does something (commit, push, run, send…) gets .intentMotion(.push), or
+//                IntentAnimator.play on AppKit; which is which is Core's `Intent`. Navigation never moves.
 //   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette ·
 //                island 8 the conversation and tool windows. They are islands on the frame, Metric.islandGap (6)
 //                apart; sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.

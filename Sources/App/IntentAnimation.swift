@@ -16,6 +16,11 @@ extension Motion {
     }
 }
 
+extension Motion {
+    /// `-intentSlow <factor>` stretches the intent motions for one launch, so a screen picture can catch one under way.
+    static var intentSlowdown: Double { max(UserDefaults.standard.double(forKey: "intentSlow"), 1) }
+}
+
 extension Notification.Name {
     /// Posted with an `Intent`'s raw value as the object when that action failed: its buttons shake.
     static let intentFailed = Notification.Name("initd.intentFailed")
@@ -88,6 +93,7 @@ private struct IntentMotionModifier: ViewModifier {
     }
 
     private func play(_ next: IntentMotion) {
+        Tooltips.shared.note("intent \(intent.rawValue) \(next.rawValue)" + (Theme.reduceMotion ? " (still)" : "")) // in `-tipLog`
         guard !Theme.reduceMotion else { return }
         var still = Transaction()
         still.disablesAnimations = true
@@ -96,7 +102,7 @@ private struct IntentMotionModifier: ViewModifier {
             progress = 0
         }
         // The curve is in the pose itself (`IntentMotion`), so time runs straight through it.
-        withAnimation(.linear(duration: next == .shake ? Motion.shake : Motion.intent)) { progress = 1 }
+        withAnimation(.linear(duration: (next == .shake ? Motion.shake : Motion.intent) * Motion.intentSlowdown)) { progress = 1 }
     }
 }
 
@@ -123,7 +129,7 @@ enum IntentAnimator {
         }
         let animation = CAKeyframeAnimation(keyPath: "transform")
         animation.values = transforms
-        animation.duration = motion == .shake ? Motion.shake : Motion.intent
+        animation.duration = (motion == .shake ? Motion.shake : Motion.intent) * Motion.intentSlowdown
         animation.calculationMode = .linear
         layer.add(animation, forKey: "intent")
     }

@@ -97,7 +97,10 @@ Tool windows: `tool:<name>` (files, changes, branches, pullRequests, editor, pin
 split sizes and each repo's run configurations are saved and restored on the next launch; runs with `-windowSize` neither read nor write them.
 `searchfield` and `doubleshift` (open the palette as the toolbar field and ⇧⇧ do), `runwidget` (its ▶), `runmenu:<file>`
 and `framereport:<file>` (the run menu and the islands' frames as text). Pictures of things a screenshot can't catch:
-`iconsheet:<file.png>` (every icon), `tipsheet:<file.png>` (tooltips with their keycaps). Fixtures are real recorded lines
+`iconsheet:<file.png>` (every icon), `tipsheet:<file.png>` (tooltips with their keycaps), `popsheet:<file.png>` (detail
+popovers), `intentsheet:<file.png>` (each intent's motion, frame by frame), `tiplive:<file.png>` (the status bar's sync
+popover shown for real and filled in from git), `tipload:<file>` (the git-loaded popovers as text). `intentpress:<intent>[|fail]`
+plays a press (or the failure shake); with `-intentSlow 40` the motion is slow enough for `shot.sh` to catch it. Fixtures are real recorded lines
 with paths rewritten to `/Users/dev`; a test fails if one contains another home path.
 
 The Debug build is its own app (`dev.initd.app.debug`, data in `~/Library/Application Support/initd-debug`), so it never

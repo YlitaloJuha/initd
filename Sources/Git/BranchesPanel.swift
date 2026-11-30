@@ -150,6 +150,7 @@ private struct BranchesToolbar: View {
             HeaderAction(symbol: "plus", label: "New branch…") { model.askNewBranch(from: nil) }
                 .disabled(!model.loaded)
             HeaderAction(symbol: "arrow.down.to.line", label: "Fetch") { Task { await model.fetch() } }
+                .intentMotion(.fetch)
                 .disabled(model.running != nil)
         }
         .padding(.leading, Metric.sidebarInset)

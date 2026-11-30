@@ -14,11 +14,16 @@ extension MainWindowController {
         case "intentsheet":
             Self.writeIntentSheet(to: argument)
         // "intentpress:<intent>[|fail]": plays that intent's motion (or its shake) on every button of it in view, as a
-        // press would. Chain `snapshot:<seconds>|<file.png>` to picture it mid-motion.
+        // press would.
         case "intentpress":
             let parts = argument.split(separator: "|").map(String.init)
             guard let intent = parts.first.flatMap(Intent.init(rawValue:)) else { return true }
-            if parts.count > 1, parts[1] == "fail" { IntentFeedback.failed(intent) } else { IntentFeedback.played(intent) }
+            // With `-intentSlow <factor>` the motion is slow enough for `shot.sh` to picture it under way.
+            let failed = parts.count > 1 && parts[1] == "fail"
+            // A moment later: a tool window opened by the action before has its buttons in view by then.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if failed { IntentFeedback.failed(intent) } else { IntentFeedback.played(intent) }
+            }
         // "tipload:<file>": the popovers that ask git (sync, changes, branch) for the repo in front, loaded as on
         // hover (off the main thread), written as text.
         case "tipload":
@@ -34,6 +39,20 @@ extension MainWindowController {
                     out.append((await load()?.text ?? "nothing") + "\n")
                 }
                 try? out.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
+            }
+        // "tiplive[:<file.png>]": the status bar's sync popover shown for real, over the window's bottom-right corner, through
+        // `Tooltips` itself: the panel, its placing, and the commits filling in from git once they load.
+        case "tiplive":
+            guard let content = window?.contentView, let repo = files.repo else { return true }
+            let status = self.status
+            let corner = NSRect(x: content.bounds.maxX - Metric.tooltipWidth, y: content.bounds.minY, width: Metric.row, height: Metric.statusBar)
+            let tip = TipContent(detail: TipText.sync(ahead: status.ahead, behind: status.behind, hasUpstream: status.hasUpstream, branch: status.branch),
+                                 load: TipLoads.sync(repo: repo.url, ahead: status.ahead, behind: status.behind, hasUpstream: status.hasUpstream, branch: status.branch),
+                                 part: "tiplive", rect: corner)
+            Tooltips.shared.hovering(true, view: content, content: tip)
+            // After the wind-up and the git answer: the panel as drawn, filled in.
+            if !argument.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Tooltips.shared.writePicture(to: argument) }
             }
         default:
             return false

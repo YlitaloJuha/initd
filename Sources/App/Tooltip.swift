@@ -154,6 +154,15 @@ final class Tooltips {
         if wasWarm { write("relax") }
     }
 
+    /// The popover on screen now, drawn to a PNG (`tiplive`): a floating panel is not in window pictures.
+    func writePicture(to path: String) {
+        guard let panel, panel.isVisible, let view = panel.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        write("picture " + path)
+    }
+
     /// A line of its own in the `-tipLog` file (the `tipwalk` launch action marks its steps with it).
     func note(_ text: String) { write("· " + text) }
 
