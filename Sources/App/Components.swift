@@ -637,3 +637,62 @@ private final class EditingAwareField: NSTextField {
         onEditing?(false)
     }
 }
+
+/// The glass edge: a hairline round a rounded shape, lit from above (lighter at the top, fading to the bottom), as
+/// JetBrains draws its islands. It lies over its view's content, takes no clicks, and redraws in the right appearance.
+final class GlassEdgeView: NSView {
+    let radius: CGFloat
+    let top: NSColor
+    let bottom: NSColor
+
+    init(radius: CGFloat, top: NSColor = Theme.edgeTop, bottom: NSColor = Theme.edgeBottom) {
+        self.radius = radius
+        self.top = top
+        self.bottom = bottom
+        super.init(frame: .zero)
+        wantsLayer = true
+        // Above whatever the view adds later, so the edge is never covered.
+        layer?.zPosition = 1000
+        autoresizingMask = [.width, .height]
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let outer = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        let width = Stroke.hairline
+        let inner = NSBezierPath(roundedRect: bounds.insetBy(dx: width, dy: width), xRadius: max(radius - width, 0), yRadius: max(radius - width, 0))
+        outer.append(inner)
+        outer.windingRule = .evenOdd
+        outer.addClip()
+        // Flipped: angle 90 runs from the top edge down.
+        NSGradient(starting: top, ending: bottom)?.draw(in: bounds, angle: 90)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
+extension NSView {
+    /// Lays a glass edge over the view, in its bounds.
+    func addGlassEdge(radius: CGFloat, top: NSColor = Theme.edgeTop, bottom: NSColor = Theme.edgeBottom) {
+        subviews.compactMap { $0 as? GlassEdgeView }.forEach { $0.removeFromSuperview() }
+        let edge = GlassEdgeView(radius: radius, top: top, bottom: bottom)
+        edge.frame = bounds
+        addSubview(edge)
+    }
+}
+
+extension View {
+    /// The glass edge of a floating panel, in SwiftUI: the hairline, lit from above.
+    func glassEdge(cornerRadius: CGFloat, style: RoundedCornerStyle = .circular) -> some View {
+        overlay(RoundedRectangle(cornerRadius: cornerRadius, style: style).strokeBorder(Color.themeRaisedEdge, lineWidth: Stroke.hairline))
+    }
+}

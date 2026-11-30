@@ -269,7 +269,7 @@ struct TooltipView: View {
             .padding(.horizontal, Space.m)
             .padding(.vertical, Space.s)
             .background(RoundedRectangle(cornerRadius: Radius.l).fill(Color.themeRaised))
-            .overlay(RoundedRectangle(cornerRadius: Radius.l).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline))
+            .glassEdge(cornerRadius: Radius.l)
             .fixedSize()
         } else {
             VStack(alignment: .leading, spacing: Space.xs) {
@@ -304,7 +304,7 @@ struct TooltipView: View {
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.m)
             .background(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).fill(Color.themeRaised))
-            .overlay(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline))
+            .glassEdge(cornerRadius: Radius.bubble, style: .continuous)
             .fixedSize()
         }
     }

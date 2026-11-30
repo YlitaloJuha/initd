@@ -80,6 +80,13 @@ enum Swatch {
     static let inputBorder = Hex(dark: 0x4E5157, light: 0xCECECE)
     /// The outline of a field while you type in it.
     static let inputBorderFocused = Hex(dark: 0x6F737A, light: 0x8A8A8A)
+    /// The glass edge round each island, as JetBrains' islands have: a hairline lit from above, lighter at the top and
+    /// fading towards the frame at the bottom. Solid colours, no translucency.
+    static let edgeTop = Hex(dark: 0x45484E, light: 0xFFFFFF)
+    static let edgeBottom = Hex(dark: 0x27292C, light: 0xD2D2D2)
+    /// The same edge on floating panels (the palette, popovers), which sit on `raised` and need a step more light.
+    static let raisedEdgeTop = Hex(dark: 0x5A5D64, light: 0xFFFFFF)
+    static let raisedEdgeBottom = Hex(dark: 0x3A3C41, light: 0xC4C4C4)
     /// The outline of an accent-washed card: more accent over the background than the wash.
     static let accentBorder = background.mixed(with: accent, Derived.border)
     /// The one-point keyboard-focus outline on rows and buttons.

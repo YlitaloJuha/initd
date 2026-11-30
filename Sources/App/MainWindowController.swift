@@ -685,7 +685,9 @@ extension NSView {
     func makeIsland() {
         wantsLayer = true
         layer?.cornerRadius = Radius.island
-        layer?.cornerCurve = .continuous
+        // Circular, as the glass edge's path is, so the mask never shaves the edge at the corners.
+        layer?.cornerCurve = .circular
         layer?.masksToBounds = true
+        addGlassEdge(radius: Radius.island)
     }
 }

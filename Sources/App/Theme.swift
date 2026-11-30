@@ -24,6 +24,11 @@ enum Theme {
     static let border = color(Swatch.border, increasedContrast: Swatch.inputBorder)
     static let inputBorder = color(Swatch.inputBorder)
     static let inputBorderFocused = color(Swatch.inputBorderFocused)
+    // With Increase Contrast the glass edges become one solid outline.
+    static let edgeTop = color(Swatch.edgeTop, increasedContrast: Swatch.inputBorderFocused)
+    static let edgeBottom = color(Swatch.edgeBottom, increasedContrast: Swatch.inputBorderFocused)
+    static let raisedEdgeTop = color(Swatch.raisedEdgeTop, increasedContrast: Swatch.inputBorderFocused)
+    static let raisedEdgeBottom = color(Swatch.raisedEdgeBottom, increasedContrast: Swatch.inputBorderFocused)
     static let accentBorder = color(Swatch.accentBorder)
     static let focusRing = color(Swatch.focusRing)
     static let indentGuide = color(Swatch.indentGuide)
@@ -317,6 +322,9 @@ extension Color {
     static let themeBorder = Color(nsColor: Theme.border)
     static let themeInputBorder = Color(nsColor: Theme.inputBorder)
     static let themeInputBorderFocused = Color(nsColor: Theme.inputBorderFocused)
+    /// The floating panels' glass edge, top to bottom.
+    static let themeRaisedEdge = LinearGradient(colors: [Color(nsColor: Theme.raisedEdgeTop), Color(nsColor: Theme.raisedEdgeBottom)],
+                                                startPoint: .top, endPoint: .bottom)
     static let themeAccentBorder = Color(nsColor: Theme.accentBorder)
     static let themeFocusRing = Color(nsColor: Theme.focusRing)
     static let themeIndentGuide = Color(nsColor: Theme.indentGuide)

@@ -268,15 +268,16 @@ final class PaletteFooter: NSView {
 
 // MARK: - Card and field
 
-/// The palette's card: `raised` fill, a one-point `inputBorder` and `Radius.xl` corners, following the appearance.
+/// The palette's card: `raised` fill, the floating panels' glass edge and `Radius.xl` corners, following the appearance.
 final class PaletteCard: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.cornerRadius = Radius.xl
-        layer?.cornerCurve = .continuous
+        // Circular, as the glass edge's path is, so the mask never shaves the edge at the corners.
+        layer?.cornerCurve = .circular
         layer?.masksToBounds = true
-        layer?.borderWidth = Stroke.hairline
+        addGlassEdge(radius: Radius.xl, top: Theme.raisedEdgeTop, bottom: Theme.raisedEdgeBottom)
     }
 
     @available(*, unavailable)
@@ -287,7 +288,6 @@ final class PaletteCard: NSView {
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = Theme.raised.cgColor
-            layer?.borderColor = Theme.inputBorder.cgColor
         }
     }
 }
