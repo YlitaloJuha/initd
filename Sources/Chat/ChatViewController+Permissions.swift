@@ -119,7 +119,7 @@ extension ChatViewController {
             session.allow(request)
             audit(request, allowed: true, by: byUser, note: "Approved the plan", in: conversation)
             // Leave plan mode explicitly; whether allowing ExitPlanMode does it by itself under -p is not verified.
-            session.setPermissionMode(ClaudeSession.defaultPermissionMode)
+            session.restoreUsualMode()
             conversation.planFirst = false
             conversation.planModeFromToggle = false
             if !answeredQuery(request, .approved, in: conversation) {

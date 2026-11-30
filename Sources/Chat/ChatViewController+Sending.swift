@@ -124,7 +124,7 @@ extension ChatViewController {
             conversation.session.setPermissionMode("plan")
             conversation.planModeFromToggle = true
         } else if conversation.planModeFromToggle {
-            conversation.session.setPermissionMode(ClaudeSession.defaultPermissionMode)
+            conversation.session.restoreUsualMode()
             conversation.planModeFromToggle = false
         }
     }
