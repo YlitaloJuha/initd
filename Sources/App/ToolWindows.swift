@@ -52,7 +52,7 @@ private struct StripButton: View {
 
     var body: some View {
         Button(action: action) {
-            Icon(symbol, size: IconSize.activity)
+            Icon(symbol, size: IconSize.activity, bold: true)
                 .foregroundStyle(selected ? Color.themeStrong : hovering ? Color.themeText : .themeMuted)
                 .frame(width: Metric.toolButton, height: Metric.toolButton)
                 .background(RoundedRectangle(cornerRadius: Radius.m).fill(selected ? Color.themeControl : hovering ? Color.themeHover : .clear))

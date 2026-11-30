@@ -11,7 +11,7 @@ final class FrostedFrame: NSVisualEffectView {
     init() {
         super.init(frame: .zero)
         blendingMode = .behindWindow
-        material = .underWindowBackground
+        material = .hudWindow
         // Active even when the window is not key, so the frame never changes look with focus (and pictures match).
         state = .active
         tint.autoresizingMask = [.width, .height]

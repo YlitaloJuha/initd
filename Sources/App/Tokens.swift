@@ -297,8 +297,8 @@ struct TextSpec: Equatable {
 enum Opacity {
     /// The frosted frame over the window's blur: enough of the desktop's colour comes through to read as glass,
     /// little enough that the islands keep their contrast against it.
-    static let frameGlassDark: CGFloat = 0.82
-    static let frameGlassLight: CGFloat = 0.74
+    static let frameGlassDark: CGFloat = 0.6
+    static let frameGlassLight: CGFloat = 0.55
 }
 
 enum TextStyle {

@@ -42,7 +42,7 @@ struct ToolbarDropdown: View {
     var body: some View {
         Button { if let view = anchor.view { action(view) } } label: {
             HStack(spacing: Space.s) {
-                Icon(symbol, size: IconSize.activity).foregroundStyle(Color.themeMuted)
+                Icon(symbol, size: IconSize.activity, bold: true).foregroundStyle(Color.themeMuted)
                 Text(title)
                     .font(.token(mono ? TextStyle.mono : strong ? TextStyle.body.weight(.semibold) : TextStyle.body))
                     .foregroundStyle(strong ? Color.themeStrong : .themeText)
@@ -103,7 +103,7 @@ struct SearchEverywhereField: View {
     var body: some View {
         Button { model.onSearch?() } label: {
             HStack(spacing: Space.s) {
-                Icon("magnifyingglass", size: IconSize.activity).foregroundStyle(Color.themeMuted)
+                Icon("magnifyingglass", size: IconSize.activity, bold: true).foregroundStyle(Color.themeMuted)
                 Text("Search everywhere").textStyle(TextStyle.body).foregroundStyle(Color.themeMuted).lineLimit(1)
                 Spacer(minLength: Space.s)
                 Kbd("⇧⇧")
@@ -147,7 +147,7 @@ struct RunWidget: View {
 
     private func iconButton(_ symbol: String, label: String, tint: Color, hovering: Binding<Bool>, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Icon(symbol, size: IconSize.activity)
+            Icon(symbol, size: IconSize.activity, bold: true)
                 .foregroundStyle(tint)
                 .frame(width: Metric.toolbarWidget, height: Metric.toolbarWidget)
                 .background(RoundedRectangle(cornerRadius: Radius.m).fill(hovering.wrappedValue ? Color.themeHover : .clear))

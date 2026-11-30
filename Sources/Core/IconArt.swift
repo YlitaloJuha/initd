@@ -29,6 +29,9 @@ enum IconArt {
     static let grid = 16.0
     /// Stroke width in grid units: one point at the 16 pt size.
     static let stroke = 1.0
+    /// The bolder stroke of the icons on the window's frame (the tool-window strips, the toolbar, the status bar),
+    /// which sit on frosted glass and need more weight to read.
+    static let boldStroke = 1.5
 
     enum Name: String, CaseIterable {
         case pullRequest, add, folder, file, fileText, branch, eye, chevronUpDown, chevronRight, chevronDown

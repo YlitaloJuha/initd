@@ -8,8 +8,8 @@ enum Icons {
     private static var cache: [String: NSImage] = [:]
 
     /// An icon drawn `size` points square (1 pt lines at 16).
-    static func image(_ name: IconArt.Name, size: CGFloat = IconSize.box) -> NSImage {
-        let key = "\(name.rawValue)@\(size)"
+    static func image(_ name: IconArt.Name, size: CGFloat = IconSize.box, bold: Bool = false) -> NSImage {
+        let key = "\(name.rawValue)@\(size)" + (bold ? "b" : "")
         if let cached = cache[key] { return cached }
         let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
             let scale = rect.width / IconArt.grid
@@ -19,7 +19,7 @@ enum Icons {
                 if part.filled {
                     path.fill()
                 } else {
-                    path.lineWidth = IconArt.stroke * scale
+                    path.lineWidth = (bold ? IconArt.boldStroke : IconArt.stroke) * scale
                     path.lineCapStyle = .round
                     path.lineJoinStyle = .round
                     path.stroke()
@@ -68,20 +68,23 @@ enum Icons {
 struct Icon: View {
     let symbol: String
     var size: CGFloat = IconSize.box
+    /// The frame's bolder stroke (`IconArt.boldStroke`).
+    var bold = false
 
-    init(_ symbol: String, size: CGFloat = IconSize.box) {
+    init(_ symbol: String, size: CGFloat = IconSize.box, bold: Bool = false) {
         self.symbol = symbol
         self.size = size
+        self.bold = bold
     }
 
     var body: some View {
         if let name = IconArt.symbols[symbol] {
-            Image(nsImage: Icons.image(name, size: size))
+            Image(nsImage: Icons.image(name, size: size, bold: bold))
                 .renderingMode(.template)
                 .frame(width: size, height: size)
         } else {
             Image(systemName: symbol)
-                .font(.system(size: size * IconSize.glyph / IconSize.box))
+                .font(.system(size: size * IconSize.glyph / IconSize.box, weight: bold ? .semibold : .regular))
                 .frame(width: size, height: size)
         }
     }
