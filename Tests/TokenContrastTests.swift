@@ -15,6 +15,7 @@ final class TokenContrastTests: XCTestCase {
         (S.muted, S.selection, 4.5, "muted on selection"), (S.muted, S.hover, 4.5, "muted on hover"),
         (S.faint, S.background, 4.5, "faint on background"), (S.faint, S.side, 4.5, "faint on side"),
         (S.faint, S.raised, 4.0, "faint placeholder on raised"),
+        (S.hint, S.raised, 3.0, "composer hint on raised"),
         (S.text, S.codeBackground, 4.5, "code on code background"),
         // Accent text and text on accent fills.
         (S.accent, S.background, 4.5, "accent on background"), (S.accent, S.side, 4.5, "accent on side"),

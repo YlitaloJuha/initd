@@ -99,6 +99,9 @@ enum Swatch {
     static let muted = Hex(dark: 0xA1A4AA, light: 0x616161)
     /// Timestamps, placeholders, line numbers, decoration. Never the only copy of something you need.
     static let faint = Hex(dark: 0x909399, light: 0x707070)
+    /// The composer's empty-field hint: quieter than `faint`, since the field says what it is by where it sits.
+    /// Kept at 3:1 on `raised`, and `faint` with Increase Contrast.
+    static let hint = Hex(dark: 0x77797F, light: 0x8C8C8C)
     /// Links. Replaces `NSColor.linkColor`, which follows the system accent. A cyan-blue, so a link never reads as the
     /// blue accent (`testNothingElseLooksLikeTheAccent`).
     static let link = Hex(dark: 0x4CB5D9, light: 0x0E7490)

@@ -34,6 +34,7 @@ enum Theme {
     static let strong = color(Swatch.strong)
     static let muted = color(Swatch.muted)
     static let faint = color(Swatch.faint, increasedContrast: Swatch.muted)
+    static let hint = color(Swatch.hint, increasedContrast: Swatch.faint)
     static let link = color(Swatch.link)
     static let onAccent = color(Swatch.onAccent) // text and glyphs on an accent fill
 

@@ -177,7 +177,8 @@ final class ComposerView: NSView, NSTextViewDelegate {
     private func applyColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = Theme.raised.cgColor
-            layer?.borderColor = Theme.inputBorder.cgColor
+            // The quiet outline: the composer is always there, so it need not call out.
+            layer?.borderColor = Theme.border.cgColor
         }
     }
 
@@ -332,7 +333,7 @@ final class ComposerTextView: NSTextView {
         super.draw(dirtyRect)
         guard string.isEmpty, !placeholder.isEmpty else { return }
         let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? Space.xs), y: textContainerInset.height)
-        placeholder.draw(at: origin, withAttributes: [.font: font ?? NSFont.systemFont(ofSize: TextStyle.reading.size), .foregroundColor: Theme.faint])
+        placeholder.draw(at: origin, withAttributes: [.font: font ?? NSFont.systemFont(ofSize: TextStyle.reading.size), .foregroundColor: Theme.hint])
     }
 }
 
