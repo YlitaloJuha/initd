@@ -234,8 +234,13 @@ struct TooltipView: View {
 
     /// As wide as the widest line, up to `tooltipWidth`; a longer one wraps and the tooltip grows down.
     private var textWidth: CGFloat {
+        // Detail lines draw with tabular digits, a touch wider than the measured font: measured with them too.
         func width(_ text: String, _ style: TextSpec) -> CGFloat {
-            (text as NSString).size(withAttributes: [.font: Theme.font(style)]).width
+            let font = Theme.font(style)
+            let tabular = NSFont(descriptor: font.fontDescriptor.addingAttributes([.featureSettings: [[
+                NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]]), size: font.pointSize) ?? font
+            return (text as NSString).size(withAttributes: [.font: tabular]).width
         }
         let widest = ([width(detail.title, detail.isPlain ? TextStyle.callout : TextStyle.callout.weight(.semibold))]
             + detail.lines.map { width($0, TextStyle.caption) } + [detail.note.map { width($0, TextStyle.caption) } ?? 0]).max() ?? 0

@@ -60,6 +60,12 @@ final class StatusBarModel: ObservableObject {
     /// Hover text: tokens, cost estimate and model id; each usage window and when it resets.
     @Published var contextHelp: String?
     @Published var usageHelp: String?
+    /// Detail popovers for the model, context and usage slots (`TipText`); the help lines above when nil.
+    @Published var modelTip: TipDetail?
+    @Published var contextTip: TipDetail?
+    @Published var usageTip: TipDetail?
+    /// The repo the sync and changes slots are about: their popovers ask git for the commits and files.
+    @Published var repoURL: URL?
     /// From 80 % up, context and usage take the accent: they will need the user soon.
     @Published var contextNeedsYou = false
     @Published var usageNeedsYou = false
@@ -98,36 +104,39 @@ struct StatusBarView: View {
             Spacer(minLength: Space.m)
             claude
             if let name = model.model {
-                StatusItem(text: name, help: "Model", label: "Model \(name)", action: model.onModel)
+                StatusItem(text: name, tip: model.modelTip ?? TipDetail("Model", note: "Click to change it"), label: "Model \(name)", action: model.onModel)
             }
             if let context = model.context {
                 let text = StatusText.context(context)
-                StatusItem(symbol: "circle.dashed", text: text, help: model.contextHelp ?? "Context window in use", label: "Context \(text) used",
+                StatusItem(symbol: "circle.dashed", text: text, tip: model.contextTip ?? TipDetail(text: model.contextHelp ?? "Context window in use"), label: "Context \(text) used",
                            tint: model.contextNeedsYou ? .themeAccent : nil, action: model.onContext)
             }
             if let usage = model.usage {
                 let text = StatusText.context(usage)
-                StatusItem(symbol: "gauge.with.dots.needle.33percent", text: text, help: model.usageHelp ?? "Plan usage", label: "Plan usage \(text)",
+                StatusItem(symbol: "gauge.with.dots.needle.33percent", text: text, tip: model.usageTip ?? TipDetail(text: model.usageHelp ?? "Plan usage"), label: "Plan usage \(text)",
                            tint: model.usageNeedsYou ? .themeAccent : nil, action: model.onUsage)
             }
             if let mode = model.permissionMode {
-                StatusItem(text: mode, help: "Permission mode", label: "Permission mode \(mode)", action: model.onPermissionMode)
+                StatusItem(text: mode, tip: TipText.permissionMode(mode), label: "Permission mode \(mode)", action: model.onPermissionMode)
             }
             if model.scripts.ticks(at: Date()) {
                 TimelineView(.periodic(from: .now, by: 1)) { context in scripts(at: context.date) }
             }
             if model.branch != nil, let sync = StatusText.sync(ahead: model.ahead, behind: model.behind) {
                 let help = StatusText.syncHelp(ahead: model.ahead, behind: model.behind, hasUpstream: model.hasUpstream)
-                StatusItem(text: sync, help: help, label: help)
+                let tip = TipText.sync(ahead: model.ahead, behind: model.behind, hasUpstream: model.hasUpstream, branch: model.branch)
+                StatusItem(text: sync, tip: tip, label: help,
+                           load: model.repoURL.map { TipLoads.sync(repo: $0, ahead: model.ahead, behind: model.behind, hasUpstream: model.hasUpstream, branch: model.branch) })
             }
             if model.branch != nil, let changes = StatusText.changes(model.changes) {
-                StatusItem(dot: .themeModified, text: changes, help: "Uncommitted changes. Show them", label: "\(changes) files", action: model.onChanges.map { open in { _ in open() } })
+                StatusItem(dot: .themeModified, text: changes, tip: TipText.changes(model.changes), label: "\(changes) files",
+                           load: model.repoURL.map { TipLoads.changes(repo: $0, count: model.changes) }, action: model.onChanges.map { open in { _ in open() } })
             }
             if let selection = model.selection {
-                StatusItem(text: StatusText.position(selection), help: "Line and column in the open file", label: StatusText.positionLabel(selection))
+                StatusItem(text: StatusText.position(selection), tip: TipText.position(line: selection.line, column: selection.column, endLine: selection.endLine, length: selection.length, totalLines: nil), label: StatusText.positionLabel(selection))
             }
             if let language = model.language {
-                StatusItem(text: language, help: "Language of the open file", label: "Language \(language)")
+                StatusItem(text: language, tip: TipDetail("Language: " + language, lines: ["How the open file is coloured"]), label: "Language \(language)")
             }
         }
         .padding(.horizontal, Space.m)
@@ -147,7 +156,8 @@ struct StatusBarView: View {
                     .accessibilityHidden(true)
             }
             StatusItem(symbol: crumb.isFile ? "doc" : nil, text: crumb.title,
-                       help: crumb.isFile ? "Files beside \(crumb.title)" : "Files in \(crumb.title)",
+                       tip: TipDetail(crumb.title, lines: [crumb.isFile ? "A file in this folder" : "A folder of the open file's path"],
+                                      note: crumb.isFile ? "Click for the files beside it" : "Click for its files"),
                        label: crumb.isFile ? "\(crumb.title), show files beside it" : "\(crumb.title), show its files",
                        tint: index == crumbs.count - 1 ? .themeText : nil, maxWidth: Metric.statusBranchMax,
                        action: model.onCrumb.map { open in { view in open(index, view) } })
@@ -160,7 +170,7 @@ struct StatusBarView: View {
         if let text = list.statusText(at: now) {
             let result = list.running.isEmpty ? list.lastResult(at: now) : nil
             let help = list.statusHelp(at: now) + (result == nil ? "\nShow or stop them" : "")
-            StatusItem(symbol: result.map(Self.symbol) ?? "play.fill", text: text, help: help, label: list.statusHelp(at: now),
+            StatusItem(symbol: result.map(Self.symbol) ?? "play.fill", text: text, tip: TipDetail(text: help), label: list.statusHelp(at: now),
                        tint: result.flatMap { if case .failed = $0.outcome { return Color.themeRemoved } else { return nil } },
                        maxWidth: Metric.statusBranchMax, action: model.onRuns)
         }
@@ -179,17 +189,17 @@ struct StatusBarView: View {
     @ViewBuilder private var claude: some View {
         switch model.claude {
         case .waiting:
-            StatusItem(glim: .needsYou, text: "Waiting for you", help: "Claude is waiting for your answer", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
+            StatusItem(glim: .needsYou, text: "Waiting for you", tip: TipDetail("Claude is waiting for you", lines: ["A question, a plan or a permission needs your answer"], note: "Click to go to it"), label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
         case .waitingInView:
-            StatusItem(glim: .needsYou, text: "", help: "Claude is waiting for your answer in the conversation", label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
+            StatusItem(glim: .needsYou, text: "", tip: TipDetail("Claude is waiting for you", lines: ["The answer it needs is in the conversation in front"]), label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
         case .working:
-            StatusItem(glim: .working, text: "Working", help: "Claude is working", label: "Claude is working", action: model.onClaude)
+            StatusItem(glim: .working, text: "Working", tip: TipDetail("Claude is working", lines: ["The working line above the composer says on what, and for how long"], note: "Click to go to the conversation"), label: "Claude is working", action: model.onClaude)
         case .review:
-            StatusItem(glim: .ready, text: "Ready for review", help: "Claude finished: the result is ready to read", label: "Claude finished, ready for review", action: model.onClaude)
+            StatusItem(glim: .ready, text: "Ready for review", tip: TipDetail("Ready for review", lines: ["Claude finished; you have not read the result yet"], note: "Click to go to it"), label: "Claude finished, ready for review", action: model.onClaude)
         case .failed:
-            StatusItem(glim: .failed, text: "Stopped", help: "The last turn stopped with an error", label: "Claude stopped with an error", action: model.onClaude)
+            StatusItem(glim: .failed, text: "Stopped", tip: TipDetail("Stopped", lines: ["The last turn ended with an error"], note: "Click to read it"), label: "Claude stopped with an error", action: model.onClaude)
         case .ready:
-            StatusItem(glim: .quiet, text: "", help: "Claude is quiet", label: "Claude is quiet", action: model.onClaude)
+            StatusItem(glim: .quiet, text: "", tip: TipDetail("Claude is quiet", lines: ["Nothing runs in the conversation in front"]), label: "Claude is quiet", action: model.onClaude)
         case nil:
             EmptyView()
         }
@@ -203,11 +213,13 @@ private struct StatusItem: View {
     var dot: Color?
     var glim: Glim.State?
     let text: String
-    let help: String
+    let tip: TipDetail
     let label: String
     var tint: Color?
     var mono = false
     var maxWidth: CGFloat?
+    /// Detail that needs git, loaded when the popover shows.
+    var load: (@Sendable () async -> TipDetail?)?
     var action: ((NSView) -> Void)?
 
     @State private var hovering = false
@@ -218,11 +230,11 @@ private struct StatusItem: View {
             Button { if let view = anchor.view { action(view) } } label: { content(interactive: true) }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
-                .tip(help)
+                .tip(tip, load: load)
                 .accessibilityLabel(label)
         } else {
             content(interactive: false)
-                .tip(help)
+                .tip(tip, load: load)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(label)
         }

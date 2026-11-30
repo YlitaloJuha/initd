@@ -110,6 +110,16 @@ final class DetailsMotionTests: XCTestCase {
         XCTAssertEqual(tip.text, "Title\na\nb\nn")
     }
 
+    func testGitOutputs() {
+        XCTAssertEqual(TipText.numstat("3\t1\ta.swift\n-\t-\tlogo.png\n2\t0\tb.swift\n")?.added, 5)
+        XCTAssertEqual(TipText.numstat("3\t1\ta.swift\n")?.removed, 1)
+        XCTAssertNil(TipText.numstat(""))
+        let counts = TipText.statusCounts("M  staged.swift\n M unstaged.swift\n?? new.swift\nA  added.swift\n")
+        XCTAssertEqual(counts.staged, 2)
+        XCTAssertEqual(counts.untracked, 1)
+        XCTAssertEqual(TipText.subjects("Fix\n\n Add tests \n"), ["Fix", "Add tests"])
+    }
+
     // MARK: Intent motion
 
     func testEveryIntentHasAMotionAndNavigationNeverMoves() {

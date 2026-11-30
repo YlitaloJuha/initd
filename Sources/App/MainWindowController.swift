@@ -541,6 +541,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         files.$changes.receive(on: RunLoop.main).sink { [weak self] in self?.status.changes = $0.count }.store(in: &bag)
         files.$unpushed.receive(on: RunLoop.main).sink { [weak self] in self?.status.ahead = $0 }.store(in: &bag)
         files.$hasUpstream.receive(on: RunLoop.main).sink { [weak self] in self?.status.hasUpstream = $0 }.store(in: &bag)
+        // The sync and changes popovers ask git about the repo the bar shows.
+        files.$changes.receive(on: RunLoop.main).sink { [weak self] _ in self?.status.repoURL = self?.files.repo?.url }.store(in: &bag)
         runs.onChange = { [weak self] in
             guard let self else { return }
             self.refreshChanges()

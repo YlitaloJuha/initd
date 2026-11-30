@@ -19,6 +19,8 @@ extension Motion {
 extension Notification.Name {
     /// Posted with an `Intent`'s raw value as the object when that action failed: its buttons shake.
     static let intentFailed = Notification.Name("initd.intentFailed")
+    /// The same for a press made by a launch action (`intentpress`): its buttons play their motion.
+    static let intentPlayed = Notification.Name("initd.intentPlayed")
 }
 
 /// Where the app says how an intent ended, when it knows.
@@ -26,6 +28,11 @@ extension Notification.Name {
 enum IntentFeedback {
     static func failed(_ intent: Intent) {
         NotificationCenter.default.post(name: .intentFailed, object: intent.rawValue)
+    }
+
+    /// As if its buttons were pressed: for pictures of the motion (`intentpress`).
+    static func played(_ intent: Intent) {
+        NotificationCenter.default.post(name: .intentPlayed, object: intent.rawValue)
     }
 }
 
@@ -74,6 +81,9 @@ private struct IntentMotionModifier: ViewModifier {
             .simultaneousGesture(TapGesture().onEnded { if enabled { play(intent.motion) } })
             .onReceive(NotificationCenter.default.publisher(for: .intentFailed)) { note in
                 if note.object as? String == intent.rawValue { play(.shake) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .intentPlayed)) { note in
+                if note.object as? String == intent.rawValue { play(intent.motion) }
             }
     }
 

@@ -208,6 +208,68 @@ enum TipText {
         TipDetail(Self.count(count, thing), lines: meaning.map { [$0] } ?? [])
     }
 
+    // MARK: Status bar
+
+    /// The model slot: its name, the id it resolved to and the effort.
+    static func model(_ status: ClaudeStatus) -> TipDetail {
+        TipDetail("Model: " + (status.modelName ?? "default"), lines: [status.model, status.effort.map { "Effort: " + $0 }].compactMap { $0 },
+                  note: "Click to change it")
+    }
+
+    /// The context slot: how full, by tokens; the session's cost so far; when it compacts.
+    static func context(_ status: ClaudeStatus) -> TipDetail {
+        let title = status.context.map { StatusText.context($0) + " of the context window in use" } ?? "Context window"
+        var lines: [String] = []
+        if let tokens = status.contextTokens, let window = status.contextWindow {
+            lines.append("\(grouped(tokens)) of \(grouped(window)) tokens")
+        }
+        if let cost = status.costUSD, cost > 0 {
+            lines.append((cost < 0.01 ? "Under $0.01" : String(format: "$%.2f", cost)) + " this session (estimate)")
+        }
+        if (status.context ?? 0) >= ClaudeStatus.attention { lines.append("Nearly full: Claude compacts the conversation soon") }
+        return TipDetail(title, lines: lines, note: "Click for compact and clear")
+    }
+
+    /// The plan usage slot: each window and when it resets.
+    static func usage(_ status: ClaudeStatus, now: Date = Date()) -> TipDetail {
+        let title = status.usage.map { "Plan usage " + StatusText.context($0) } ?? "Plan usage"
+        var lines: [String] = []
+        if let window = status.fiveHour { lines.append("Five-hour window \(StatusText.context(window.utilization))" + ClaudeStatus.resets(window.resetsAt, now: now)) }
+        if let window = status.sevenDay { lines.append("Seven-day window \(StatusText.context(window.utilization))" + ClaudeStatus.resets(window.resetsAt, now: now)) }
+        return TipDetail(title, lines: lines, note: "The fuller window shows")
+    }
+
+    // MARK: Git output
+
+    /// Lines added and removed from `git diff --numstat` output, summed; nil when it says nothing (no such
+    /// change). A binary file ("-  -") counts as none.
+    static func numstat(_ output: String) -> (added: Int, removed: Int)? {
+        var added = 0, removed = 0, any = false
+        for line in output.split(separator: "\n") {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count >= 3 else { continue }
+            any = true
+            added += Int(fields[0]) ?? 0
+            removed += Int(fields[1]) ?? 0
+        }
+        return any ? (added, removed) : nil
+    }
+
+    /// How many files of `git status --porcelain` output are staged (anything in the index column) and untracked.
+    static func statusCounts(_ porcelain: String) -> (staged: Int, untracked: Int) {
+        var staged = 0, untracked = 0
+        for line in porcelain.split(separator: "\n") where line.count > 2 {
+            let index = line[line.startIndex]
+            if index == "?" { untracked += 1 } else if index != " " { staged += 1 }
+        }
+        return (staged, untracked)
+    }
+
+    /// Subjects, one per line of `git log --format=%s` output.
+    static func subjects(_ output: String) -> [String] {
+        output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     // MARK: Words
 
     /// "1 commit", "3 commits".
