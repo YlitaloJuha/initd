@@ -300,6 +300,8 @@ private final class TabItemView: NSView {
     private let mark = SessionStateMark()
     private let label = NSTextField(labelWithString: "")
     private let close = TabCloseButton()
+    /// The popover text last given, so it is set again only when it changes.
+    private var lastTip: String?
     private var width: NSLayoutConstraint!
 
     init(item: TabStripItem) {
@@ -357,7 +359,11 @@ private final class TabItemView: NSView {
         icon.contentTintColor = isActive ? Theme.text : Theme.muted
         icon.isHidden = item.mark != .quiet
         mark.state = item.mark
-        toolTip = item.tooltip
+        // Our popover: a tab's first line is its title, the rest (branch, state, turns and cost) its detail.
+        if item.tooltip != lastTip {
+            lastTip = item.tooltip
+            addTip(item.tooltip)
+        }
         close.tabActive = isActive
         close.showsDot = item.changed || item.unsaved
         close.dotColour = item.unsaved ? Theme.text : Theme.modified

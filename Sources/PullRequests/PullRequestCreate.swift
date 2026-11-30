@@ -43,6 +43,7 @@ struct PullRequestCreatePage: View {
                     draftToggle
                     VStack(alignment: .leading, spacing: Space.s) {
                         Button(model.publishing ? "Creating…" : "Create pull request") { confirming = true }
+                            .intentMotion(.createPullRequest)
                             .buttonStyle(.flat(.secondary, .compact))
                             .fixedSize()
                             .disabled(PRCreate.problem(model.form) != nil || model.publishing)

@@ -118,11 +118,11 @@ final class ComposerView: NSView, NSTextViewDelegate {
         chipRow.isHidden = true
         chipRow.setAccessibilityLabel("Sent with the next message")
 
-        modelChip.toolTip = "The model for this conversation"
+        modelChip.addTip(TipDetail("Model", lines: ["The model for this conversation"], note: "Click to choose another"))
         modelChip.setAccessibilityLabel("Model")
-        effortChip.toolTip = "How hard Claude thinks. Higher is slower and costs more"
+        effortChip.addTip(TipDetail("Effort", lines: ["How hard Claude thinks", "Higher is slower and costs more"], note: "Click to choose"))
         effortChip.setAccessibilityLabel("Effort")
-        planChip.toolTip = "Claude plans first and asks before changing anything (Shift-Tab)"
+        planChip.addTip(TipDetail("Plan first", lines: ["Claude plans first and asks before changing anything"], note: "Shift-Tab turns it on or off"))
         planChip.setAccessibilityLabel("Plan first")
         controlRow.orientation = .horizontal
         controlRow.spacing = Space.xs
@@ -500,7 +500,7 @@ private final class AttachmentChip: NSView {
         wantsLayer = true
         layer?.cornerRadius = Radius.s
         layer?.backgroundColor = Theme.control.cgColor
-        toolTip = chip.help
+        addTip(chip.help)
 
         let symbol: String
         switch chip.kind {

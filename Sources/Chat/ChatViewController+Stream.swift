@@ -161,7 +161,12 @@ extension ChatViewController {
             ended: Date(),
             durationMs: result.durationMs ?? started.map { Int(Date().timeIntervalSince($0) * 1000) },
             costUSD: cost,
-            failed: result.isError
+            failed: result.isError,
+            inputTokens: result.usage.map { $0.inputTokens + $0.cacheCreationTokens + $0.cacheReadTokens },
+            outputTokens: result.usage?.outputTokens,
+            cacheReadTokens: result.usage?.cacheReadTokens,
+            steps: result.numTurns,
+            model: result.modelUsage.isEmpty ? nil : result.modelUsage.keys.sorted().joined(separator: ", ")
         )
         finish(conversation, error: error, footer: footer)
         if footer != nil { recordTurn(in: conversation, durationMs: footer?.durationMs) } // ChatViewController+Review.swift

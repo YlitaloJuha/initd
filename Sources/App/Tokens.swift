@@ -26,6 +26,10 @@ import CoreGraphics
 //                one, the SF Symbol (13 pt regular in the 16 pt box) where not. Chevrons 10 semibold; dots 6 / 8.
 //   Tooltips     .tip("Text", action: #selector(…)) in SwiftUI, view.addTip(…) in AppKit: our panel, with the menu
 //                command's shortcut as keycaps. Never .help() or toolTip for something with a shortcut.
+//                Information (a count, a letter, a mark, a cost) gets a detail popover: .tip(TipDetail, load:) with the
+//                words from Core's TipText; `load` runs git off the main thread and fills it in. Text runs: `.tip` attribute.
+//   Intents      A button that does something (commit, push, run, send…) gets .intentMotion(.push), or
+//                IntentAnimator.play on AppKit; which is which is Core's `Intent`. Navigation never moves.
 //   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette ·
 //                island 8 the conversation and tool windows. They are islands on the frame, Metric.islandGap (6)
 //                apart; sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
@@ -250,6 +254,8 @@ enum Radius {
     static let xl: CGFloat = 10
     /// The islands: the editor and each tool window, a rounded card on the frame.
     static let island: CGFloat = 8
+    /// A detail popover (a tooltip with more in it): softer than a card, so it reads as a bubble over the work.
+    static let bubble: CGFloat = 12
 }
 
 /// Line widths.
@@ -378,4 +384,23 @@ enum Motion {
     static let sentStiffness: CGFloat = 260
     /// How long it takes to become fully visible.
     static let sentFade = 0.12
+
+    // Intent buttons (`IntentMotion` in Core says which button gets which). Played once on the press; Reduce Motion
+    // stills them all. Navigation and disclosure never move.
+    /// The whole round trip of a press's motion: out and back.
+    static let intent = 0.32
+    /// The bubbly pop: the button shrinks to `intentPress`, then springs past full size to `intentPop` and settles.
+    static let intentPress: CGFloat = 0.9
+    static let intentPop: CGFloat = 1.08
+    /// How far an icon travels in its motion (the push arrow lifting, ▶ nudging forward, send flying up), in points.
+    static let intentTravel: CGFloat = 3
+    /// Send flies further: the message leaves.
+    static let intentFly: CGFloat = 6
+    /// A failure shakes side to side this far, `shakeCount` times, over `shake`.
+    static let shake = 0.36
+    static let shakeTravel: CGFloat = 4
+    static let shakeCount = 3
+    /// The spring of the pop's settle.
+    static let intentDamping: CGFloat = 9
+    static let intentStiffness: CGFloat = 320
 }

@@ -49,6 +49,9 @@ extension MainWindowController {
         status.usage = claude.usage
         status.usageHelp = claude.usageHelp()
         status.usageNeedsYou = claude.usageNeedsYou
+        status.modelTip = TipText.model(claude)
+        status.contextTip = TipText.context(claude)
+        status.usageTip = TipText.usage(claude)
     }
 
     // MARK: Menus from the status bar

@@ -218,7 +218,7 @@ struct SectionHeader<Actions: View>: View {
                     .frame(width: IconSize.small)
             }
             Text(title).textStyle(TextStyle.label).foregroundStyle(Color.themeText).lineLimit(1).layoutPriority(1)
-            if let count { CountBadge(count: count) }
+            if let count { CountBadge(count: count).tip(TipText.badge(count, of: "item", meaning: "In " + title)) }
             if let detail { Text(detail).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1) }
             Spacer(minLength: Space.s)
             HStack(spacing: Space.xxs) { actions() }

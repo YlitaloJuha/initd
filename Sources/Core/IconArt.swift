@@ -33,7 +33,7 @@ enum IconArt {
     enum Name: String, CaseIterable {
         case pullRequest, add, folder, file, fileText, branch, eye, chevronUpDown, chevronRight, chevronDown
         case gear, run, stop, warning, error, info, pin, history, more, close, sidebarLeft, sidebarRight, refresh
-        case commit, push, search, terminal, lock, globe, check, trash, chat
+        case commit, push, search, terminal, lock, globe, check, trash, chat, console
     }
 
     /// The SF Symbol each icon stands in for, so call sites can keep naming the symbol they always named.
@@ -47,6 +47,7 @@ enum IconArt {
         "sidebar.trailing": .sidebarRight, "arrow.clockwise": .refresh, "arrow.up": .push, "magnifyingglass": .search,
         "text.magnifyingglass": .search, "terminal": .terminal, "lock": .lock, "globe": .globe, "checkmark": .check,
         "trash": .trash, "bubble.left": .chat, "text.bubble": .chat, "smallcircle.filled.circle": .commit,
+        "apple.terminal": .console,
     ]
 
     static func parts(_ name: Name) -> [Part] {
@@ -123,6 +124,9 @@ enum IconArt {
             return [p("M2.5 4.5 H13.5"), p("M6 4.5 V2.5 H10 V4.5"), p("M4 4.5 L4.8 13.5 H11.2 L12 4.5")]
         case .chat:
             return [p("M2.5 3.5 H13.5 V11 H8 L5 13.5 V11 H2.5 Z")]
+        case .console:
+            // A console window: a title bar over a prompt and its cursor. Not a ▶, which is the run button's.
+            return [r(1.5, 2.5, 13, 11, 2), p("M1.5 5.5 H14.5"), p("M4.5 8 L6.5 9.75 L4.5 11.5"), p("M8 11.5 H11.5")]
         }
     }
 

@@ -49,7 +49,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .editor: return "doc.text"
         case .pins: return "pin"
         case .browser: return "globe"
-        case .run: return "play.fill"
+        case .run: return "apple.terminal" // a console (IconArt's console); ▶ is the toolbar's run button
         case .problems: return "exclamationmark.triangle"
         }
     }

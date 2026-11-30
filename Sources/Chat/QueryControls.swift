@@ -64,9 +64,17 @@ final class QueryButtons: NSView {
         set { primary.isEnabled = newValue }
     }
 
-    @objc private func send(_ sender: Any?) { act(.send) }
+    @objc private func send(_ sender: Any?) {
+        IntentAnimator.play(.answer, on: primary)
+        act(.send)
+    }
+
     @objc private func skip(_ sender: Any?) { act(.skip) }
-    @objc private func build(_ sender: Any?) { act(.build) }
+
+    @objc private func build(_ sender: Any?) {
+        IntentAnimator.play(.approve, on: primary)
+        act(.build)
+    }
     @objc private func keepPlanning(_ sender: Any?) { act(.keepPlanning) }
 }
 

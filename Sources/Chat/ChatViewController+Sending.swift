@@ -5,9 +5,12 @@ import AppKit
 extension ChatViewController {
     @objc func sendOrStop(_ sender: Any?) {
         if current?.isRunning == true {
+            IntentAnimator.play(.stop, on: sendButton)
             stop()
         } else {
             let text = composer.text
+            // The message flies up from the button, by click or by Return; an empty composer sends nothing.
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { IntentAnimator.play(.send, on: sendButton) }
             composer.text = ""
             send(text)
         }

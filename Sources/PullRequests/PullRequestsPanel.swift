@@ -199,8 +199,11 @@ private struct PullRequestRow: View {
             .flatRow(selected: selected)
         }
         .buttonStyle(.plain)
-        .tip([row.checks == .none ? nil : row.checksText, row.review.map { $0.text.prefix(1).uppercased() + $0.text.dropFirst() }, row.updatedDetail]
-            .compactMap { $0 }.joined(separator: ". "))
+        // The title, then its checks, its review state and when it was updated, each a line of its own.
+        .tip(TipDetail(row.request.title,
+                       lines: ["\(row.number) by \(row.author)", row.branch, row.checks == .none ? "" : row.checksText,
+                               row.review.map { $0.text.prefix(1).uppercased() + $0.text.dropFirst() } ?? "", row.updatedDetail],
+                       note: "Click to open it in the editor"))
         .contextMenu { PullRequestMenu(request: row.request, workspace: workspace) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.spoken)

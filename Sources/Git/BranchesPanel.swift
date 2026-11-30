@@ -150,6 +150,7 @@ private struct BranchesToolbar: View {
             HeaderAction(symbol: "plus", label: "New branch…") { model.askNewBranch(from: nil) }
                 .disabled(!model.loaded)
             HeaderAction(symbol: "arrow.down.to.line", label: "Fetch") { Task { await model.fetch() } }
+                .intentMotion(.fetch)
                 .disabled(model.running != nil)
         }
         .padding(.leading, Metric.sidebarInset)
@@ -297,7 +298,8 @@ private struct BranchRow: View {
         .flatRow(selected: selected)
         .onTapGesture(count: 2) { model.run(.checkout, on: ref) }
         .simultaneousGesture(TapGesture().onEnded { model.selection = ref.id })
-        .tip(tip)
+        .tip(tip, load: ref.upstream == nil || (ref.ahead == 0 && ref.behind == 0) ? nil
+             : TipLoads.branchSync(repo: URL(fileURLWithPath: repoPath), branch: ref.name, upstream: ref.upstream ?? "", base: tip))
         .contextMenu { menu }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
@@ -317,10 +319,15 @@ private struct BranchRow: View {
         return BranchList.displayPath(tree, repo: repoPath)
     }
 
-    private var tip: String {
-        var lines = [BranchList.upstreamSentence(ref), "\(ref.subject) · \(ref.age)"].compactMap { $0 }
-        if context.claudeWorking { lines.append("Checkout, update, delete and push wait while Claude works in this repo") }
-        return lines.joined(separator: "\n")
+    /// The branch, how it stands with its upstream, its last commit; the commits either side load on hover.
+    private var tip: TipDetail {
+        let sync = ref.isRemote ? nil : ref.upstreamGone ? TipDetail("Upstream gone", lines: ["\(ref.upstream ?? "Its branch") was deleted on the remote"])
+            : TipText.branchSync(branch: ref.name, ahead: ref.ahead, behind: ref.behind, upstream: ref.upstream)
+        var lines = [sync?.title ?? BranchList.upstreamSentence(ref)].compactMap { $0 } + (sync?.lines ?? [])
+        lines.append("Last commit: \(ref.subject) · \(ref.age)")
+        if let elsewhere { lines.append("Checked out in \(elsewhere)") }
+        return TipDetail(ref.isRemote ? ref.shortName : ref.name, lines: lines,
+                         note: context.claudeWorking ? "Checkout, update, delete and push wait while Claude works in this repo" : "Double-click to check out")
     }
 
     private var accessibilityText: String {
@@ -405,7 +412,7 @@ private struct BranchDetailRows: View {
         }
         .flatRow()
         .onTapGesture { _ = toggle() }
-        .tip(commit.subject + "\n" + commit.hash + (commit.body.isEmpty ? "" : "\n\n" + commit.body))
+        .tip(TipDetail(commit.subject, lines: [String(commit.hash.prefix(12))] + commit.body.components(separatedBy: "\n").prefix(6)))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Commit \(commit.hash), \(commit.subject)")
         .accessibilityValue(open ? "unfolded" : "folded")

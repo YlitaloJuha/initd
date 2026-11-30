@@ -113,6 +113,7 @@ private struct DetailsHeader: View {
                     + Text(verbatim: " · \(PRPaths.count(pr.changedFiles)) \(pr.changedFiles == 1 ? "file" : "files")").foregroundStyle(Color.themeMuted))
                     .textStyle(TextStyle.caption)
                     .monospacedDigit()
+                    .tip(TipText.lineCounts(added: pr.additions, removed: pr.deletions, files: pr.changedFiles))
                 if let depth {
                     Text(depth.tier.rawValue)
                         .textStyle(TextStyle.caption.weight(.medium))
@@ -175,6 +176,7 @@ private struct DetailsActions: View {
 
     private var checkOut: some View {
         Button("Check out") { Task { await controller?.checkOutPullRequest(pr) } }
+            .intentMotion(.checkout)
             .buttonStyle(.flat(.secondary, .compact))
             .fixedSize()
             .disabled(!cloned || pr.state != .open)
@@ -190,6 +192,7 @@ private struct DetailsActions: View {
                 Text("Review with Claude")
             }
         }
+        .intentMotion(.review)
         .buttonStyle(.flat(.secondary, .compact))
         .fixedSize()
         .disabled(!cloned)
@@ -306,7 +309,8 @@ private struct DetailsSections: View {
         }
         .buttonStyle(.plain)
         .disabled(check.url == nil)
-        .tip(check.url == nil ? Self.word(check.state) : "Opens the check's log on GitHub")
+        .tip(TipDetail(check.name, lines: [check.workflow.map { "Workflow: " + $0 } ?? "", Self.word(check.state).prefix(1).uppercased() + Self.word(check.state).dropFirst()],
+                       note: check.url == nil ? nil : "Click to open its log on GitHub"))
         .accessibilityLabel("\(check.name), \(Self.word(check.state))")
     }
 
@@ -335,7 +339,19 @@ private struct DetailsSections: View {
         }
         .padding(.horizontal, Metric.sidebarInset)
         .frame(height: Metric.rowDense)
+        .tip(TipText.review(Self.reviewKey(reviewer.state), by: reviewer.isTeam ? "The \(reviewer.name) team" : reviewer.name))
         .accessibilityElement(children: .combine)
+    }
+
+    /// GitHub's word for a reviewer's state, as `TipText.review` reads it.
+    private static func reviewKey(_ state: PRDetails.Reviewer.State) -> String {
+        switch state {
+        case .requested: return "PENDING"
+        case .approved: return "APPROVED"
+        case .changesRequested: return "CHANGES_REQUESTED"
+        case .commented: return "COMMENTED"
+        case .dismissed: return "DISMISSED"
+        }
     }
 
     private static func symbol(_ state: PRDetails.Reviewer.State) -> String {
