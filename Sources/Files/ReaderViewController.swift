@@ -522,7 +522,8 @@ final class ReaderViewController: NSViewController {
             id: tab.id, title: tab.name, suffix: subject?.label,
             tooltip: ReaderPaths.display(tab.path, root: rootPath) + (subject.map { " · " + $0.detail } ?? ""),
             symbol: symbol, isPreview: tab.isPreview, changed: changed.contains(tab.id), deleted: tab.kind == .file && deleted.contains(tab.path),
-            unsaved: tab.kind == .file && buffers[tab.path]?.isDirty == true
+            unsaved: tab.kind == .file && buffers[tab.path]?.isDirty == true,
+            historyURL: URL(fileURLWithPath: tab.path)
         )
     }
 

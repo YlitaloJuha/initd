@@ -69,4 +69,29 @@ enum TipLoads {
             return base.adding(lines)
         }
     }
+
+    /// A file or folder: its last change, how many commits and by whom. Git runs in the item's own folder, so a file
+    /// in a worktree or another repo answers for its own repo.
+    static func history(of url: URL, base: TipDetail) -> @Sendable () async -> TipDetail? {
+        {
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let folder = isFolder ? url : url.deletingLastPathComponent()
+            let name = isFolder ? "." : url.lastPathComponent
+            let log = await Shell.run("git", ["log", "-n1", "--format=" + FileHistory.logFormat, "--", name], in: folder)
+            guard log.ok else { return TipText.history(base, last: nil, commits: 0, authors: [], tracked: false) }
+            let count = Int(await Shell.run("git", ["rev-list", "--count", "HEAD", "--", name], in: folder).output
+                .trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            let authors = FileHistory.authors(await Shell.run("git", ["shortlog", "-sn", "HEAD", "--", name], in: folder).output)
+            return TipText.history(base, last: FileHistory.commits(log.output).first, commits: count, authors: authors)
+        }
+    }
+
+    /// The status bar's line: who last changed the line the cursor is on (as saved on disk).
+    static func blame(of url: URL, line: Int, base: TipDetail) -> @Sendable () async -> TipDetail? {
+        {
+            let result = await Shell.run("git", ["blame", "--porcelain", "-L", "\(line),\(line)", "--", url.lastPathComponent],
+                                         in: url.deletingLastPathComponent())
+            return TipText.blame(base, line: line, result.ok ? FileHistory.blame(result.output) : nil)
+        }
+    }
 }

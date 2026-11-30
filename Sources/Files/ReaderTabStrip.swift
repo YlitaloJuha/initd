@@ -24,6 +24,8 @@ struct TabStripItem: Equatable {
     var truncatesTail = false
     /// The tab's width when the strip decides it (session tabs shrinking to fit, `SessionTabs.fit`); else its own.
     var width: CGFloat?
+    /// A file's tab: the file, whose history (last change, commits, authors) its popover adds once it shows.
+    var historyURL: URL?
 }
 
 /// What the chip at the end of the strip says while the conversation is out of view.
@@ -362,7 +364,12 @@ private final class TabItemView: NSView {
         // Our popover: a tab's first line is its title, the rest (branch, state, turns and cost) its detail.
         if item.tooltip != lastTip {
             lastTip = item.tooltip
-            addTip(item.tooltip)
+            if let url = item.historyURL {
+                let base = TipDetail(text: item.tooltip)
+                addTip(base, load: TipLoads.history(of: url, base: base))
+            } else {
+                addTip(item.tooltip)
+            }
         }
         close.tabActive = isActive
         close.showsDot = item.changed || item.unsaved

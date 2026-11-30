@@ -87,30 +87,34 @@ final class FileOutlineView: NSOutlineView {
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         tree?.pointerMoved(to: point)
-        letterTip(at: point)
+        rowTip(at: point)
     }
 
-    /// A git letter's popover ("Modified, not staged", its lines), on the letter column only: the row itself is
-    /// for opening, and resting on a name shows nothing.
-    private func letterTip(at point: NSPoint?) {
+    /// A row's popover. On the git letter: what the letter means ("Modified, not staged", its lines). Elsewhere on
+    /// the row: the file's or folder's history (last change, commits, authors), which git fills in once it shows.
+    private func rowTip(at point: NSPoint?) {
         let none = TipContent(detail: TipDetail(""))
         guard let point, case let row = self.row(at: point), row >= 0,
-              let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? FileTreeCell, let letter = cell.state.status?.letter else {
-            Tooltips.shared.hovering(false, view: self, content: none)
-            return
-        }
-        let column = cell.letterColumn
-        let rect = convert(column, from: cell)
-        guard rect.insetBy(dx: -Space.xs, dy: 0).contains(point) else {
+              let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? FileTreeCell else {
             Tooltips.shared.hovering(false, view: self, content: none)
             return
         }
         let url = cell.state.url
-        let load: (@Sendable () async -> TipDetail?)? = tree?.repoURL.map { repo in
-            let path = url.path.hasPrefix(repo.path + "/") ? String(url.path.dropFirst(repo.path.count + 1)) : url.lastPathComponent
-            return TipLoads.fileStatus(repo: repo, path: path, letter: letter)
+        let repo = tree?.repoURL
+        let path = repo.map { url.path.hasPrefix($0.path + "/") ? String(url.path.dropFirst($0.path.count + 1)) : url.lastPathComponent }
+            ?? url.lastPathComponent
+        if let letter = cell.state.status?.letter {
+            let rect = convert(cell.letterColumn, from: cell)
+            if rect.insetBy(dx: -Space.xs, dy: 0).contains(point) {
+                let load = repo.map { TipLoads.fileStatus(repo: $0, path: path, letter: letter) }
+                Tooltips.shared.hovering(true, view: self, content: TipContent(detail: TipText.fileStatus(letter), load: load, part: "row:\(url.path)", rect: rect))
+                return
+            }
         }
-        Tooltips.shared.hovering(true, view: self, content: TipContent(detail: TipText.fileStatus(letter), load: load, part: "row:\(url.path)", rect: rect))
+        let folder = (path as NSString).deletingLastPathComponent
+        let base = TipDetail(url.lastPathComponent, lines: [folder.isEmpty ? "" : "In " + folder])
+        Tooltips.shared.hovering(true, view: self, content: TipContent(detail: base, load: TipLoads.history(of: url, base: base),
+                                                                       part: "name:\(url.path)", rect: rect(ofRow: row)))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -121,7 +125,7 @@ final class FileOutlineView: NSOutlineView {
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         tree?.pointerMoved(to: nil)
-        letterTip(at: nil)
+        rowTip(at: nil)
     }
 
     /// The tree's own menu, without the system's accent-coloured ring round the clicked row.

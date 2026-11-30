@@ -133,7 +133,10 @@ struct StatusBarView: View {
                            load: model.repoURL.map { TipLoads.changes(repo: $0, count: model.changes) }, action: model.onChanges.map { open in { _ in open() } })
             }
             if let selection = model.selection {
-                StatusItem(text: StatusText.position(selection), tip: TipText.position(line: selection.line, column: selection.column, endLine: selection.endLine, length: selection.length, totalLines: nil), label: StatusText.positionLabel(selection))
+                let tip = TipText.position(line: selection.line, column: selection.column, endLine: selection.endLine, length: selection.length, totalLines: nil)
+                // Who last changed the line the cursor is on, once git answers.
+                StatusItem(text: StatusText.position(selection), tip: tip, label: StatusText.positionLabel(selection),
+                           load: openFile.map { TipLoads.blame(of: $0, line: selection.line, base: tip) })
             }
             if let language = model.language {
                 StatusItem(text: language, tip: TipDetail("Language: " + language, lines: ["How the open file is coloured"]), label: "Language \(language)")
@@ -143,6 +146,11 @@ struct StatusBarView: View {
         .frame(height: Metric.statusBar)
         .frame(maxWidth: .infinity)
         .background(Color.themeFrame) // on the frame, below the islands: no line needed
+    }
+
+    /// The open file, for the line's blame: the path's last segment.
+    private var openFile: URL? {
+        model.path.last.flatMap { $0.isFile ? URL(fileURLWithPath: $0.path) : nil }
     }
 
     /// The open file's path: each segment lists its folder's files, the file itself lists those beside it.
@@ -155,11 +163,12 @@ struct StatusBarView: View {
                     .foregroundStyle(Color.themeFaint)
                     .accessibilityHidden(true)
             }
-            StatusItem(symbol: crumb.isFile ? "doc" : nil, text: crumb.title,
-                       tip: TipDetail(crumb.title, lines: [crumb.isFile ? "A file in this folder" : "A folder of the open file's path"],
-                                      note: crumb.isFile ? "Click for the files beside it" : "Click for its files"),
+            let tip = TipDetail(crumb.title, lines: [crumb.isFile ? "A file in this folder" : "A folder of the open file's path"],
+                                note: crumb.isFile ? "Click for the files beside it" : "Click for its files")
+            StatusItem(symbol: crumb.isFile ? "doc" : nil, text: crumb.title, tip: tip,
                        label: crumb.isFile ? "\(crumb.title), show files beside it" : "\(crumb.title), show its files",
                        tint: index == crumbs.count - 1 ? .themeText : nil, maxWidth: Metric.statusBranchMax,
+                       load: crumb.isFile ? TipLoads.history(of: URL(fileURLWithPath: crumb.path), base: tip) : nil,
                        action: model.onCrumb.map { open in { view in open(index, view) } })
         }
     }
