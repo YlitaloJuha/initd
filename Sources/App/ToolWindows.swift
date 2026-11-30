@@ -36,7 +36,7 @@ struct ToolStrip: View {
 
     private func button(_ tool: ToolWindow) -> some View {
         StripButton(symbol: tool.symbol, label: tool.title, selected: state.layout.isShown(tool), marked: state.marked.contains(tool)) { toggle(tool) }
-            .tip(tool.title, action: MainWindowController.toggleAction(for: tool))
+            .tip(TipDetail(tool.title, lines: [state.marked.contains(tool) ? "Something in it wants a look" : ""]), action: MainWindowController.toggleAction(for: tool))
     }
 }
 
@@ -259,7 +259,9 @@ struct ProblemsPanel: View {
         }
         .padding(.horizontal, Metric.sidebarInset)
         .frame(minHeight: Metric.row)
-        .tip(result.check.why)
+        // What is true now, why it matters, and what it is based on.
+        .tip(TipDetail(result.check.title, lines: [result.line.replacingOccurrences(of: "`", with: ""), result.check.why] + result.evidence.prefix(4),
+                       note: result.priority == .must ? "Worth fixing first" : nil))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(result.check.title): \(result.line)")
     }
