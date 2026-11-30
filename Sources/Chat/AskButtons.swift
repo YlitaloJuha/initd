@@ -34,8 +34,15 @@ final class AskButtons: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    @objc private func yes(_ sender: Any?) { act(.yes) }
-    @objc private func always(_ sender: Any?) { act(.always) }
+    @objc private func yes(_ sender: Any?) {
+        if let view = sender as? NSView { IntentAnimator.play(.approve, on: view) }
+        act(.yes)
+    }
+
+    @objc private func always(_ sender: Any?) {
+        if let view = sender as? NSView { IntentAnimator.play(.approve, on: view) }
+        act(.always)
+    }
     @objc private func no(_ sender: Any?) { act(.no) }
 }
 

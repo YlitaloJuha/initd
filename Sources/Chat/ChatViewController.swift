@@ -34,7 +34,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     /// True while row heights are being settled, which itself scrolls.
     var settlingRows = false
     let composer = ComposerView()
-    private let sendButton = NSButton()
+    /// Internal, not private: sending plays its motion on it (ChatViewController+Sending.swift).
+    let sendButton = NSButton()
 
     /// What a conversation with no turns shows instead of a blank pane.
     private let emptyModel = EmptyConversationModel()

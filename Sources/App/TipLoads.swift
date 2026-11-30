@@ -45,6 +45,19 @@ enum TipLoads {
         }
     }
 
+    /// A branch row in the Branches tool window: the subjects of its commits ahead of and behind its upstream.
+    static func branchSync(repo: URL, branch: String, upstream: String, base: TipDetail) -> @Sendable () async -> TipDetail? {
+        {
+            let limit = "-n\(TipText.listLimit)"
+            let ahead = TipText.subjects(await Shell.run("git", ["log", "--format=%s", limit, "\(upstream)..\(branch)"], in: repo).output)
+            let behind = TipText.subjects(await Shell.run("git", ["log", "--format=%s", limit, "\(branch)..\(upstream)"], in: repo).output)
+            var more: [String] = []
+            if !ahead.isEmpty { more += ["Not on \(upstream):"] + TipText.bullets(ahead, total: ahead.count) }
+            if !behind.isEmpty { more += ["On \(upstream), not here:"] + TipText.bullets(behind, total: behind.count) }
+            return base.adding(more)
+        }
+    }
+
     /// The toolbar's branch widget: the last commit, its age, and where the branch tracks.
     static func branch(repo: URL, name: String, base: TipDetail) -> @Sendable () async -> TipDetail? {
         {

@@ -175,6 +175,7 @@ private struct DetailsActions: View {
 
     private var checkOut: some View {
         Button("Check out") { Task { await controller?.checkOutPullRequest(pr) } }
+            .intentMotion(.checkout)
             .buttonStyle(.flat(.secondary, .compact))
             .fixedSize()
             .disabled(!cloned || pr.state != .open)
@@ -190,6 +191,7 @@ private struct DetailsActions: View {
                 Text("Review with Claude")
             }
         }
+        .intentMotion(.review)
         .buttonStyle(.flat(.secondary, .compact))
         .fixedSize()
         .disabled(!cloned)
