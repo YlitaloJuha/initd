@@ -107,6 +107,7 @@ extension MainWindowController {
     // MARK: Tool-window shortcuts (View ▸ Tool Windows; the keys are `ToolWindow.shortcut`)
 
     // One action a tool, so each menu item has its own shortcut for the strip buttons' tooltips to show.
+    @objc func toggleSessionsTool(_ sender: Any?) { toggleTool(.sessions) }
     @objc func toggleProjectTool(_ sender: Any?) { toggleTool(.files) }
     @objc func toggleCommitTool(_ sender: Any?) { toggleTool(.changes) }
     @objc func toggleBranchesTool(_ sender: Any?) { toggleTool(.branches) }
@@ -119,6 +120,7 @@ extension MainWindowController {
 
     static func toggleAction(for tool: ToolWindow) -> Selector {
         switch tool {
+        case .sessions: return #selector(toggleSessionsTool(_:))
         case .files: return #selector(toggleProjectTool(_:))
         case .changes: return #selector(toggleCommitTool(_:))
         case .branches: return #selector(toggleBranchesTool(_:))
@@ -140,6 +142,7 @@ extension MainWindowController {
 
     static func tool(for mode: WorkspaceStore.SidebarMode) -> ToolWindow {
         switch mode {
+        case .sessions: return .sessions
         case .files: return .files
         case .changes: return .changes
         case .branches: return .branches
@@ -149,6 +152,7 @@ extension MainWindowController {
 
     private static func mode(for tool: ToolWindow) -> WorkspaceStore.SidebarMode? {
         switch tool {
+        case .sessions: return .sessions
         case .files: return .files
         case .changes: return .changes
         case .branches: return .branches

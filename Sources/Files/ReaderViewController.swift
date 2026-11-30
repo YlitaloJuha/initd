@@ -510,6 +510,7 @@ final class ReaderViewController: NSViewController {
             switch subject?.sides {
             case .pullRequest?: symbol = "arrow.triangle.pull"
             case .refs?: symbol = "arrow.triangle.branch"
+            case .session?: symbol = "bubble.left"
             default: symbol = "smallcircle.filled.circle"
             }
             return TabStripItem(id: tab.id, title: tab.name, suffix: subject?.label ?? "diff",

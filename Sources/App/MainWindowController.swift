@@ -137,7 +137,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         // The tool windows as the last launch left them (sizes follow in `wireToolWindows`).
         if Self.remembersLayout { tools.layout = Self.savedToolWindows.layout.forLaunch() }
         let stripActions = StripActions()
-        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.files, .changes, .branches, .pullRequests], bottom: [.run, .problems],
+        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .changes, .branches, .pullRequests], bottom: [.run, .problems],
                                                      toggle: { stripActions.toggle?($0) }))
         let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.editor, .pins, .browser], toggle: { stripActions.toggle?($0) }))
         let root = WindowRootViewController(split: split, leftStrip: leftStrip.view, rightStrip: rightStrip.view, status: status)

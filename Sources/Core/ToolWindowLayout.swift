@@ -1,12 +1,12 @@
 import Foundation
 
-/// The panels around the conversation, JetBrains Air style: the conversation is always the centre (its sessions are
-/// tabs above it, not a tool window), and each tool window belongs to one side of it. Each side shows at most one at
-/// a time; a strip of icons on the window's edge shows or hides them. Code is a tool window too (the editor, on the
-/// right), opened when you open a file.
+/// The panels around the conversation, JetBrains Air style: the conversation is always the centre (its open sessions
+/// are tabs above it; Agent Sessions on the left is the overview of every session), and each tool window belongs to
+/// one side of it. Each side shows at most one at a time; a strip of icons on the window's edge shows or hides them.
+/// Code is a tool window too (the editor, on the right), opened when you open a file.
 enum ToolWindow: String, CaseIterable, Codable {
     // Left of the conversation.
-    case files, changes, branches, pullRequests
+    case sessions, files, changes, branches, pullRequests
     // Right of the conversation.
     case editor, pins, browser
     // Below the conversation.
@@ -16,7 +16,7 @@ enum ToolWindow: String, CaseIterable, Codable {
 
     var side: Side {
         switch self {
-        case .files, .changes, .branches, .pullRequests: return .left
+        case .sessions, .files, .changes, .branches, .pullRequests: return .left
         case .editor, .pins, .browser: return .right
         case .run, .problems: return .bottom
         }
@@ -25,6 +25,7 @@ enum ToolWindow: String, CaseIterable, Codable {
     /// The panel's name, in its header and its strip button's tooltip.
     var title: String {
         switch self {
+        case .sessions: return "Agent Sessions"
         case .files: return "Project"
         case .changes: return "Commit"
         case .branches: return "Branches"
@@ -40,6 +41,7 @@ enum ToolWindow: String, CaseIterable, Codable {
     /// The SF Symbol name of its strip icon (drawn by our own `IconArt` where we have one).
     var symbol: String {
         switch self {
+        case .sessions: return "bubble.left.and.bubble.right"
         case .files: return "folder"
         case .changes: return "smallcircle.filled.circle" // a commit on its line (IconArt's commit)
         case .branches: return "arrow.triangle.branch"
@@ -102,9 +104,10 @@ struct ToolWindowLayout: Equatable {
 extension ToolWindow {
     /// ⌘ and this key shows the tool window, or hides its side when it already shows, as JetBrains IDEs do: ⌘1 Project,
     /// ⌘0 Commit, ⌘9 Git (here Branches), ⌘4 Run, ⌘6 Problems. The rest take free numbers near their JetBrains
-    /// cousins: ⌘2 Pins (Bookmarks), ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests.
+    /// cousins: ⌘2 Pins (Bookmarks), ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests, ⌘8 Agent Sessions (the one left).
     var shortcut: String {
         switch self {
+        case .sessions: return "8"
         case .files: return "1"
         case .pins: return "2"
         case .editor: return "3"

@@ -17,6 +17,9 @@ struct DiffSubject: Codable, Equatable {
         /// A pull request: from where its head left its base to its head, the three-dot diff GitHub shows.
         /// `base` and `head` are commits; `branches` reads "main ← chore/ci-cache".
         case pullRequest(number: Int, base: String, head: String, branches: String)
+        /// What a session changed: the tree before its first changing turn against the tree after its latest
+        /// (`SessionChanges`). Trees, not commits, so uncommitted work counts; `title` is the session's.
+        case session(from: String, to: String, title: String)
     }
 
     let sides: Sides
@@ -53,6 +56,8 @@ struct DiffSubject: Codable, Equatable {
             return ["diff", "--no-color", Self.wholeFile, "-M", from, to, "--"] + paths
         case .pullRequest(_, let base, let head, _):
             return ["diff", "--no-color", Self.wholeFile, "-M", "\(base)...\(head)", "--"] + paths
+        case .session(let from, let to, _):
+            return ["diff", "--no-color", Self.wholeFile, "-M", from, to, "--"] + paths
         }
     }
 
@@ -68,6 +73,7 @@ struct DiffSubject: Codable, Equatable {
         case .commit(let hash, _): return Self.short(hash)
         case .refs(_, let to): return to
         case .pullRequest(let number, _, _, _): return "#\(number)"
+        case .session: return "session"
         }
     }
 
@@ -83,6 +89,8 @@ struct DiffSubject: Codable, Equatable {
             return "\(to) compared with \(from)"
         case .pullRequest(let number, _, _, let branches):
             return "pull request #\(number)" + (branches.isEmpty ? "" : ", " + branches)
+        case .session(_, _, let title):
+            return "what the session “\(title)” changed"
         }
     }
 
@@ -93,6 +101,7 @@ struct DiffSubject: Codable, Equatable {
         case .commit: return "No changes to this file in the commit."
         case .refs(let from, let to): return "This file is the same in \(to) and \(from)."
         case .pullRequest: return "No changes to this file in the pull request."
+        case .session: return "The session's changes to this file were undone since."
         }
     }
 
@@ -103,6 +112,7 @@ struct DiffSubject: Codable, Equatable {
         case .commit(let hash, _): return "git couldn't show commit \(Self.short(hash))"
         case .refs(let from, let to): return "git couldn't compare \(to) with \(from)"
         case .pullRequest: return "git couldn't show this pull request's changes"
+        case .session: return "git couldn't show this session's changes"
         }
     }
 

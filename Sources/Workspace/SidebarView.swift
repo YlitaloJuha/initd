@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The left tool window: Project (the repo's scripts and tree), Commit (its changes), Branches or Pull Requests.
-/// Which one shows is `store.mode`; the repo is picked in the toolbar, and its sessions are tabs above the
-/// conversation (`SessionTabStrip`).
+/// The left tool window: Agent Sessions (every session, by project), Project (the repo's scripts and tree), Commit
+/// (its changes), Branches or Pull Requests. Which one shows is `store.mode`; the repo is picked in the toolbar, and
+/// its open sessions are tabs above the conversation (`SessionTabStrip`).
 struct SidebarView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var files: FilesModel
@@ -21,8 +21,11 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    ToolHeader(Self.title(store.mode))
+                    // Agent Sessions has buttons in its header, so it draws its own.
+                    if store.mode != .sessions { ToolHeader(Self.title(store.mode)) }
                     switch store.mode {
+                    case .sessions:
+                        SessionsPanel(store: store)
                     case .branches:
                         BranchesPanel(store: store)
                     case .pullRequests:
@@ -53,6 +56,7 @@ struct SidebarView: View {
     /// The tool window's name, as its strip button has it.
     static func title(_ mode: WorkspaceStore.SidebarMode) -> String {
         switch mode {
+        case .sessions: return ToolWindow.sessions.title
         case .files: return ToolWindow.files.title
         case .changes: return ToolWindow.changes.title
         case .branches: return ToolWindow.branches.title

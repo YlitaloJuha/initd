@@ -53,7 +53,15 @@ extension MainWindowController {
         case "steer": chat.previewSteer() // steers the first queued message, as its Steer button
         case "newSession": chat.newSession() // as Session ▸ New Conversation, also while a turn runs: archives this one
         case "history": chat.previewHistory() // three made-up earlier conversations, listed by the empty conversation
-        case "sessions": chat.previewSessions() // a made-up list as tabs: a split-off session, one on its own branch, a read-only one, two put aside
+        case "sessions": // a made-up list as tabs: a split-off session, one on its own branch, a read-only one, two put aside
+            chat.previewSessions()
+            // And one in another repo, so Agent Sessions has a second project.
+            if let other = store.repos.first(where: { $0.id != store.activeRepo?.id }) {
+                let used = Date().addingTimeInterval(-30 * 3600)
+                var record = SessionRecord(repo: other.id, created: used, costUSD: 0.31)
+                record.noteSent("Check the conveyor interlock timings", at: used)
+                chat.sessions.update(record)
+            }
         case "sessionsheet": presentNewSession() // the new-session sheet, as ⌘N
         case "splitoff": splitOffSession(nil) // the sheet, split off from the session in front
         case "startsession": // "startsession:<branch>|<message>": starts one as the sheet would; no branch when <branch> is empty

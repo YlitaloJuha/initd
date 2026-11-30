@@ -199,7 +199,7 @@ private struct BranchesFoot: View {
 // MARK: - Rows
 
 /// A row of the tree: `level` steps in, the disclosure column (a chevron when the row folds), then its content.
-private struct BranchTreeRow<Content: View>: View {
+struct BranchTreeRow<Content: View>: View {
     let level: Int
     /// nil: nothing folds here; otherwise whether it is unfolded.
     var chevron: Bool?

@@ -159,10 +159,30 @@ extension ChatViewController {
             sessions.update(record, transcript: Transcript.encode(entries))
             return record
         }
-        let cart = make("Fix the cart rounding for yen", hoursAgo: 2, cost: 0.42)
-        _ = make("Add a regression test for yen totals", hoursAgo: 1.5, parent: cart.id, cost: 0.07)
+        var cart = make("Fix the cart rounding for yen", hoursAgo: 2, cost: 0.42)
+        // Agent Sessions shows what a session changed: the cart session gets the repo's real uncommitted changes
+        // (HEAD's tree against a snapshot), so its files open real diffs; the others get made-up counts.
+        let headTree = TurnGit.git(["rev-parse", "HEAD^{tree}"], in: repo.url).output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let snapshot = TurnGit.snapshot(repo.url), let tree = snapshot.tree, !headTree.isEmpty {
+            var turn = TurnRecord(id: "preview", started: now, ended: now)
+            turn.startTree = headTree
+            turn.endTree = tree
+            turn.files = TurnGit.git(["diff", "--name-only", "--no-renames", headTree, tree], in: repo.url).output
+                .split(separator: "\n").map { TurnFile(path: String($0), byTool: true) }
+            cart.changes = Self.sessionChanges(after: turn, previous: nil, root: repo.url)
+            sessions.update(cart)
+        }
+        var test = make("Add a regression test for yen totals", hoursAgo: 1.5, parent: cart.id, cost: 0.07)
+        test.changes = SessionChanges(from: "preview", to: "preview", touched: ["test/cart.test.ts"],
+                                      files: [TurnFile(path: "test/cart.test.ts", change: .added, added: 24, removed: 0, byTool: true)])
+        sessions.update(test)
         _ = make("Summarise what changed on this branch", hoursAgo: 26, footer: 0.03)
-        _ = make("Move the tax rules into their own module", hoursAgo: 3, branch: "tax-rules", cost: 0.18)
+        var tax = make("Move the tax rules into their own module", hoursAgo: 3, branch: "tax-rules", cost: 0.18)
+        tax.changes = SessionChanges(from: "preview", to: "preview", touched: ["src/tax.ts", "src/cart.ts"], files: [
+            TurnFile(path: "src/tax.ts", change: .added, added: 61, removed: 0, byTool: true),
+            TurnFile(path: "src/cart.ts", added: 4, removed: 38, byTool: true),
+        ])
+        sessions.update(tax)
         _ = make("Why is the login test flaky?", hoursAgo: 0.2, readOnly: "aiko/login-retry", cost: 0.004)
         _ = make("Tighten the checkout error message", hoursAgo: 24 * 5, archived: true, cost: 1.2)
         _ = make("Upgrade the date library", hoursAgo: 24 * 9, archived: true)
