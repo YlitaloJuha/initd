@@ -50,23 +50,27 @@ enum SessionTree {
         let sessions: [SessionRecord]
         /// Put aside, most recently used first.
         let putAside: [SessionRecord]
+        /// Sessions other apps have open in the repo, watched only (`ObservedSessions`).
+        var observed: [ObservedSession] = []
     }
 
     /// Every repo of the workspace with sessions: the selected one first (with its draft, when that is in front),
     /// then the others by the session used most recently in each, newest first. `repos` are id and name, in the
-    /// workspace's order (the tie-break). `filter` keeps the sessions whose title holds it, any case.
+    /// workspace's order (the tie-break). `filter` keeps the sessions whose title holds it, any case. `observed`
+    /// are other apps' sessions; a repo with only those is listed too.
     static func projects(_ records: [SessionRecord], repos: [(id: String, name: String)], selected: String?, current: String?,
-                         filter: String = "") -> [Project] {
+                         filter: String = "", observed: [ObservedSession] = []) -> [Project] {
         let words = filter.trimmingCharacters(in: .whitespaces)
-        func keeps(_ record: SessionRecord) -> Bool {
-            words.isEmpty || record.displayTitle.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        func keeps(_ title: String) -> Bool {
+            words.isEmpty || title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
         let found = repos.enumerated().compactMap { index, repo -> (Project, Date, Int)? in
-            let open = SessionTabs.open(records, repo: repo.id, current: repo.id == selected ? current : nil).filter(keeps)
-            let aside = SessionTabs.putAside(records, repo: repo.id).filter(keeps)
-            guard !open.isEmpty || !aside.isEmpty else { return nil }
-            let latest = (open + aside).map(\.lastUsed).max() ?? .distantPast
-            return (Project(repo: repo.id, name: repo.name, sessions: open, putAside: aside), latest, index)
+            let open = SessionTabs.open(records, repo: repo.id, current: repo.id == selected ? current : nil).filter { keeps($0.displayTitle) }
+            let aside = SessionTabs.putAside(records, repo: repo.id).filter { keeps($0.displayTitle) }
+            let others = observed.filter { $0.repo == repo.id && keeps($0.title) }
+            guard !open.isEmpty || !aside.isEmpty || !others.isEmpty else { return nil }
+            let latest = ((open + aside).map(\.lastUsed) + others.map(\.lastActivity)).max() ?? .distantPast
+            return (Project(repo: repo.id, name: repo.name, sessions: open, putAside: aside, observed: others), latest, index)
         }
         return found.sorted { a, b in
             if (a.0.repo == selected) != (b.0.repo == selected) { return a.0.repo == selected }
@@ -150,6 +154,7 @@ extension TipText {
     static func sessionProject(_ project: SessionTree.Project) -> TipDetail {
         var lines = [count(project.sessions.count, "open session")]
         if !project.putAside.isEmpty { lines.append("\(count(project.putAside.count, "session")) put aside") }
+        if !project.observed.isEmpty { lines.append("\(count(project.observed.count, "session")) open in other apps, watched only") }
         let total = (project.sessions + project.putAside).compactMap(\.costUSD).reduce(0, +)
         if let cost = SessionCost.label(total) { lines.append("\(cost) in all, by Claude Code's estimate") }
         return TipDetail(project.name, lines: lines, note: "Click to fold or unfold")

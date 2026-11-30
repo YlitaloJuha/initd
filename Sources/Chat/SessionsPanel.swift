@@ -15,6 +15,10 @@ final class SessionTreeModel: ObservableObject {
     @Published var filter = ""
     /// The file row last clicked: "<session id>|<path>".
     @Published var selectedFile: String?
+    /// Groups of other apps' sessions folded away: "<repo>|<origin>".
+    @Published var observedFolded: Set<String> = []
+    /// The observed session last clicked: its transcript's path.
+    @Published var selectedObserved: String?
 
     private static var models: [ObjectIdentifier: SessionTreeModel] = [:]
 
@@ -39,7 +43,8 @@ struct SessionsPanel: View {
 
     var body: some View {
         if let controller = MainWindowController.owning(workspace: store) {
-            SessionsTree(model: .of(store), store: store, sessions: controller.chat.sessions, activity: controller.activity, controller: controller)
+            SessionsTree(model: .of(store), store: store, sessions: controller.chat.sessions, activity: controller.activity,
+                         observed: .of(store), controller: controller)
         } else {
             Color.clear
         }
@@ -51,11 +56,13 @@ private struct SessionsTree: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sessions: SessionIndex
     @ObservedObject var activity: ActivityModel
+    @ObservedObject var observed: ObservedSessionsModel
     let controller: MainWindowController
 
     var body: some View {
         let projects = SessionTree.projects(sessions.records, repos: store.repos.map { ($0.id, $0.name) }, selected: store.activeRepo?.id,
-                                            current: sessions.currentID, filter: model.searching ? model.filter : "")
+                                            current: sessions.currentID, filter: model.searching ? model.filter : "",
+                                            observed: observed.sessions)
         let states = Dictionary(activity.conversations.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -123,7 +130,7 @@ private struct SessionsTree: View {
 
     @ViewBuilder private func projectRows(_ project: SessionTree.Project, states: [String: NeedsYou.State]) -> some View {
         let open = model.searching || !model.foldedProjects.contains(project.repo)
-        let count = project.sessions.count
+        let count = project.sessions.count + project.observed.count
         BranchTreeRow(level: 0, chevron: open) {
             Icon("folder").foregroundStyle(Color.themeMuted).accessibilityHidden(true)
             Text(project.name).textStyle(TextStyle.body.weight(.semibold)).foregroundStyle(Color.themeStrong).lineLimit(1)
@@ -148,6 +155,37 @@ private struct SessionsTree: View {
                 if model.unfolded.contains(record.id) { fileRows(record) }
             }
             if model.showsPutAside, !project.putAside.isEmpty { putAside(project) }
+            ForEach(ObservedSessions.groups(project.observed), id: \.origin) { group in
+                observedRows(project, origin: group.origin, sessions: group.sessions)
+            }
+        }
+    }
+
+    /// Other apps' sessions in the repo, one group per app: watched only, never resumed or written to.
+    @ViewBuilder private func observedRows(_ project: SessionTree.Project, origin: ObservedSession.Origin, sessions: [ObservedSession]) -> some View {
+        let key = project.repo + "|" + origin.rawValue
+        let open = model.searching || !model.observedFolded.contains(key)
+        BranchTreeRow(level: 1, chevron: open) {
+            Icon(origin.symbol).foregroundStyle(Color.themeMuted).accessibilityHidden(true)
+            Text(origin.title).textStyle(TextStyle.body).foregroundStyle(Color.themeMuted).lineLimit(1)
+            Text("\(sessions.count)").textStyle(TextStyle.caption).monospacedDigit().foregroundStyle(Color.themeMuted)
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { model.toggle(key, in: \.observedFolded) }
+        .tip(TipText.observedGroup(origin, count: sessions.count))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(origin.title) in \(project.name), \(sessions.count)")
+        .accessibilityValue(open ? "unfolded" : "folded")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.toggle(key, in: \.observedFolded) }
+        if open {
+            ForEach(sessions) { session in
+                ObservedRow(session: session, selected: model.selectedObserved == session.transcript && controller.main.overlay == nil) {
+                    model.selectedObserved = session.transcript
+                    controller.openObservedTranscript(session)
+                }
+            }
         }
     }
 
@@ -266,6 +304,55 @@ private struct SessionRow: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { open() }
         .accessibilityAction(named: unfolded ? "Fold" : "Unfold") { model.toggle(record.id, in: \.unfolded) }
+    }
+}
+
+/// Another app's session: a turning mark while Claude works in it (else the eye), its title, then where it works
+/// and when it was last active. A click opens its transcript, read-only, in the editor.
+private struct ObservedRow: View {
+    let session: ObservedSession
+    let selected: Bool
+    let open: () -> Void
+
+    var body: some View {
+        BranchTreeRow(level: 2, height: Metric.rowTwoLine) {
+            ZStack {
+                if session.working {
+                    StateMark(state: .working)
+                } else {
+                    Icon("eye").foregroundStyle(Color.themeMuted)
+                }
+            }
+            .frame(width: IconSize.activity, height: IconSize.activity)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, Space.xs)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(session.title)
+                    .textStyle(TextStyle.body)
+                    .foregroundStyle(selected ? Color.themeStrong : Color.themeText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                HStack(spacing: Space.s) {
+                    Text(session.working ? "Working" : SessionTree.age(session.lastActivity)).foregroundStyle(Color.themeMuted).fixedSize()
+                    if let place = ObservedSessions.place(session) {
+                        Text(place).foregroundStyle(Color.themeMuted).truncationMode(.middle)
+                    }
+                }
+                .textStyle(TextStyle.caption)
+                .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .flatRow(selected: selected)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .tip(TipText.observedSession(session))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ObservedSessions.label(session))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint("Opens its transcript, read-only")
+        .accessibilityAction { open() }
     }
 }
 

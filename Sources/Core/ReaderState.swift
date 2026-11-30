@@ -10,7 +10,8 @@ struct ReaderTab: Codable, Equatable {
     /// `compare` is a file as some revision changes it (`compare` says which: a commit, two branches, a pull
     /// request): one per file, so opening the same file from another commit or pull request points that tab at it.
     /// `pullRequest` is one pull request's details: its path is `ReaderPaths.pullRequestPath`, not a file.
-    enum Kind: String, Codable { case file, diff, review, compare, pullRequest }
+    /// `transcript` is another app's Claude Code session, read-only: its path is the session's transcript (`.jsonl`).
+    enum Kind: String, Codable { case file, diff, review, compare, pullRequest, transcript }
 
     var kind: Kind
     /// Absolute path of the file.
@@ -207,6 +208,15 @@ struct ReaderState: Codable, Equatable {
     mutating func removeMissing(_ exists: (String) -> Bool) {
         for index in tabs.indices.reversed() where tabs[index].kind == .file && !exists(tabs[index].path) { close(index) }
         closed.removeAll { $0.kind == .file && !exists($0.path) }
+    }
+
+    /// Drops other apps' sessions (`transcript` tabs) after a relaunch: they were watched while open, and by now the
+    /// session may have ended. Their history steps go too, so Back never brings one back.
+    mutating func removeTranscripts() {
+        for index in tabs.indices.reversed() where tabs[index].kind == .transcript { close(index) }
+        closed.removeAll { $0.kind == .transcript }
+        back.removeAll { $0.kind == .transcript }
+        forward.removeAll { $0.kind == .transcript }
     }
 
     // MARK: History

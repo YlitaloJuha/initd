@@ -96,6 +96,11 @@ session's chevron), `sessionclick:<n>`, `sessionfile:<n>|<k>` (its k-th changed 
 `sessionsearch:<text>`, `sessiontree:<file>` (the tree as text) and `sessiontip:<n>[|<file.png>]` (the n-th session's popover).
 With `-open sessions` the cart session has the demo repo's real uncommitted changes and another repo gets one session; each
 launch replaces the samples of the one before.
+Other apps' sessions (the Claude app's Code tab, `claude` in a terminal) are listed under each project, watched only: initd
+never resumes or writes to them (rules and parsing `Core/ObservedSessions.swift`, processes `Core/ClaudeProcesses.swift`, the
+look every 5 s `Chat/ObservedSessionsModel.swift`, the read-only transcript tab `Chat/ObservedTranscriptView.swift`). Without
+a real other app: `-observedFixture "$PWD/scripts/fixtures/observed"` (its `/Users/dev/demo` sessions land in the demo repo,
+the newest working), then `observedclick:<n>` (its transcript in the editor) and `observedtip:<n>[|<file.png>]`.
 Tool windows: `tool:<name>` (sessions, files, changes, branches, pullRequests, editor, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
 `toolsizes:<left width>,<right share>,<bottom height>` (drags the dividers), `toolkey:<digit>` (⌘ and a digit through the main menu;
 ⌘1 Project, ⌘0 Commit, ⌘9 Branches, ⌘4 Run, ⌘6 Problems, ⌘2 Pins, ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests, ⌘8 Agent Sessions). The layout, the
