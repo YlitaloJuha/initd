@@ -117,6 +117,8 @@ enum Metric {
     static let tooltipWidth: CGFloat = 320
     /// The tallest the run form's fields grow before they scroll (a command with twenty options).
     static let parameterFieldsMax: CGFloat = 380
+    /// How far the frame's mint glow reaches from the top-left corner, as a share of the window's width.
+    static let mintGlowReach: CGFloat = 0.55
     /// How far a sidebar row's hover and selection fill stays in from the pane's edges; the fill is rounded.
     static let rowFillInset: CGFloat = 4
     /// The frame between and around the islands.
@@ -299,6 +301,9 @@ enum Opacity {
     /// little enough that the islands keep their contrast against it.
     static let frameGlassDark: CGFloat = 0.6
     static let frameGlassLight: CGFloat = 0.55
+    /// The mint glow at its strongest, in the frame's top-left corner; it fades to nothing.
+    static let mintGlowDark: CGFloat = 0.32
+    static let mintGlowLight: CGFloat = 0.26
 }
 
 enum TextStyle {

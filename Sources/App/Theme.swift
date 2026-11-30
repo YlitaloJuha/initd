@@ -24,6 +24,7 @@ enum Theme {
     static let border = color(Swatch.border, increasedContrast: Swatch.inputBorder)
     static let inputBorder = color(Swatch.inputBorder)
     static let inputBorderFocused = color(Swatch.inputBorderFocused)
+    static let mint = color(Swatch.mint)
     /// The frame as frosted glass: the frame colour, a little see-through over the window's blur of what lies behind
     /// it, as the JetBrains IDEs' window frame is. Solid with Reduce Transparency or Increase Contrast.
     static let frameGlass = NSColor(name: nil) { appearance in

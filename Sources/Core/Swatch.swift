@@ -80,6 +80,9 @@ enum Swatch {
     static let inputBorder = Hex(dark: 0x4E5157, light: 0xCECECE)
     /// The outline of a field while you type in it.
     static let inputBorderFocused = Hex(dark: 0x6F737A, light: 0x8A8A8A)
+    /// The frame's one colour detail: a soft mint glow from its top-left corner, behind the toolbar and the left strip,
+    /// as JetBrains tints its toolbar with a project colour. Green-cyan, far from the blue accent; only ever a glow.
+    static let mint = Hex(dark: 0x3FD9AE, light: 0x2FBF95)
     /// The glass edge round each island, as JetBrains' islands have: a hairline lit from above, lighter at the top and
     /// fading towards the frame at the bottom. Solid colours, no translucency.
     static let edgeTop = Hex(dark: 0x45484E, light: 0xFFFFFF)
