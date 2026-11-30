@@ -243,8 +243,9 @@ final class FileTreeController: NSObject {
     /// to, since the command waits for the reading; asking starts it.
     var selectionState: (runs: Bool, takesParameters: Bool) {
         guard let item = selectedItem, item.kind == .file, Runnable.mightRun(item.name) else { return (false, false) }
-        guard let runnable = model?.runnable(for: item, detected: {}) else { return (true, true) }
-        return (true, runnable.takesParameters)
+        _ = model?.runnable(for: item, detected: {}) // asking starts the reading
+        // Every script can run with arguments: the ones it declares as fields, any others typed.
+        return (true, true)
     }
 
     /// Opens a listed folder without row animation (big folders would crawl); unlisted ones open once listed.
@@ -527,7 +528,7 @@ final class FileTreeController: NSObject {
             })
         }
         if state.canRun { add("Run") { [weak self] in self?.runFile($0) } }
-        if state.takesParameters { add("Run with parameters") { [weak self] in self?.showParameters($0) } }
+        if state.canRun || state.takesParameters { add("Run with parameters") { [weak self] in self?.showParameters($0) } }
         add("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([$0.url]) }
         add("Copy path") { [weak self] in self?.copy($0.path) }
         return actions
@@ -708,7 +709,7 @@ final class FileTreeController: NSObject {
     }
 
     private func showParameters(_ item: FileItem, _ runnable: Runnable) {
-        guard let model, runnable.takesParameters else { return }
+        guard let model else { return }
         let row = outline.row(forItem: item)
         guard row >= 0 else { return }
         popover?.close()
@@ -760,7 +761,8 @@ final class FileTreeController: NSObject {
             if let runnable = runnable(for: item) {
                 menu.addItem(.separator())
                 if !runnable.takesParameters || runnable.kind == .python { add("Run", #selector(menuRun(_:))) }
-                if runnable.takesParameters { add("Run with Parameters…", #selector(menuRunWithParameters(_:))) }
+                // Always: a script that declares no parameters still takes arguments, typed in the form.
+                add("Run with Parameters…", #selector(menuRunWithParameters(_:)))
             }
         }
         return menu

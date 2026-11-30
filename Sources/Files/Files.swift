@@ -183,8 +183,15 @@ struct ParameterForm: View {
     @State private var arguments: [ScriptArgument] = []
     @State private var values: [String: String] = [:]
     @State private var loaded = false
+    /// Arguments the script does not declare (or all of them, for one that declares none), typed as on a command line.
+    @State private var extra = ""
+    private static let extraKey = "\u{1}other"
 
     private var built: [String] {
+        declared + ArgumentWords.split(extra)
+    }
+
+    private var declared: [String] {
         arguments.flatMap { argument -> [String] in
             let value = values[argument.name, default: ""].trimmingCharacters(in: .whitespaces)
             if argument.kind == "flag" { return value == "on" ? [argument.name] : [] }
@@ -207,12 +214,20 @@ struct ParameterForm: View {
 
             if !loaded {
                 ProgressView().controlSize(.small)
-            } else if arguments.isEmpty {
-                Text("No parameters found.").foregroundStyle(.secondary)
             }
 
             ForEach(arguments) { argument in
                 field(argument)
+            }
+
+            if loaded {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(arguments.isEmpty ? "Arguments" : "Other arguments").font(.callout)
+                    TextField("As on a command line", text: $extra)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospaced())
+                        .accessibilityLabel(arguments.isEmpty ? "Arguments" : "Other arguments")
+                }
             }
 
             Divider()
@@ -223,11 +238,11 @@ struct ParameterForm: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
-                Text("Defaults are left out of the command").font(.caption).foregroundStyle(.tertiary)
+                if !arguments.isEmpty { Text("Defaults are left out of the command").font(.caption).foregroundStyle(.tertiary) }
                 Spacer()
                 Button("Run") {
                     UserDefaults.standard.set(built, forKey: "run:" + file.path)
-                    UserDefaults.standard.set(values, forKey: "values:" + file.path)
+                    UserDefaults.standard.set(values.merging([Self.extraKey: extra]) { $1 }, forKey: "values:" + file.path)
                     submit(built)
                 }
                 .keyboardShortcut(.defaultAction)
@@ -242,6 +257,7 @@ struct ParameterForm: View {
             arguments = found
             let saved = UserDefaults.standard.dictionary(forKey: "values:" + file.path) as? [String: String] ?? [:]
             for argument in found { values[argument.name] = saved[argument.name] ?? argument.defaultValue ?? "" }
+            extra = saved[Self.extraKey] ?? ""
             loaded = true
         }
     }
