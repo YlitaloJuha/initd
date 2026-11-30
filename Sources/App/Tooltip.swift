@@ -1,9 +1,23 @@
 import AppKit
 import SwiftUI
 
+/// What one tooltip shows: its words (`TipDetail`: a title, lines of detail, a note), the menu command's keys, and
+/// detail that needs work to find out (git), loaded off the main thread once it shows and merged in when it comes.
+struct TipContent {
+    var detail: TipDetail
+    var keys: [String] = []
+    /// Runs off the main thread when the popover shows; its answer replaces `detail`. Nil answers change nothing.
+    var load: (@Sendable () async -> TipDetail?)?
+    /// Which part of the view the tip belongs to: a text view has one per range, each a control of its own.
+    var part: String = ""
+    /// What the popover points at, in the view's coordinates; the whole view when nil.
+    var rect: NSRect?
+}
+
 /// Tooltips of our own: a short line and, when the control runs a menu command, that command's shortcut as
 /// keycaps. The keys are read from the menu item with the same action, so a tooltip never names a shortcut the menu
-/// does not have.
+/// does not have. A tip with detail (`TipDetail`'s lines and note) is drawn as a soft, rounded popover: the title,
+/// the lines under it, the note last. Detail that needs git loads off the main thread and fills in as it arrives.
 ///
 /// When they show is `TooltipTiming` (Core): a wind-up of rest on the control when cold, a short dwell while warm,
 /// a short linger after the pointer leaves, and cold at once on any click, key or scroll. Every move on a control
@@ -20,8 +34,12 @@ final class Tooltips {
     private var lingering: DispatchWorkItem?
     /// The view whose tooltip shows or waits; another view's exit does not hide it.
     private weak var owner: NSView?
+    private var ownerPart = ""
     /// The view whose tooltip is on screen, lingering included.
     private weak var shownFor: NSView?
+    private var shownPart = ""
+    /// The detail loading for the tooltip on screen; cancelled when it goes.
+    private var loading: Task<Void, Never>?
     private var timing = TooltipTiming()
     private let log: FileHandle?
 
@@ -55,34 +73,42 @@ final class Tooltips {
 
     /// The pointer entered, moved on, or left a control. Called for every move, so the wait counts from rest.
     func hovering(_ inside: Bool, view: NSView, text: String, keys: [String]) {
+        hovering(inside, view: view, content: TipContent(detail: TipDetail(text: text), keys: keys))
+    }
+
+    /// The same with the whole content: detail, keys, what loads later and which part of the view it is.
+    func hovering(_ inside: Bool, view: NSView, content: TipContent) {
         if inside {
             // Its tooltip is up: moving about on the control changes nothing (and coming back stops the linger).
-            if shownFor === view, panel?.isVisible == true {
+            if shownFor === view, shownPart == content.part, panel?.isVisible == true {
                 lingering?.cancel()
                 lingering = nil
                 owner = view
+                ownerPart = content.part
                 return
             }
-            schedule(text: text, keys: keys, over: view)
-        } else if owner === view {
+            schedule(content, over: view)
+        } else if owner === view, ownerPart == content.part || content.part.isEmpty {
             leave()
         }
     }
 
     /// Starts (or restarts) the wait for the pointer to rest on `view`.
-    private func schedule(text: String, keys: [String], over view: NSView) {
-        guard !text.isEmpty else { return }
+    private func schedule(_ content: TipContent, over view: NSView) {
+        guard !content.detail.title.isEmpty else { return }
         pending?.cancel()
         // A tooltip still lingering from the control before stays up until this one replaces it (or this control is
         // left too): no gap between them, and its hide must not drop this one's wait.
         lingering?.cancel()
         lingering = nil
         let delay = timing.delay(at: Self.now)
-        if owner !== view { write(String(format: "wait %.2f %@", delay, text)) } // once per control, not per move
+        // Once per control, not per move.
+        if owner !== view || ownerPart != content.part { write(String(format: "wait %.2f %@", delay, content.detail.title)) }
         owner = view
+        ownerPart = content.part
         let work = DispatchWorkItem { [weak self, weak view] in
-            guard let self, let view, self.owner === view else { return }
-            self.show(text: text, keys: keys, over: view)
+            guard let self, let view, self.owner === view, self.ownerPart == content.part else { return }
+            self.show(content, over: view)
         }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -94,6 +120,7 @@ final class Tooltips {
         pending?.cancel()
         pending = nil
         owner = nil
+        ownerPart = ""
         guard panel?.isVisible == true, lingering == nil else { return }
         lingering?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.hide() }
@@ -108,9 +135,13 @@ final class Tooltips {
         lingering?.cancel()
         lingering = nil
         owner = nil
+        ownerPart = ""
+        loading?.cancel()
+        loading = nil
         guard panel?.isVisible == true else { return }
         panel?.orderOut(nil)
         shownFor = nil
+        shownPart = ""
         timing.hidden(at: Self.now)
         write("hide")
     }
@@ -131,28 +162,45 @@ final class Tooltips {
         log.write(Data(String(format: "%.3f %@\n", Self.now, event).utf8))
     }
 
-    private func show(text: String, keys: [String], over view: NSView) {
+    private func show(_ content: TipContent, over view: NSView) {
         guard let window = view.window, window.isVisible else { return }
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        let host = NSHostingView(rootView: TooltipView(text: text, keys: keys))
-        host.appearance = Theme.appearance
-        panel.contentView = host
-        let size = host.fittingSize
-        let anchor = window.convertToScreen(view.convert(view.bounds, to: nil))
-        let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor
-        // Below the control, centred on it; above it when there is no room below; always on the screen.
-        var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - Space.xs - size.height)
-        if origin.y < screen.minY { origin.y = anchor.maxY + Space.xs }
-        origin.x = min(max(origin.x, screen.minX + Space.xs), screen.maxX - size.width - Space.xs)
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        let anchor = window.convertToScreen(view.convert(content.rect ?? view.bounds, to: nil))
+        place(content.detail, keys: content.keys, in: panel, anchor: anchor, screen: (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
         panel.orderFront(nil)
         // It takes the place of one still lingering from the control before.
         lingering?.cancel()
         lingering = nil
         shownFor = view
+        shownPart = content.part
         timing.shown()
-        write("show " + text)
+        write("show " + content.detail.text.replacingOccurrences(of: "\n", with: " | "))
+        loading?.cancel()
+        loading = nil
+        guard let load = content.load else { return }
+        let part = content.part
+        // Off the main thread: git and the like. The answer is drawn only if this tooltip is still the one up.
+        loading = Task { [weak self, weak view] in
+            let more = await Task.detached(priority: .userInitiated) { await load() }.value
+            guard !Task.isCancelled, let self, let view, let more, self.shownFor === view, self.shownPart == part,
+                  let panel = self.panel, panel.isVisible else { return }
+            self.place(more, keys: content.keys, in: panel, anchor: anchor, screen: (view.window?.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
+            self.write("fill " + more.text.replacingOccurrences(of: "\n", with: " | "))
+        }
+    }
+
+    /// Draws `detail` in the panel and puts it by `anchor`: below, centred on it; above when there is no room below;
+    /// always on the screen.
+    private func place(_ detail: TipDetail, keys: [String], in panel: NSPanel, anchor: NSRect, screen: NSRect) {
+        let host = NSHostingView(rootView: TooltipView(detail: detail, keys: keys))
+        host.appearance = Theme.appearance
+        panel.contentView = host
+        let size = host.fittingSize
+        var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - Space.xs - size.height)
+        if origin.y < screen.minY { origin.y = anchor.maxY + Space.xs }
+        origin.x = min(max(origin.x, screen.minX + Space.xs), screen.maxX - size.width - Space.xs)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
     }
 
     private func makePanel() -> NSPanel {
@@ -168,51 +216,114 @@ final class Tooltips {
     }
 }
 
-/// What a tooltip shows: the line, then the shortcut's keys, one keycap each.
+/// What a tooltip shows. A plain one: the line, then the shortcut's keys, one keycap each. One with detail is a
+/// popover: the title (semibold) with the keys beside it, the lines under it in `muted`, the note in `faint`, on a
+/// softer, rounder bubble.
 struct TooltipView: View {
-    let text: String
+    let detail: TipDetail
     let keys: [String]
 
+    init(detail: TipDetail, keys: [String]) {
+        self.detail = detail
+        self.keys = keys
+    }
+
+    init(text: String, keys: [String]) {
+        self.init(detail: TipDetail(text: text), keys: keys)
+    }
+
+    /// As wide as the widest line, up to `tooltipWidth`; a longer one wraps and the tooltip grows down.
     private var textWidth: CGFloat {
-        let line = (text as NSString).size(withAttributes: [.font: Theme.font(TextStyle.callout)]).width
-        return min(line.rounded(.up) + 1, Metric.tooltipWidth)
+        func width(_ text: String, _ style: TextSpec) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: Theme.font(style)]).width
+        }
+        let widest = ([width(detail.title, detail.isPlain ? TextStyle.callout : TextStyle.callout.weight(.semibold))]
+            + detail.lines.map { width($0, TextStyle.caption) } + [detail.note.map { width($0, TextStyle.caption) } ?? 0]).max() ?? 0
+        return min(widest.rounded(.up) + 1, Metric.tooltipWidth)
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-            Text(text)
-                .textStyle(TextStyle.callout)
-                .foregroundStyle(Color.themeText)
-                // As wide as the line, up to `tooltipWidth`; a longer one wraps and the tooltip grows down.
-                .frame(width: textWidth, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-            if !keys.isEmpty {
-                HStack(spacing: Space.xxs) {
-                    ForEach(keys.indices, id: \.self) { Kbd(keys[$0]) }
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Shortcut " + keys.joined())
+        if detail.isPlain {
+            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                Text(detail.title)
+                    .textStyle(TextStyle.callout)
+                    .foregroundStyle(Color.themeText)
+                    .frame(width: textWidth, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                keycaps
             }
+            .padding(.horizontal, Space.m)
+            .padding(.vertical, Space.s)
+            .background(RoundedRectangle(cornerRadius: Radius.l).fill(Color.themeRaised))
+            .overlay(RoundedRectangle(cornerRadius: Radius.l).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline))
+            .fixedSize()
+        } else {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                    Text(detail.title)
+                        .textStyle(TextStyle.callout.weight(.semibold))
+                        .foregroundStyle(Color.themeStrong)
+                        .frame(width: textWidth, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    keycaps
+                }
+                if !detail.lines.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        ForEach(detail.lines.indices, id: \.self) { index in
+                            Text(detail.lines[index])
+                                .textStyle(TextStyle.caption)
+                                .foregroundStyle(Color.themeMuted)
+                                .monospacedDigit()
+                                .frame(width: textWidth, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                if let note = detail.note {
+                    Text(note)
+                        .textStyle(TextStyle.caption)
+                        .foregroundStyle(Color.themeFaint)
+                        .frame(width: textWidth, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.m)
+            .background(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).fill(Color.themeRaised))
+            .overlay(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline))
+            .fixedSize()
         }
-        .padding(.horizontal, Space.m)
-        .padding(.vertical, Space.s)
-        .background(RoundedRectangle(cornerRadius: Radius.l).fill(Color.themeRaised))
-        .overlay(RoundedRectangle(cornerRadius: Radius.l).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline))
-        .fixedSize()
+    }
+
+    @ViewBuilder private var keycaps: some View {
+        if !keys.isEmpty {
+            HStack(spacing: Space.xxs) {
+                ForEach(keys.indices, id: \.self) { Kbd(keys[$0]) }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Shortcut " + keys.joined())
+        }
     }
 }
 
 extension View {
     /// Our tooltip: `text` and, when `action` is a menu command with a shortcut, its keys as keycaps. Also read by
-    /// VoiceOver as the control's help.
+    /// VoiceOver as the control's help. A text of several lines is a popover: the first line its title.
     func tip(_ text: String, action: Selector? = nil) -> some View {
-        modifier(TipModifier(text: text, action: action))
+        modifier(TipModifier(detail: TipDetail(text: text), action: action, load: nil))
+    }
+
+    /// A detail popover: a title, lines and a note (`TipDetail`, worded in Core), the keys of `action`, and `load`
+    /// for what needs work to find out (git): it runs off the main thread once the popover shows and fills it in.
+    func tip(_ detail: TipDetail, action: Selector? = nil, load: (@Sendable () async -> TipDetail?)? = nil) -> some View {
+        modifier(TipModifier(detail: detail, action: action, load: load))
     }
 }
 
 private struct TipModifier: ViewModifier {
-    let text: String
+    let detail: TipDetail
     let action: Selector?
+    let load: (@Sendable () async -> TipDetail?)?
     @State private var anchor = AnchorBox()
 
     func body(content: Content) -> some View {
@@ -226,9 +337,10 @@ private struct TipModifier: ViewModifier {
                 case .active: inside = true
                 case .ended: inside = false
                 }
-                Tooltips.shared.hovering(inside, view: view, text: text, keys: inside ? action.map(Tooltips.keys(for:)) ?? [] : [])
+                let keys = inside ? action.map(Tooltips.keys(for:)) ?? [] : []
+                Tooltips.shared.hovering(inside, view: view, content: TipContent(detail: detail, keys: keys, load: load))
             }
-            .accessibilityHint(text)
+            .accessibilityHint(detail.text)
     }
 }
 
@@ -236,24 +348,31 @@ extension NSView {
     /// Our tooltip on an AppKit view: `text` and, when `action` is a menu command with a shortcut, its keys.
     /// Replaces the view's own `toolTip`.
     func addTip(_ text: String, action: Selector? = nil) {
+        addTip(TipDetail(text: text), action: action)
+    }
+
+    /// A detail popover on an AppKit view, with `load` for what needs work to find out.
+    func addTip(_ detail: TipDetail, action: Selector? = nil, load: (@Sendable () async -> TipDetail?)? = nil) {
         toolTip = nil
         subviews.compactMap { $0 as? TipZone }.forEach { $0.removeFromSuperview() }
-        let zone = TipZone(text: text, action: action)
+        let zone = TipZone(detail: detail, action: action, load: load)
         zone.frame = bounds
         zone.autoresizingMask = [.width, .height]
         addSubview(zone)
-        setAccessibilityHelp(text)
+        setAccessibilityHelp(detail.text)
     }
 }
 
 /// An invisible layer over a view that notices the pointer for `Tooltips` and lets every click through.
 private final class TipZone: NSView {
-    let text: String
+    let detail: TipDetail
     let action: Selector?
+    let load: (@Sendable () async -> TipDetail?)?
 
-    init(text: String, action: Selector?) {
-        self.text = text
+    init(detail: TipDetail, action: Selector?, load: (@Sendable () async -> TipDetail?)?) {
+        self.detail = detail
         self.action = action
+        self.load = load
         super.init(frame: .zero)
     }
 
@@ -269,15 +388,57 @@ private final class TipZone: NSView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self))
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        Tooltips.shared.hovering(true, view: self, text: text, keys: action.map(Tooltips.keys(for:)) ?? [])
+    private var content: TipContent { TipContent(detail: detail, keys: action.map(Tooltips.keys(for:)) ?? [], load: load) }
+
+    override func mouseEntered(with event: NSEvent) { Tooltips.shared.hovering(true, view: self, content: content) }
+    override func mouseMoved(with event: NSEvent) { Tooltips.shared.hovering(true, view: self, content: content) }
+    override func mouseExited(with event: NSEvent) { Tooltips.shared.hovering(false, view: self, content: TipContent(detail: detail)) }
+}
+
+extension NSAttributedString.Key {
+    /// A detail popover on a run of text (`TextTips`): a `TipDetail` in a `TipBox`. Text views that carry it show
+    /// our popover for the run under the pointer instead of AppKit's `toolTip`.
+    static let tip = NSAttributedString.Key("initd.tip")
+}
+
+/// A `TipDetail` as an attribute value.
+final class TipBox: NSObject {
+    let detail: TipDetail
+    init(_ detail: TipDetail) { self.detail = detail }
+    override func isEqual(_ object: Any?) -> Bool { (object as? TipBox)?.detail == detail }
+    override var hash: Int { detail.title.hashValue }
+}
+
+/// Our popovers for runs of text marked `.tip` in a text view. The view calls `moved` from `mouseMoved` and
+/// `exited` from `mouseExited`; each run is a control of its own, so moving from one to the next swaps them.
+@MainActor
+enum TextTips {
+    static func moved(_ event: NSEvent, in textView: NSTextView) {
+        guard let (range, box) = run(at: event, in: textView), let layout = textView.layoutManager, let container = textView.textContainer else {
+            Tooltips.shared.hovering(false, view: textView, content: TipContent(detail: TipDetail("")))
+            return
+        }
+        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        rect.origin.x += textView.textContainerOrigin.x
+        rect.origin.y += textView.textContainerOrigin.y
+        Tooltips.shared.hovering(true, view: textView, content: TipContent(detail: box.detail, part: "\(range.location):\(range.length)", rect: rect))
     }
 
-    override func mouseMoved(with event: NSEvent) {
-        Tooltips.shared.hovering(true, view: self, text: text, keys: action.map(Tooltips.keys(for:)) ?? [])
+    static func exited(_ textView: NSTextView) {
+        Tooltips.shared.hovering(false, view: textView, content: TipContent(detail: TipDetail("")))
     }
 
-    override func mouseExited(with event: NSEvent) {
-        Tooltips.shared.hovering(false, view: self, text: text, keys: [])
+    private static func run(at event: NSEvent, in textView: NSTextView) -> (NSRange, TipBox)? {
+        guard let layout = textView.layoutManager, let container = textView.textContainer, let storage = textView.textStorage, storage.length > 0 else { return nil }
+        let point = textView.convert(event.locationInWindow, from: nil)
+        let inContainer = NSPoint(x: point.x - textView.textContainerOrigin.x, y: point.y - textView.textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: inContainer, in: container)
+        guard layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(inContainer) else { return nil }
+        let character = layout.characterIndexForGlyph(at: glyph)
+        guard character < storage.length else { return nil }
+        var range = NSRange()
+        guard let box = storage.attribute(.tip, at: character, longestEffectiveRange: &range, in: NSRange(location: 0, length: storage.length)) as? TipBox else { return nil }
+        return (range, box)
     }
 }

@@ -250,6 +250,8 @@ enum Radius {
     static let xl: CGFloat = 10
     /// The islands: the editor and each tool window, a rounded card on the frame.
     static let island: CGFloat = 8
+    /// A detail popover (a tooltip with more in it): softer than a card, so it reads as a bubble over the work.
+    static let bubble: CGFloat = 12
 }
 
 /// Line widths.
@@ -378,4 +380,23 @@ enum Motion {
     static let sentStiffness: CGFloat = 260
     /// How long it takes to become fully visible.
     static let sentFade = 0.12
+
+    // Intent buttons (`IntentMotion` in Core says which button gets which). Played once on the press; Reduce Motion
+    // stills them all. Navigation and disclosure never move.
+    /// The whole round trip of a press's motion: out and back.
+    static let intent = 0.32
+    /// The bubbly pop: the button shrinks to `intentPress`, then springs past full size to `intentPop` and settles.
+    static let intentPress: CGFloat = 0.9
+    static let intentPop: CGFloat = 1.08
+    /// How far an icon travels in its motion (the push arrow lifting, ▶ nudging forward, send flying up), in points.
+    static let intentTravel: CGFloat = 3
+    /// Send flies further: the message leaves.
+    static let intentFly: CGFloat = 6
+    /// A failure shakes side to side this far, `shakeCount` times, over `shake`.
+    static let shake = 0.36
+    static let shakeTravel: CGFloat = 4
+    static let shakeCount = 3
+    /// The spring of the pop's settle.
+    static let intentDamping: CGFloat = 9
+    static let intentStiffness: CGFloat = 320
 }
