@@ -85,6 +85,19 @@ struct ClaudeStatus: Equatable {
         return parts.isEmpty ? "Context window in use" : parts.joined(separator: " · ")
     }
 
+    /// `/status`: what the status bar's three slots say, in one line. "Opus 5.5, effort high · 182,000 of 1,000,000
+    /// tokens · … · Five-hour window 45 %, resets in 2 h". Parts nobody has said yet are left out.
+    func summary(now: Date = Date()) -> String {
+        var parts = [(modelName ?? "Claude Code's default model") + (effort.map { ", effort " + $0 } ?? "")]
+        let context = contextHelp
+        if context != "Context window in use" {
+            parts.append(model.map { context.replacingOccurrences(of: " · " + $0, with: "") } ?? context)
+        }
+        let usage = usageHelp(now: now)
+        if usage != "Plan usage" { parts.append(usage) }
+        return parts.joined(separator: " · ")
+    }
+
     /// Hover text for the usage slot: one part per window, with when it resets.
     func usageHelp(now: Date = Date()) -> String {
         var parts: [String] = []

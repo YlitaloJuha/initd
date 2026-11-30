@@ -23,16 +23,11 @@ extension ChatViewController {
         guard let conversation = target ?? current else { return }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
-        // Commands the app answers itself never reach the CLI.
-        switch ComposerCommand.parse(prompt) {
-        case .openModelMenu:
-            composer.showModelMenu(nil)
+        // Commands the app answers itself never reach the CLI (the rules per agent: Core/SlashCommands.swift).
+        let action = AgentCommands.forAgent(conversation.record.agent).action(for: prompt)
+        guard action == .pass else {
+            perform(action, typed: prompt, in: conversation)
             return
-        case .openEffortMenu:
-            composer.showEffortMenu(nil)
-            return
-        case .message:
-            break
         }
         // While a question or plan waits, a message is its answer in the user's own words.
         if let pending = conversation.pendingAnswer, !pending.isPermission, !prompt.hasPrefix("/") {
@@ -94,6 +89,30 @@ extension ChatViewController {
             if records { self.startRecording(uuid, snapshot: snapshot, in: conversation) }
             // Stop pressed while the snapshot was being taken: the turn is stopped as soon as it starts.
             if conversation.stopRequested { conversation.session.interrupt() }
+        }
+    }
+
+    /// A slash command initd answers instead of the agent: the pane's own controls here, the window's through
+    /// `links.slashAction`. A command with nothing behind it leaves one quiet row saying why.
+    private func perform(_ action: SlashAction, typed: String, in conversation: Conversation) {
+        switch action {
+        case .pass: return
+        case .modelMenu: composer.showModelMenu(nil)
+        case .effortMenu: composer.showEffortMenu(nil)
+        case .setModel(let id): chooseModel(id)
+        case .setEffort(let level): chooseEffort(level)
+        case .planFirst: composer.togglePlanFirst(nil)
+        case .commandList:
+            composer.text = "/"
+            composer.focus()
+        case .fullTranscript: openFullTranscript()
+        case .status:
+            add(.note(kind: .info, text: "/status: " + conversation.claudeStatus.summary()), to: conversation, forceScroll: true)
+        case .explain(let why):
+            let name = typed.split(separator: " ").first.map(String.init) ?? typed
+            add(.note(kind: .info, text: name + ": " + why), to: conversation, forceScroll: true)
+        case .newSession, .sessions, .rename, .closeSession, .memory, .settings:
+            links.slashAction?(action)
         }
     }
 
@@ -198,6 +217,15 @@ extension ChatViewController {
         composer.onModelChange = { [weak self] id in self?.chooseModel(id) }
         composer.onEffortChange = { [weak self] level in self?.chooseEffort(level) }
         composer.onRemoveChip = { [weak self] index in self?.removeChip(index) }
+        // The + menu: files and pictures go with the next message by path (Claude reads pictures as pictures).
+        composer.onAttachFiles = { [weak self] urls in
+            for url in urls { self?.attach(ContextItem(kind: .file, value: url.path, title: url.lastPathComponent)) }
+        }
+        composer.onPinFiles = { [weak self] urls in self?.links.pinFiles?(urls) }
+        composer.mentionPaths = { [weak self] query, reply in
+            guard let source = self?.links.mentionPaths else { return reply([]) }
+            source(query, reply)
+        }
         wireQueue()
     }
 
@@ -211,8 +239,10 @@ extension ChatViewController {
         composer.model = conversation.chosenModel
         composer.modelTitle = status.modelName ?? "Default model"
         composer.effort = conversation.chosenEffort
-        composer.slashCommands = conversation.sessionInfo?.slashCommands ?? links.lastCommands
+        let commands = AgentCommands.forAgent(conversation.record.agent)
+        composer.agentCommands = commands
         composer.skills = conversation.sessionInfo?.skills ?? []
+        composer.slashCommands = commands.offered(agentCommands: conversation.sessionInfo?.slashCommands ?? links.lastCommands)
         let sources = chipSources(for: conversation)
         composer.chips = sources.map { chip(for: $0, in: conversation) }
         refreshQueue()
@@ -331,10 +361,16 @@ final class ChatLinks {
     var openReview: ((TurnRecord?, ReviewScope) -> Void)?
     /// A turn ended and its record is ready (repo id): the reader marks files changed in it.
     var turnRecorded: ((TurnRecord, _ repoID: String) -> Void)?
+    /// A slash command that opens one of the window's controls (new session, sessions, settings, …).
+    var slashAction: ((SlashAction) -> Void)?
+    /// The + menu's Pin a file or folder: files chosen to pin to the conversation in front.
+    var pinFiles: (([URL]) -> Void)?
+    /// Paths for an `@` mention in the conversation in front, best first.
+    var mentionPaths: ((_ query: String, _ reply: @escaping ([String]) -> Void) -> Void)?
     /// The commands the last session said it has, kept between launches, so `/` completes before a conversation's
     /// process starts. Until any session has said, the commands the app has descriptions for.
     var lastCommands: [String] {
-        get { UserDefaults.standard.stringArray(forKey: "lastSlashCommands") ?? SlashCompletion.descriptions.keys.sorted() }
+        get { UserDefaults.standard.stringArray(forKey: "lastSlashCommands") ?? AgentCommands.claude.descriptions.keys.sorted() }
         set { if newValue != lastCommands { UserDefaults.standard.set(newValue, forKey: "lastSlashCommands") } }
     }
 }

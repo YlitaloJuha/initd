@@ -68,6 +68,17 @@ final class ComposerView: NSView, NSTextViewDelegate {
     /// The session's commands and skills, from the latest `system/init`, for completion after `/`.
     var slashCommands: [String] = [] { didSet { updateCompletion() } }
     var skills: [String] = []
+    /// The agent's rules and descriptions (one set per agent CLI).
+    var agentCommands = AgentCommands.claude
+
+    // MARK: The + menu and mentions
+
+    /// Files and pictures chosen to go with the next message.
+    var onAttachFiles: (([URL]) -> Void)?
+    /// Files or folders chosen to pin to the conversation.
+    var onPinFiles: (([URL]) -> Void)?
+    /// Repo paths matching what follows an `@`, best first; the reply may come later.
+    var mentionPaths: ((_ query: String, _ reply: @escaping ([String]) -> Void) -> Void)?
 
     // MARK: Views
 
@@ -79,9 +90,13 @@ final class ComposerView: NSView, NSTextViewDelegate {
     private lazy var modelChip = ControlChip(title: "Default model", menu: true, target: self, action: #selector(showModelMenu(_:)))
     private lazy var effortChip = ControlChip(title: "Effort", menu: true, target: self, action: #selector(showEffortMenu(_:)))
     private lazy var planChip = ControlChip(title: "Plan first", symbol: "list.bullet.clipboard", menu: false, target: self, action: #selector(togglePlanFirst(_:)))
+    private lazy var plusChip = ControlChip(title: "", symbol: "plus", menu: false, target: self, action: #selector(showPlusMenu(_:)))
     private var textHeight: NSLayoutConstraint!
     /// The text completion was closed for with Esc; it stays closed until the text changes.
     private var dismissedFor: String?
+    /// What the open list completes: a command at the start, or a mention (where its `@` is).
+    private enum Completing: Equatable { case command, mention(at: Int, query: String) }
+    private var completing = Completing.command
 
     private static let textFont = NSFont.systemFont(ofSize: TextStyle.reading.size)
 
@@ -124,10 +139,13 @@ final class ComposerView: NSView, NSTextViewDelegate {
         effortChip.setAccessibilityLabel("Effort")
         planChip.addTip(TipDetail("Plan first", lines: ["Claude plans first and asks before changing anything"], note: "Shift-Tab turns it on or off"))
         planChip.setAccessibilityLabel("Plan first")
+        plusChip.addTip(TipDetail("Add", lines: ["Attach files or pictures, pin, mention a file", "Every command and skill"], note: "Type / for commands, @ for files"))
+        plusChip.setAccessibilityLabel("Add to the message")
+        plusChip.setAccessibilityValue(nil)
         controlRow.orientation = .horizontal
         controlRow.spacing = Space.xs
         controlRow.edgeInsets = NSEdgeInsets(top: 0, left: Space.xs, bottom: Space.xs, right: Space.xs)
-        controlRow.setViews([modelChip, effortChip, planChip], in: .leading)
+        controlRow.setViews([plusChip, modelChip, effortChip, planChip], in: .leading)
         // Narrow panes truncate the model's name before anything is pushed out of the row.
         modelChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -300,11 +318,37 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
     private func updateCompletion() {
         if let dismissed = dismissedFor, dismissed != text { dismissedFor = nil }
-        guard dismissedFor == nil, let query = SlashCompletion.query(in: text) else { return hideCompletion() }
-        let items = SlashCompletion.filter(slashCommands, skills: skills, query: query)
+        guard dismissedFor == nil else { return hideCompletion() }
+        if let query = SlashCompletion.query(in: text) {
+            let items = SlashCompletion.filter(slashCommands, skills: skills, query: query, agent: agentCommands)
+            return show(items, prefix: "/", as: .command)
+        }
+        let cursor = textView.selectedRange().location
+        guard let mention = MentionCompletion.query(in: text, cursor: cursor), let source = mentionPaths else { return hideCompletion() }
+        let wanted = Completing.mention(at: mention.at, query: mention.query)
+        source(mention.query) { [weak self] paths in
+            // Only if the text still asks for these: the reply may come after more typing.
+            guard let self, self.currentMention() == wanted else { return }
+            self.show(paths.map { SlashCompletion.Item(name: $0, detail: nil) }, prefix: "@", as: wanted)
+        }
+    }
+
+    private func currentMention() -> Completing? {
+        MentionCompletion.query(in: text, cursor: textView.selectedRange().location).map { .mention(at: $0.at, query: $0.query) }
+    }
+
+    private func show(_ items: [SlashCompletion.Item], prefix: String, as kind: Completing) {
         guard !items.isEmpty else { return hideCompletion() }
+        completing = kind
+        commandList.prefix = prefix
         commandList.items = items
         commandList.isHidden = false
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        // Moving the cursor off a mention closes its list.
+        guard case .mention(let at, _) = completing, !commandList.isHidden else { return }
+        guard case .mention(let now, _)? = currentMention(), now == at else { return hideCompletion() }
     }
 
     private func hideCompletion() {
@@ -317,9 +361,84 @@ final class ComposerView: NSView, NSTextViewDelegate {
         guard commandList.items.indices.contains(index) else { return }
         let name = commandList.items[index].name
         hideCompletion()
+        switch completing {
+        case .command:
+            text = "/" + name + " "
+            dismissedFor = text
+        case .mention(let at, let query):
+            let range = NSRange(location: at, length: 1 + (query as NSString).length)
+            let insertion = MentionCompletion.insertion(for: name)
+            guard textView.shouldChangeText(in: range, replacementString: insertion) else { return }
+            textView.replaceCharacters(in: range, with: insertion)
+            textView.didChangeText()
+            textView.setSelectedRange(NSRange(location: at + (insertion as NSString).length, length: 0))
+        }
+        focus()
+    }
+
+    // MARK: The + menu
+
+    /// Attach, pin, mention, and every command and skill, so nothing has to be remembered to be found.
+    @objc func showPlusMenu(_ sender: Any?) {
+        plusMenu().popUp(above: plusChip)
+    }
+
+    func plusMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        MenuChoice.add(to: menu, title: "Attach files or pictures…") { [weak self] in self?.chooseFiles(pin: false) }
+            .subtitle = "Sent with the next message"
+        MenuChoice.add(to: menu, title: "Pin a file or folder…") { [weak self] in self?.chooseFiles(pin: true) }
+            .subtitle = "Claude keeps it in mind until unpinned"
+        let mention = MenuChoice.add(to: menu, title: "Mention a file") { [weak self] in self?.startMention() }
+        mention.subtitle = "Type @ and part of its name"
+        mention.isEnabled = mentionPaths != nil
+        menu.addItem(.separator())
+        let catalog = SlashCompletion.catalog(slashCommands, skills: skills, agent: agentCommands)
+        addCommands(catalog.commands, title: "Commands", to: menu)
+        addCommands(catalog.skills, title: "Skills", to: menu)
+        return menu
+    }
+
+    private func addCommands(_ items: [SlashCompletion.Item], title: String, to menu: NSMenu) {
+        let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        item.isEnabled = !items.isEmpty
+        let sub = NSMenu(title: title)
+        for command in items {
+            let row = MenuChoice.add(to: sub, title: "/" + command.name) { [weak self] in self?.insertCommand(command.name) }
+            row.subtitle = command.detail
+        }
+        item.submenu = sub
+    }
+
+    /// The command goes into the box for the user to send, with room for an argument.
+    func insertCommand(_ name: String) {
         text = "/" + name + " "
         dismissedFor = text
         focus()
+    }
+
+    /// Puts an `@` at the cursor (after a space when it follows a word), so the file list opens.
+    func startMention() {
+        focus()
+        let at = textView.selectedRange().location
+        let before = at > 0 ? (text as NSString).substring(with: NSRange(location: at - 1, length: 1)) : " "
+        textView.insertText(before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "@" : " @", replacementRange: textView.selectedRange())
+    }
+
+    private func chooseFiles(pin: Bool) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = pin
+        panel.prompt = pin ? "Pin" : "Attach"
+        panel.message = pin ? "Claude keeps pinned files and folders in mind until you unpin them." : "Files and pictures go with the next message, by path."
+        let done: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            if pin { self?.onPinFiles?(panel.urls) } else { self?.onAttachFiles?(panel.urls) }
+            self?.focus()
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: done) } else { done(panel.runModal()) }
     }
 
     /// True while the command list is showing (for tests and launch actions).
@@ -388,7 +507,7 @@ final class ControlChip: NSButton {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private var textWidth: CGFloat { (title as NSString).size(withAttributes: [.font: Self.font]).width.rounded(.up) }
-    private var leading: CGFloat { symbol.map { $0.size.width + Space.xs } ?? 0 }
+    private var leading: CGFloat { symbol.map { $0.size.width + (title.isEmpty ? 0 : Space.xs) } ?? 0 }
     private var trailing: CGFloat { showsChevron ? (Self.chevron?.size.width ?? 0) + Space.xs : 0 }
 
     override var intrinsicContentSize: NSSize {
@@ -560,6 +679,8 @@ private final class CommandListView: NSView {
         }
     }
     private(set) var selected = 0
+    /// "/" before commands, "@" before files. Set before `items`.
+    var prefix = "/" { didSet { setAccessibilityLabel(prefix == "@" ? "Files" : "Commands") } }
     var onPick: ((Int) -> Void)?
     private let stack = NSStackView()
     private var rows: [CommandRow] = []
@@ -601,7 +722,7 @@ private final class CommandListView: NSView {
 
     private func rebuild() {
         rows = items.enumerated().map { index, item in
-            let row = CommandRow(item) { [weak self] in self?.onPick?(index) }
+            let row = CommandRow(item, prefix: prefix) { [weak self] in self?.onPick?(index) }
             row.isSelected = index == selected
             return row
         }
@@ -614,15 +735,17 @@ private final class CommandRow: NSView {
     var isSelected = false { didSet { layer?.backgroundColor = (isSelected ? Theme.selection : NSColor.clear).cgColor } }
     private let pick: () -> Void
 
-    init(_ item: SlashCompletion.Item, pick: @escaping () -> Void) {
+    init(_ item: SlashCompletion.Item, prefix: String, pick: @escaping () -> Void) {
         self.pick = pick
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = Radius.s
-        let name = NSTextField(labelWithString: "/" + item.name)
+        let name = NSTextField(labelWithString: prefix + item.name)
+        name.lineBreakMode = .byTruncatingHead // a long path keeps its file name
         name.font = Theme.font(TextStyle.code)
         name.textColor = Theme.text
-        name.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // A command's name always shows whole; a long path gives way to the box's width.
+        name.setContentCompressionResistancePriority(prefix == "/" ? .required : .defaultHigh, for: .horizontal)
         let detail = NSTextField(labelWithString: item.detail ?? "")
         detail.font = Theme.font(TextStyle.callout)
         detail.textColor = Theme.muted
@@ -642,7 +765,7 @@ private final class CommandRow: NSView {
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("/" + item.name + (item.detail.map { ", " + $0 } ?? ""))
+        setAccessibilityLabel(prefix + item.name + (item.detail.map { ", " + $0 } ?? ""))
     }
 
     @available(*, unavailable)
