@@ -107,6 +107,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
         layer?.borderWidth = Stroke.hairline
 
         textView.delegate = self
+        textView.onFocusChange = { [weak self] on in self?.focused = on }
         textView.font = Self.textFont
         textView.isRichText = false
         textView.allowsUndo = true
@@ -192,11 +193,22 @@ final class ComposerView: NSView, NSTextViewDelegate {
         applyColors()
     }
 
+    /// The text has focus: the outline steps up a shade (grey, never the accent, which is kept for Claude).
+    private var focused = false { didSet { if focused != oldValue { applyColors() } } }
+
+    /// The send (or stop) button, at the end of the row under the text, inside the box.
+    func setSendButton(_ button: SendButton) {
+        sendButton = button
+        controlRow.addView(button, in: .trailing)
+        button.hasText = !textView.string.isEmpty
+    }
+    private weak var sendButton: SendButton?
+
     private func applyColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Theme.raised.cgColor
-            // The quiet outline: the composer is always there, so it need not call out.
-            layer?.borderColor = Theme.border.cgColor
+            // The transcript's own colour with an outline, so the box sits in the conversation instead of on it.
+            layer?.backgroundColor = Theme.background.cgColor
+            layer?.borderColor = (focused ? Theme.inputBorderFocused : Theme.inputBorder).cgColor
         }
     }
 
@@ -222,6 +234,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
     }
 
     private func resize() {
+        sendButton?.hasText = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard let manager = textView.layoutManager, let container = textView.textContainer else { return }
         manager.ensureLayout(for: container)
         let wanted = manager.usedRect(for: container).height + textView.textContainerInset.height * 2
@@ -447,6 +460,20 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
 final class ComposerTextView: NSTextView {
     var placeholder = ""
+    /// Focus came or went: the box's outline follows it.
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { onFocusChange?(true) }
+        return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onFocusChange?(false) }
+        return resigned
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -457,6 +484,65 @@ final class ComposerTextView: NSTextView {
 }
 
 // MARK: - Pieces
+
+/// Send, or Stop while Claude works: a quiet rounded square at the end of the composer's control row. Grey like the
+/// other controls, so the box never shouts; it fills once there is something to send (or a turn to stop).
+final class SendButton: NSButton {
+    var isStop = false { didSet { if isStop != oldValue { refresh() } } }
+    var hasText = false { didSet { if hasText != oldValue { needsDisplay = true } } }
+    private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+
+    init(target: AnyObject?, action: Selector?) {
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        isBordered = false
+        setButtonType(.momentaryPushIn)
+        focusRingType = .none
+        imagePosition = .imageOnly
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: Metric.sendButton, height: Metric.sendButton) }
+    override var isEnabled: Bool { didSet { needsDisplay = true } }
+
+    private func refresh() {
+        image = NSImage(systemSymbolName: isStop ? "stop.fill" : "arrow.up", accessibilityDescription: isStop ? "Stop" : "Send")?
+            .withSymbolConfiguration(.init(pointSize: isStop ? IconSize.small - 2 : IconSize.small, weight: .semibold))
+        setAccessibilityLabel(isStop ? "Stop" : "Send")
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ready = isEnabled && (isStop || hasText)
+        let fill: NSColor? = isHighlighted ? Theme.selection : ready ? (hovering ? Theme.controlHover : Theme.control) : hovering && isEnabled ? Theme.hover : nil
+        if let fill {
+            fill.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: Radius.m, yRadius: Radius.m).fill()
+        }
+        guard let image else { return }
+        let tinted = NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            (ready ? Theme.strong : Theme.faint).set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.draw(in: NSRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2,
+                               width: image.size.width, height: image.size.height))
+    }
+}
 
 /// A menu item that runs a closure.
 private final class MenuChoice: NSObject {

@@ -35,7 +35,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     var settlingRows = false
     let composer = ComposerView()
     /// Internal, not private: sending plays its motion on it (ChatViewController+Sending.swift).
-    let sendButton = NSButton()
+    let sendButton = SendButton(target: nil, action: nil)
 
     /// What a conversation with no turns shows instead of a blank pane.
     private let emptyModel = EmptyConversationModel()
@@ -95,11 +95,9 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
         composer.onSend = { [weak self] text in self?.send(text) }
 
-        sendButton.isBordered = false
-        sendButton.imageScaling = .scaleProportionallyUpOrDown
-        sendButton.contentTintColor = Theme.accent
         sendButton.target = self
         sendButton.action = #selector(sendOrStop(_:))
+        composer.setSendButton(sendButton)
 
         emptyModel.onSuggestion = { [weak self] text in
             self?.composer.text = text
@@ -117,10 +115,10 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
             self.refresh()
         }
 
-        let inputRow = NSStackView(views: [composer, sendButton])
+        // The send button sits inside the composer, at the end of its control row.
+        let inputRow = NSStackView(views: [composer])
         inputRow.orientation = .horizontal
         inputRow.alignment = .bottom
-        inputRow.spacing = 8
 
         let bottom = NSStackView(views: [workingLine, inputRow])
         bottom.orientation = .vertical
@@ -154,8 +152,6 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
             bottom.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -Space.l),
             workingLine.widthAnchor.constraint(equalTo: bottom.widthAnchor),
             inputRow.widthAnchor.constraint(equalTo: bottom.widthAnchor),
-            sendButton.widthAnchor.constraint(equalToConstant: 26),
-            sendButton.heightAnchor.constraint(equalToConstant: 36),
             emptyView.topAnchor.constraint(equalTo: scrollView.topAnchor),
             emptyView.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
             emptyView.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
@@ -380,8 +376,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
 
     func refresh() {
         let running = current?.isRunning ?? false
-        let symbol = running ? "stop.circle.fill" : "arrow.up.circle.fill"
-        sendButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: running ? "Stop" : "Send")
+        sendButton.isStop = running
         composer.isEnabled = current != nil
         sendButton.isEnabled = current != nil
 

@@ -454,6 +454,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self?.syncSessionTreeSelection()
         }
         main.onVisibilityChange = { [weak self] in
+            self?.syncSessionTreeSelection()
             self?.updateConversationChip()
             self?.updateFileStatus()
         }

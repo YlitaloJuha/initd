@@ -52,11 +52,11 @@ extension MainWindowController {
         reader.open(.transcript, path: session.transcript, in: repo, keep: true)
     }
 
-    /// An observed session's row is selected exactly while its transcript is the editor's tab in front: closing the
-    /// tab or switching to another lets the row go, and coming back to the tab selects it again.
+    /// An observed session's row is selected exactly while its transcript shows: the editor's tab in front, with the
+    /// editor open. Closing the tab, switching to another or hiding the editor lets the row go; coming back selects it.
     func syncSessionTreeSelection() {
         let model = SessionTreeModel.of(store)
-        let front = reader.state.active
+        let front = main.visible.reader ? reader.state.active : nil
         let shown = front?.kind == .transcript ? front?.path : nil
         if model.selectedObserved != shown { model.selectedObserved = shown }
     }
