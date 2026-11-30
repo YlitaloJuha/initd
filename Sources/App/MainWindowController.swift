@@ -471,6 +471,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         reader.gitLetter = { [weak self] path in self?.files.status(of: path)?.status }
         reader.onLocalLink = { [weak self] url in self?.openInSideBrowser(url) }
         wirePullRequestTabs() // MainWindowController+PullRequests.swift
+        wireObservedSessions() // MainWindowController+SessionTree.swift
     }
 
     /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from a pin may

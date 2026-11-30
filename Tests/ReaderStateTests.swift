@@ -6,6 +6,19 @@ final class ReaderStateTests: XCTestCase {
         state.tabs.map { ($0.isPreview ? "~" : "") + $0.name }
     }
 
+    func testOtherAppsTranscriptsAreDroppedOnRelaunchAndBackNeverReturnsOne() {
+        var state = ReaderState()
+        state.open(.file, path: "/r/a.ts", keep: true)
+        state.open(.transcript, path: "/h/.claude/projects/-r/1.jsonl", keep: true)
+        state.open(.file, path: "/r/b.ts", keep: true)
+        state.removeTranscripts()
+        XCTAssertEqual(names(state), ["a.ts", "b.ts"])
+        XCTAssertEqual(state.active?.name, "b.ts")
+        while state.canGoBack { state.goBack() }
+        XCTAssertFalse(state.tabs.contains { $0.kind == .transcript })
+        XCTAssertNil(state.reopenClosed())
+    }
+
     func testAPreviewReplacesThePreviousPreviewButNeverAKeptTab() {
         var state = ReaderState()
         state.open(.file, path: "/r/a.ts", keep: true)

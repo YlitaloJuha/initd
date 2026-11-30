@@ -43,6 +43,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     var onMenu: ((NSMenu) -> NSMenu)?
     /// A pull request's details for its tab, by id: the Pull Requests area draws them.
     var pullRequestView: ((String) -> NSView?)?
+    /// Draws another app's session, read-only, from its transcript's path (`ObservedTranscriptView`).
+    var transcriptView: ((String) -> NSView?)?
     /// A diff's folds or the change it is at moved: the bar above it says where it is.
     var onDiffChanged: (() -> Void)?
 
@@ -241,6 +243,12 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
                 showHosted(page)
             } else {
                 showMessage(EmptyState(symbol: "arrow.triangle.pull", title: "This pull request is not in the list any more", detail: "Open it again from the Pull Requests tool window."))
+            }
+        case .transcript(let path):
+            if let page = transcriptView?(path) {
+                showHosted(page)
+            } else {
+                showMessage(EmptyState(symbol: "eye", title: "This session's transcript is gone", detail: "Claude Code deletes transcripts after 30 days."))
             }
         case .image(let image, _, _):
             showImage(image)

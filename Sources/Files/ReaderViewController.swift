@@ -32,6 +32,8 @@ final class ReaderViewController: NSViewController {
     var onLocalLink: ((URL) -> Void)?
     /// A pull request tab's tooltip: "#12 Cache the CI dependencies", by the pull request's id.
     var pullRequestTitle: ((String) -> String?)?
+    /// An observed session's title, from its transcript's path, for its tab.
+    var transcriptTitle: ((String) -> String?)?
 
     private(set) var repo: Repo?
     /// The repo's folder, spelt as the tabs' paths are (`ReaderPaths.normal`).
@@ -404,7 +406,7 @@ final class ReaderViewController: NSViewController {
         // A diff says how much it changes in its own bar.
         if case .diff(let diff)? = shown { summary = diff.summary }
         // A review is the whole repo and a pull request is not a file: no path to show.
-        let path = tab.kind == .review || tab.kind == .pullRequest ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
+        let path = tab.kind == .review || tab.kind == .pullRequest || tab.kind == .transcript ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
         // The path is the status bar's (its left end, JetBrains style); this bar keeps the headings and switches.
         onPath?(path)
         crumbs.update(crumbs: [], headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
@@ -502,6 +504,11 @@ final class ReaderViewController: NSViewController {
             let id = ReaderPaths.pullRequestID(tab.path)
             return TabStripItem(id: tab.id, title: tab.name, suffix: nil, tooltip: pullRequestTitle?(id) ?? "Pull request \(id)",
                                 symbol: "arrow.triangle.pull", isPreview: tab.isPreview, changed: false, deleted: false)
+        }
+        if tab.kind == .transcript {
+            let title = transcriptTitle?(tab.path) ?? "Session"
+            return TabStripItem(id: tab.id, title: title, suffix: "read-only", tooltip: title + " · another app's session, read-only",
+                                symbol: "eye", isPreview: tab.isPreview, changed: false, deleted: false)
         }
         // Every diff takes its words from its subject; a working-tree diff's subject is the file against HEAD.
         let subject = tab.kind == .compare ? tab.compare : tab.kind == .diff ? DiffSubject(.workingTree, file: tab.name) : nil
@@ -661,7 +668,7 @@ final class ReaderViewController: NSViewController {
         add("Close Others", enabled: state.tabs.count > 1) { [weak self] in self?.close { $0.closeOthers(than: index) } }
         add("Close Tabs to the Right", enabled: index < state.tabs.count - 1) { [weak self] in self?.close { $0.closeToTheRight(of: index) } }
         add("Keep Open", enabled: tab.isPreview) { [weak self] in self?.mutate { $0.keep(index) } }
-        if tab.kind == .pullRequest { return menu } // not a file: nothing to copy or reveal
+        if tab.kind == .pullRequest || tab.kind == .transcript { return menu } // not a file of the repo: nothing to copy or reveal
         menu.addItem(.separator())
         add("Copy Path") { Self.copy(tab.path) }
         add("Copy Relative Path") { [weak self] in Self.copy(self?.relativePath(tab.path) ?? tab.path) }
@@ -743,7 +750,8 @@ final class ReaderViewController: NSViewController {
     private static func key(_ repo: Repo) -> String { "reader:" + repo.id }
 
     private static func restore(_ repo: Repo) -> ReaderState {
-        guard let data = UserDefaults.standard.data(forKey: key(repo)), let state = try? JSONDecoder().decode(ReaderState.self, from: data) else { return ReaderState() }
+        guard let data = UserDefaults.standard.data(forKey: key(repo)), var state = try? JSONDecoder().decode(ReaderState.self, from: data) else { return ReaderState() }
+        state.removeTranscripts()
         return state
     }
 
