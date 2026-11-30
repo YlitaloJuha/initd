@@ -110,6 +110,16 @@ enum TipText {
         return TipDetail(title, lines: files.map { ["Across \(count($0, "file"))"] } ?? [])
     }
 
+    /// A summary as the reader's bar shows it: "+3 −1" in words; anything else ("412 lines") as it is.
+    static func summary(_ text: String) -> TipDetail {
+        let parts = text.split(separator: " ")
+        if parts.count == 2, parts[0].hasPrefix("+"), parts[1].hasPrefix("−"),
+           let added = Int(parts[0].dropFirst()), let removed = Int(parts[1].dropFirst()) {
+            return lineCounts(added: added, removed: removed).adding(["Against the last commit"])
+        }
+        return TipDetail(text)
+    }
+
     /// The status bar's "3 changed".
     static func changes(_ count: Int, staged: Int? = nil, untracked: Int? = nil) -> TipDetail {
         var lines: [String] = []

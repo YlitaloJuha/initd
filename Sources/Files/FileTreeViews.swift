@@ -85,7 +85,32 @@ final class FileOutlineView: NSOutlineView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        tree?.pointerMoved(to: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        tree?.pointerMoved(to: point)
+        letterTip(at: point)
+    }
+
+    /// A git letter's popover ("Modified, not staged", its lines), on the letter column only: the row itself is
+    /// for opening, and resting on a name shows nothing.
+    private func letterTip(at point: NSPoint?) {
+        let none = TipContent(detail: TipDetail(""))
+        guard let point, case let row = self.row(at: point), row >= 0,
+              let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? FileTreeCell, let letter = cell.state.status?.letter else {
+            Tooltips.shared.hovering(false, view: self, content: none)
+            return
+        }
+        let column = cell.letterColumn
+        let rect = convert(column, from: cell)
+        guard rect.insetBy(dx: -Space.xs, dy: 0).contains(point) else {
+            Tooltips.shared.hovering(false, view: self, content: none)
+            return
+        }
+        let url = cell.state.url
+        let load: (@Sendable () async -> TipDetail?)? = tree?.repoURL.map { repo in
+            let path = url.path.hasPrefix(repo.path + "/") ? String(url.path.dropFirst(repo.path.count + 1)) : url.lastPathComponent
+            return TipLoads.fileStatus(repo: repo, path: path, letter: letter)
+        }
+        Tooltips.shared.hovering(true, view: self, content: TipContent(detail: TipText.fileStatus(letter), load: load, part: "row:\(url.path)", rect: rect))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -96,6 +121,7 @@ final class FileOutlineView: NSOutlineView {
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         tree?.pointerMoved(to: nil)
+        letterTip(at: nil)
     }
 
     /// The tree's own menu, without the system's accent-coloured ring round the clicked row.
@@ -303,6 +329,8 @@ final class FileTreeCell: NSTableCellView {
     // MARK: Layout and drawing
 
     private var trailing: CGFloat { bounds.width - Metric.sidebarInset }
+    /// Where the git letter is drawn, for its popover.
+    var letterColumn: NSRect { NSRect(x: trailing - IconSize.box, y: 0, width: IconSize.box, height: bounds.height) }
     private var hasDecoration: Bool { state.status != nil || state.folderChanged }
     /// Where the name may run to: the trailing column, less a gap when the column holds something.
     private var nameEnd: CGFloat { hasDecoration ? trailing - IconSize.box - Space.xs : trailing }
@@ -437,8 +465,8 @@ final class RowActionsView: NSView {
         run.action = #selector(runPressed)
         parameters.target = self
         parameters.action = #selector(parametersPressed)
-        run.toolTip = "Run with the last values"
-        parameters.toolTip = "Run with parameters…"
+        run.addTip(TipDetail("Run", lines: ["With the last values"]))
+        parameters.addTip(TipDetail("Run with parameters…", lines: ["Asks for the values first"]))
         addSubview(run)
         addSubview(parameters)
     }
@@ -475,7 +503,10 @@ final class RowActionsView: NSView {
         bounds.fill()
     }
 
-    @objc private func runPressed() { onRun?() }
+    @objc private func runPressed() {
+        IntentAnimator.play(.run, on: run) // ▶ nudges forward
+        onRun?()
+    }
     @objc private func parametersPressed() { onParameters?() }
 }
 

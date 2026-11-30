@@ -125,6 +125,9 @@ final class FileTreeController: NSObject {
 
     // MARK: Showing a repo
 
+    /// The repo shown, for the git letters' popovers.
+    var repoURL: URL? { model?.repo.url }
+
     /// Shows a repo's tree. Cheap when nothing changed, so SwiftUI can call it on every update.
     func show(_ repo: Repo, showAll: Bool) {
         if let model, model.repo.id == repo.id, model.showAll == showAll { return }

@@ -73,6 +73,7 @@ private struct ScriptRow: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.themeMuted)
                 .tip("Stop \(run.label)")
+                .intentMotion(.stop)
                 .accessibilityLabel("Stop \(run.label)")
             } else {
                 // The Stop button's slot stays, so every time sits in one column.

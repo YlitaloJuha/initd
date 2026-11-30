@@ -185,7 +185,7 @@ final class BreadcrumbBar: NSView {
         noteWork?.cancel()
         summary.stringValue = text
         summary.textColor = Theme.muted
-        summary.toolTip = text
+        summary.addTip(text)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.noteWork = nil
@@ -205,7 +205,8 @@ final class BreadcrumbBar: NSView {
         guard noteWork == nil else { return } // a note keeps its few seconds; the summary comes back after
         summary.stringValue = summaryValue.text
         summary.textColor = summaryValue.warning ? Theme.modified : Theme.muted
-        summary.toolTip = summaryValue.help
+        // "+3 −1" says its lines in words; anything else keeps its own help, or itself.
+        summary.addTip(summaryValue.help.map { TipDetail(text: $0) } ?? TipText.summary(summaryValue.text))
     }
 
     /// `headings` is the heading path at the top of a markdown document, outermost first. `warning` shows the
@@ -215,7 +216,7 @@ final class BreadcrumbBar: NSView {
         showSummary()
         letter.stringValue = gitLetter ?? ""
         letter.textColor = gitLetter.map(Self.colour) ?? Theme.muted
-        letter.toolTip = gitLetter.map(Self.meaning)
+        letter.addTip(gitLetter.map { TipText.fileStatus($0) } ?? TipDetail(""))
         if let shown, shown.crumbs == crumbs, shown.headings == headings { return }
         shown = (crumbs, headings)
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -256,16 +257,6 @@ final class BreadcrumbBar: NSView {
         case "U", "A": return Theme.added
         case "D": return Theme.removed
         default: return Theme.modified
-        }
-    }
-
-    private static func meaning(_ letter: String) -> String {
-        switch letter {
-        case "U": return "Untracked: new since the last commit"
-        case "A": return "Added"
-        case "D": return "Deleted"
-        case "R": return "Renamed"
-        default: return "Modified since the last commit"
         }
     }
 }

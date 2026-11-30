@@ -110,6 +110,11 @@ final class DetailsMotionTests: XCTestCase {
         XCTAssertEqual(tip.text, "Title\na\nb\nn")
     }
 
+    func testReaderSummary() {
+        XCTAssertEqual(TipText.summary("+3 −1").title, "3 lines added, 1 line removed")
+        XCTAssertEqual(TipText.summary("412 lines").title, "412 lines")
+    }
+
     func testGitOutputs() {
         XCTAssertEqual(TipText.numstat("3\t1\ta.swift\n-\t-\tlogo.png\n2\t0\tb.swift\n")?.added, 5)
         XCTAssertEqual(TipText.numstat("3\t1\ta.swift\n")?.removed, 1)
