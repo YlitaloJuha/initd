@@ -116,3 +116,62 @@ enum SessionTree {
         return DiffSubject(.session(from: changes.from, to: changes.to, title: record.displayTitle), file: file.path)
     }
 }
+
+/// The Agent Sessions rows' detail popovers: what the row's short marks (the lines, the cost, the age) mean in words,
+/// and what kind of session it is.
+extension TipText {
+    /// A session row: its title, then what it is doing, where it works, what it changed and cost, and when it ran.
+    static func session(_ record: SessionRecord, state: NeedsYou.State, parentTitle: String? = nil, reopens: Bool = false,
+                        now: Date = Date()) -> TipDetail {
+        var lines: [String] = []
+        if !state.line.isEmpty { lines.append(state.line) }
+        if let ref = record.readOnlyRef {
+            lines.append("Read-only, on \(ref)" + (record.author.map { " by \($0)" } ?? ""))
+        } else if let branch = record.branch {
+            lines.append("On its own branch, \(branch)" + (record.base.map { ", from \($0)" } ?? ""))
+        }
+        if let parentTitle { lines.append("Split off from “\(parentTitle)”") }
+        if let changes = record.changes, !changes.files.isEmpty {
+            let counts = lineCounts(added: changes.added, removed: changes.removed).title
+            lines.append("\(counts) in \(count(changes.files.count, "file"))")
+        }
+        if let cost = SessionTree.cost(record) { lines.append("\(cost) so far, by Claude Code's estimate") }
+        if record.turns > 0 { lines.append(count(record.turns, "message") + " sent") }
+        if let model = record.model { lines.append("Model: \(model)") }
+        let used = SessionTree.age(record.lastUsed, now: now)
+        let started = SessionTree.age(record.created, now: now)
+        lines.append(used == "now" ? "In use now" : "Last used \(used)" + (started == used ? "" : ", started \(started)"))
+        let files = record.changes.map { !$0.files.isEmpty } ?? false
+        let note = reopens ? "Put aside. Click to open it as a tab again" : "Click to open" + (files ? "; the arrow lists its files" : "")
+        return TipDetail(record.displayTitle, lines: lines, note: note)
+    }
+
+    /// A project row: how many sessions it has open and put aside, and what they have cost between them.
+    static func sessionProject(_ project: SessionTree.Project) -> TipDetail {
+        var lines = [count(project.sessions.count, "open session")]
+        if !project.putAside.isEmpty { lines.append("\(count(project.putAside.count, "session")) put aside") }
+        let total = (project.sessions + project.putAside).compactMap(\.costUSD).reduce(0, +)
+        if let cost = SessionCost.label(total) { lines.append("\(cost) in all, by Claude Code's estimate") }
+        return TipDetail(project.name, lines: lines, note: "Click to fold or unfold")
+    }
+
+    /// The put-aside group under a project.
+    static func putAside(_ count: Int) -> TipDetail {
+        TipDetail("\(Self.count(count, "session")) put aside", lines: ["Not open as tabs; their processes have ended",
+                                                                       "Opening one again resumes its conversation"],
+                  note: "Click to list them")
+    }
+
+    /// A file a session changed: how, and by how many lines, since before the session first changed something.
+    static func sessionFile(_ file: TurnFile) -> TipDetail {
+        let how: String
+        switch file.change {
+        case .added: how = "Added by this session"
+        case .deleted: how = "Deleted by this session"
+        case .modified: how = "Changed by this session"
+        }
+        var lines = [how]
+        if let added = file.added, let removed = file.removed { lines.append(lineCounts(added: added, removed: removed).title) }
+        return TipDetail(file.path, lines: lines, note: "Click to open the session's diff")
+    }
+}

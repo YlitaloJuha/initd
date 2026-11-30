@@ -93,8 +93,9 @@ Every diff shows the whole file with long unchanged runs folded (rows and folds:
 `diffprev` press F7 and ⇧F7, `diffunfold` (or `diffunfold:off`) presses Expand all, once the diff in front has loaded.
 Agent Sessions (the left tool window of every session, by project): `tool:sessions` (⌘8), then `sessionunfold:<n>` (the n-th
 session's chevron), `sessionclick:<n>`, `sessionfile:<n>|<k>` (its k-th changed file: the session's diff in the editor),
-`sessionsearch:<text>` and `sessiontree:<file>` (the tree as text). With `-open sessions` the cart session has the demo repo's
-real uncommitted changes and another repo gets one session.
+`sessionsearch:<text>`, `sessiontree:<file>` (the tree as text) and `sessiontip:<n>[|<file.png>]` (the n-th session's popover).
+With `-open sessions` the cart session has the demo repo's real uncommitted changes and another repo gets one session; each
+launch replaces the samples of the one before.
 Tool windows: `tool:<name>` (sessions, files, changes, branches, pullRequests, editor, pins, browser, run, problems), `hidetool:<left|right|bottom>`,
 `toolsizes:<left width>,<right share>,<bottom height>` (drags the dividers), `toolkey:<digit>` (⌘ and a digit through the main menu;
 ⌘1 Project, ⌘0 Commit, ⌘9 Branches, ⌘4 Run, ⌘6 Problems, ⌘2 Pins, ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests, ⌘8 Agent Sessions). The layout, the

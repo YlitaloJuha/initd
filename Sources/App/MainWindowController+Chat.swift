@@ -58,6 +58,10 @@ extension MainWindowController {
             // And one in another repo, so Agent Sessions has a second project.
             if let other = store.repos.first(where: { $0.id != store.activeRepo?.id }) {
                 let used = Date().addingTimeInterval(-30 * 3600)
+                // The one from an earlier launch goes first, as the samples above do.
+                for old in chat.sessions.records where old.repo == other.id && old.title == "Check the conveyor interlock timings" {
+                    chat.sessions.remove(old.id)
+                }
                 var record = SessionRecord(repo: other.id, created: used, costUSD: 0.31)
                 record.noteSent("Check the conveyor interlock timings", at: used)
                 chat.sessions.update(record)

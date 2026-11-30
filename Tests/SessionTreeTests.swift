@@ -149,4 +149,42 @@ final class SessionTreeTests: XCTestCase {
         let record = try JSONDecoder().decode(SessionRecord.self, from: Data(json.utf8))
         XCTAssertNil(record.changes)
     }
+
+    // MARK: Popovers
+
+    func testSessionPopoverSaysWhatTheRowsMarksMean() {
+        var record = session("Move the tax rules", repo: "/w/demo", hoursAgo: 3)
+        record.branch = "tax-rules"
+        record.base = "main"
+        record.costUSD = 0.18
+        record.changes = SessionChanges(from: "a", to: "b", touched: [], files: [
+            TurnFile(path: "src/tax.ts", change: .added, added: 61, removed: 0, byTool: true),
+            TurnFile(path: "src/cart.ts", added: 4, removed: 38, byTool: true),
+        ])
+        let tip = TipText.session(record, state: .idle, parentTitle: "Fix the cart", now: now)
+        XCTAssertEqual(tip.title, "Move the tax rules")
+        XCTAssertEqual(tip.lines, ["On its own branch, tax-rules, from main", "Split off from “Fix the cart”",
+                                   "65 lines added, 38 lines removed in 2 files", "$0.18 so far, by Claude Code's estimate",
+                                   "1 message sent", "Last used 3h ago"])
+        XCTAssertEqual(tip.note, "Click to open; the arrow lists its files")
+    }
+
+    func testPutAsideSessionPopoverSaysClickingReopensIt() {
+        let record = session("Old", repo: "/w/demo", hoursAgo: 48, archived: true)
+        XCTAssertEqual(TipText.session(record, state: .idle, reopens: true, now: now).note, "Put aside. Click to open it as a tab again")
+    }
+
+    func testProjectPopoverCountsAndAddsUpCosts() {
+        var open = session("Open", repo: "/w/demo", hoursAgo: 1)
+        open.costUSD = 0.4
+        var aside = session("Aside", repo: "/w/demo", hoursAgo: 9, archived: true)
+        aside.costUSD = 0.1
+        let project = SessionTree.Project(repo: "/w/demo", name: "demo", sessions: [open], putAside: [aside])
+        XCTAssertEqual(TipText.sessionProject(project).lines, ["1 open session", "1 session put aside", "$0.50 in all, by Claude Code's estimate"])
+    }
+
+    func testFilePopoverSaysHowTheSessionChangedIt() {
+        let tip = TipText.sessionFile(TurnFile(path: "src/tax.ts", change: .added, added: 61, removed: 0, byTool: true))
+        XCTAssertEqual(tip.lines, ["Added by this session", "61 lines added"])
+    }
 }

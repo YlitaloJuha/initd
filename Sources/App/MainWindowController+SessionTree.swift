@@ -9,6 +9,7 @@ import AppKit
 ///   -open sessionfile:<n>|<k>       click the k-th changed file of the n-th session
 ///   -open sessionsearch:<text>      search the tree
 ///   -open sessiontree:<file>        the tree as text, one row a line
+///   -open sessiontip:<n>[|<file.png>] the n-th session's detail popover, shown for real by the tree
 extension MainWindowController {
     /// A file the session changed, in the editor: the session's diff of it, from before its first change to after its
     /// latest turn, read in the folder the session works in.
@@ -53,6 +54,21 @@ extension MainWindowController {
             model.unfolded.insert(record.id)
             model.selectedFile = record.id + "|" + files[k - 1].path
             openSessionDiff(files[k - 1], of: record)
+        case "sessiontip":
+            let parts = argument.split(separator: "|", maxSplits: 1)
+            guard let first = parts.first, let record = sessionTreeRow(first), let content = window?.contentView else { break }
+            let state = activity.conversations.first { $0.id == record.id }?.state ?? .idle
+            let parent = record.parentID.flatMap { chat.sessions.record($0)?.displayTitle }
+            // Over the left tool window's top, where the tree's first rows are.
+            let rect = NSRect(x: content.bounds.minX + Metric.toolStrip, y: content.bounds.maxY - 3 * Metric.rowTwoLine,
+                              width: Metric.tooltipWidth, height: Metric.rowTwoLine)
+            let tip = TipContent(detail: TipText.session(record, state: state, parentTitle: parent, reopens: record.archived),
+                                 part: "sessiontip", rect: rect)
+            Tooltips.shared.hovering(true, view: content, content: tip)
+            if parts.count > 1 {
+                let file = String(parts[1])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Tooltips.shared.writePicture(to: file) }
+            }
         case "sessionsearch":
             model.searching = true
             model.filter = argument

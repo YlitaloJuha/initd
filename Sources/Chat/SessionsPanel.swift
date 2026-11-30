@@ -132,6 +132,7 @@ private struct SessionsTree: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { model.toggle(project.repo, in: \.foldedProjects) }
+        .tip(TipText.sessionProject(project))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Project \(project.name), \(count == 1 ? "1 session" : "\(count) sessions")")
         .accessibilityValue(open ? "unfolded" : "folded")
@@ -142,7 +143,8 @@ private struct SessionsTree: View {
                 SessionRow(model: model, record: record, state: states[record.id] ?? .idle, level: 1,
                            selected: controller.main.overlay == nil && record.id == sessions.currentID,
                            open: { controller.selectSessionTab(record.id) },
-                           menu: { controller.sessionTabMenu(record.id) })
+                           menu: { controller.sessionTabMenu(record.id) },
+                           parentTitle: record.parentID.flatMap { sessions.record($0)?.displayTitle })
                 if model.unfolded.contains(record.id) { fileRows(record) }
             }
             if model.showsPutAside, !project.putAside.isEmpty { putAside(project) }
@@ -159,6 +161,7 @@ private struct SessionsTree: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { model.toggle(project.repo, in: \.asideOpen) }
+        .tip(TipText.putAside(project.putAside.count))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Put aside in \(project.name), \(project.putAside.count)")
         .accessibilityValue(open ? "unfolded" : "folded")
@@ -205,6 +208,7 @@ private struct SessionRow: View {
     let open: () -> Void
     let menu: () -> NSMenu?
     var reopens = false
+    var parentTitle: String?
 
     var body: some View {
         let unfolded = model.unfolded.contains(record.id)
@@ -255,7 +259,7 @@ private struct SessionRow: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
         .contextMenu { MenuItems(menu: menu()) }
-        .tip(record.displayTitle)
+        .tip(TipText.session(record, state: state, parentTitle: parentTitle, reopens: reopens))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((reopens ? "Reopen " : "") + SessionTree.label(record, state: state))
         .accessibilityValue(unfolded ? "unfolded" : "folded")
@@ -341,7 +345,7 @@ private struct SessionFileRow: View {
         .flatRow(selected: selected)
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
-        .tip(file.path)
+        .tip(TipText.sessionFile(file))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(file.path), \(changeName)")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)

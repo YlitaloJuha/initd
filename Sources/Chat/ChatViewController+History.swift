@@ -140,6 +140,12 @@ extension ChatViewController {
     /// fixture workspace. The branch session's worktree is not made: it is never put in front.
     func previewSessions() {
         guard let repo = current?.target.repo else { return }
+        // Each launch writes the samples afresh, so the ones from earlier launches go first; otherwise every run on
+        // the same workspace adds another copy of each.
+        let titles: Set<String> = ["Fix the cart rounding for yen", "Add a regression test for yen totals",
+                                   "Summarise what changed on this branch", "Move the tax rules into their own module",
+                                   "Why is the login test flaky?", "Tighten the checkout error message", "Upgrade the date library"]
+        for old in sessions.records where old.repo == repo.id && titles.contains(old.title) { sessions.remove(old.id) }
         let now = Date()
         // `cost` is what the record says; `footer` what its one turn's footer says. A record with no cost but a footer
         // is one saved before costs were kept: its cost is worked out from the footer, as at launch.
