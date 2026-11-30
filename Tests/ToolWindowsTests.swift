@@ -12,9 +12,19 @@ final class ToolWindowsTests: XCTestCase {
         XCTAssertNil(layout[.bottom])
     }
 
-    func testSessionsAreNotAToolWindow() {
-        XCTAssertNil(ToolWindow(rawValue: "sessions"), "sessions are tabs above the conversation")
-        XCTAssertEqual(ToolWindow.allCases.filter { $0.side == .left }, [.files, .changes, .branches, .pullRequests])
+    func testAgentSessionsIsFirstOnTheLeftButProjectOpens() {
+        XCTAssertEqual(ToolWindow(rawValue: "sessions"), .sessions)
+        XCTAssertEqual(ToolWindow.allCases.filter { $0.side == .left }, [.sessions, .files, .changes, .branches, .pullRequests])
+        XCTAssertEqual(ToolWindow.sessions.title, "Agent Sessions")
+        XCTAssertEqual(ToolWindow.sessions.shortcut, "8")
+        XCTAssertEqual(ToolWindowLayout()[.left], .files, "the left side still opens on the project")
+    }
+
+    func testASavedSessionsLayoutComesBack() {
+        var layout = ToolWindowLayout()
+        layout.show(.sessions)
+        let restored = SavedToolWindows.decode(SavedToolWindows(layout: layout).encoded())
+        XCTAssertEqual(restored.layout[.left], .sessions)
     }
 
     func testShowingAToolReplacesTheOneOnItsSide() {
@@ -150,7 +160,7 @@ final class ToolWindowsTests: XCTestCase {
     }
 
     func testUnknownOrMovedToolNamesFallBackToDefaults() {
-        let json = #"{"layout": {"shown": {"left": "sessions", "right": "files", "bottom": "problems"}, "last": {"left": "gone", "right": "run"}}, "sizes": {"leftWidth": 260}}"#
+        let json = #"{"layout": {"shown": {"left": "outline", "right": "files", "bottom": "problems"}, "last": {"left": "gone", "right": "run"}}, "sizes": {"leftWidth": 260}}"#
         let restored = SavedToolWindows.decode(Data(json.utf8))
         XCTAssertEqual(restored.layout[.left], .files, "a removed tool falls back to the side's default")
         XCTAssertEqual(restored.layout.remembered(.left), .files)

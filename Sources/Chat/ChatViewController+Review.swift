@@ -41,13 +41,20 @@ extension ChatViewController {
         inputs.outcomes = conversation.turnOutcomes
         inputs.blocked = conversation.turnBlocked
         let haveStart = recording.snapshot != nil
+        let previous = conversation.record.changes
         Task { @MainActor [weak self, weak conversation] in
-            let built = await Task.detached(priority: .userInitiated) { () -> TurnRecord in
+            let (built, changes) = await Task.detached(priority: .userInitiated) { () -> (TurnRecord, SessionChanges?) in
                 var inputs = inputs
                 if haveStart { inputs.end = TurnGit.snapshot(root) }
-                return TurnGit.record(inputs, root: root)
+                let built = TurnGit.record(inputs, root: root)
+                return (built, Self.sessionChanges(after: built, previous: previous, root: root))
             }.value
             guard let self, let conversation else { return }
+            // What the whole session changed, for Agent Sessions: kept on its record, saved with it.
+            if let changes, changes != conversation.record.changes {
+                conversation.record.changes = changes
+                self.sessions.update(conversation.record)
+            }
             // A new message went out meanwhile (unlikely: this takes milliseconds): the block would land in its turn.
             guard !conversation.isRunning, conversation.prompts.last?.uuid == built.id else { return }
             self.links.turnRecorded?(built, conversation.target.repo.id)
@@ -56,6 +63,17 @@ extension ChatViewController {
             self.add(.review(built), to: conversation)
             self.save(conversation)
         }
+    }
+
+    /// The session's changes after a turn: git compares the tree before its first change with the one after this
+    /// turn, for the files its turns touched. Nil when there is nothing new to say. Runs off the main thread.
+    nonisolated static func sessionChanges(after turn: TurnRecord, previous: SessionChanges?, root: URL) -> SessionChanges? {
+        guard let next = SessionChanges.next(after: turn, previous: previous) else { return nil }
+        let range = [next.from, next.to, "--"] + next.paths
+        let numstat = TurnGit.git(["diff", "--numstat", "--no-renames"] + range, in: root)
+        let nameStatus = TurnGit.git(["diff", "--name-status", "--no-renames"] + range, in: root)
+        guard numstat.ok, nameStatus.ok else { return nil }
+        return SessionChanges.make(from: next.from, to: next.to, paths: next.paths, numstat: numstat.output, nameStatus: nameStatus.output)
     }
 
     /// The commit-summaries rule, checked: when the turn's newest commit is still the branch's last, isn't pushed and

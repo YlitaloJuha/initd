@@ -39,8 +39,8 @@ final class WorkspaceStore: ObservableObject {
         didSet { UserDefaults.standard.set(lastRepoID, forKey: "lastRepo") }
     }
 
-    /// The left tool window's content: Project (files), Commit (changes), Branches or Pull Requests.
-    enum SidebarMode: Hashable { case files, changes, branches, pullRequests }
+    /// The left tool window's content: Agent Sessions, Project (files), Commit (changes), Branches or Pull Requests.
+    enum SidebarMode: Hashable { case sessions, files, changes, branches, pullRequests }
 
     private static let rootKey = "workspaceRoot"
 

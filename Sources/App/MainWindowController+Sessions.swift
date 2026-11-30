@@ -47,7 +47,7 @@ extension MainWindowController {
     }
 
     /// A tab was clicked: its session comes forward, as a notification or Next That Needs You brings one.
-    private func selectSessionTab(_ id: String) {
+    func selectSessionTab(_ id: String) {
         guard let record = chat.sessions.record(id) else { return }
         if chat.current?.target.id == id, main.overlay == nil {
             main.reveal(.conversation)
@@ -57,7 +57,7 @@ extension MainWindowController {
     }
 
     /// A tab's right-click menu: rename, split off, finish (a session on its own branch), put aside.
-    private func sessionTabMenu(_ id: String) -> NSMenu? {
+    func sessionTabMenu(_ id: String) -> NSMenu? {
         guard let record = chat.sessions.record(id) else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -269,7 +269,7 @@ extension MainWindowController {
         chat.archiveCurrent(showing: next)
     }
 
-    private func reopenSession(_ record: SessionRecord) {
+    func reopenSession(_ record: SessionRecord) {
         guard let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
         main.reveal(.conversation)
         if store.selectedID != repo.id { store.selectedID = repo.id }
