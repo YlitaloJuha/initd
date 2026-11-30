@@ -4,6 +4,8 @@ import SwiftUI
 /// What the main toolbar shows. The window controller keeps it current (MainWindowController+ToolWindows.swift).
 final class ToolbarModel: ObservableObject {
     @Published var repo: String?
+    /// The working copy in front (the session's worktree when it has one): the branch popover asks git about it.
+    @Published var repoURL: URL?
     /// Another repo has a session that needs you: a dot on the repo widget.
     @Published var otherRepoNeedsYou = false
     @Published var branch: String?
@@ -30,7 +32,9 @@ struct ToolbarDropdown: View {
     var strong = false
     var dot = false
     let label: String
-    let help: String
+    let help: TipDetail
+    /// Detail that needs git, loaded when the popover shows.
+    var load: (@Sendable () async -> TipDetail?)?
     let action: (NSView) -> Void
     @State private var hovering = false
     @State private var anchor = AnchorBox()
@@ -61,7 +65,7 @@ struct ToolbarDropdown: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .tip(help)
+        .tip(help, load: load)
         .accessibilityLabel(label)
     }
 }
@@ -74,12 +78,17 @@ struct ToolbarLeading: View {
         HStack(spacing: Space.xxs) {
             ToolbarDropdown(symbol: "folder", title: model.repo ?? "Choose a repo", strong: true,
                             dot: model.otherRepoNeedsYou, label: "Repo: " + (model.repo ?? "none") + (model.otherRepoNeedsYou ? ", another repo needs you" : ""),
-                            help: model.otherRepoNeedsYou ? "Switch repo. A session in another repo needs you" : "Switch repo") { model.onRepo?($0) }
+                            help: TipDetail(model.repo ?? "No repo", lines: [model.repoURL.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "",
+                                                                        model.otherRepoNeedsYou ? "A session in another repo needs you" : ""],
+                                            note: "Click to switch repo")) { model.onRepo?($0) }
             if let branch = model.branch {
                 ToolbarDropdown(symbol: model.branchIsReadOnly ? "lock" : "arrow.triangle.branch",
                                 title: model.branchIsReadOnly ? "\(branch) · read-only" : branch, mono: true,
                                 label: "Branch \(branch)" + (model.branchIsReadOnly ? ", read-only" : ""),
-                                help: model.branchIsReadOnly ? "Viewing a colleague's branch, read-only. Switch branch" : "Switch branch, or look at a colleague's") { model.onBranch?($0) }
+                                help: TipDetail(branch, lines: [model.branchIsReadOnly ? "A colleague's branch, read-only" : ""],
+                                                note: "Click to switch branch, or look at a colleague's"),
+                                load: model.repoURL.map { TipLoads.branch(repo: $0, name: branch, base: TipDetail(branch, lines: [model.branchIsReadOnly ? "A colleague's branch, read-only" : ""],
+                                                                                                        note: "Click to switch branch, or look at a colleague's")) }) { model.onBranch?($0) }
             }
         }
         .fixedSize()
@@ -121,13 +130,16 @@ struct RunWidget: View {
     var body: some View {
         HStack(spacing: Space.xxs) {
             ToolbarDropdown(symbol: "doc.text", title: model.runTitle ?? "Current file", label: "Run configuration " + (model.runTitle ?? "current file"),
-                            help: "Choose what ▶ runs") { model.onRunMenu?($0) }
+                            help: TipDetail(model.runTitle ?? "Current file", lines: ["What ▶ runs"], note: "Click to choose, or add a configuration")) { model.onRunMenu?($0) }
             iconButton("play.fill", label: "Run " + (model.runTitle ?? "the current file"), tint: .themeAdded, hovering: $hoveringRun) { model.onRun?() }
-                .tip("Run " + (model.runTitle ?? "the current file"), action: #selector(MainWindowController.runConfiguration(_:)))
+                .tip(TipDetail("Run " + (model.runTitle ?? "the current file"), lines: [model.running > 0 ? "\(model.running) running now" : ""],
+                               note: "Its output shows in the Run tool window"), action: #selector(MainWindowController.runConfiguration(_:)))
+                .intentMotion(.run)
             if model.running > 0 {
                 iconButton("stop.fill", label: model.running == 1 ? "Stop the running script" : "Stop \(model.running) running scripts",
                            tint: .themeRemoved, hovering: $hoveringStop) { model.onStop?() }
                     .tip("Stop", action: #selector(MainWindowController.stopRuns(_:)))
+                    .intentMotion(.stop)
             }
         }
         .fixedSize()

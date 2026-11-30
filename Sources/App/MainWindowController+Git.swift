@@ -24,6 +24,7 @@ extension MainWindowController {
             Task { @MainActor in
                 let outcome = await GitPush.run(in: place.url)
                 PushState.shared.end(place.id)
+                if !outcome.ok { IntentFeedback.failed(.push) }
                 self.note(outcome.text, in: target)
                 self.refreshChanges()
             }

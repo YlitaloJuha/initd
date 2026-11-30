@@ -509,7 +509,11 @@ enum TranscriptRenderer {
     private static func turnEnd(_ footer: TurnFooter) -> NSMutableAttributedString {
         let attributes = Theme.attributes(TextStyle.caption, color: Theme.faint, tabular: true)
         let time = DateFormatter.localizedString(from: footer.ended, dateStyle: .none, timeStyle: .short)
-        let out = NSMutableAttributedString(string: TranscriptText.footer(time: time, footer) + " · ", attributes: attributes)
+        // The time, the turn's length and its cost carry a popover: tokens in and out, model calls, the model.
+        var tipped = attributes
+        tipped[.tip] = TipBox(footer.tip)
+        let out = NSMutableAttributedString(string: TranscriptText.footer(time: time, footer), attributes: tipped)
+        out.append(NSAttributedString(string: " · ", attributes: attributes))
         // The raw transcript, every step with its input and output, is one click away rather than in the way.
         var link = attributes
         link[.link] = TranscriptLink.full.url
@@ -552,10 +556,13 @@ enum TranscriptRenderer {
             files.append(numeric("+\(record.added)", Theme.added))
             files.append(NSAttributedString(string: " ", attributes: base))
             files.append(numeric("−\(record.removed)", Theme.removed))
+            files.addAttribute(.tip, value: TipBox(TipText.lineCounts(added: record.added, removed: record.removed, files: count)), range: NSRange(location: 0, length: files.length))
             parts.append(files)
         }
         if !record.commits.isEmpty {
-            parts.append(NSAttributedString(string: record.commits.count == 1 ? "1 commit" : "\(record.commits.count) commits", attributes: base))
+            var tipped = base
+            tipped[.tip] = TipBox(TipDetail(TipText.count(record.commits.count, "commit") + " in this turn", lines: TipText.bullets(record.commits.map { $0.split(separator: "\t", maxSplits: 1).last.map(String.init) ?? $0 }, total: record.commits.count)))
+            parts.append(NSAttributedString(string: record.commits.count == 1 ? "1 commit" : "\(record.commits.count) commits", attributes: tipped))
         }
         for (position, part) in parts.enumerated() {
             out.append(NSAttributedString(string: position == 0 ? "  " : " · ", attributes: base))
@@ -571,16 +578,21 @@ enum TranscriptRenderer {
         let shownFiles = record.files.prefix(8)
         for (position, file) in shownFiles.enumerated() {
             let color: NSColor = file.change == .added ? Theme.added : file.change == .deleted ? Theme.removed : Theme.modified
-            out.append(numeric(file.letter + " ", color, fileRow))
+            let letter = NSMutableAttributedString(attributedString: numeric(file.letter, color, fileRow))
+            letter.addAttribute(.tip, value: TipBox(TipText.fileStatus(file.letter, added: file.added, removed: file.removed)), range: NSRange(location: 0, length: letter.length))
+            out.append(letter)
+            out.append(NSAttributedString(string: " ", attributes: fileRow))
             var link = fileRow
             link[.link] = TranscriptLink.diff(index, position).url
             link[.cursor] = NSCursor.pointingHand
             out.append(NSAttributedString(string: file.path, attributes: link))
             if let added = file.added, let removed = file.removed {
                 out.append(NSAttributedString(string: "  ", attributes: fileRow))
-                out.append(numeric("+\(added)", Theme.added, fileRow))
-                out.append(NSAttributedString(string: " ", attributes: fileRow))
-                out.append(numeric("−\(removed)", Theme.removed, fileRow))
+                let counts = NSMutableAttributedString(attributedString: numeric("+\(added)", Theme.added, fileRow))
+                counts.append(NSAttributedString(string: " ", attributes: fileRow))
+                counts.append(numeric("−\(removed)", Theme.removed, fileRow))
+                counts.addAttribute(.tip, value: TipBox(TipText.lineCounts(added: added, removed: removed)), range: NSRange(location: 0, length: counts.length))
+                out.append(counts)
             }
             if !file.byTool { out.append(numeric("  by a command", Theme.faint, fileRow)) }
             out.append(NSAttributedString(string: "\n", attributes: fileRow))
@@ -609,7 +621,9 @@ enum TranscriptRenderer {
                 out.append(numeric(last + "\n", Theme.faint, said))
             }
             if let excerpt = command.excerpt, !excerpt.isEmpty {
-                out.addAttribute(.toolTip, value: String(excerpt.suffix(600)), range: NSRange(location: start, length: out.length - start))
+                let tail = excerpt.split(whereSeparator: \.isNewline).suffix(8).map { String($0.prefix(120)) }
+                out.addAttribute(.tip, value: TipBox(TipDetail(command.failed ? "Failed: " + command.command : "Passed: " + command.command, lines: tail)),
+                                 range: NSRange(location: start, length: out.length - start))
             }
         }
 
@@ -622,7 +636,7 @@ enum TranscriptRenderer {
                 let start = out.length
                 out.append(glyph("flag.fill", color: Theme.modified, attributes: row, label: "Flag"))
                 out.append(NSAttributedString(string: " " + flag.title, attributes: row))
-                out.addAttribute(.toolTip, value: flag.why, range: NSRange(location: start, length: out.length - start))
+                out.addAttribute(.tip, value: TipBox(TipDetail(flag.title, lines: [flag.why])), range: NSRange(location: start, length: out.length - start))
             }
             out.append(NSAttributedString(string: "\n", attributes: row))
         }
@@ -648,7 +662,7 @@ enum TranscriptRenderer {
                 link[.foregroundColor] = Theme.faint
                 link[.cursor] = nil
             }
-            link[.toolTip] = TurnUndo.help(undo)
+            link[.tip] = TipBox(TipDetail(text: TurnUndo.help(undo)))
             out.append(NSAttributedString(string: "Undo turn", attributes: link))
         }
         out.append(NSAttributedString(string: "\n", attributes: actions))
@@ -722,7 +736,7 @@ enum TranscriptRenderer {
         while out.length > 0, out.mutableString.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
         if out.length > 0 {
             var attributes = out.attributes(at: out.length - 1, effectiveRange: nil)
-            for key in [NSAttributedString.Key.link, .attachment, .backgroundColor, .transcriptCopy, .toolTip] { attributes[key] = nil }
+            for key in [NSAttributedString.Key.link, .attachment, .backgroundColor, .transcriptCopy, .toolTip, .tip] { attributes[key] = nil }
             out.append(NSAttributedString(string: "\n", attributes: attributes))
         }
         return out

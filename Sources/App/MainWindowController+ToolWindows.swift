@@ -238,6 +238,7 @@ extension MainWindowController {
         let repo = store.activeRepo
         runs.repoPath = repo?.url.path // its own run configurations
         if model.repo != repo?.name { model.repo = repo?.name }
+        if model.repoURL != store.activeWorkingCopy?.url { model.repoURL = store.activeWorkingCopy?.url }
         let others = activity.states.contains { $0.key != repo?.id && $0.value.state.needsYou }
         if model.otherRepoNeedsYou != others { model.otherRepoNeedsYou = others }
         if model.branch != branches.title { model.branch = branches.title }

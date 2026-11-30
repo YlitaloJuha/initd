@@ -180,6 +180,7 @@ final class FilesModel: ObservableObject {
             guard result.ok else {
                 let reason = result.output.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").last ?? ""
                 commitNote = ("Couldn't commit" + (reason.isEmpty ? "" : ": " + reason), true)
+                await IntentFeedback.failed(andPush ? .commitAndPush : .commit)
                 await refresh(repo)
                 return
             }
@@ -351,6 +352,7 @@ private struct CommitButtons: View {
             .disabled(!ready)
             .fixedSize()
             .tip(working ? "Claude is working in this repo" : "Commits the ticked files with this message, with git")
+            .intentMotion(.commit)
             Button(files.amend ? "Amend and Push" : "Commit and Push") {
                 Task { await files.commit(andPush: true, push: push) }
             }
@@ -358,6 +360,7 @@ private struct CommitButtons: View {
             .disabled(!ready)
             .fixedSize()
             .tip("Commits, then pushes this branch")
+            .intentMotion(.commitAndPush)
             Spacer(minLength: 0)
         }
     }
@@ -417,7 +420,7 @@ private struct BranchCommitList: View {
                         .padding(.horizontal, Metric.sidebarInset)
                         .padding(.vertical, Space.xs)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .tip(commit.hash)
+                        .tip(TipDetail(commit.subject, lines: [String(commit.hash.prefix(12))] + commit.body.components(separatedBy: "\n").prefix(4)))
                         .accessibilityElement(children: .combine)
                     }
                     if files.commits.count > Self.shown {
@@ -452,7 +455,8 @@ private struct UnpushedRow: View {
                         count("\(files.unpushed) to push")
                         count("\(files.unpushed)")
                     }
-                    .tip(files.hasUpstream ? "Commits on this branch that are not on the remote yet" : "This branch has never been pushed")
+                    .tip(TipText.sync(ahead: files.unpushed, behind: 0, hasUpstream: files.hasUpstream, branch: nil),
+                         load: files.repo.map { TipLoads.sync(repo: $0.url, ahead: files.unpushed, behind: 0, hasUpstream: files.hasUpstream, branch: nil) })
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(files.unpushed == 1 ? "1 commit to push" : "\(files.unpushed) commits to push")
                     Spacer(minLength: Space.xs)
@@ -471,6 +475,7 @@ private struct UnpushedRow: View {
                         .buttonStyle(.flat(.ghost, .compact))
                         .fixedSize()
                         .tip("Claude pushes and opens a pull request", action: #selector(MainWindowController.openPullRequest(_:)))
+                        .intentMotion(.createPullRequest)
                         .accessibilityLabel("Open PR")
                     }
                 }
@@ -504,6 +509,7 @@ private struct PushButton: View {
             .disabled(working || pushing)
             .fixedSize()
             .tip(working ? "Claude is working in this repo" : "Push this branch now, with git", action: #selector(MainWindowController.pushBranch(_:)))
+            .intentMotion(.push)
             .accessibilityLabel("Push")
     }
 }
@@ -620,7 +626,7 @@ private struct ChangeRow: View {
                 Text(change.status)
                     .textStyle(TextStyle.monoStrong)
                     .foregroundStyle(change.color)
-                    .tip(change.statusName.capitalized)
+                    .tip(TipText.fileStatus(change.status), load: repo.map { TipLoads.fileStatus(repo: $0.url, path: change.path, letter: change.status) })
             }
             .padding(.horizontal, Metric.sidebarInset)
             .frame(height: Metric.rowDense)

@@ -220,6 +220,25 @@ final class TranscriptRowTextView: NSTextView {
         selector.track(event)
     }
 
+    // Detail popovers on runs of text (a turn's cost, a file's letter, its counts): ours, not AppKit's tooltips.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if !trackingAreas.contains(where: { $0.userInfo?["tips"] != nil }) {
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                           owner: self, userInfo: ["tips": true]))
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        TextTips.moved(event, in: self)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        TextTips.exited(self)
+    }
+
     override func keyDown(with event: NSEvent) {
         if selector?.onKey(event) == true { return }
         userSelecting = true

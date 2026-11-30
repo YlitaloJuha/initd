@@ -41,6 +41,20 @@ struct TurnFooter: Codable, Equatable {
     /// What this turn cost, when the CLI reported it.
     var costUSD: Double?
     var failed = false
+    /// For the footer's detail popover (`TipText.turnCost`), when the CLI said: tokens in (and from cache) and
+    /// out over the turn, its model calls and the model. Optional, so footers saved before them still load and
+    /// save without the keys.
+    var inputTokens: Int? = nil
+    var outputTokens: Int? = nil
+    var cacheReadTokens: Int? = nil
+    var steps: Int? = nil
+    var model: String? = nil
+
+    /// What the footer's popover says.
+    var tip: TipDetail {
+        TipText.turnCost(costUSD, durationMs: durationMs, inputTokens: inputTokens, outputTokens: outputTokens, cacheRead: cacheReadTokens,
+                         model: model, steps: steps)
+    }
 }
 
 /// What a note is about; each kind has its own small glyph. `houseRules` is no longer written; it stays so that
