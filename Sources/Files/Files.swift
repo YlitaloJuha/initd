@@ -2,17 +2,6 @@ import SwiftUI
 
 // MARK: - What can be run, and with what
 
-struct ScriptArgument: Identifiable, Hashable {
-    let name: String // "--region" or "customer"
-    let positional: Bool
-    let help: String
-    let choices: [String]
-    let defaultValue: String?
-    let kind: String // "flag", "int", "float", "str", "choice"
-    let required: Bool
-    var id: String { name }
-}
-
 struct Runnable {
     enum Kind { case python, shell, npm, make }
 
@@ -70,15 +59,15 @@ struct Runnable {
     }
 
     /// Reads the parameters without running the file.
-    func inspect() async -> (summary: String, arguments: [ScriptArgument]) {
+    func inspect() async -> (summary: String, arguments: [ScriptArgument], commands: [ScriptCommand]) {
         switch kind {
         case .shell:
-            return ("", [])
+            return ("", [], [])
         case .npm:
             let data = (try? Data(contentsOf: file)) ?? Data()
             let scripts = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["scripts"] as? [String: Any] ?? [:]
             let names = scripts.keys.sorted()
-            return ("Scripts from package.json", [ScriptArgument(name: "script", positional: true, help: "", choices: names, defaultValue: names.first, kind: "choice", required: true)])
+            return ("Scripts from package.json", [ScriptArgument(name: "script", positional: true, help: "", choices: names, defaultValue: names.first, kind: "choice", required: true)], [])
         case .make:
             let text = Self.read(file) ?? ""
             let targets = text.split(separator: "\n").compactMap { line -> String? in
@@ -86,26 +75,40 @@ struct Runnable {
                 let name = line[..<colon]
                 return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" } && !name.isEmpty ? String(name) : nil
             }
-            return ("Targets from the Makefile", [ScriptArgument(name: "target", positional: true, help: "", choices: targets, defaultValue: targets.first, kind: "choice", required: true)])
+            return ("Targets from the Makefile", [ScriptArgument(name: "target", positional: true, help: "", choices: targets, defaultValue: targets.first, kind: "choice", required: true)], [])
         case .python:
             let result = await Shell.run("python3", ["-", file.path], input: Self.argparseReader)
-            guard let data = result.output.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ("", []) }
-            let arguments = (object["args"] as? [[String: Any]] ?? []).map { a in
-                ScriptArgument(
-                    name: a["name"] as? String ?? "", positional: a["positional"] as? Bool ?? false, help: a["help"] as? String ?? "",
-                    choices: a["choices"] as? [String] ?? [], defaultValue: a["default"] as? String,
-                    kind: a["kind"] as? String ?? "str", required: a["required"] as? Bool ?? false
-                )
+            guard let data = result.output.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ("", [], []) }
+            func arguments(_ list: Any?) -> [ScriptArgument] {
+                (list as? [[String: Any]] ?? []).map { a in
+                    ScriptArgument(
+                        name: a["name"] as? String ?? "", positional: a["positional"] as? Bool ?? false, help: a["help"] as? String ?? "",
+                        choices: a["choices"] as? [String] ?? [], defaultValue: a["default"] as? String,
+                        kind: a["kind"] as? String ?? "str", required: a["required"] as? Bool ?? false, multi: a["multi"] as? Bool ?? false
+                    )
+                }
             }
-            return (object["doc"] as? String ?? "", arguments)
+            let commands = (object["commands"] as? [[String: Any]] ?? []).map {
+                ScriptCommand(name: $0["name"] as? String ?? "", help: $0["help"] as? String ?? "", arguments: arguments($0["args"]))
+            }
+            // Docstrings often mark code with reStructuredText's double backticks; the form shows plain words.
+            let doc = (object["doc"] as? String ?? "").replacingOccurrences(of: "``", with: "")
+            return (doc, arguments(object["args"]), commands)
         }
     }
 
-    /// Finds argparse, click and typer parameters by parsing the file; the script itself never runs.
+    /// Finds argparse, click and typer parameters by parsing the file; the script itself never runs. A script that
+    /// declares none but hands over to a module of its own folder (`from tool.__main__ import main`) is read through
+    /// that module. Argparse subcommands (`add_subparsers`, `add_parser`) come out as commands, each with its own
+    /// arguments; arguments of the main parser stay in `args`.
     private static let argparseReader = #"""
-    import ast, json, sys
-    tree = ast.parse(open(sys.argv[1], encoding="utf-8", errors="replace").read())
-    out = {"doc": (ast.get_docstring(tree) or "").strip().split("\n")[0], "args": []}
+    import ast, json, os, sys
+    path = sys.argv[1]
+    def parse(p):
+        try: return ast.parse(open(p, encoding="utf-8", errors="replace").read())
+        except Exception: return None
+    tree = parse(path)
+    out = {"doc": (ast.get_docstring(tree) or "").strip().split("\n")[0], "args": [], "commands": []}
     def lit(node):
         try: return ast.literal_eval(node)
         except Exception: return None
@@ -114,24 +117,69 @@ struct Runnable {
         return getattr(node, "attr", getattr(node, "id", ""))
     def text(value):
         return None if value is None or isinstance(value, bool) else str(value)
-    def add(name, positional, kw, kind, choices, required):
-        out["args"].append({"name": name, "positional": positional, "help": (lit(kw["help"]) or "") if "help" in kw else "",
+    def declares(t):
+        for node in ast.walk(t):
+            if isinstance(node, ast.Call) and name_of(node) in ("add_argument", "option", "argument", "Option", "Argument"): return True
+        return False
+    # A script with nothing declared that imports a module of its own folder: read that module instead (one step).
+    if tree is not None and not declares(tree):
+        base = os.path.dirname(os.path.abspath(path))
+        for node in tree.body:
+            names = [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else \
+                    [a.name for a in node.names] if isinstance(node, ast.Import) else []
+            for module in names:
+                stem = os.path.join(base, *module.split("."))
+                for candidate in (stem + ".py", os.path.join(stem, "__main__.py"), os.path.join(stem, "__init__.py")):
+                    other = parse(candidate) if os.path.isfile(candidate) else None
+                    if other is not None and declares(other):
+                        tree = other
+                        if not out["doc"]: out["doc"] = (ast.get_docstring(other) or "").strip().split("\n")[0]
+                        break
+                else: continue
+                break
+            else: continue
+            break
+    if tree is None:
+        print(json.dumps(out)); sys.exit()
+    def entry(name, positional, kw, kind, choices, required):
+        return {"name": name, "positional": positional, "help": (lit(kw["help"]) or "") if "help" in kw else "",
             "choices": choices, "default": text(lit(kw["default"])) if "default" in kw else None,
-            "kind": kind, "required": required})
+            "kind": kind, "required": required, "multi": "nargs" in kw and lit(kw["nargs"]) not in (None, 1, "?")}
+    def add(name, positional, kw, kind, choices, required):
+        out["args"].append(entry(name, positional, kw, kind, choices, required))
     def use_doc(fn):
         if not out["doc"]: out["doc"] = (ast.get_docstring(fn) or "").strip().split("\n")[0]
 
-    for node in ast.walk(tree):
+    # Subcommands: `s = sub.add_parser("seed", help=…)` makes `s` the parser of the command "seed".
+    commands = {}
+    for node in sorted((n for n in ast.walk(tree) if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
+        value = node.value
+        if isinstance(value, ast.Call) and name_of(value) == "add_parser" and value.args and isinstance(lit(value.args[0]), str):
+            kw = {k.arg: k.value for k in value.keywords if k.arg}
+            command = {"name": lit(value.args[0]), "help": (lit(kw["help"]) or "") if "help" in kw else "", "args": []}
+            out["commands"].append(command)
+            for target in node.targets:
+                if isinstance(target, ast.Name): commands[target.id] = command
+
+    calls = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "add_argument"), key=lambda n: (n.lineno, n.col_offset))
+    for node in calls:
         # argparse: parser.add_argument("--flag", ...)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
-            names = [lit(a) for a in node.args if isinstance(lit(a), str)]
-            if not names: continue
-            kw = {k.arg: k.value for k in node.keywords if k.arg}
-            action = lit(kw["action"]) if "action" in kw else None
-            choices = [str(c) for c in (lit(kw["choices"]) or [])] if "choices" in kw else []
-            kind = "flag" if action in ("store_true", "store_false") else "choice" if choices else getattr(kw.get("type"), "id", "str")
-            positional = not names[0].startswith("-")
-            add(names[-1], positional, kw, kind, choices, positional or bool(lit(kw["required"]) if "required" in kw else False))
+        names = [lit(a) for a in node.args if isinstance(lit(a), str)]
+        if not names: continue
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        action = lit(kw["action"]) if "action" in kw else None
+        if action in ("help", "version"): continue
+        choices = [str(c) for c in (lit(kw["choices"]) or [])] if "choices" in kw else []
+        kind = "flag" if action in ("store_true", "store_false") else "choice" if choices else getattr(kw.get("type"), "id", "str")
+        positional = not names[0].startswith("-")
+        long = [n for n in names if n.startswith("--")]
+        item = entry(long[0] if long else names[0], positional, kw, kind, choices,
+                     positional or bool(lit(kw["required"]) if "required" in kw else False))
+        owner = node.func.value
+        command = commands.get(owner.id) if isinstance(owner, ast.Name) else None
+        (command["args"] if command is not None else out["args"]).append(item)
+    for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
         decorators = [d for d in node.decorator_list if isinstance(d, ast.Call)]
         # click: @click.option("--flag", ...) / @click.argument("name")
@@ -181,52 +229,64 @@ struct ParameterForm: View {
 
     @State private var summary = ""
     @State private var arguments: [ScriptArgument] = []
+    /// Argparse subcommands; when there are any, one is picked and its own arguments show under it.
+    @State private var commands: [ScriptCommand] = []
+    @State private var commandName = ""
     @State private var values: [String: String] = [:]
     @State private var loaded = false
     /// Arguments the script does not declare (or all of them, for one that declares none), typed as on a command line.
     @State private var extra = ""
     private static let extraKey = "\u{1}other"
+    private static let commandKey = "\u{1}command"
 
-    private var built: [String] {
-        declared + ArgumentWords.split(extra)
-    }
-
-    private var declared: [String] {
-        arguments.flatMap { argument -> [String] in
-            let value = values[argument.name, default: ""].trimmingCharacters(in: .whitespaces)
-            if argument.kind == "flag" { return value == "on" ? [argument.name] : [] }
-            if value.isEmpty { return [] }
-            if argument.positional { return [value] }
-            return value == argument.defaultValue ? [] : [argument.name, value] // defaults are left out
-        }
-    }
-
-    private var missing: Bool {
-        arguments.contains { $0.required && $0.kind != "flag" && values[$0.name, default: ""].trimmingCharacters(in: .whitespaces).isEmpty }
-    }
+    private var command: ScriptCommand? { commands.first { $0.name == commandName } }
+    private var shown: [ScriptArgument] { arguments + (command?.arguments ?? []) }
+    private var built: [String] { ScriptCommandLine.build(arguments, command: command, values: values, extra: extra) }
+    private var missing: Bool { ScriptCommandLine.missing(arguments, command: command, values: values) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.lastPathComponent).font(.headline)
-                if !summary.isEmpty { Text(summary).font(.callout).foregroundStyle(.secondary) }
+                if !summary.isEmpty { Text(summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
 
             if !loaded {
                 ProgressView().controlSize(.small)
             }
 
-            ForEach(arguments) { argument in
-                field(argument)
+            if !commands.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Command").font(.callout)
+                    Picker("", selection: $commandName) {
+                        ForEach(commands) { Text($0.name).tag($0.name) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .accessibilityLabel("Command")
+                    if let help = command?.help, !help.isEmpty { Text(help).font(.caption).foregroundStyle(.secondary) }
+                }
             }
+
+            // A command with many options scrolls rather than running off the screen.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(shown) { argument in
+                        field(argument)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: shown.isEmpty ? 0 : Metric.parameterFieldsMax)
+            .fixedSize(horizontal: false, vertical: shown.count < 8)
 
             if loaded {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(arguments.isEmpty ? "Arguments" : "Other arguments").font(.callout)
+                    Text(shown.isEmpty ? "Arguments" : "Other arguments").font(.callout)
                     TextField("As on a command line", text: $extra)
                         .textFieldStyle(.roundedBorder)
                         .font(.body.monospaced())
-                        .accessibilityLabel(arguments.isEmpty ? "Arguments" : "Other arguments")
+                        .accessibilityLabel(shown.isEmpty ? "Arguments" : "Other arguments")
                 }
             }
 
@@ -238,13 +298,14 @@ struct ParameterForm: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
-                if !arguments.isEmpty { Text("Defaults are left out of the command").font(.caption).foregroundStyle(.tertiary) }
+                if !shown.isEmpty { Text("Defaults are left out of the command").font(.caption).foregroundStyle(.tertiary) }
                 Spacer()
                 Button("Run") {
                     UserDefaults.standard.set(built, forKey: "run:" + file.path)
-                    UserDefaults.standard.set(values.merging([Self.extraKey: extra]) { $1 }, forKey: "values:" + file.path)
+                    UserDefaults.standard.set(values.merging([Self.extraKey: extra, Self.commandKey: commandName]) { $1 }, forKey: "values:" + file.path)
                     submit(built)
                 }
+                .buttonStyle(.flat(.secondary))
                 .keyboardShortcut(.defaultAction)
                 .disabled(missing)
             }
@@ -252,12 +313,17 @@ struct ParameterForm: View {
         .padding(16)
         .frame(width: 400)
         .task {
-            let (doc, found) = await runnable.inspect()
+            let (doc, found, subcommands) = await runnable.inspect()
             summary = doc
             arguments = found
+            commands = subcommands
             let saved = UserDefaults.standard.dictionary(forKey: "values:" + file.path) as? [String: String] ?? [:]
-            for argument in found { values[argument.name] = saved[argument.name] ?? argument.defaultValue ?? "" }
+            for argument in found + subcommands.flatMap(\.arguments) where values[argument.name] == nil {
+                values[argument.name] = saved[argument.name] ?? argument.defaultValue ?? ""
+            }
             extra = saved[Self.extraKey] ?? ""
+            let last = saved[Self.commandKey] ?? ""
+            commandName = subcommands.contains { $0.name == last } ? last : subcommands.first?.name ?? ""
             loaded = true
         }
     }

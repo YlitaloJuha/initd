@@ -115,6 +115,8 @@ enum Metric {
     static let rowBranchMin: CGFloat = 40
     /// The widest a tooltip's line runs before it wraps.
     static let tooltipWidth: CGFloat = 320
+    /// The tallest the run form's fields grow before they scroll (a command with twenty options).
+    static let parameterFieldsMax: CGFloat = 380
     /// How far a sidebar row's hover and selection fill stays in from the pane's edges; the fill is rounded.
     static let rowFillInset: CGFloat = 4
     /// The frame between and around the islands.
