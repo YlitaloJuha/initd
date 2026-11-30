@@ -52,6 +52,15 @@ extension MainWindowController {
         reader.open(.transcript, path: session.transcript, in: repo, keep: true)
     }
 
+    /// An observed session's row is selected exactly while its transcript is the editor's tab in front: closing the
+    /// tab or switching to another lets the row go, and coming back to the tab selects it again.
+    func syncSessionTreeSelection() {
+        let model = SessionTreeModel.of(store)
+        let front = reader.state.active
+        let shown = front?.kind == .transcript ? front?.path : nil
+        if model.selectedObserved != shown { model.selectedObserved = shown }
+    }
+
     /// Other apps' sessions as the panel lists them: by project, then by app.
     private func observedTreeRows() -> [ObservedSession] {
         let model = SessionTreeModel.of(store)
@@ -110,7 +119,6 @@ extension MainWindowController {
         case "observedclick":
             let rows = observedTreeRows()
             guard let n = Int(argument), rows.indices.contains(n - 1) else { break }
-            model.selectedObserved = rows[n - 1].transcript
             openObservedTranscript(rows[n - 1])
         case "observedtip":
             let parts = argument.split(separator: "|", maxSplits: 1)

@@ -98,7 +98,8 @@ extension MainWindowController {
             guard bits.count == 2, let n = Int(bits[0]), sessionTabs.tabs.indices.contains(n - 1),
                   let menu = sessionTabs.onMenu?(sessionTabs.tabs[n - 1].id) else { break }
             Self.writeMenuReport(menu, to: bits[1])
-        case "closetab": // "closetab:<n>": the n-th session tab's ✕ (1 is the first tab), as clicked
+        case "closetab" where !argument.isEmpty: // "closetab:<n>": the n-th session tab's ✕ (1 is the first tab), as clicked;
+            // plain "closetab" is the editor's (its tab in front)
             syncSessionTabs()
             guard let n = Int(argument), sessionTabs.tabs.indices.contains(n - 1) else { break }
             sessionTabs.onClose?(sessionTabs.tabs[n - 1].id)

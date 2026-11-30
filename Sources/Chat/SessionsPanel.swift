@@ -17,7 +17,7 @@ final class SessionTreeModel: ObservableObject {
     @Published var selectedFile: String?
     /// Groups of other apps' sessions folded away: "<repo>|<origin>".
     @Published var observedFolded: Set<String> = []
-    /// The observed session last clicked: its transcript's path.
+    /// The observed session whose transcript is the editor's tab in front (`syncSessionTreeSelection`).
     @Published var selectedObserved: String?
 
     private static var models: [ObjectIdentifier: SessionTreeModel] = [:]
@@ -182,7 +182,6 @@ private struct SessionsTree: View {
         if open {
             ForEach(sessions) { session in
                 ObservedRow(session: session, selected: model.selectedObserved == session.transcript && controller.main.overlay == nil) {
-                    model.selectedObserved = session.transcript
                     controller.openObservedTranscript(session)
                 }
             }
