@@ -277,7 +277,7 @@ extension MainWindowController {
     }
 
     /// Asks for a new name in a sheet; an empty name gives the session back its first message as title.
-    private func rename(_ record: SessionRecord) {
+    func rename(_ record: SessionRecord) {
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = "Rename session"

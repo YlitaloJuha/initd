@@ -62,57 +62,12 @@ enum ComposerRequest {
     static let contextUsage: [String: JSONValue] = ["subtype": .string("get_context_usage"), "detail": .string("summary")]
 }
 
-/// What the text in the composer means when it is sent.
-enum ComposerCommand: Equatable {
-    /// Sent to Claude as written (slash commands included).
-    case message(String)
-    /// `/model` or `/effort` with no argument: open the composer's menu instead of sending.
-    case openModelMenu
-    case openEffortMenu
-
-    static func parse(_ text: String) -> ComposerCommand {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("/") else { return .message(trimmed) }
-        let name = trimmed.dropFirst().prefix { !$0.isWhitespace }
-        let argument = trimmed.dropFirst(name.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)
-        switch (name, argument.isEmpty) {
-        case ("model", true): return .openModelMenu
-        case ("effort", true): return .openEffortMenu
-        default: return .message(trimmed)
-        }
-    }
-}
-
 /// Completion for `/` at the start of the composer: the session's commands and skills, filtered as you type.
 enum SlashCompletion {
     struct Item: Equatable {
         let name: String
         let detail: String?
     }
-
-    /// Short descriptions of the CLI's built-in commands the app knows. Others are listed by name only.
-    static let descriptions: [String: String] = [
-        "clear": "Start fresh; the transcript stays",
-        "compact": "Summarise the conversation to free context",
-        "context": "What fills the context window",
-        "cost": "What this session has cost",
-        "usage": "Plan usage and limits",
-        "effort": "Change how hard Claude thinks",
-        "model": "Change the model",
-        "init": "Write a CLAUDE.md for this repo",
-        "review": "Review the current changes",
-        "security-review": "Security review of the pending changes",
-        "code-review": "Review the current diff for bugs",
-        "simplify": "Tidy the changed code",
-        "agents": "List the subagents",
-        "mcp": "MCP servers and their state",
-        "memory": "Edit memory files",
-        "output-style": "Change how replies are written",
-        "recap": "Recap this session",
-        "rename": "Rename this session",
-        "insights": "What Claude learned in this session",
-        "doctor": "Check the Claude Code install",
-    ]
 
     /// The text after the slash when the composer holds a command being typed (`/co`), or nil. Completion only runs
     /// while the first word is still being typed: no space, no new line.
@@ -124,11 +79,12 @@ enum SlashCompletion {
 
     /// Commands matching `query`, best first, at most `limit`. Prefix matches come before fuzzy ones; ties keep the
     /// order given, which puts well-known commands first.
-    static func filter(_ commands: [String], skills: [String] = [], query: String, limit: Int = 8) -> [Item] {
+    static func filter(_ commands: [String], skills: [String] = [], query: String, limit: Int = 8,
+                       agent: AgentCommands = .claude) -> [Item] {
         var seen = Set<String>()
         var all: [Item] = []
         for name in commands + skills where seen.insert(name).inserted {
-            all.append(Item(name: name, detail: descriptions[name] ?? (skills.contains(name) && !commands.contains(name) ? "Skill" : nil)))
+            all.append(Item(name: name, detail: agent.detail(name) ?? (skills.contains(name) && !commands.contains(name) ? "Skill" : nil)))
         }
         let q = query.lowercased()
         guard !q.isEmpty else { return Array(all.prefix(limit)) }
@@ -145,6 +101,44 @@ enum SlashCompletion {
             if $0.score != $1.score { return $0.score > $1.score }
             return $0.index < $1.index
         }.prefix(limit).map(\.item)
+    }
+
+    /// Every command for the + menu, in two alphabetical lists: commands (built-in and the repo's own) and skills.
+    /// The CLI lists skills among its commands too; here each shows once, under skills.
+    static func catalog(_ commands: [String], skills: [String], agent: AgentCommands = .claude) -> (commands: [Item], skills: [Item]) {
+        let skillSet = Set(skills)
+        let plain = Set(commands).subtracting(skillSet).sorted()
+        return (plain.map { Item(name: $0, detail: agent.detail($0)) },
+                skillSet.sorted().map { Item(name: $0, detail: agent.detail($0)) })
+    }
+}
+
+/// `@` mentions in the composer: a file of the repo, completed from the file index and sent as `@path`, which Claude
+/// reads as a file to look at.
+enum MentionCompletion {
+    /// The mention being typed at `cursor` (a UTF-16 offset, as text views count): where its `@` is and the text after
+    /// it. Only an `@` at the start or after white space counts, so an email address is never a mention.
+    static func query(in text: String, cursor: Int) -> (at: Int, query: String)? {
+        let units = Array(text.utf16)
+        guard cursor > 0, cursor <= units.count else { return nil }
+        var start = cursor
+        while start > 0 {
+            let unit = units[start - 1]
+            if unit == 0x40 { // "@"
+                let before = start - 1
+                if before > 0, let scalar = Unicode.Scalar(units[before - 1]), !CharacterSet.whitespacesAndNewlines.contains(scalar) { return nil }
+                let query = String(decoding: units[start..<cursor], as: UTF16.self)
+                return (before, query)
+            }
+            if let scalar = Unicode.Scalar(unit), CharacterSet.whitespacesAndNewlines.contains(scalar) { return nil }
+            start -= 1
+        }
+        return nil
+    }
+
+    /// What replaces `@query`: the path, quoted when it has a space, and a space to go on typing.
+    static func insertion(for path: String) -> String {
+        (path.contains(" ") ? "@\"\(path)\"" : "@" + path) + " "
     }
 }
 

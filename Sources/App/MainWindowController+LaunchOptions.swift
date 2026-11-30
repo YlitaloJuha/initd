@@ -36,7 +36,7 @@ extension MainWindowController {
             return
         }
         let areas = [chatLaunchAction, filesLaunchAction, readerLaunchAction, gitLaunchAction, overviewLaunchAction, paletteLaunchAction, problemsLaunchAction, glimLaunchAction, firstLaunchAction, toolWindowLaunchAction,
-                     pullRequestsLaunchAction, sessionTreeLaunchAction, detailsLaunchAction]
+                     pullRequestsLaunchAction, sessionTreeLaunchAction, detailsLaunchAction, composerLaunchAction]
         for area in areas where area(name, argument) { return }
         NSLog("initd: unknown launch action %@", name)
     }

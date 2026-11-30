@@ -1,6 +1,6 @@
 import XCTest
 
-/// Model names, effort, the commands the composer answers itself, slash completion, control requests and the
+/// Model names, effort, slash completion, control requests and the
 /// process arguments a session starts with.
 final class ComposerControlsTests: XCTestCase {
     // MARK: Models
@@ -27,17 +27,6 @@ final class ComposerControlsTests: XCTestCase {
         XCTAssertEqual(JSONValue.object(ComposerRequest.setModel("claude-haiku-5-5")).json, #"{"model":"claude-haiku-5-5","subtype":"set_model"}"#)
         XCTAssertEqual(JSONValue.object(ComposerRequest.setEffort("high")).json, #"{"settings":{"effortLevel":"high"},"subtype":"apply_flag_settings"}"#)
         XCTAssertEqual(JSONValue.object(ComposerRequest.contextUsage).json, #"{"detail":"summary","subtype":"get_context_usage"}"#)
-    }
-
-    // MARK: Commands the app answers
-
-    func testComposerCommands() {
-        XCTAssertEqual(ComposerCommand.parse("/model"), .openModelMenu)
-        XCTAssertEqual(ComposerCommand.parse(" /effort "), .openEffortMenu)
-        XCTAssertEqual(ComposerCommand.parse("/model opus"), .message("/model opus"), "with an argument it goes to the CLI")
-        XCTAssertEqual(ComposerCommand.parse("/compact"), .message("/compact"))
-        XCTAssertEqual(ComposerCommand.parse("/remember this"), .message("/remember this"), "the app has no commands of its own beyond the menus")
-        XCTAssertEqual(ComposerCommand.parse("Fix the bug"), .message("Fix the bug"))
     }
 
     // MARK: Slash completion
