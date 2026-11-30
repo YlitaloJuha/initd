@@ -245,6 +245,57 @@ final class ReaderViewController: NSViewController {
         if kind == .file { deleted.remove(path) }
     }
 
+    // MARK: What Claude sees (initd's tools, `MainWindowController+InitdTools.swift`)
+
+    /// A repo's tabs as Claude's `open_files` reports them. The cursor and selection only when this repo's editor is
+    /// the one showing and the file in front is shown as text (a rendered page's lines are not the file's).
+    func toolSnapshot(of repo: Repo) -> OpenFilesSnapshot {
+        let inFront = self.repo?.id == repo.id
+        let state = inFront ? self.state : states[repo.id] ?? Self.restore(repo)
+        var snapshot = OpenFilesSnapshot(tabs: state.tabs.map { tab in
+            OpenFilesSnapshot.Tab(path: tab.path, kind: tab.kind.rawValue, preview: tab.isPreview,
+                                  unsaved: tab.kind == .file && buffers[tab.path]?.isDirty == true, changedOnDisk: changed.contains(tab.id))
+        }, front: state.active?.path, editorElsewhere: !inFront)
+        if inFront, let tab = state.active, loaded?.id == tab.id, document.isCode {
+            let text = document.textView.string as NSString
+            let range = document.textView.selectedRange()
+            let selection = TextSelection(in: text, location: range.location, length: range.length)
+            snapshot.cursor = (selection.line, selection.column)
+            if range.length > 0 { snapshot.selection = (selection.line...selection.endLine, text.substring(with: range)) }
+        }
+        return snapshot
+    }
+
+    /// The text of an open file with its unsaved edits, or nil when it has no buffer (it reads from disk).
+    func openText(_ path: String) -> (text: String, unsaved: Bool)? {
+        buffers[ReaderPaths.normal(path)].map { ($0.storage.string, $0.isDirty) }
+    }
+
+    /// Opens a file for Claude: behind the tab in front, with the changed dot so the user sees it is new, unless
+    /// `show` (the user asked to see it). Returns false when it was open already.
+    @discardableResult
+    func openForClaude(_ path: String, in repo: Repo, line: Int?, show: Bool) -> Bool {
+        let path = ReaderPaths.normal(path)
+        let id = ReaderTab.id(.file, path)
+        guard !show else {
+            let wasOpen = state.index(of: .file, path: path) != nil && self.repo?.id == repo.id
+            open(.file, path: path, in: repo, keep: true, line: line)
+            return !wasOpen
+        }
+        if self.repo?.id == repo.id {
+            var added = false
+            if state.active?.id != id { changed.insert(id) }
+            mutate { added = $0.openBehind(.file, path: path, topLine: line) }
+            return added
+        }
+        var other = states[repo.id] ?? Self.restore(repo)
+        let added = other.openBehind(.file, path: path, topLine: line)
+        states[repo.id] = other
+        changed.insert(id)
+        if let data = try? JSONEncoder().encode(other) { UserDefaults.standard.set(data, forKey: Self.key(repo)) }
+        return added
+    }
+
     // MARK: Commands (menus and keys)
 
     func closeActive() { if let index = state.activeIndex { close { $0.close(index) } } }

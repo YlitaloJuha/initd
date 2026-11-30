@@ -22,7 +22,7 @@ struct SessionInputs: Equatable {
 /// One piece of the appended prompt, as sent.
 struct PromptPart: Equatable {
     enum Kind: String, CaseIterable {
-        case gitPolicy, readOnly
+        case gitPolicy, readOnly, initdTools
     }
 
     let kind: Kind
@@ -38,7 +38,8 @@ struct SessionPrompt: Equatable {
 }
 
 enum SessionAssembler {
-    static func prompt(_ inputs: SessionInputs) -> SessionPrompt {
+    /// `tools`: the session has initd's own tools (`InitdTool`), so the prompt says when to reach for them.
+    static func prompt(_ inputs: SessionInputs, tools: Bool = false) -> SessionPrompt {
         var parts: [PromptPart] = []
         if let branch = inputs.readOnly {
             let text = "# Read-only branch\n"
@@ -49,6 +50,14 @@ enum SessionAssembler {
         } else {
             let git = GitPolicy.instruction + "\n" + CommitMessageCheck.instruction
             parts.append(PromptPart(kind: .gitPolicy, text: "# Git in this app\n" + git))
+        }
+        if tools {
+            let text = "# initd\n"
+                + "The user reads this session in initd. Its tools (mcp__initd__*) show what they have open in its editor, "
+                + "unsaved edits included, and run the repo's scripts in its Run window, where they watch. When the user "
+                + "says \"this file\", \"here\" or \"what I have open\", look with open_files first. Run a script there "
+                + "when the user would want to watch it; open a file for them only when it helps them follow along."
+            parts.append(PromptPart(kind: .initdTools, text: text))
         }
         return SessionPrompt(parts: parts, text: parts.map(\.text).joined(separator: "\n\n"))
     }

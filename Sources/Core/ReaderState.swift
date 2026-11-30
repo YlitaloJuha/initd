@@ -96,6 +96,26 @@ struct ReaderState: Codable, Equatable {
         record(from)
     }
 
+    /// Opens a file as a kept tab beside the one in front without bringing it forward: Claude opening a file never
+    /// moves what the user is reading. With no tab open it becomes the one in front. False when it was open already.
+    @discardableResult
+    mutating func openBehind(_ kind: ReaderTab.Kind, path: String, topLine: Int? = nil) -> Bool {
+        if let existing = index(of: kind, path: path) {
+            tabs[existing].isPreview = false
+            if let topLine, existing != activeIndex { tabs[existing].topLine = max(1, topLine) }
+            return false
+        }
+        var tab = ReaderTab(kind: kind, path: path, isPreview: false)
+        if let topLine { tab.topLine = max(1, topLine) }
+        guard let active = activeIndex else {
+            tabs.append(tab)
+            activeIndex = tabs.count - 1
+            return true
+        }
+        tabs.insert(tab, at: active + 1)
+        return true
+    }
+
     mutating func activate(_ index: Int) {
         guard tabs.indices.contains(index), index != activeIndex else { return }
         let from = location

@@ -44,6 +44,37 @@ final class RunManager: ObservableObject {
     private var running: [UUID: Process] = [:]
     var runningCount: Int { running.count }
 
+    /// Each run's last lines and how many went before them, for Claude's `run_output` (the Run window keeps its own).
+    private(set) var tails: [UUID: (lines: [String], dropped: Int)] = [:]
+    private static let tailLines = 400
+    /// Who waits for a run to end: called once, on the main thread, when it does.
+    private var waiters: [UUID: [() -> Void]] = [:]
+
+    private func keep(_ line: String, for id: UUID) {
+        var tail = tails[id] ?? ([], 0)
+        tail.lines.append(line)
+        if tail.lines.count > Self.tailLines {
+            tail.lines.removeFirst()
+            tail.dropped += 1
+        }
+        tails[id] = tail
+    }
+
+    /// Waits until the run ends or `seconds` pass, whichever is first. Call on the main thread.
+    func waitForEnd(_ id: UUID, seconds: Int) async {
+        guard list.run(id)?.isRunning == true, seconds > 0 else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            let resume = {
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume()
+            }
+            waiters[id, default: []].append(resume)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds), execute: resume)
+        }
+    }
+
     private static let maxLines = 400
     private static let localURL = try! NSRegularExpression(pattern: #"https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?[^\s'")\]]*"#)
 
@@ -73,6 +104,7 @@ final class RunManager: ObservableObject {
         let deliver: (String) -> Void = { [weak self] line in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.keep(line, for: id)
                 lines += 1
                 let prefix = self.list.outputPrefix(for: id)
                 if lines == Self.maxLines { self.onOutput?(prefix + "… more output not shown") }
@@ -102,6 +134,7 @@ final class RunManager: ObservableObject {
                 guard let self else { return }
                 self.running[id] = nil
                 if let run = self.list.finish(id, outcome, at: ended) { self.onOutput?(run.endLine(at: ended)) }
+                self.waiters.removeValue(forKey: id)?.forEach { $0() }
                 self.onChange?()
             }
         }
@@ -113,8 +146,11 @@ final class RunManager: ObservableObject {
             running[id] = process
         } catch {
             list.finish(id, .failed(status: -1), at: Date())
+            keep(error.localizedDescription, for: id)
             onOutput?("✗ \(run.label): \(error.localizedDescription)")
         }
+        // Runs that fell off the list take their output with them.
+        tails = tails.filter { list.run($0.key) != nil }
         onChange?()
         return run
     }
@@ -131,6 +167,7 @@ final class RunManager: ObservableObject {
     /// Clears the ended runs from the list.
     func clearEnded() {
         list.clearEnded()
+        tails = tails.filter { list.run($0.key) != nil }
         onChange?()
     }
 }

@@ -287,6 +287,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
         wireFirstLaunch() // the requirement checks: MainWindowController+FirstLaunch.swift
         wireSessions() // the session tabs and the repo menu: MainWindowController+Sessions.swift
+        wireInitdTools() // the tools sessions use to see open files and run scripts: MainWindowController+InitdTools.swift
     }
 
     func showSelection() {

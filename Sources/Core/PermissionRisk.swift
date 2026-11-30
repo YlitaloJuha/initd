@@ -45,6 +45,8 @@ enum PermissionRisk: Int, Comparable, CaseIterable {
         case "Bash":
             return command(input["command"]?.string ?? "")
         default:
+            // initd's own tools: running a script runs the repo's code; the rest only read or open a tab.
+            if let initd = InitdTool.named(tool) { return initd.asks ? .run : .read }
             // MCP tools talk to a server that may be anywhere; anything else unknown can at least run something.
             return tool.hasPrefix("mcp__") ? .network : .run
         }

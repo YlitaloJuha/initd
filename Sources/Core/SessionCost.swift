@@ -98,6 +98,8 @@ enum WorkingLine {
         case "AskUserQuestion": words = "Asking you"
         case "ExitPlanMode": words = "Presenting the plan"
         case "Skill": words = input["skill"]?.string.map { "Using the " + short($0) + " skill" } ?? "Using a skill"
+        case let name where InitdTool.named(name) != nil:
+            words = InitdTool.named(name)?.doing(input) ?? name
         default:
             // An MCP tool reads "mcp__server__tool": its own name, then where it comes from.
             let parts = call.name.components(separatedBy: "__")

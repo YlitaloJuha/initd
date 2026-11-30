@@ -91,6 +91,7 @@ struct PermissionAsk: Codable, Equatable {
         }
         let text: String = switch request.toolName {
         case "Bash": input["command"]?.string ?? ""
+        case InitdTool.run.fullName: InitdTool.runLine(input)
         case "WebFetch": input["url"]?.string.map(shortAddress) ?? ""
         case "WebSearch": input["query"]?.string ?? ""
         default: StepDetail.short(input)
@@ -155,6 +156,8 @@ struct AskPreview: Codable, Equatable {
             return capped(.diff, AskDiff.lines(old: "", new: source, firstLine: nil))
         case "Bash":
             if let command = input["command"]?.string { return capped(.command, plain(command)) }
+        case InitdTool.run.fullName:
+            return capped(.command, plain(InitdTool.runLine(input)))
         case "WebFetch":
             if let url = input["url"]?.string {
                 var lines = [AskLine(kind: .plain, text: url)]

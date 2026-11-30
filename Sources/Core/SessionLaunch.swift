@@ -9,6 +9,14 @@ struct LaunchOptions: Equatable {
     var effort: String?
     /// "plan", "manual", …; the one `--permission-mode` of the launch.
     var permissionMode: String?
+    /// initd's own tools (`InitdTool`), served by the app on localhost; nil when the server is not listening.
+    var tools: InitdToolAccess?
+}
+
+/// Where a session reaches initd's tool server, and the token that names the session to it.
+struct InitdToolAccess: Equatable {
+    var port: UInt16
+    var token: String
 }
 
 /// Everything a session starts with: the appended prompt and the arguments that carry it.
@@ -25,9 +33,13 @@ extension SessionAssembler {
     static let readOnlyBlockedTools = ["Edit", "Write", "NotebookEdit"]
 
     static func launch(_ inputs: SessionInputs, _ options: LaunchOptions = LaunchOptions()) -> SessionLaunch {
-        let prompt = prompt(inputs)
+        let prompt = prompt(inputs, tools: options.tools != nil)
         var arguments: [String] = []
         if inputs.readOnly != nil { arguments += ["--disallowedTools"] + readOnlyBlockedTools }
+        if let tools = options.tools {
+            arguments += ["--mcp-config", MCPServing.config(port: tools.port, token: tools.token)]
+            arguments += ["--allowedTools"] + InitdTool.allowedWithoutAsking(readOnly: inputs.readOnly != nil)
+        }
         if !prompt.text.isEmpty { arguments += ["--append-system-prompt", prompt.text] }
         let settings = settingsJSON(options)
         if let settings { arguments += ["--settings", settings] }

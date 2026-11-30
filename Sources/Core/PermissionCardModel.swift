@@ -37,6 +37,13 @@ struct PermissionCardModel: Equatable {
         case "WebSearch":
             title = "Claude wants to search the web"
             chip = input["query"]?.string ?? ""
+        case InitdTool.run.fullName:
+            let file = (input["file"]?.string ?? "a script") as NSString
+            title = "Claude wants to run \(file.lastPathComponent) in the Run window"
+            chip = InitdTool.runLine(input)
+        case InitdTool.stopRun.fullName:
+            title = "Claude wants to stop a run"
+            chip = input["run"]?.string ?? ""
         default:
             title = "Claude wants to use \(request.label)"
             chip = path ?? input["command"]?.string ?? input["url"]?.string ?? input["path"]?.string ?? input["pattern"]?.string ?? ""

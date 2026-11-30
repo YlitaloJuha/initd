@@ -178,7 +178,8 @@ final class Conversation {
             disableAllHooks: UserDefaults.standard.bool(forKey: Settings.ownPrompts),
             model: chosenModel,
             effort: chosenEffort,
-            permissionMode: permissionMode
+            permissionMode: permissionMode,
+            tools: InitdToolServer.shared.access(session: target.sessionID, readOnly: target.readOnlyRef != nil)
         )
     }
 
