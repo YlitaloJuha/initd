@@ -31,7 +31,7 @@ struct ToolStrip: View {
         .padding(.vertical, Space.s)
         .frame(width: Metric.toolStrip)
         .frame(maxHeight: .infinity)
-        .background(Color.themeFrame)
+
     }
 
     private func button(_ tool: ToolWindow) -> some View {

@@ -145,7 +145,7 @@ struct StatusBarView: View {
         .padding(.horizontal, Space.m)
         .frame(height: Metric.statusBar)
         .frame(maxWidth: .infinity)
-        .background(Color.themeFrame) // on the frame, below the islands: no line needed
+
     }
 
     /// The open file, for the line's blame: the path's last segment.

@@ -215,7 +215,7 @@ final class WindowRootViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func loadView() {
-        let root = FlatView(Theme.frame)
+        let root = FrostedFrame()
         addChild(split)
         for v in [split.view, leftStrip, rightStrip, statusBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -243,5 +243,34 @@ final class WindowRootViewController: NSViewController {
             height,
         ])
         view = root
+    }
+}
+
+/// The window's frame as frosted glass: the system's blur of what lies behind the window, under the frame colour a
+/// little see-through (`Theme.frameGlass`). It runs under the toolbar too; the islands sit on it, solid.
+final class FrostedFrame: NSVisualEffectView {
+    private let tint = FlatView(Theme.frameGlass)
+
+    init() {
+        super.init(frame: .zero)
+        blendingMode = .behindWindow
+        material = .underWindowBackground
+        // Active even when the window is not key, so the frame never changes look with focus (and pictures match).
+        state = .active
+        tint.autoresizingMask = [.width, .height]
+        addSubview(tint)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layout() {
+        super.layout()
+        tint.frame = bounds
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        tint.needsDisplay = true
     }
 }

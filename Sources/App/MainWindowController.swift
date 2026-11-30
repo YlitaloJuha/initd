@@ -146,7 +146,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         // is the toolbar's first widget.
         window.appearance = Theme.appearance
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = Theme.frame
+        // The frame is frosted glass (`FrostedFrame`), under the toolbar too: the content runs under the title bar,
+        // laid out below it by the safe area, and the window itself is clear.
+        window.styleMask.insert(.fullSizeContentView)
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.toolbarStyle = .unifiedCompact
         window.titleVisibility = .hidden
         window.title = "initd"
@@ -661,14 +665,11 @@ final class StripActions {
 
 /// The window's panes as islands: the dividers are the frame showing through a gap, not lines.
 final class FlatSplitView: NSSplitView {
-    override var dividerColor: NSColor { Theme.frame }
+    override var dividerColor: NSColor { .clear }
     override var dividerThickness: CGFloat { Metric.islandGap }
 
-    /// Plain frame: no grip dot.
-    override func drawDivider(in rect: NSRect) {
-        Theme.frame.setFill()
-        rect.fill()
-    }
+    /// Nothing: the frosted frame behind shows through the gap, and there is no grip dot.
+    override func drawDivider(in rect: NSRect) {}
 }
 
 /// Hides the gap beside a collapsed pane, so a closed sidebar or right pane leaves no double frame at the edge.

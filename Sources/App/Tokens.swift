@@ -293,6 +293,14 @@ struct TextSpec: Equatable {
 }
 
 /// The type scale. Nothing else is allowed.
+/// How solid the see-through surfaces are. Only the window's frame is see-through; the islands stay solid.
+enum Opacity {
+    /// The frosted frame over the window's blur: enough of the desktop's colour comes through to read as glass,
+    /// little enough that the islands keep their contrast against it.
+    static let frameGlassDark: CGFloat = 0.82
+    static let frameGlassLight: CGFloat = 0.74
+}
+
 enum TextStyle {
     /// Screen titles: Pull requests.
     static let display = TextSpec(size: 26, lineHeight: 32, weight: .semibold)

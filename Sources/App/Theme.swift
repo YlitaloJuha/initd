@@ -24,6 +24,13 @@ enum Theme {
     static let border = color(Swatch.border, increasedContrast: Swatch.inputBorder)
     static let inputBorder = color(Swatch.inputBorder)
     static let inputBorderFocused = color(Swatch.inputBorderFocused)
+    /// The frame as frosted glass: the frame colour, a little see-through over the window's blur of what lies behind
+    /// it, as the JetBrains IDEs' window frame is. Solid with Reduce Transparency or Increase Contrast.
+    static let frameGlass = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let solid = DisplayOptions.shared.increaseContrast(appearance) || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        return srgb(Swatch.frame.value(dark: dark)).withAlphaComponent(solid ? 1 : dark ? Opacity.frameGlassDark : Opacity.frameGlassLight)
+    }
     // With Increase Contrast the glass edges become one solid outline.
     static let edgeTop = color(Swatch.edgeTop, increasedContrast: Swatch.inputBorderFocused)
     static let edgeBottom = color(Swatch.edgeBottom, increasedContrast: Swatch.inputBorderFocused)

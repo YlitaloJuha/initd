@@ -14,7 +14,8 @@ servers, completion or multi-cursor, and no terminal emulator.
 5. It looks like JetBrains Air: the conversation is the centre, with its sessions as tabs above it and code opening on
    the right when you open a file. A main toolbar (repo, branch, search everywhere, run) and tool-window strips sit on a
    grey frame a step lighter than the rounded islands, with Darcula syntax colours. Colours come only from `Theme`;
-   no translucency, no system accent. The blue accent is reserved for Claude and for things that need the user (links
+   the only translucency is the window's frame, frosted glass as in the JetBrains IDEs (`FrostedFrame`; solid with Reduce
+   Transparency), and the islands stay solid; no system accent. The blue accent is reserved for Claude and for things that need the user (links
    are a cyan-blue so they never read as it). Glim, the mascot, acts out what Claude is doing; motion says something
    happened or is happening, never decoration, and Reduce Motion stills it.
 6. Deterministic where it can be: rules that must hold are code (for example `GitPolicy`), not prompt text.
