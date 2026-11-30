@@ -5,8 +5,10 @@ import Combine
 /// No terminal: output becomes text in the conversation, and a localhost address opens the browser.
 /// `list` names every run and times it (the status bar and the Scripts section in the Files tab show it).
 final class RunManager: ObservableObject {
-    var onOutput: ((String) -> Void)?
-    var onLocalURL: ((String) -> Void)?
+    /// A line of a run's output, for its tab in the Run window.
+    var onOutput: ((UUID, String) -> Void)?
+    /// A run printed a localhost address: its server, for a browser tab of its own.
+    var onLocalURL: ((String, UUID) -> Void)?
     var onChange: (() -> Void)?
     /// A run began: the window brings its Run tool window forward.
     var onStart: ((ScriptRun) -> Void)?
@@ -106,12 +108,11 @@ final class RunManager: ObservableObject {
                 guard let self else { return }
                 self.keep(line, for: id)
                 lines += 1
-                let prefix = self.list.outputPrefix(for: id)
-                if lines == Self.maxLines { self.onOutput?(prefix + "… more output not shown") }
-                if lines < Self.maxLines { self.onOutput?(prefix + line) }
+                if lines == Self.maxLines { self.onOutput?(id, "… more output not shown") }
+                if lines < Self.maxLines { self.onOutput?(id, line) }
                 if !openedBrowser, let match = Self.localURL.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)), let range = Range(match.range, in: line) {
                     openedBrowser = true
-                    self.onLocalURL?(String(line[range]).replacingOccurrences(of: "0.0.0.0", with: "localhost"))
+                    self.onLocalURL?(String(line[range]).replacingOccurrences(of: "0.0.0.0", with: "localhost"), id)
                 }
             }
         }
@@ -133,21 +134,21 @@ final class RunManager: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.running[id] = nil
-                if let run = self.list.finish(id, outcome, at: ended) { self.onOutput?(run.endLine(at: ended)) }
+                if let run = self.list.finish(id, outcome, at: ended) { self.onOutput?(id, run.endLine(at: ended)) }
                 self.waiters.removeValue(forKey: id)?.forEach { $0() }
                 self.onChange?()
             }
         }
 
         onStart?(run)
-        onOutput?("▶ \(run.label)   " + shown.joined(separator: " "))
+        onOutput?(id, "▶ " + shown.joined(separator: " "))
         do {
             try process.run()
             running[id] = process
         } catch {
             list.finish(id, .failed(status: -1), at: Date())
             keep(error.localizedDescription, for: id)
-            onOutput?("✗ \(run.label): \(error.localizedDescription)")
+            onOutput?(id, "✗ \(run.label): \(error.localizedDescription)")
         }
         // Runs that fell off the list take their output with them.
         tails = tails.filter { list.run($0.key) != nil }
@@ -155,14 +156,46 @@ final class RunManager: ObservableObject {
         return run
     }
 
-    /// Stops one run; its end is reported when the process exits.
-    func stop(_ id: UUID) {
-        running[id]?.terminate()
+    /// Stops one run and every process it started (a server's children too, so its port is let go); its end is
+    /// reported when the process exits. What ignores the polite signal is killed a few seconds later.
+    /// `beforeQuitting`: the children are found and signalled before this returns, since the app goes next.
+    func stop(_ id: UUID, beforeQuitting: Bool = false) {
+        guard let process = running[id], process.isRunning else { return }
+        let root = process.processIdentifier
+        func tree() -> [Int32] {
+            let ps = Subprocess.run(["ps", "-A", "-o", "pid=,ppid="], in: URL(fileURLWithPath: "/"))
+            return ProcessTree.descendants(of: root, parents: ProcessTree.parents(String(decoding: ps.output, as: UTF8.self)))
+        }
+        if beforeQuitting {
+            for pid in tree() { kill(pid, SIGTERM) }
+            kill(root, SIGTERM)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let children = tree()
+            for pid in children { kill(pid, SIGTERM) }
+            kill(root, SIGTERM)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                // Only processes still under the run (or orphaned by it) and still alive; a reused pid is left alone.
+                let left = Set(tree()).union(children.filter { kill($0, 0) == 0 && Self.parent(of: $0) == 1 })
+                for pid in left { kill(pid, SIGKILL) }
+                DispatchQueue.main.async { if process.isRunning { kill(root, SIGKILL) } }
+            }
+        }
     }
 
-    func stopAll() {
-        running.values.forEach { $0.terminate() }
+    /// A process's parent, from `ps`; nil when it has gone.
+    private static func parent(of pid: Int32) -> Int32? {
+        let ps = Subprocess.run(["ps", "-o", "ppid=", "-p", String(pid)], in: URL(fileURLWithPath: "/"))
+        return Int32(String(decoding: ps.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
+
+    func stopAll(beforeQuitting: Bool = false) {
+        for id in running.keys { stop(id, beforeQuitting: beforeQuitting) }
+    }
+
+    /// True while the run is going.
+    func isRunning(_ id: UUID) -> Bool { running[id]?.isRunning == true }
 
     /// Clears the ended runs from the list.
     func clearEnded() {

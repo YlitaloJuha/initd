@@ -303,21 +303,38 @@ struct EditorEmptyState: View {
 
 // MARK: - Run output
 
-/// The Run tool window: every line the scripts print, as plain monospaced text, newest at the foot. The text view
-/// is AppKit so a chatty script costs an append, not a SwiftUI layout.
+/// The Run tool window: a tab for each run, its output as plain monospaced text, newest at the foot. Stop acts on
+/// the run in front only; a tab's ✕ stops its run too. The text view is AppKit so a chatty script costs an append,
+/// not a SwiftUI layout; each run keeps its own text storage, swapped in when its tab comes forward.
 final class RunOutputViewController: NSViewController {
     private let textView = NSTextView()
     private let header: NSHostingView<ToolHeader<RunHeaderActions>>
-    private var lines = 0
+    private let actions: RunHeaderActions
+    private let strip = TabStripView(actions: [], reorderable: false)
+    private var stripHeight: NSLayoutConstraint?
+    /// The runs with a tab, in the order they started.
+    private(set) var order: [UUID] = []
+    private var texts: [UUID: NSTextStorage] = [:]
+    private var lineCounts: [UUID: Int] = [:]
+    private(set) var front: UUID?
     private static let maxLines = 5000
-    var onStop: (() -> Void)?
+
+    /// What a tab shows of its run (label, state); nil once the run has left the list.
+    var runInfo: ((UUID) -> ScriptRun?)?
+    var isRunning: ((UUID) -> Bool)?
+    /// Stop a run: the header's Stop (the run in front) and a running tab's ✕.
+    var onStop: ((UUID) -> Void)?
 
     init() {
         let actions = RunHeaderActions()
+        self.actions = actions
         header = NSHostingView(rootView: ToolHeader(title: "Run") { actions })
         super.init(nibName: nil, bundle: nil)
-        actions.box.clear = { [weak self] in self?.clear() }
-        actions.box.stop = { [weak self] in self?.onStop?() }
+        actions.box.clear = { [weak self] in self?.closeEnded() }
+        actions.box.stop = { [weak self] in
+            guard let self, let front = self.front else { return }
+            self.onStop?(front)
+        }
     }
 
     @available(*, unavailable)
@@ -340,16 +357,25 @@ final class RunOutputViewController: NSViewController {
         Theme.style(textView)
         textView.setAccessibilityLabel("Run output")
         scroll.documentView = textView
-        for v in [header, scroll] as [NSView] {
+        strip.onSelect = { [weak self] index in self?.select(index) }
+        strip.onClose = { [weak self] index in self?.close(index) }
+        for v in [header, strip, scroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
+        let height = strip.heightAnchor.constraint(equalToConstant: 0)
+        stripHeight = height
+        strip.isHidden = true
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: root.topAnchor),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             header.heightAnchor.constraint(equalToConstant: Metric.toolHeader),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
+            strip.topAnchor.constraint(equalTo: header.bottomAnchor),
+            strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            height,
+            scroll.topAnchor.constraint(equalTo: strip.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -357,39 +383,116 @@ final class RunOutputViewController: NSViewController {
         view = root
     }
 
-    /// Adds a line at the foot, and keeps the foot in view if it was.
-    func append(_ line: String) {
+    /// Adds a line at the foot of a run's output, and keeps the foot in view if it was. A run seen for the first
+    /// time gets a tab and comes to the front.
+    func append(_ line: String, to id: UUID) {
         loadViewIfNeeded()
-        guard let storage = textView.textStorage else { return }
-        let atFoot = textView.visibleRect.maxY >= textView.bounds.maxY - Metric.rowDense
+        if texts[id] == nil {
+            texts[id] = NSTextStorage()
+            order.append(id)
+            show(id)
+        }
+        guard let storage = texts[id] else { return }
+        let atFoot = id != front || textView.visibleRect.maxY >= textView.bounds.maxY - Metric.rowDense
         let ended = line.hasPrefix("✓") || line.hasPrefix("✗") || line.hasPrefix("■")
         let colour = line.hasPrefix("▶") || ended ? Theme.muted : Theme.text
-        storage.append(NSAttributedString(string: line + "\n", attributes: Theme.attributes(TextStyle.mono, color: colour)))
-        lines += 1
-        if lines > Self.maxLines, let first = storage.string.firstIndex(of: "\n") {
+        // Terminal colour codes would show as "[34m": there is no terminal here, so they go.
+        let text = InitdToolText.plain(line)
+        storage.append(NSAttributedString(string: text + "\n", attributes: Theme.attributes(TextStyle.mono, color: colour)))
+        lineCounts[id, default: 0] += 1
+        if lineCounts[id, default: 0] > Self.maxLines, let first = storage.string.firstIndex(of: "\n") {
             storage.deleteCharacters(in: NSRange(storage.string.startIndex...first, in: storage.string))
-            lines -= 1
+            lineCounts[id, default: 0] -= 1
         }
-        if atFoot { textView.scrollToEndOfDocument(nil) }
+        if id == front, atFoot { textView.scrollToEndOfDocument(nil) }
+        if ended { refreshTabs() }
     }
 
-    func clear() {
-        textView.string = ""
-        lines = 0
+    /// Brings a run's tab to the front.
+    func show(_ id: UUID) {
+        guard let storage = texts[id] else { return }
+        front = id
+        textView.layoutManager?.replaceTextStorage(storage)
+        Theme.style(textView)
+        textView.scrollToEndOfDocument(nil)
+        refreshTabs()
+    }
+
+    /// The tabs again: names, marks, which can be stopped. Called when a run starts or ends.
+    func refreshTabs() {
+        loadViewIfNeeded()
+        let items = order.map { id -> TabStripItem in
+            let run = runInfo?(id)
+            let label = run?.label ?? "Run"
+            let mark: Glim.State = switch run?.outcome {
+            case nil: run == nil ? .quiet : .working
+            case .failed: .failed
+            default: .quiet
+            }
+            return TabStripItem(id: id.uuidString, title: label, suffix: run?.detail.isEmpty == false ? run?.detail : nil,
+                                tooltip: run.map { $0.spoken(at: Date()) } ?? label, symbol: "terminal", isPreview: false, mark: mark,
+                                accessibilityName: "Run \(label)", closeName: (isRunning?(id) ?? false) ? "Stop and close \(label)" : "Close \(label)")
+        }
+        strip.update(items, active: front.flatMap { order.firstIndex(of: $0) })
+        strip.isHidden = order.isEmpty
+        stripHeight?.constant = order.isEmpty ? 0 : Metric.tabStrip
+        actions.box.canStop = front.map { isRunning?($0) ?? false } ?? false
+        actions.box.canClear = order.contains { !(isRunning?($0) ?? false) }
+    }
+
+    private func select(_ index: Int) {
+        guard order.indices.contains(index) else { return }
+        show(order[index])
+    }
+
+    /// Closes a tab; a running one is stopped first.
+    private func close(_ index: Int) {
+        guard order.indices.contains(index) else { return }
+        let id = order[index]
+        if isRunning?(id) ?? false { onStop?(id) }
+        remove([id])
+    }
+
+    /// The trash: closes the tabs of runs that ended.
+    func closeEnded() {
+        remove(order.filter { !(isRunning?($0) ?? false) })
+    }
+
+    private func remove(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        let gone = Set(ids)
+        let oldIndex = front.flatMap { order.firstIndex(of: $0) } ?? 0
+        order.removeAll { gone.contains($0) }
+        for id in ids {
+            texts[id] = nil
+            lineCounts[id] = nil
+        }
+        if let front, gone.contains(front) {
+            if order.isEmpty {
+                self.front = nil
+                textView.layoutManager?.replaceTextStorage(NSTextStorage())
+            } else {
+                show(order[min(oldIndex, order.count - 1)])
+                return
+            }
+        }
+        refreshTabs()
     }
 }
 
-/// Lets the header's SwiftUI buttons reach the view controller that owns the text.
-final class RunHeaderBox {
+/// Lets the header's SwiftUI buttons reach the view controller that owns the text, and know what they can do.
+final class RunHeaderBox: ObservableObject {
     var clear: (() -> Void)?
     var stop: (() -> Void)?
+    @Published var canStop = false
+    @Published var canClear = false
 }
 
 struct RunHeaderActions: View {
-    let box = RunHeaderBox()
+    @ObservedObject var box = RunHeaderBox()
 
     var body: some View {
-        HeaderAction(symbol: "stop.fill", label: "Stop all scripts") { box.stop?() }
-        HeaderAction(symbol: "trash", label: "Clear the output") { box.clear?() }
+        if box.canStop { HeaderAction(symbol: "stop.fill", label: "Stop this run") { box.stop?() } }
+        if box.canClear { HeaderAction(symbol: "trash", label: "Close the tabs of runs that ended") { box.clear?() } }
     }
 }

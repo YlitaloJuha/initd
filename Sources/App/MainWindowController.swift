@@ -271,11 +271,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
 
         // Script output goes to the Run tool window, which comes forward as a run starts.
-        runs.onOutput = { [weak self] line in self?.runOutput.append(line) }
+        runs.onOutput = { [weak self] id, line in self?.runOutput.append(line, to: id) }
         runs.onStart = { [weak self] _ in self?.showTool(.run) }
-        runs.onLocalURL = { [weak self] url in
+        runs.onLocalURL = { [weak self] url, id in
             guard let self else { return }
-            self.browser.load(url)
+            // Each run's server gets a browser tab of its own, named after the run.
+            self.browser.open(url, title: self.runs.list.run(id)?.label, newTab: true)
             self.showTool(.browser)
         }
 
@@ -420,7 +421,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     func shutdown() {
         reader.saveNow()
         chat.terminateAll()
-        runs.stopAll()
+        // The app is about to go: the runs' child processes are found and ended now, not after it has gone.
+        runs.stopAll(beforeQuitting: true)
     }
 
     // MARK: Reader
@@ -552,6 +554,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         runs.onChange = { [weak self] in
             guard let self else { return }
             self.refreshChanges()
+            self.runOutput.refreshTabs()
         }
         runs.$list.receive(on: RunLoop.main).sink { [weak self] in self?.status.scripts = $0 }.store(in: &bag)
     }

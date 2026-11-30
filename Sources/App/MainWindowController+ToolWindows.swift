@@ -34,7 +34,10 @@ extension MainWindowController {
             self.tools.layout.show(Self.tool(for: mode))
         }.store(in: &bag)
 
-        runOutput.onStop = { [weak self] in self?.runs.stopAll() }
+        // Each run has its own tab in the Run window; Stop ends the one in front.
+        runOutput.onStop = { [weak self] id in self?.runs.stop(id) }
+        runOutput.runInfo = { [weak self] id in self?.runs.list.run(id) }
+        runOutput.isRunning = { [weak self] id in self?.runs.isRunning(id) ?? false }
         wireToolbar()
         wireDoubleShift()
         applyToolWindows(tools.layout, animate: false)
