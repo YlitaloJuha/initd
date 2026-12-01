@@ -287,7 +287,9 @@ struct HistoryPanel: View {
             }
             Text(Self.counted(model)).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
             Spacer(minLength: 0)
+            // The hint gives way first in a narrow panel.
             Text("⌘-click a second row to compare").textStyle(TextStyle.caption).foregroundStyle(Color.themeFaint).lineLimit(1)
+                .layoutPriority(-1)
         }
         .padding(.horizontal, Metric.sidebarInset)
         .frame(height: Metric.rowDense)
@@ -334,17 +336,20 @@ struct HistoryPanel: View {
                 case .commit(let revision):
                     Text(revision.short).textStyle(TextStyle.mono).foregroundStyle(Color.themeFaint)
                         .frame(width: Self.firstColumn, alignment: .leading)
+                    // In a narrow panel the caption gives way first, then the author, then the subject; the age
+                    // stays whole, and nothing runs past the edge.
                     Text(revision.subject).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1).truncationMode(.tail)
+                        .layoutPriority(1)
                     if let old = revision.oldPath {
                         Text("renamed from \((old as NSString).lastPathComponent)").textStyle(TextStyle.caption)
-                            .foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
+                            .foregroundStyle(Color.themeMuted).lineLimit(1).layoutPriority(-1)
                     } else if revision.change == "A" {
-                        Text("added").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize()
+                        Text("added").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).layoutPriority(-1)
                     } else if revision.change == "D" {
-                        Text("deleted").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize()
+                        Text("deleted").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).layoutPriority(-1)
                     }
                     Spacer(minLength: Space.m)
-                    Text(revision.author).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
+                    Text(revision.author).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(1)
                     Text(SessionTree.age(revision.date)).textStyle(TextStyle.callout).monospacedDigit().foregroundStyle(Color.themeFaint)
                         .lineLimit(1).fixedSize()
                 case .local(let version):
@@ -372,12 +377,12 @@ struct HistoryPanel: View {
         }
         .frame(width: Self.firstColumn, alignment: .leading)
         Text(version.title).textStyle(TextStyle.body).foregroundStyle(version.before ? Color.themeMuted : .themeText)
-            .lineLimit(1).truncationMode(.tail)
+            .lineLimit(1).truncationMode(.tail).layoutPriority(1)
         if let caption = version.caption {
-            Text(caption).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize()
+            Text(caption).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).layoutPriority(-1)
         }
         Spacer(minLength: Space.m)
-        Text(version.who).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
+        Text(version.who).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted).lineLimit(1)
         Text(SessionTree.age(version.date)).textStyle(TextStyle.callout).monospacedDigit().foregroundStyle(Color.themeFaint)
             .lineLimit(1).fixedSize()
     }
@@ -431,6 +436,7 @@ struct HistoryPanel: View {
                 .foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
             Spacer(minLength: 0)
             Text("Kept on this Mac, not in git").textStyle(TextStyle.caption).foregroundStyle(Color.themeFaint).lineLimit(1)
+                .layoutPriority(-1)
         }
         .padding(.horizontal, Metric.sidebarInset)
         .frame(height: Metric.rowDense)
@@ -467,8 +473,9 @@ struct HistoryPanel: View {
             }
             .frame(width: Self.firstColumn, alignment: .leading)
             Text(group.title).textStyle(TextStyle.body.weight(.medium)).foregroundStyle(Color.themeText).lineLimit(1).truncationMode(.tail)
+                .layoutPriority(1)
             Text(group.files.count == 1 ? "1 file" : "\(group.files.count) files").textStyle(TextStyle.callout)
-                .foregroundStyle(Color.themeMuted).lineLimit(1).fixedSize()
+                .foregroundStyle(Color.themeMuted).lineLimit(1).layoutPriority(-1)
             Spacer(minLength: Space.m)
             Text(SessionTree.age(group.date)).textStyle(TextStyle.callout).monospacedDigit().foregroundStyle(Color.themeFaint)
                 .lineLimit(1).fixedSize()
@@ -486,15 +493,16 @@ struct HistoryPanel: View {
         Button { model.pickRecent(group, file) } label: {
             HStack(spacing: Metric.iconGap) {
                 FileIconView(url: URL(fileURLWithPath: path), isDirectory: false)
-                Text((path as NSString).lastPathComponent).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1).fixedSize()
+                Text((path as NSString).lastPathComponent).textStyle(TextStyle.body).foregroundStyle(Color.themeText).lineLimit(1)
+                    .layoutPriority(1)
                 if !folder.isEmpty {
                     Text(folder).textStyle(TextStyle.mono).foregroundStyle(selected ? Color.themeText : .themeMuted)
                         .lineLimit(1).truncationMode(.head)
                 }
                 if let caption = file.version.caption {
-                    Text(caption).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize()
+                    Text(caption).textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).layoutPriority(-1)
                 } else if file.previous == nil {
-                    Text("first version kept").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize()
+                    Text("first version kept").textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).lineLimit(1).layoutPriority(-1)
                 }
                 Spacer(minLength: 0)
             }
