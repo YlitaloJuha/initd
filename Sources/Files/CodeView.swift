@@ -647,17 +647,51 @@ enum CodeLayout {
         if wraps {
             scrollView.hasHorizontalScroller = false
             textView.isHorizontallyResizable = false
+            // Follows the window's width again, so lines wrap at its edge.
+            textView.autoresizingMask = [.width]
             container.widthTracksTextView = true
             container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
             textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
+            textView.sizeToFit()
         } else {
             scrollView.hasHorizontalScroller = true
             textView.isHorizontallyResizable = true
+            // A scrollable text view stretches with its scroll view by default, which pinned it to the window's
+            // width and left long lines cut off with nothing to scroll.
+            textView.autoresizingMask = []
             textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
             textView.minSize = NSSize(width: width, height: textView.minSize.height)
             container.widthTracksTextView = false
             container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            textView.sizeToFit()
+            widen(textView, in: scrollView)
         }
-        textView.sizeToFit()
+    }
+
+    /// With wrapping off: makes the text view as wide as its longest line (or `line`, after an edit), so it scrolls
+    /// sideways to the end of every line. Measured in columns of the code font, since only the lines on screen are
+    /// laid out (a big file stays fast) and code is monospaced; a tab counts as four.
+    @MainActor
+    static func widen(_ textView: NSTextView, in scrollView: NSScrollView, line: NSRange? = nil) {
+        guard !textView.textContainer!.widthTracksTextView, let storage = textView.textStorage else { return }
+        let text = storage.string as NSString
+        var columns = 0
+        let range = line.map { text.lineRange(for: $0) } ?? NSRange(location: 0, length: text.length)
+        text.enumerateSubstrings(in: range, options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
+            var count = lineRange.length
+            // A tab is up to four columns; only lines that could be the longest are looked into.
+            if count * 4 > columns {
+                for i in lineRange.location..<NSMaxRange(lineRange) where text.character(at: i) == 9 { count += 3 }
+            }
+            columns = max(columns, count)
+        }
+        let font = (storage.length > 0 ? storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil)
+            ?? textView.font ?? NSFont.monospacedSystemFont(ofSize: TextStyle.code.size, weight: .regular)
+        let advance = (" " as NSString).size(withAttributes: [.font: font]).width
+        let padding = (textView.textContainer?.lineFragmentPadding ?? 0) * 2 + textView.textContainerInset.width * 2
+        let wanted = ceil(CGFloat(columns) * advance + padding + advance * 2)
+        let least = scrollView.contentSize.width
+        let width = max(least, line == nil ? wanted : max(wanted, textView.frame.width))
+        if abs(width - textView.frame.width) > 0.5 { textView.setFrameSize(NSSize(width: width, height: textView.frame.height)) }
     }
 }

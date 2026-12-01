@@ -193,6 +193,10 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     override func viewDidLayout() {
         super.viewDidLayout()
         updateInsets()
+        // Unwrapped code no longer stretches with the window; it must still fill it when the window grows.
+        if textView.textContainer?.widthTracksTextView == false, textView.frame.width < scrollView.contentSize.width {
+            textView.setFrameSize(NSSize(width: scrollView.contentSize.width, height: textView.frame.height))
+        }
     }
 
     private func updateInsets() {
@@ -640,6 +644,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
 
     func textDidChange(_ notification: Notification) {
         buffer?.finishEdit()
+        // Unwrapped, a line typed longer than the view widens it, so the scroller reaches its end.
+        CodeLayout.widen(textView, in: scrollView, line: textView.selectedRange())
     }
 
     /// Return keeps the line's indentation; Tab and ⇧Tab indent with the file's own (`IndentStyle`).

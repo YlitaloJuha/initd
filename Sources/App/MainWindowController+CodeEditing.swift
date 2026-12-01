@@ -106,6 +106,9 @@ extension MainWindowController {
                     "primary: \(code.primary)",
                     "matched brackets: " + code.matchedBrackets.map { place($0.location) }.joined(separator: ", "),
                     "undo: \(code.undoManager?.canUndo == true ? code.undoManager?.undoActionName ?? "" : "nothing")",
+                    // Whether long lines can be scrolled to: the text's width against the visible width.
+                    "width: \(Int(code.frame.width)) of \(Int(code.enclosingScrollView?.contentSize.width ?? 0)) visible"
+                        + (code.enclosingScrollView?.hasHorizontalScroller == true ? ", scrolls sideways" : ", wraps"),
                     // The menu bar cannot be pictured: the Edit menu's editing items, their keys and whether they are on.
                     "menu: " + self.codeEditingMenuItems().map { item in
                         let flags = item.keyEquivalentModifierMask
