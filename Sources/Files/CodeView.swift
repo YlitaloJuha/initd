@@ -52,6 +52,27 @@ final class LineNumberRuler: NSRulerView {
             needsDisplay = true
         }
     }
+    /// View ▸ Git Blame: who last changed each block of lines, in a column left of the numbers (BlameGutter.swift).
+    var blame: FileBlame? {
+        didSet {
+            guard blame != oldValue else { return }
+            blameColumn = blame.map(BlameColumn.init) ?? nil
+            hoveredBlock = nil
+            updateThickness()
+            window?.invalidateCursorRects(for: self)
+            needsDisplay = true
+        }
+    }
+    /// The blame column's labels and width, measured once per blame.
+    var blameColumn: BlameColumn?
+    /// The blame block under the pointer, drawn lit.
+    var hoveredBlock: Int? { didSet { if hoveredBlock != oldValue { needsDisplay = true } } }
+    /// A click on a blame block: its commit's diff of the file.
+    var onBlameClick: ((FileBlame.Block) -> Void)?
+    /// The gutter's menu item: Git Blame on or off.
+    var onToggleBlame: (() -> Void)?
+    /// Whether the gutter's menu shows Git Blame ticked.
+    var blameIsOn: () -> Bool = { false }
 
     init(textView: NSTextView, scrollView: NSScrollView) {
         self.textView = textView
@@ -145,13 +166,17 @@ final class LineNumberRuler: NSRulerView {
     private func updateThickness() {
         guard let storage = textView?.textStorage else { return }
         let digits = String(lines.lineCount(length: storage.length)).count
-        let thickness = diff.map { Self.diffColumns($0).total } ?? max(32, CGFloat(digits) * 7 + 16)
+        let thickness = diff.map { Self.diffColumns($0).total } ?? max(32, CGFloat(digits) * 7 + 16) + (blameColumn?.width ?? 0)
         if thickness != ruleThickness, let scrollView {
-            // Re-tiling moves the clip view; keep the text where the reader left it.
-            let top = scrollView.contentView.bounds.origin.y
+            // Re-tiling moves the clip view; keep the text where the reader left it. The ruler is the clip view's left
+            // inset, so a wider ruler moves the bounds' origin by the change: kept as a scroll from the inset, the text
+            // starts beside the gutter instead of under it (the blame column adds a lot at once).
+            let clip = scrollView.contentView
+            let top = clip.bounds.origin.y
+            let scrolled = clip.bounds.origin.x + clip.contentInsets.left
             ruleThickness = thickness
             scrollView.tile()
-            scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: top))
+            clip.scroll(to: NSPoint(x: scrolled - clip.contentInsets.left, y: top))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
     }
@@ -182,6 +207,7 @@ final class LineNumberRuler: NSRulerView {
             return
         }
         var line = lines.line(containing: characters.location)
+        let firstShown = line
         while line < starts.count {
             let start = starts[line]
             guard start < length, start <= end else { break }
@@ -192,6 +218,9 @@ final class LineNumberRuler: NSRulerView {
             let label = String(line + 1) as NSString
             let attributes = line == selectedLine ? active : plain
             let width = label.size(withAttributes: attributes).width
+            if let blame, let blameColumn {
+                drawBlame(line + 1, first: line == firstShown, blame: blameColumn, of: blame, fragment: fragment, origin: origin, y: y, font: font)
+            }
             label.draw(at: NSPoint(x: ruleThickness - 8 - width, y: y), withAttributes: attributes)
             if let marks, !marks.isEmpty { drawMark(for: line + 1, marks: marks, fragment: fragment, origin: origin, textView: textView) }
             line += 1

@@ -14,7 +14,7 @@ final class ToolWindowsTests: XCTestCase {
 
     func testAgentSessionsIsFirstOnTheLeftButProjectOpens() {
         XCTAssertEqual(ToolWindow(rawValue: "sessions"), .sessions)
-        XCTAssertEqual(ToolWindow.allCases.filter { $0.side == .left }, [.sessions, .files, .changes, .branches, .pullRequests])
+        XCTAssertEqual(ToolWindow.allCases.filter { $0.side == .left }, [.sessions, .files, .changes, .branches, .pullRequests, .findInFiles])
         XCTAssertEqual(ToolWindow.sessions.title, "Agent Sessions")
         XCTAssertEqual(ToolWindow.sessions.shortcut, "8")
         XCTAssertEqual(ToolWindowLayout()[.left], .files, "the left side still opens on the project")

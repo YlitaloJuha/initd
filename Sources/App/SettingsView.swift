@@ -24,6 +24,7 @@ struct SettingsView: View {
     /// The parts of Settings, listed on the left; the one shown is remembered.
     enum Pane: String, CaseIterable, Identifiable {
         case look, agents, workspace, checks
+        case keymap
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -31,6 +32,7 @@ struct SettingsView: View {
             case .agents: return "Agents"
             case .workspace: return "Workspace"
             case .checks: return "Checks"
+            case .keymap: return "Keymap"
             }
         }
         var symbol: String {
@@ -39,6 +41,7 @@ struct SettingsView: View {
             case .agents: return "text.bubble"
             case .workspace: return "folder"
             case .checks: return "exclamationmark.triangle"
+            case .keymap: return "keyboard"
             }
         }
     }
@@ -80,6 +83,7 @@ struct SettingsView: View {
             case .agents: agentsSection
             case .workspace: workspaceSection
             case .checks: checksSection
+            case .keymap: KeymapPane() // KeymapPane.swift
             }
         }
     }

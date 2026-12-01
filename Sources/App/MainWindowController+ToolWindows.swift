@@ -120,9 +120,11 @@ extension MainWindowController {
     @objc func toggleBrowserTool(_ sender: Any?) { toggleTool(.browser) }
     @objc func toggleRunTool(_ sender: Any?) { toggleTool(.run) }
     @objc func toggleProblemsTool(_ sender: Any?) { toggleTool(.problems) }
+    @objc func toggleFindInFilesTool(_ sender: Any?) { toggleTool(.findInFiles) }
 
     static func toggleAction(for tool: ToolWindow) -> Selector {
         switch tool {
+        case .findInFiles: return #selector(toggleFindInFilesTool(_:))
         case .sessions: return #selector(toggleSessionsTool(_:))
         case .files: return #selector(toggleProjectTool(_:))
         case .changes: return #selector(toggleCommitTool(_:))
@@ -150,11 +152,13 @@ extension MainWindowController {
         case .changes: return .changes
         case .branches: return .branches
         case .pullRequests: return .pullRequests
+        case .findInFiles: return .findInFiles
         }
     }
 
     private static func mode(for tool: ToolWindow) -> WorkspaceStore.SidebarMode? {
         switch tool {
+        case .findInFiles: return .findInFiles
         case .sessions: return .sessions
         case .files: return .files
         case .changes: return .changes

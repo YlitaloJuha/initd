@@ -7,6 +7,8 @@ import Foundation
 enum ToolWindow: String, CaseIterable, Codable {
     // Left of the conversation.
     case sessions, files, changes, branches, pullRequests
+    /// Find in Files (⇧⌘F), on the left as VS Code's search is: results stay beside the code as you open them.
+    case findInFiles
     // Right of the conversation.
     case editor, pins, browser
     // Below the conversation.
@@ -17,6 +19,7 @@ enum ToolWindow: String, CaseIterable, Codable {
     var side: Side {
         switch self {
         case .sessions, .files, .changes, .branches, .pullRequests: return .left
+        case .findInFiles: return .left
         case .editor, .pins, .browser: return .right
         case .run, .problems: return .bottom
         }
@@ -30,6 +33,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .changes: return "Commit"
         case .branches: return "Branches"
         case .pullRequests: return "Pull Requests"
+        case .findInFiles: return "Find in Files"
         case .editor: return "Editor"
         case .pins: return "Pins"
         case .browser: return "Browser"
@@ -46,6 +50,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .changes: return "smallcircle.filled.circle" // a commit on its line (IconArt's commit)
         case .branches: return "arrow.triangle.branch"
         case .pullRequests: return "arrow.triangle.pull"
+        case .findInFiles: return "magnifyingglass"
         case .editor: return "doc.text"
         case .pins: return "pin"
         case .browser: return "globe"
@@ -117,6 +122,7 @@ extension ToolWindow {
         case .pullRequests: return "7"
         case .branches: return "9"
         case .changes: return "0"
+        case .findInFiles: return "" // every digit is taken; Edit ▸ Find in Files… is ⇧⌘F
         }
     }
 }

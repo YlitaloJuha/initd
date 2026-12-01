@@ -79,6 +79,7 @@ extension ReaderViewController {
     /// The gutter marks of a file against the last commit, worked out off the main thread: when it shows, and after
     /// it is saved (`lines` counts a new file's lines; nil counts the text shown).
     func refreshGutter(for tab: ReaderTab, lines: Int? = nil) {
+        ReaderBlame.of(self).refresh() // View ▸ Git Blame (ReaderBlame.swift)
         gutter = nil
         gutterToken += 1
         guard tab.kind == .file, document.isCode, let repo, let relative = rootPath.flatMap({ ReaderPaths.relative(tab.path, to: $0) }) else { return }

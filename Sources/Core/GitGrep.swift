@@ -52,8 +52,13 @@ enum GitGrep {
     /// Searches in the background and yields what it finds in batches. Cancelling the task that reads the stream
     /// (or dropping the stream) stops git at once.
     static func search(_ text: String, in root: URL, skipping: Set<String>, limit: Int = GitGrep.limit) -> AsyncStream<Event> {
+        stream(arguments(for: text, skipping: skipping), in: root, limit: limit)
+    }
+
+    /// Runs a `git grep -n -z` (Find in Files builds its own arguments) and yields its lines in batches, as `search`.
+    static func stream(_ arguments: [String], in root: URL, limit: Int) -> AsyncStream<Event> {
         AsyncStream { continuation in
-            let process = Subprocess.process(arguments(for: text, skipping: skipping), in: root)
+            let process = Subprocess.process(arguments, in: root)
             let pipe = Pipe()
             process.standardOutput = pipe
             let stopped = Flag()
@@ -101,6 +106,14 @@ enum GitGrep {
                 continuation.finish()
             }
         }
+    }
+
+    /// The files a `git grep -l -z` lists, every one with no limit (Replace All). Nil when git failed; empty when
+    /// nothing matched. Blocks: call it off the main thread.
+    static func files(_ arguments: [String], in root: URL) -> [String]? {
+        let result = Subprocess.run(arguments, in: root)
+        guard result.status == 0 || result.status == 1 else { return nil } // 1 only means "no matches"
+        return result.output.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
     }
 
     /// The line as shown in a row: leading space trimmed, at most `width` characters, the match kept in view. Returns

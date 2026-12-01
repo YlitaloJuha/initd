@@ -30,6 +30,7 @@ enum MainMenu {
         main.addItem(helpItem)
         NSApp.helpMenu = helpMenu // gives the built-in search over every menu item
 
+        MainActor.assumeIsolated { KeymapStore.shared.install(on: main) } // the user's own shortcuts (Settings ▸ Keymap)
         return main
     }
 
@@ -50,8 +51,8 @@ enum MainMenu {
     private static func file(_ m: NSMenu) {
         add(m, "Open Workspace…", #selector(AppDelegate.openWorkspace(_:)), "o")
         m.addItem(.separator())
-        // The file selected in the explorer.
-        add(m, "Run", #selector(MainWindowController.runSelectedFile(_:)), "r", [.command, .shift])
+        // The file selected in the explorer: ⌃⇧R, JetBrains' run-what-is-selected (⇧⌘R is Replace in Files).
+        add(m, "Run", #selector(MainWindowController.runSelectedFile(_:)), "r", [.control, .shift])
         add(m, "Run with Parameters…", #selector(MainWindowController.runSelectedFileWithParameters(_:)), "r", [.command, .shift, .option])
         // The toolbar's run widget: the chosen run configuration (⌃R, as in JetBrains IDEs).
         add(m, "Run Configuration", #selector(MainWindowController.runConfiguration(_:)), "r", [.control])
@@ -87,6 +88,10 @@ enum MainMenu {
         for (title, action, key, modifiers) in finds {
             add(m, title, #selector(NSTextView.performFindPanelAction(_:)), key, modifiers).tag = action.rawValue
         }
+        m.addItem(.separator())
+        // Every file of the repo, in the Find in Files tool window: ⇧⌘F and ⇧⌘R, as in JetBrains IDEs.
+        add(m, "Find in Files…", #selector(MainWindowController.findInFiles(_:)), "f", [.command, .shift])
+        add(m, "Replace in Files…", #selector(MainWindowController.replaceInFiles(_:)), "r", [.command, .shift])
     }
 
     private static func view(_ m: NSMenu) {
@@ -106,6 +111,7 @@ enum MainMenu {
         m.addItem(.separator())
         add(m, "Word Wrap", #selector(MainWindowController.toggleWordWrap(_:)), "z", [.option]) // ⌥Z, as in VS Code
         add(m, "Markdown Source", #selector(MainWindowController.toggleMarkdownSource(_:)))
+        add(m, "Git Blame", #selector(MainWindowController.toggleBlame(_:))) // JetBrains' Annotate with Git Blame
         m.addItem(.separator())
         add(m, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
     }

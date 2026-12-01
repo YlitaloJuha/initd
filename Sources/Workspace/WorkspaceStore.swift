@@ -40,7 +40,10 @@ final class WorkspaceStore: ObservableObject {
     }
 
     /// The left tool window's content: Agent Sessions, Project (files), Commit (changes), Branches or Pull Requests.
-    enum SidebarMode: Hashable { case sessions, files, changes, branches, pullRequests }
+    enum SidebarMode: Hashable {
+        case sessions, files, changes, branches, pullRequests
+        case findInFiles
+    }
 
     private static let rootKey = "workspaceRoot"
 

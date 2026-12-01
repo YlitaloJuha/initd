@@ -29,12 +29,14 @@ extension MainWindowController {
 
     /// The first area that knows the action takes it.
     private func runLaunchAction(_ name: String, _ argument: String) {
-        // "settings", or "settings:<pane>" (look, agents, workspace, checks) to open on that pane.
+        // "settings", or "settings:<pane>" (look, agents, workspace, checks, keymap) to open on that pane.
         if name == "settings" {
             if !argument.isEmpty { UserDefaults.standard.set(argument, forKey: Settings.pane) }
             NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
             return
         }
+        // Find in Files, Git Blame and Settings ▸ Keymap, each in its own file.
+        if findInFilesLaunchAction(name, argument) || blameLaunchAction(name, argument) || keymapLaunchAction(name, argument) { return }
         let areas = [chatLaunchAction, filesLaunchAction, readerLaunchAction, gitLaunchAction, overviewLaunchAction, paletteLaunchAction, problemsLaunchAction, glimLaunchAction, firstLaunchAction, toolWindowLaunchAction,
                      pullRequestsLaunchAction, sessionTreeLaunchAction, detailsLaunchAction, composerLaunchAction]
         for area in areas where area(name, argument) { return }

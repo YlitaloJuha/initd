@@ -21,11 +21,13 @@ struct SidebarView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    // Agent Sessions has buttons in its header, so it draws its own.
-                    if store.mode != .sessions { ToolHeader(Self.title(store.mode)) }
+                    // Agent Sessions and Find in Files have buttons in their headers, so they draw their own.
+                    if store.mode != .sessions, store.mode != .findInFiles { ToolHeader(Self.title(store.mode)) }
                     switch store.mode {
                     case .sessions:
                         SessionsPanel(store: store)
+                    case .findInFiles:
+                        FindInFilesPanel(store: store)
                     case .branches:
                         BranchesPanel(store: store)
                     case .pullRequests:
@@ -61,6 +63,7 @@ struct SidebarView: View {
         case .changes: return ToolWindow.changes.title
         case .branches: return ToolWindow.branches.title
         case .pullRequests: return ToolWindow.pullRequests.title
+        case .findInFiles: return ToolWindow.findInFiles.title
         }
     }
 }
