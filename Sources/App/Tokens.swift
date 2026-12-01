@@ -93,10 +93,6 @@ enum Metric {
     static let breadcrumb: CGFloat = 22
     /// The narrowest the path under the tabs is shown at; with less room it steps out of the row.
     static let breadcrumbMinimum: CGFloat = 48
-    /// The lasting sideways scroll bar under unwrapped code (`HorizontalScrollBar`): its height, and its knob's
-    /// shortest length so a very wide file still has something to grab.
-    static let scrollBarHeight: CGFloat = 8
-    static let scrollKnobMinimum: CGFloat = 24
     /// The viewer header when there are no tabs, and the browser address bar.
     static let viewerBar: CGFloat = 32
     /// Reader tabs: the narrowest and widest a tab gets, and the close slot at its end.
