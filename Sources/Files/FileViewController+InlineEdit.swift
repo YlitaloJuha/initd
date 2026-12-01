@@ -50,7 +50,7 @@ extension FileViewController {
     /// `path` is the file as the model sees it, relative to its repo.
     func startInlineEdit(path: String, language: String?) {
         guard canInlineEdit, let buffer, let storage = textView.textStorage else { return }
-        let lines = TextLines.split(storage.string)
+        let lines = VersionLines.split(storage.string)
         let target = InlineEdit.target(in: storage.string, selection: textView.selectedRange())
         let bar = InlineEditBar(inset: textView.textContainerInset.width + (textView.textContainer?.lineFragmentPadding ?? 0))
         bar.document = textView
@@ -88,7 +88,7 @@ extension FileViewController {
     private func call(_ session: InlineEditSession) {
         session.task?.cancel()
         clearProposal(session)
-        let lines = TextLines.split(session.buffer.storage.string)
+        let lines = VersionLines.split(session.buffer.storage.string)
         guard let request = InlineEdit.request(path: session.path, language: session.language, lines: lines, target: session.target,
                                                instruction: session.instruction, earlier: session.earlier) else {
             session.bar.set(.failed("These lines are too long to send."))
@@ -186,7 +186,7 @@ extension FileViewController {
     /// Accept: the proposed lines replace the old ones as one undo step. The file stays unsaved until saved.
     func acceptInlineEdit() {
         guard let session = inlineEdit, let proposal = session.proposal, let storage = textView.textStorage, storage === session.buffer.storage else { return }
-        let lines = TextLines.split(storage.string)
+        let lines = VersionLines.split(storage.string)
         // The lines are held while the bar is up; should they have changed anyway (an undo), nothing is put in blind.
         guard proposal.target.upperBound <= lines.count, Array(lines[proposal.target]) == proposal.original else {
             session.bar.set(.failed("These lines changed. Ask again."))

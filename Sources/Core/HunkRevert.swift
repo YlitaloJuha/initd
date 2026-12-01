@@ -38,7 +38,7 @@ enum HunkRevert {
         return sides
     }
 
-    /// The edit that reverts `hunk` in a text split by `TextLines.split`, or nil when its lines are not there.
+    /// The edit that reverts `hunk` in a text split by `VersionLines.split`, or nil when its lines are not there.
     static func edit(_ hunk: DiffHunk, in text: [String]) -> TextEdit? {
         let sides = sides(hunk)
         // git numbers an empty side by the line before it: "+4,0" is after line 4, which is index 4.
@@ -60,7 +60,7 @@ enum HunkRevert {
 
     /// The text with `hunk` reverted, or nil when its lines are not there any more.
     static func revert(_ hunk: DiffHunk, in text: String) -> String? {
-        edit(hunk, in: TextLines.split(text)).map { $0.applied(to: text) }
+        edit(hunk, in: VersionLines.split(text)).map { $0.applied(to: text) }
     }
 
     enum WriteBack: Equatable {

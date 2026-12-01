@@ -8,10 +8,10 @@ final class InlineEditTests: XCTestCase {
 
     func testLinesSplitAndJoinGiveTheSameTextWhateverTheLineEndings() {
         for text in ["", "a", "a\n", "a\nb", "a\r\nb\r\n", "\n\n", "x\ry\n", "é🙂\nz"] {
-            XCTAssertEqual(TextLines.join(TextLines.split(text)), text, text.debugDescription)
+            XCTAssertEqual(VersionLines.join(VersionLines.split(text)), text, text.debugDescription)
         }
-        XCTAssertEqual(TextLines.split("a\r\nb\r\n"), ["a\r", "b\r", ""], "a CRLF line keeps its \\r")
-        XCTAssertEqual(TextLines.starts(["ab", "", "🙂"]), [0, 3, 4, 7], "UTF-16 units, one break after each line")
+        XCTAssertEqual(VersionLines.split("a\r\nb\r\n"), ["a\r", "b\r", ""], "a CRLF line keeps its \\r")
+        XCTAssertEqual(VersionLines.starts(["ab", "", "🙂"]), [0, 3, 4, 7], "UTF-16 units, one break after each line")
     }
 
     /// Every way of replacing lines gives the text the lines would join to.
@@ -19,12 +19,12 @@ final class InlineEditTests: XCTestCase {
         let texts = ["", "a", "a\n", "a\nb", "a\nb\n", "a\nb\nc", "a\r\nb\r\nc\r\n", "🙂\nb\n\nd"]
         let news: [[String]] = [[], ["x"], ["x", "y"], [""], ["x", ""]]
         for text in texts {
-            let lines = TextLines.split(text)
+            let lines = VersionLines.split(text)
             for a in 0...lines.count {
                 for b in a...lines.count {
                     for new in news {
                         let edit = TextEdit.replacing(lines: a..<b, of: lines, with: new)
-                        let expected = TextLines.join(Array(lines[..<a]) + new + Array(lines[b...]))
+                        let expected = VersionLines.join(Array(lines[..<a]) + new + Array(lines[b...]))
                         XCTAssertEqual(edit.applied(to: text), expected, "\(text.debugDescription) \(a)..<\(b) with \(new)")
                     }
                 }
@@ -71,18 +71,18 @@ final class InlineEditTests: XCTestCase {
         var text = new
         // From the bottom up, so the hunks above keep their places.
         for hunk in LineDiff.hunks(old: old, new: new).reversed() {
-            text = hunk.revert(in: TextLines.split(text)).applied(to: text)
+            text = hunk.revert(in: VersionLines.split(text)).applied(to: text)
         }
         XCTAssertEqual(text, old)
         // One hunk alone touches only its lines.
         let second = LineDiff.hunks(old: old, new: new)[1]
-        XCTAssertEqual(second.revert(in: TextLines.split(new)).applied(to: new), "added\nkeep\nold 1\nold 2\nkeep\nkeep\nkeep\nlast\n")
+        XCTAssertEqual(second.revert(in: VersionLines.split(new)).applied(to: new), "added\nkeep\nold 1\nold 2\nkeep\nkeep\nkeep\nlast\n")
     }
 
     func testFinalLineBreakChangesAreAHunk() {
         let hunks = LineDiff.hunks(old: "a\nb", new: "a\nb\n")
         XCTAssertEqual(hunks.count, 1)
-        XCTAssertEqual(hunks[0].revert(in: TextLines.split("a\nb\n")).applied(to: "a\nb\n"), "a\nb")
+        XCTAssertEqual(hunks[0].revert(in: VersionLines.split("a\nb\n")).applied(to: "a\nb\n"), "a\nb")
     }
 
     func testVeryDifferentLongTextsAreOneHunk() {
@@ -109,14 +109,14 @@ final class InlineEditTests: XCTestCase {
 
     func testRevertingAGitHunkInTheCurrentText() throws {
         let old = (1...20).map { "line \($0)" }.joined(separator: "\n") + "\n"
-        var newLines = TextLines.split(old)
+        var newLines = VersionLines.split(old)
         newLines[4] = "line five, changed"
         newLines.insert("inserted", at: 15)
-        let new = TextLines.join(newLines)
+        let new = VersionLines.join(newLines)
         let files = DiffModel.parse(try gitDiff(old: old, new: new, context: 3))
         XCTAssertEqual(files.first?.hunks.count, 2)
         let hunks = try XCTUnwrap(files.first?.hunks)
-        XCTAssertEqual(HunkRevert.revert(hunks[0], in: new), TextLines.join(newLines.enumerated().map { $0.offset == 4 ? "line 5" : $0.element }))
+        XCTAssertEqual(HunkRevert.revert(hunks[0], in: new), VersionLines.join(newLines.enumerated().map { $0.offset == 4 ? "line 5" : $0.element }))
         XCTAssertEqual(HunkRevert.revert(hunks[1], in: new).flatMap { HunkRevert.revert(hunks[0], in: $0) }, old)
     }
 
@@ -145,11 +145,11 @@ final class InlineEditTests: XCTestCase {
     /// The editor's diff is one hunk of the whole file; each change in it reverts on its own.
     func testChangeBlocksOfAWholeFileHunkRevertOneByOne() throws {
         let old = (1...30).map { "line \($0)" }.joined(separator: "\n") + "\n"
-        var lines = TextLines.split(old)
+        var lines = VersionLines.split(old)
         lines[2] = "changed 3"
         lines.remove(at: 12)
         lines.insert("new near the end", at: 25)
-        let new = TextLines.join(lines)
+        let new = VersionLines.join(lines)
         let file = try XCTUnwrap(DiffModel.parse(try gitDiff(old: old, new: new, context: 100_000)).first)
         XCTAssertEqual(file.hunks.count, 1)
         let blocks = DiffHunks.changeBlocks(file)
@@ -225,7 +225,7 @@ final class InlineEditTests: XCTestCase {
     // MARK: Edit with Claude: the call
 
     func testRequestNamesTheFileTheLinesAndTheInstruction() throws {
-        let lines = TextLines.split("export function lineTotal(price: number, quantity: number): number {\n  return Math.round(price * quantity * 100) / 100;\n}\n")
+        let lines = VersionLines.split("export function lineTotal(price: number, quantity: number): number {\n  return Math.round(price * quantity * 100) / 100;\n}\n")
         let request = try XCTUnwrap(InlineEdit.request(path: "src/cart.ts", language: "TypeScript", lines: lines, target: 1..<2, instruction: "  use toFixed  "))
         XCTAssertEqual(request.job, "inline-edit")
         XCTAssertEqual(request.options.model, OneShot.model, "a full model id")
@@ -273,13 +273,13 @@ final class InlineEditTests: XCTestCase {
     }
 
     func testProposalAgainstTheLinesItReplaces() {
-        let file = TextLines.split("head\nold a\nsame\nold b\ntail\n")
+        let file = VersionLines.split("head\nold a\nsame\nold b\ntail\n")
         let proposal = InlineProposal(target: 1..<4, original: Array(file[1..<4]), replacement: ["new a", "same", "old b", "extra"])
         XCTAssertEqual(proposal.removedLines, [1])
         XCTAssertEqual(proposal.insertions.map(\.afterLine), [1, 3])
         XCTAssertEqual(proposal.insertions.map(\.lines), [["new a"], ["extra"]])
         XCTAssertEqual(proposal.summary, "+2 −1")
-        XCTAssertEqual(proposal.edit(in: file).applied(to: TextLines.join(file)), "head\nnew a\nsame\nold b\nextra\ntail\n")
+        XCTAssertEqual(proposal.edit(in: file).applied(to: VersionLines.join(file)), "head\nnew a\nsame\nold b\nextra\ntail\n")
 
         let insertion = InlineProposal(target: 0..<0, original: [], replacement: ["first"])
         XCTAssertEqual(insertion.insertions.map(\.afterLine), [-1], "before the first line")

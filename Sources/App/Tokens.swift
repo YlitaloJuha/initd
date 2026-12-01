@@ -177,6 +177,8 @@ enum Metric {
     static let squiggleDrop: CGFloat = 2
     /// A line number column in a list of code lines (the Usages tool window): five digits, right-aligned.
     static let lineNumberColumn: CGFloat = 40
+    /// The width of each caret drawn while the editor has several (the system draws a single one itself).
+    static let caretWidth: CGFloat = 2
 
     static let buttonCompact: CGFloat = 24
     static let button: CGFloat = 28

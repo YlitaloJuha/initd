@@ -63,8 +63,10 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     /// The row of the change last moved to with the previous and next change buttons (F7, ⇧F7).
     private var diffRow: Int?
 
-    private let scrollView = NSTextView.scrollableTextView()
+    private let scrollView = CodeTextView.scrollableTextView()
     var textView: NSTextView { scrollView.documentView as! NSTextView }
+    /// The same view, with the editing commands: several carets, brackets, comments and line moves.
+    var codeView: CodeTextView { scrollView.documentView as! CodeTextView }
     /// The storage for everything that is not edited (prose, diffs, read-only files). Held here, as each buffer
     /// is held by its owner: a layout manager does not keep its text storage alive.
     private var readOnlyStorage: NSTextStorage?
@@ -320,6 +322,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
             (scrollView.verticalRulerView as? LineNumberRuler)?.textStorageChanged()
         }
         textView.isEditable = buffer != nil
+        codeView.buffer = buffer
     }
 
     /// Code being edited: the buffer's own storage, caret and undo.

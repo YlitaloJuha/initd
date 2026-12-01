@@ -30,8 +30,8 @@ enum InlineEdit {
     /// that ends at the start of a line leaving that line out. No selection: the caret's line. On the empty last line
     /// after a final line break, the edit inserts before it, so the break stays.
     static func target(in text: String, selection: NSRange) -> Range<Int> {
-        let lines = TextLines.split(text)
-        let starts = TextLines.starts(lines)
+        let lines = VersionLines.split(text)
+        let starts = VersionLines.starts(lines)
         func line(at offset: Int) -> Int {
             // The last line that starts at or before the offset.
             var low = 0, high = lines.count - 1

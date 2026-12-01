@@ -3,7 +3,7 @@ import Foundation
 /// A text as lines, for comparing two versions of it. It is split at `\n` only, so a CRLF line keeps its `\r` and
 /// joining the lines with `\n` gives back the very same text; a text that ends with a line break has an empty last
 /// line (the one an editor shows after the final break, without a number).
-enum TextLines {
+enum VersionLines {
     static func split(_ text: String) -> [String] {
         // NSString splits on UTF-16 units; a Swift `Character` split would read `\r\n` as one character and miss it.
         (text as NSString).components(separatedBy: "\n")
@@ -37,14 +37,14 @@ struct TextEdit: Equatable {
         (text as NSString).replacingCharacters(in: range, with: replacement)
     }
 
-    /// The edit that replaces lines `lines` of a text (as `TextLines.split` gives them) with `new`. Joining the lines
+    /// The edit that replaces lines `lines` of a text (as `VersionLines.split` gives them) with `new`. Joining the lines
     /// before, `new` and the lines after with `\n` gives the result, byte for byte, whatever the line endings.
     static func replacing(lines: Range<Int>, of text: [String], with new: [String]) -> TextEdit {
         let count = text.count
         let a = min(max(lines.lowerBound, 0), count), b = min(max(lines.upperBound, a), count)
-        let starts = TextLines.starts(text)
+        let starts = VersionLines.starts(text)
         let length = starts[count] - 1
-        let joined = TextLines.join(new)
+        let joined = VersionLines.join(new)
         if a < b {
             if b < count {
                 return TextEdit(range: NSRange(location: starts[a], length: starts[b] - starts[a]), replacement: new.isEmpty ? "" : joined + "\n")
@@ -63,7 +63,7 @@ struct TextEdit: Equatable {
 }
 
 /// One place where two versions of a text differ: lines `old` of the old version became lines `new` of the new one
-/// (0-based line indexes, as `TextLines.split` counts them). An empty range is lines added or deleted at that place.
+/// (0-based line indexes, as `VersionLines.split` counts them). An empty range is lines added or deleted at that place.
 struct LineHunk: Equatable {
     enum Kind: Equatable { case added, deleted, modified }
 
@@ -120,7 +120,7 @@ enum LineDiff {
     static let detailLimit = 20_000
 
     static func hunks(old: String, new: String) -> [LineHunk] {
-        hunks(old: TextLines.split(old), new: TextLines.split(new))
+        hunks(old: VersionLines.split(old), new: VersionLines.split(new))
     }
 
     static func hunks(old: [String], new: [String]) -> [LineHunk] {

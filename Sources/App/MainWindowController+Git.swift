@@ -162,6 +162,7 @@ extension MainWindowController: NSMenuItemValidation {
     /// Every other item stays enabled, as it was before this check existed.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let decided = validateReaderMenuItem(item) { return decided }
+        if let decided = validateCodeEditingMenuItem(item) { return decided }
         if let decided = validateFilesMenuItem(item) { return decided }
         if let decided = validateToolWindowMenuItem(item) { return decided }
         if let decided = validateEditorToolsMenuItem(item) { return decided } // Find in Files, Git Blame

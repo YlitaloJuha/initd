@@ -120,7 +120,7 @@ extension ReaderViewController {
     func revertGutterHunk(_ index: Int) {
         guard let hunks = currentHunks(), hunks.indices.contains(index) else { return }
         closeHunkPeek()
-        let edit = hunks[index].revert(in: TextLines.split(shownText))
+        let edit = hunks[index].revert(in: VersionLines.split(shownText))
         guard document.apply(edit, actionName: "Revert Change") else { return NSSound.beep() }
         document.textView.setSelectedRange(NSRange(location: min(edit.range.location, document.textView.string.utf16.count), length: 0))
         document.textView.scrollRangeToVisible(document.textView.selectedRange())
@@ -215,7 +215,7 @@ extension ReaderViewController {
     /// The revert as an unsaved edit of the file's tab, which then comes to the front at that place.
     private func revertInTab(_ hunk: DiffHunk, buffer: EditBuffer, repo: Repo) {
         let text = buffer.storage.string
-        guard let edit = HunkRevert.edit(hunk, in: TextLines.split(text)) else {
+        guard let edit = HunkRevert.edit(hunk, in: VersionLines.split(text)) else {
             return cannotRevert("Those lines changed in the tab since, so the hunk can't be reverted on its own.")
         }
         if document.buffer === buffer { document.apply(edit, actionName: "Revert Hunk") } else { buffer.apply(edit, actionName: "Revert Hunk") }

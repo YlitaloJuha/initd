@@ -76,6 +76,7 @@ enum MainMenu {
         add(m, "Copy", #selector(NSText.copy(_:)), "c")
         add(m, "Paste", #selector(NSText.paste(_:)), "v")
         add(m, "Select All", #selector(NSText.selectAll(_:)), "a")
+        codeEditing(m)
         m.addItem(.separator())
         // The find bar of whatever has focus: the conversation, a file in the reader. Each item's tag is its action.
         let finds: [(String, NSTextFinder.Action, String, NSEvent.ModifierFlags)] = [
@@ -94,6 +95,36 @@ enum MainMenu {
         add(m, "Replace in Files…", #selector(MainWindowController.replaceInFiles(_:)), "r", [.command, .shift])
         // ⌘I, as VS Code's inline chat: ⌘K is the palette here.
         add(m, "Edit with Claude…", #selector(MainWindowController.editWithClaude(_:)), "i")
+    }
+
+    /// Shortcuts that mean something else in other text: ⌘⌫ deletes to the line start, ⌥⇧↑ ↓ select to a
+    /// paragraph's edge. A disabled menu item still takes its key, so these are on their items only while a file
+    /// being edited has the keyboard (`CodeTextView.keyboardChanged`).
+    private static var editorKeys: [(item: NSMenuItem, key: String)] = []
+
+    /// Editing the file in front, with JetBrains' shortcuts: ⌘/, ⌘D, ⌘⌫, ⌥⇧↑ ↓, ⌃G, ⌃⌘G; VS Code's ⌥⌘↑ ↓ adds a caret.
+    private static func codeEditing(_ m: NSMenu) {
+        m.addItem(.separator())
+        add(m, "Toggle Line Comment", #selector(MainWindowController.toggleLineComment(_:)), "/")
+        add(m, "Duplicate Line or Selection", #selector(MainWindowController.duplicateLineOrSelection(_:)), "d")
+        let editorOnly = [
+            add(m, "Delete Line", #selector(MainWindowController.deleteLines(_:)), "\u{7F}"), // ⌫, what the Delete key types
+            add(m, "Move Line Up", #selector(MainWindowController.moveLinesUp(_:)), "\u{F700}", [.option, .shift]),
+            add(m, "Move Line Down", #selector(MainWindowController.moveLinesDown(_:)), "\u{F701}", [.option, .shift]),
+        ]
+        editorKeys = editorOnly.map { ($0, $0.keyEquivalent) }
+        editorOnly.forEach { $0.keyEquivalent = "" }
+        NotificationCenter.default.addObserver(forName: CodeTextView.keyboardChanged, object: nil, queue: .main) { note in
+            let on = (note.object as? CodeTextView)?.hasKeyboard == true
+            for (item, key) in editorKeys { item.keyEquivalent = on ? key : "" }
+        }
+        m.addItem(.separator())
+        add(m, "Add Next Occurrence", #selector(MainWindowController.addNextOccurrence(_:)), "g", [.control])
+        add(m, "Select All Occurrences", #selector(MainWindowController.selectAllOccurrences(_:)), "g", [.control, .command])
+        // No keys by default: ⌥⌘↑ ↓ are Previous and Next Usage, as in JetBrains (whose caret keys, ⌥⌥↑ ↓, a menu can't
+        // hold). Settings ▸ Keymap can give them some.
+        add(m, "Add Caret Above", #selector(MainWindowController.addCaretAbove(_:)), "")
+        add(m, "Add Caret Below", #selector(MainWindowController.addCaretBelow(_:)), "")
     }
 
     private static func view(_ m: NSMenu) {
