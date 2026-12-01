@@ -146,6 +146,8 @@ enum MainMenu {
         add(m, "Markdown Source", #selector(MainWindowController.toggleMarkdownSource(_:)))
         add(m, "Git Blame", #selector(MainWindowController.toggleBlame(_:))) // JetBrains' Annotate with Git Blame
         add(m, "Show File History", #selector(MainWindowController.showFileHistory(_:))) // JetBrains' Git ▸ Show History
+        // JetBrains' Recent Changes (⌥⇧C there): no key here, since ⌥⇧C types Ç in the composer.
+        add(m, "Recent Changes", #selector(MainWindowController.showRecentChanges(_:)))
         m.addItem(.separator())
         // Editor groups: ⌘\ as in VS Code; ⌃⌘← and → move the tab in front across (⌃⇧⌘ moves it along its strip).
         add(m, "Split Right", #selector(MainWindowController.splitEditorRight(_:)), "\\")

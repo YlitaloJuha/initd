@@ -143,9 +143,10 @@ extension ReaderViewController {
     }
 
     /// Writes a buffer to its file. Nothing is written while the file on disk is not what was last read or written
-    /// (`SaveCheck`): the bar then asks first. Returns true when the file was written.
+    /// (`SaveCheck`): the bar then asks first. Returns true when the file was written. Local history keeps the file
+    /// as it was and as saved, under `action` (a replace or a revert saves too).
     @discardableResult
-    func save(_ buffer: EditBuffer) -> Bool {
+    func save(_ buffer: EditBuffer, as action: LocalAction = .saved) -> Bool {
         let url = URL(fileURLWithPath: buffer.path)
         let disk = try? Data(contentsOf: url)
         if SaveCheck.decide(base: buffer.base, disk: disk) == .conflict {
@@ -165,6 +166,7 @@ extension ReaderViewController {
             return false
         }
         buffer.markSaved(data)
+        LocalHistoryRecorder.shared.record(buffer.path, action, before: disk, after: data)
         forgetLoaded(buffer.path)
         updateDiskBar()
         if let tab = state.active, tab.path == buffer.path, tab.kind == .file { refreshGutter(for: tab) }
@@ -242,7 +244,10 @@ extension ReaderViewController {
     /// with nothing unsaved, which is let go); false when the change was ours, or unsaved edits wait for the user.
     func diskChanged(_ path: String) -> Bool {
         guard let buffer = buffers[path] else { return true }
+        let before = buffer.base
         let decision = checkDisk(buffer)
+        // Changed elsewhere: local history keeps it, with the file as the editor last had it.
+        if decision != .none { LocalHistoryRecorder.shared.recordDisk(path, LocalAction(kind: .outside), before: before) }
         switch decision {
         case .reload:
             buffers[path] = nil

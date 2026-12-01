@@ -191,8 +191,12 @@ extension ReaderViewController {
             let root = repo.url
             Task { @MainActor in
                 let outcome = await Task.detached(priority: .userInitiated) { () -> HunkRevert.WriteBack in
-                    guard viaGit else { return HunkRevert.writeBack(hunk, to: url) }
-                    return TurnGit.revert(patch: patch, root: root).ok ? .written : .changedSince
+                    let before = try? Data(contentsOf: url)
+                    let outcome = viaGit ? (TurnGit.revert(patch: patch, root: root).ok ? .written : .changedSince) : HunkRevert.writeBack(hunk, to: url)
+                    if outcome == .written { // local history keeps the file as it was and as it is now
+                        LocalHistoryRecorder.shared.recordDisk(url.path, LocalAction(kind: .revert, detail: "Reverted a hunk"), before: before)
+                    }
+                    return outcome
                 }.value
                 guard let self else { return }
                 switch outcome {

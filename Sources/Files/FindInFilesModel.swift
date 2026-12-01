@@ -76,7 +76,12 @@ final class FindInFilesModel: ObservableObject {
     private func buffers() -> [String: EditBuffer] { controller?.reader.buffers ?? [:] }
 
     /// Saves a buffer through the editor's own rules (`SaveCheck`); false when it did not write.
-    private func save(_ buffer: EditBuffer) -> Bool { controller?.reader.save(buffer) ?? false }
+    private func save(_ buffer: EditBuffer, as action: LocalAction) -> Bool { controller?.reader.save(buffer, as: action) ?? false }
+
+    /// How local history names this replace.
+    private var replaceAction: LocalAction {
+        LocalAction(kind: .replace, detail: LocalHistory.replaceDetail(find: query.text, with: replacement))
+    }
 
     /// Asks before Replace All, as a sheet on the window.
     private func confirm(_ title: String, _ detail: String, done: @escaping (Bool) -> Void) {
@@ -385,6 +390,7 @@ final class FindInFilesModel: ObservableObject {
         var changes: [ReplaceRecord.Change] = []
         var skipped = 0, leftUnsaved = 0, changedMatches = 0
         var diskWork: [(path: String, url: URL, base: Data, data: Data, edits: Int)] = []
+        let action = replaceAction
         for item in planned {
             switch item.source {
             case .buffer(let buffer, let text):
@@ -398,7 +404,7 @@ final class FindInFilesModel: ObservableObject {
                 Self.edit(buffer, item.edits.map { ($0.range, $0.replacement) }, actionName: "Replace in Files")
                 buffer.finishEdit()
                 changedMatches += item.edits.count
-                if !wasDirty, let base, save(buffer), let written = buffer.base {
+                if !wasDirty, let base, save(buffer, as: action), let written = buffer.base {
                     changes.append(.file(path: buffer.path, before: base, after: written))
                 } else {
                     leftUnsaved += 1
@@ -414,6 +420,7 @@ final class FindInFilesModel: ObservableObject {
                 // Only over what was read: anything else changed it since, and would be lost unseen.
                 let disk = try? Data(contentsOf: item.url)
                 guard SaveCheck.decide(base: item.base, disk: disk) == .write, (try? FileSave.write(item.data, to: item.url)) != nil else { return nil }
+                LocalHistoryRecorder.shared.record(item.url.path, action, before: item.base, after: item.data)
                 return (ReaderPaths.normal(item.url.path), item.base, item.data, item.edits)
             }
         }.value
@@ -462,6 +469,8 @@ final class FindInFilesModel: ObservableObject {
                     let url = URL(fileURLWithPath: file.path)
                     guard SaveCheck.decide(base: file.after, disk: try? Data(contentsOf: url)) == .write,
                           (try? FileSave.write(file.before, to: url)) != nil else { return count }
+                    LocalHistoryRecorder.shared.record(file.path, LocalAction(kind: .revert, detail: "Undid Replace in Files"),
+                                                       before: file.after, after: file.before)
                     return count + 1
                 }
             }.value
