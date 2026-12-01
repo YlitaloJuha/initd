@@ -144,8 +144,9 @@ final class ComposerView: NSView, NSTextViewDelegate {
         plusChip.setAccessibilityLabel("Add to the message")
         plusChip.setAccessibilityValue(nil)
         controlRow.orientation = .horizontal
-        controlRow.spacing = Space.xs
-        controlRow.edgeInsets = NSEdgeInsets(top: 0, left: Space.xs, bottom: Space.xs, right: Space.xs)
+        // Room between the menus and from the box's edge, so the row reads as separate controls, not one run of text.
+        controlRow.spacing = Space.s
+        controlRow.edgeInsets = NSEdgeInsets(top: Space.xs, left: Space.s, bottom: Space.s, right: Space.s)
         controlRow.setViews([plusChip, modelChip, effortChip, planChip], in: .leading)
         // Narrow panes truncate the model's name before anything is pushed out of the row.
         modelChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
