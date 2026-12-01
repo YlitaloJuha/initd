@@ -537,7 +537,7 @@ final class FileTreeController: NSObject {
     static func color(forStatus status: String) -> NSColor {
         switch status {
         case "U", "A": return Theme.added
-        case "D": return Theme.removed
+        case "D", "!": return Theme.removed // `!`: a merge conflict
         default: return Theme.modified
         }
     }

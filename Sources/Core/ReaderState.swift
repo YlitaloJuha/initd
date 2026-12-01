@@ -11,7 +11,8 @@ struct ReaderTab: Codable, Equatable {
     /// request): one per file, so opening the same file from another commit or pull request points that tab at it.
     /// `pullRequest` is one pull request's details: its path is `ReaderPaths.pullRequestPath`, not a file.
     /// `transcript` is another app's Claude Code session, read-only: its path is the session's transcript (`.jsonl`).
-    enum Kind: String, Codable { case file, diff, review, compare, pullRequest, transcript }
+    /// `merge` is a conflicted file in the merge view (yours, the result, theirs): its path is the file's.
+    enum Kind: String, Codable { case file, diff, review, compare, pullRequest, transcript, merge }
 
     var kind: Kind
     /// Absolute path of the file.

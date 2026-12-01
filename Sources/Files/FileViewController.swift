@@ -45,6 +45,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     var pullRequestView: ((String) -> NSView?)?
     /// Draws another app's session, read-only, from its transcript's path (`ObservedTranscriptView`).
     var transcriptView: ((String) -> NSView?)?
+    /// The merge view of a conflicted file, from its path (`MergeView`).
+    var mergeView: ((String) -> NSView?)?
     /// A diff's folds or the change it is at moved: the bar above it says where it is.
     var onDiffChanged: (() -> Void)?
     /// A click on a change mark in the gutter (the line, 1-based): the reader shows that change's peek.
@@ -273,6 +275,12 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
                 showHosted(page)
             } else {
                 showMessage(EmptyState(symbol: "eye", title: "This session's transcript is gone", detail: "Claude Code deletes transcripts after 30 days."))
+            }
+        case .merge(let path):
+            if let page = mergeView?(path) {
+                showHosted(page)
+            } else {
+                showMessage(EmptyState(symbol: "arrow.triangle.merge", title: "Nothing to merge here", detail: "Open the file from the Commit tool window's Merge conflicts."))
             }
         case .image(let image, _, _):
             showImage(image)

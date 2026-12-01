@@ -277,7 +277,7 @@ final class BreadcrumbBar: NSView {
     private static func colour(_ letter: String) -> NSColor {
         switch letter {
         case "U", "A": return Theme.added
-        case "D": return Theme.removed
+        case "D", "!": return Theme.removed // `!`: a merge conflict
         default: return Theme.modified
         }
     }

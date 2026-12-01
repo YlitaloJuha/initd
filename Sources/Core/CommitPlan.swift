@@ -40,10 +40,17 @@ enum CommitPlan {
     /// ticked and not amending). Only the ticked files are committed (`git commit -- <paths>` leaves anything else
     /// that was staged where it is); they are added first, so new and deleted files go in too. Amending with nothing
     /// ticked rewrites only the last commit's message.
-    static func commands(message: String, files: [File], ticked: Set<String>, amend: Bool) -> [[String]]? {
+    ///
+    /// `finishing`: git is in the middle of a merge, cherry-pick, revert or rebase. Git then refuses a commit of some
+    /// paths only and an amend: the commit takes everything staged (what the merge brought in and the files marked
+    /// resolved), plus the ticked files, added first.
+    static func commands(message: String, files: [File], ticked: Set<String>, amend: Bool, finishing: Bool = false) -> [[String]]? {
         let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let paths = files.filter { ticked.contains($0.path) }.map(\.path)
         guard !message.isEmpty else { return nil }
+        if finishing {
+            return (paths.isEmpty ? [] : [["add", "--all", "--"] + paths]) + [["commit", "-m", message]]
+        }
         if paths.isEmpty {
             return amend ? [["commit", "--amend", "--only", "-m", message]] : nil
         }

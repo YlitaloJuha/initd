@@ -130,6 +130,9 @@ final class ReaderViewController: NSViewController {
     /// "Changed on disk" above the document, while the file in front has unsaved edits and changed on disk.
     let diskBar = DiskChangeBar()
     var diskBarHeight: NSLayoutConstraint?
+    /// "Merge conflicts" above a file git could not merge (ReaderViewController+Conflicts.swift).
+    let conflictBar = ConflictBar()
+    var conflictBarHeight: NSLayoutConstraint?
     var headingWork: DispatchWorkItem?
 
     // MARK: View
@@ -137,7 +140,7 @@ final class ReaderViewController: NSViewController {
     override func loadView() {
         let root = FlatView(Theme.background)
         addChild(document)
-        for v in [strip, crumbs, diskBar, document.view, commentBar] {
+        for v in [strip, crumbs, conflictBar, diskBar, document.view, commentBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -145,6 +148,8 @@ final class ReaderViewController: NSViewController {
         commentBarHeight = barHeight
         let diskHeight = diskBar.heightAnchor.constraint(equalToConstant: 0)
         diskBarHeight = diskHeight
+        let conflictHeight = conflictBar.heightAnchor.constraint(equalToConstant: 0)
+        conflictBarHeight = conflictHeight
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -154,7 +159,11 @@ final class ReaderViewController: NSViewController {
             crumbs.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             crumbs.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             crumbs.heightAnchor.constraint(equalToConstant: Metric.breadcrumb),
-            diskBar.topAnchor.constraint(equalTo: crumbs.bottomAnchor),
+            conflictBar.topAnchor.constraint(equalTo: crumbs.bottomAnchor),
+            conflictBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            conflictBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            conflictHeight,
+            diskBar.topAnchor.constraint(equalTo: conflictBar.bottomAnchor),
             diskBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             diskBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             diskHeight,
@@ -580,6 +589,7 @@ final class ReaderViewController: NSViewController {
     /// The git letters may change after a refresh of the changes list.
     func refreshDecorations() {
         updateCrumbs()
+        updateConflictBar()
     }
 
     private func item(_ tab: ReaderTab) -> TabStripItem {
@@ -592,6 +602,10 @@ final class ReaderViewController: NSViewController {
             let id = ReaderPaths.pullRequestID(tab.path)
             return TabStripItem(id: tab.id, title: tab.name, suffix: nil, tooltip: pullRequestTitle?(id) ?? "Pull request \(id)",
                                 symbol: "arrow.triangle.pull", isPreview: tab.isPreview, changed: false, deleted: false)
+        }
+        if tab.kind == .merge {
+            return TabStripItem(id: tab.id, title: tab.name, suffix: "merge", tooltip: ReaderPaths.display(tab.path, root: rootPath) + " · resolving conflicts",
+                                symbol: "arrow.triangle.merge", isPreview: false, changed: false, deleted: false)
         }
         if tab.kind == .transcript {
             let title = transcriptTitle?(tab.path) ?? "Session"

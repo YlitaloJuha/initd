@@ -172,6 +172,8 @@ enum Metric {
     static let codeBlockPad: CGFloat = 12
     /// From the right edge of line numbers to the code.
     static let gutterGap: CGFloat = 20
+    /// The merge view's gap between two columns: the curves that join a chunk across them, and its accept arrow.
+    static let mergeDivider: CGFloat = 32
     /// The wavy line under a run's error or warning in code: one wave's length, how deep it goes, and how far
     /// under the baseline it runs.
     static let squigglePeriod: CGFloat = 4

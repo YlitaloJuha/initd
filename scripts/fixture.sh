@@ -3,9 +3,13 @@
 #   <dir>/demo   a project on a feature branch, behind main, with uncommitted changes and a local "remote"
 #                that also holds two colleagues' branches
 #   scripts/fixture.sh <dir>     (the folder is replaced if it exists)
+#   scripts/fixture.sh <dir> merge   (or INITD_FIXTURE=merge): the same, plus a branch, fix/cart-tax, that conflicts
+#                with the current one in src/cart.ts, ready for `-open mergestart:fix/cart-tax` (the usual uncommitted
+#                edit to src/cart.ts is left out, so git can merge)
 set -e
-[ -n "$1" ] || { echo "usage: scripts/fixture.sh <dir>"; exit 2; }
+[ -n "$1" ] || { echo "usage: scripts/fixture.sh <dir> [merge]"; exit 2; }
 ws=$1
+variant=${2:-$INITD_FIXTURE}
 case "$ws" in /|"$HOME"|"$HOME/") echo "refusing to use $ws"; exit 2 ;; esac
 rm -rf "$ws"; mkdir -p "$ws"; ws=$(cd "$ws" && pwd)
 
@@ -278,8 +282,100 @@ EOF
 print '"""Check the release before tagging."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--tag", help="the release tag")\nprint(parser.parse_args())' > scripts/check_release_before_tagging_the_billing_service.py
 git add -A; as Tess commit -q -m "Add a guide, the instruction file and sample orders"
 
+# The merge variant: the basket's totals, then Aiko's branch and the current one change them in different ways, so
+# merging fix/cart-tax stops with three conflicts in src/cart.ts and four changes git merges on its own.
+if [ "$variant" = merge ]; then
+  cat > src/cart.ts <<'EOF'
+export type Line = { price: number; quantity: number };
+
+const VAT_RATE = 0.24;
+
+/** One line's total, rounded to cents. */
+export function lineTotal(price: number, quantity: number): number {
+  return Math.round(price * quantity * 100) / 100;
+}
+
+/** The basket's total before tax. */
+export function subtotal(lines: Line[]): number {
+  return lines.reduce((sum, line) => sum + lineTotal(line.price, line.quantity), 0);
+}
+
+/** The basket's total with VAT. */
+export function total(lines: Line[]): number {
+  return subtotal(lines) * (1 + VAT_RATE);
+}
+
+export function describe(lines: Line[]): string {
+  return `${lines.length} items`;
+}
+
+export const FREE_SHIPPING_FROM = 50;
+EOF
+  as Tess commit -q -am "Add the basket's totals"
+  git switch -q -c fix/cart-tax
+  cat > src/cart.ts <<'EOF'
+export type Line = { price: number; quantity: number };
+
+const VAT_RATES: Record<string, number> = { eu: 0.24, uk: 0.2 };
+
+/** One line's total, rounded to cents. */
+export function lineTotal(price: number, quantity: number): number {
+  return Number((price * quantity).toFixed(2));
+}
+
+/** The basket's total before tax, in euros. */
+export function subtotal(lines: Line[]): number {
+  return lines.reduce((sum, line) => sum + lineTotal(line.price, line.quantity), 0);
+}
+
+export function isEmpty(lines: Line[]): boolean {
+  return lines.length === 0;
+}
+
+/** The basket's total with VAT. */
+export function total(lines: Line[], region = "eu"): number {
+  return subtotal(lines) * (1 + VAT_RATES[region]);
+}
+
+export function describe(lines: Line[]): string {
+  return `${lines.length} items`;
+}
+
+export const FREE_SHIPPING_FROM = 40;
+EOF
+  as Aiko commit -q -am "Take the VAT rate per region"
+  git switch -q feat/readme-steps
+  cat > src/cart.ts <<'EOF'
+export type Line = { price: number; quantity: number };
+
+const VAT_RATE = 0.24;
+
+/** One line's total, rounded to cents. */
+export function lineTotal(price: number, quantity: number): number {
+  return Math.round((price * quantity + Number.EPSILON) * 100) / 100;
+}
+
+/** The basket's total before tax. */
+export function subtotal(lines: Line[]): number {
+  return lines.reduce((sum, line) => sum + lineTotal(line.price, line.quantity), 0);
+}
+
+/** The basket's total with VAT. */
+export function total(lines: Line[]): number {
+  return Math.round(subtotal(lines) * (1 + VAT_RATE) * 100) / 100;
+}
+
+export function describe(lines: Line[]): string {
+  return lines.length === 1 ? "1 item" : `${lines.length} items`;
+}
+
+export const FREE_SHIPPING_FROM = 60;
+EOF
+  as Tess commit -q -am "Round half-cents up and raise the free shipping line"
+fi
+
 # Uncommitted work: one edit to prose, one to code, one new file.
-print "export const VAT = 0.24;" >> src/cart.ts
+[ "$variant" = merge ] || print "export const VAT = 0.24;" >> src/cart.ts
 print "\nSee docs/architecture.md for the request path." >> README.md
 print '"""Re-send invoices that failed."""\nimport argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--since", help="ISO date")\nprint(parser.parse_args())' > scripts/backfill.py
 

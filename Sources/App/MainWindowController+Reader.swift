@@ -74,9 +74,17 @@ extension MainWindowController {
         CodeLayout.toggleWrap()
     }
 
-    /// Go ▸ Next Change (F7) and Previous Change (⇧F7), and the diff bar's arrows: the diff in front's changes.
-    @objc func nextChange(_ sender: Any?) { reader.moveToChange(forward: true) }
-    @objc func previousChange(_ sender: Any?) { reader.moveToChange(forward: false) }
+    /// Go ▸ Next Change (F7) and Previous Change (⇧F7), and the diff bar's arrows: the diff in front's changes; in
+    /// the merge view, its conflicts (MainWindowController+Merge.swift).
+    @objc func nextChange(_ sender: Any?) {
+        if let merge = mergeInFront { return merge.moveToConflict(forward: true) }
+        reader.moveToChange(forward: true)
+    }
+
+    @objc func previousChange(_ sender: Any?) {
+        if let merge = mergeInFront { return merge.moveToConflict(forward: false) }
+        reader.moveToChange(forward: false)
+    }
 
     /// View ▸ Markdown Source: the markdown file in front as its own text, or rendered again.
     @objc func toggleMarkdownSource(_ sender: Any?) {
@@ -130,9 +138,9 @@ extension MainWindowController {
             item.state = CodeLayout.wrapsCode ? .on : .off
             return readerInView && reader.canToggleWrap
         case #selector(nextChange(_:)):
-            return readerInView && reader.canMoveToChange(forward: true)
+            return readerInView && (reader.canMoveToChange(forward: true) || mergeInFront?.canMoveToConflict == true)
         case #selector(previousChange(_:)):
-            return readerInView && reader.canMoveToChange(forward: false)
+            return readerInView && (reader.canMoveToChange(forward: false) || mergeInFront?.canMoveToConflict == true)
         case #selector(toggleMarkdownSource(_:)):
             item.state = MarkdownMode.current == .source ? .on : .off
             return readerInView && reader.showsMarkdown
