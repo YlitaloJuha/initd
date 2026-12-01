@@ -75,6 +75,12 @@ final class InlineEditBar: NSView, NSTextFieldDelegate {
         stack.setCustomSpacing(Space.xs, after: reject)
         stack.setCustomSpacing(Space.xs, after: accept)
         stack.translatesAutoresizingMaskIntoConstraints = false
+        // Buttons and hints never squeeze (their titles would run over each other); in a narrow editor `fitToWidth`
+        // leaves out what is least needed instead.
+        for view in [retry, reject, escapeKeys, stop, accept, acceptKeys, close] as [NSView] {
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        self.stack = stack
         let card = InlineEditCard()
         card.translatesAutoresizingMaskIntoConstraints = false
         addSubview(card)
@@ -87,8 +93,11 @@ final class InlineEditBar: NSView, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: Space.m),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -Space.s),
             stack.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            input.widthAnchor.constraint(greaterThanOrEqualToConstant: Metric.emptyStateWidth / 3),
         ])
+        // The field keeps room to type in; below the buttons, so a very narrow bar squeezes it rather than them.
+        let fieldRoom = input.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.fieldRoom)
+        fieldRoom.priority = .defaultHigh
+        fieldRoom.isActive = true
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Edit with Claude")
@@ -135,7 +144,37 @@ final class InlineEditBar: NSView, NSTextFieldDelegate {
             status.stringValue = reason
         }
         status.isHidden = status.stringValue.isEmpty
+        wanted = [escapeKeys: !escapeKeys.isHidden, acceptKeys: !acceptKeys.isHidden, retry: !retry.isHidden, status: !status.isHidden]
+        fitToWidth()
         setAccessibilityValue(status.stringValue)
+    }
+
+    // MARK: Narrow editors
+
+    private weak var stack: NSStackView?
+    /// What the state shows of the pieces that may step out for room.
+    private var wanted: [NSView: Bool] = [:]
+    private static let fieldRoom = Metric.emptyStateWidth / 3
+
+    override func layout() {
+        super.layout()
+        fitToWidth()
+    }
+
+    /// In a narrow editor (a split group) the least needed pieces step out, in this order, until the rest fits beside
+    /// a field still wide enough to type in: the keycap hints, then Retry, then the "+3 −2" count. Accept and Reject
+    /// always stay.
+    private func fitToWidth() {
+        // The card is pinned to the bar's edges, so its width is the room whatever the pieces measure.
+        guard let stack, let card = stack.superview, card.bounds.width > 0 else { return }
+        let order: [NSView] = [escapeKeys, acceptKeys, retry, status]
+        for view in order { view.isHidden = !(wanted[view] ?? !view.isHidden) }
+        let room = card.bounds.width - Space.m - Space.s
+        func needed() -> CGFloat {
+            let shown = stack.arrangedSubviews.filter { !$0.isHidden && $0 !== input }
+            return shown.reduce(Self.fieldRoom) { $0 + $1.fittingSize.width } + stack.spacing * CGFloat(shown.count)
+        }
+        for view in order where needed() > room && !view.isHidden { view.isHidden = true }
     }
 
     private func placeholder(_ text: String) {
