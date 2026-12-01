@@ -80,6 +80,9 @@ enum MergeOperation: String, Equatable {
         }
     }
 
+    /// "merge", "cherry-pick".
+    var noun: String { self == .cherryPick ? "cherry-pick" : rawValue }
+
     /// "Merging", for the Commit tool window's section.
     var doing: String {
         switch self {
@@ -97,6 +100,16 @@ enum MergeOperation: String, Equatable {
         case .rebase: return "Continue the rebase to finish it: git rebase --continue."
         case .cherryPick: return "Commit to finish the cherry-pick."
         case .revert: return "Commit to finish the revert."
+        }
+    }
+
+    /// What the Commit tool window says after a commit made while git was in the middle of this.
+    var committed: String {
+        switch self {
+        case .merge: return "Committed: the merge is finished"
+        case .rebase: return "Committed. Continue the rebase: git rebase --continue"
+        case .cherryPick: return "Committed: the cherry-pick is finished"
+        case .revert: return "Committed: the revert is finished"
         }
     }
 

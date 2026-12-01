@@ -105,9 +105,37 @@ struct ThreeWayMerge: Equatable {
     /// Chunk indexes of the conflicts, in order.
     var conflicts: [Int] { chunks.indices.filter { chunks[$0].isConflict } }
 
+    /// Lines added or deleted as a block can often sit in more than one place (a new function added between two:
+    /// "}", "", "function…" or "function…", "}", ""). Like git, each such block is slid down as far as its lines
+    /// allow, so the chunks are the ones git reports and a block reads as whole functions.
+    static func slid(_ hunks: [LineHunk], old: [String], new: [String]) -> [LineHunk] {
+        var out = hunks
+        for k in out.indices {
+            var hunk = out[k]
+            let nextOld = k + 1 < out.count ? out[k + 1].old.lowerBound : old.count
+            let nextNew = k + 1 < out.count ? out[k + 1].new.lowerBound : new.count
+            if hunk.old.isEmpty, !hunk.new.isEmpty {
+                // Added lines move down while the line after them is the same as their first.
+                while hunk.new.upperBound < nextNew, hunk.old.upperBound < nextOld, new[hunk.new.upperBound] == new[hunk.new.lowerBound] {
+                    hunk.old = (hunk.old.lowerBound + 1)..<(hunk.old.upperBound + 1)
+                    hunk.new = (hunk.new.lowerBound + 1)..<(hunk.new.upperBound + 1)
+                }
+                hunk.newLines = Array(new[hunk.new])
+            } else if hunk.new.isEmpty, !hunk.old.isEmpty {
+                while hunk.old.upperBound < nextOld, hunk.new.upperBound < nextNew, old[hunk.old.upperBound] == old[hunk.old.lowerBound] {
+                    hunk.old = (hunk.old.lowerBound + 1)..<(hunk.old.upperBound + 1)
+                    hunk.new = (hunk.new.lowerBound + 1)..<(hunk.new.upperBound + 1)
+                }
+                hunk.oldLines = Array(old[hunk.old])
+            }
+            out[k] = hunk
+        }
+        return out
+    }
+
     private static func chunks(base: [String], ours: [String], theirs: [String]) -> [MergeChunk] {
-        let mine = LineDiff.hunks(old: base, new: ours)
-        let other = LineDiff.hunks(old: base, new: theirs)
+        let mine = slid(LineDiff.hunks(old: base, new: ours), old: base, new: ours)
+        let other = slid(LineDiff.hunks(old: base, new: theirs), old: base, new: theirs)
         var out: [MergeChunk] = []
         var i = 0, j = 0
         // How far each side's line numbers have moved from the base's, after the chunks so far.

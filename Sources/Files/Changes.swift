@@ -5,6 +5,8 @@ extension Notification.Name {
     static let openDiff = Notification.Name("initd.openDiff")
     /// Posted with a prompt as the object: send it to Claude in the active repo.
     static let askClaude = Notification.Name("initd.askClaude")
+    /// Posted with a repo-relative path as the object: open that conflicted file in the merge view.
+    static let resolveConflicts = Notification.Name("initd.resolveConflicts")
 }
 
 /// One file that differs from the last commit.
@@ -19,7 +21,7 @@ struct Change: Identifiable, Hashable {
     var color: Color {
         switch status {
         case "U", "A": return Self.added
-        case "D": return Color.themeRemoved
+        case "D", "!": return Color.themeRemoved
         default: return Self.modified
         }
     }
@@ -27,6 +29,7 @@ struct Change: Identifiable, Hashable {
     /// The status in words, for VoiceOver and tooltips.
     var statusName: String {
         switch status {
+        case "!": return "conflicted"
         case "U": return "new"
         case "A": return "added"
         case "D": return "deleted"
@@ -69,6 +72,16 @@ final class FilesModel: ObservableObject {
     @Published private(set) var committing = false
     /// What the last commit did ("Committed 3 files"), or why it failed.
     @Published private(set) var commitNote: (text: String, failed: Bool)?
+    /// Files git could not merge (the Merge conflicts section), and what git is in the middle of. Conflicted files
+    /// are kept out of `changes`, so a commit never takes their conflict markers; the tree marks them with `!`.
+    @Published private(set) var conflicts: [ConflictedFile] = []
+    @Published private(set) var operation: MergeOperation?
+    /// What the last resolve did ("All conflicts resolved. Commit to finish the merge."), or why it failed.
+    @Published var conflictNote: (text: String, failed: Bool)?
+    /// The repo's git folder, for what git is in the middle of; asked once per repo.
+    private var gitFolder: (repo: Repo.ID, url: URL)?
+    /// The operation whose message was put in the commit box, so it is not put back after the user cleared it.
+    private var messageFrom: MergeOperation?
 
     func status(of path: String) -> Change? { byPath[path] }
     func folderHasChanges(_ path: String) -> Bool { changedFolders.contains(path) }
@@ -81,6 +94,8 @@ final class FilesModel: ObservableObject {
             byPath = [:]
             changedFolders = []
             unpushed = 0
+            conflicts = []
+            operation = nil
             return
         }
         if repo.id != self.repo?.id {
@@ -89,21 +104,30 @@ final class FilesModel: ObservableObject {
             known = []
             amend = false
             commitNote = nil
+            conflictNote = nil
+            messageFrom = nil
             self.repo = repo
             message = drafts[repo.id] ?? ""
         }
         self.repo = repo
         let result = await Shell.run("git", ["status", "--porcelain", "--untracked-files=all"], in: repo.url)
         guard repo.id == self.repo?.id else { return }
+        var unmerged: [ConflictedFile] = []
         let found: [Change] = result.output.split(separator: "\n").compactMap { line in
             guard line.count > 3 else { return nil }
             let index = line[line.startIndex], tree = line[line.index(after: line.startIndex)]
             var path = String(line.dropFirst(3))
             if let arrow = path.range(of: " -> ") { path = String(path[arrow.upperBound...]) } // renames: keep the new name
             path = path.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if let kind = ConflictedFile.kind(index: index, tree: tree) {
+                unmerged.append(ConflictedFile(path: path, kind: kind))
+                return Change(path: path, status: "!")
+            }
             let status = index == "?" ? "U" : String(index != " " ? index : tree)
             return Change(path: path, status: status)
         }
+        await readOperation(repo, conflicts: unmerged)
+        guard repo.id == self.repo?.id else { return }
         byPath = Dictionary(found.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         var folders = Set<String>()
         for change in found {
@@ -114,7 +138,7 @@ final class FilesModel: ObservableObject {
             }
         }
         changedFolders = folders
-        changes = Array(found.prefix(200))
+        changes = Array(found.filter { $0.status != "!" }.prefix(200))
         let plan = changes.map(\.plan)
         ticked = CommitPlan.update(ticked: ticked, known: known, files: plan)
         known.formUnion(plan.map(\.path))
@@ -146,6 +170,71 @@ final class FilesModel: ObservableObject {
         commitsAreRecent = onBase
     }
 
+    // MARK: Merge conflicts
+
+    /// What git is in the middle of, from its folder (`MergeOperation.detect`); a merge's own message goes into an
+    /// empty commit box, as `git commit` would offer it.
+    @MainActor
+    private func readOperation(_ repo: Repo, conflicts found: [ConflictedFile]) async {
+        if gitFolder?.repo != repo.id {
+            let folder = await Shell.run("git", ["rev-parse", "--absolute-git-dir"], in: repo.url)
+            guard folder.ok else { return }
+            gitFolder = (repo.id, URL(fileURLWithPath: folder.output.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        guard let folder = gitFolder?.url, repo.id == self.repo?.id else { return }
+        let now = MergeOperation.detect { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
+        if conflicts != found { conflicts = found }
+        if operation != now { operation = now }
+        if now == nil { messageFrom = nil }
+        if let now, now != .rebase, messageFrom != now, message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let text = try? String(contentsOf: folder.appendingPathComponent("MERGE_MSG"), encoding: .utf8) {
+            messageFrom = now
+            message = text.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("#") }
+                .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// The branch or commit being brought in, for the merge view's header ("fix/cart-tax").
+    @MainActor
+    func incomingName() async -> String? {
+        guard let repo, let operation, let folder = gitFolder?.url else { return nil }
+        if operation == .merge, let text = try? String(contentsOf: folder.appendingPathComponent("MERGE_MSG"), encoding: .utf8),
+           let name = MergeOperation.mergedName(fromMessage: text) {
+            return name
+        }
+        let log = await Shell.run("git", ["log", "-1", "--format=%h %s", operation.head], in: repo.url)
+        return log.ok ? OneShot.line(log.output, limit: 60) : nil
+    }
+
+    /// Accept Yours or Accept Theirs on a whole file: that side's version (or its deletion), staged.
+    @MainActor
+    func accept(_ side: MergeChoice, for file: ConflictedFile) async {
+        guard let repo else { return }
+        for arguments in file.acceptCommands(side) {
+            let result = await Shell.run("git", arguments, in: repo.url)
+            guard result.ok else {
+                conflictNote = ("Couldn't take \(side == .yours ? "yours" : "theirs"): " + result.error.trimmingCharacters(in: .whitespacesAndNewlines), true)
+                await refresh(repo)
+                return
+            }
+        }
+        await refresh(repo)
+        conflictNote = (MergeConflicts.progress(operation, conflictsLeft: conflicts.count), false)
+    }
+
+    /// Marks a file resolved (`git add`, nothing else), then says what is left. Returns false when git refused.
+    @MainActor
+    @discardableResult
+    func markResolved(_ path: String) async -> Bool {
+        guard let repo else { return false }
+        let result = await Shell.run("git", MergeConflicts.markResolved(path), in: repo.url)
+        await refresh(repo)
+        conflictNote = result.ok
+            ? (MergeConflicts.progress(operation, conflictsLeft: conflicts.count), false)
+            : ("Couldn't mark it resolved: " + result.error.trimmingCharacters(in: .whitespacesAndNewlines), true)
+        return result.ok
+    }
+
     // MARK: Actions (plain git commands)
 
     /// Throws away the uncommitted changes to one file. Untracked files are deleted.
@@ -170,8 +259,9 @@ final class FilesModel: ObservableObject {
     /// on the user's click.
     @MainActor
     func commit(andPush: Bool, push: @escaping () -> Void) async {
-        guard let repo, !committing,
-              let commands = CommitPlan.commands(message: message, files: changes.map(\.plan), ticked: ticked, amend: amend) else { return }
+        guard let repo, !committing, conflicts.isEmpty,
+              let commands = CommitPlan.commands(message: message, files: changes.map(\.plan), ticked: ticked, amend: amend, finishing: operation != nil)
+        else { return }
         committing = true
         defer { committing = false }
         let count = changes.filter { ticked.contains($0.path) }.count
@@ -185,7 +275,8 @@ final class FilesModel: ObservableObject {
                 return
             }
         }
-        commitNote = (CommitPlan.done(files: count, amend: amend), false)
+        commitNote = (operation?.committed ?? CommitPlan.done(files: count, amend: amend), false)
+        conflictNote = nil
         message = ""
         amend = false
         await refresh(repo)
@@ -217,6 +308,7 @@ struct ChangesList: View {
             CommitToolbar(files: files)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    MergeConflictsSection(files: files)
                     ChangedFiles(files: files)
                     UnpushedRow(files: files)
                     BranchCommitList(files: files)
@@ -339,8 +431,15 @@ private struct CommitButtons: View {
 
     private var working: Bool { files.repo.map { activity.repos[$0.id] != nil } ?? true }
     private var ready: Bool {
-        !working && !files.committing
-            && CommitPlan.commands(message: files.message, files: files.changes.map(\.plan), ticked: files.ticked, amend: files.amend) != nil
+        !working && !files.committing && files.conflicts.isEmpty
+            && CommitPlan.commands(message: files.message, files: files.changes.map(\.plan), ticked: files.ticked, amend: files.amend,
+                                   finishing: files.operation != nil) != nil
+    }
+    private var why: String {
+        if working { return "Claude is working in this repo" }
+        if !files.conflicts.isEmpty { return "Resolve the merge conflicts first" }
+        return files.operation.map { "Commits everything staged, with the ticked files, to finish the \($0.noun)" }
+            ?? "Commits the ticked files with this message, with git"
     }
 
     var body: some View {
@@ -351,7 +450,7 @@ private struct CommitButtons: View {
             .buttonStyle(.flat(.secondary, .compact))
             .disabled(!ready)
             .fixedSize()
-            .tip(working ? "Claude is working in this repo" : "Commits the ticked files with this message, with git")
+            .tip(why)
             .intentMotion(.commit)
             Button(files.amend ? "Amend and Push" : "Commit and Push") {
                 Task { await files.commit(andPush: true, push: push) }

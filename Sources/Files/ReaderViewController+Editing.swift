@@ -261,6 +261,7 @@ extension ReaderViewController {
         if let conflict { diskBar.conflict = conflict }
         diskBar.isHidden = conflict == nil
         diskBarHeight?.constant = conflict == nil ? 0 : Metric.viewerBar + Space.xs
+        updateConflictBar() // the merge conflicts bar above it (ReaderViewController+Conflicts.swift)
     }
 
     /// Reload (or Discard, for a deleted file): the edits go and the file shows as it is on disk.

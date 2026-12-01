@@ -106,6 +106,26 @@ final class MergeTests: XCTestCase {
         XCTAssertEqual(VersionLines.join(merge.compose { merge.chunks[$0].lines(.yours) }.lines), "one\ntwo\n")
     }
 
+    func testAnAddedBlockSitsWhereGitPutsIt() {
+        // A function added between two: it could read "}", "", "x() {" … or "x() {" … "}", "". As git does, the
+        // block slides down as far as its lines allow, so it reads as the whole new function.
+        let base = "a() {\n}\n\nb() {\n}\n"
+        let theirs = "a() {\n}\n\nx() {\n}\n\nb() {\n}\n"
+        let merge = ThreeWayMerge(base: base, ours: base, theirs: theirs)
+        XCTAssertEqual(merge.chunks.count, 1)
+        XCTAssertEqual(merge.chunks[0].base, 3..<3)
+        XCTAssertEqual(merge.chunks[0].theirsLines, ["x() {", "}", ""])
+        // The same for lines deleted.
+        let back = ThreeWayMerge(base: theirs, ours: theirs, theirs: base)
+        XCTAssertEqual(back.chunks[0].base, 3..<6)
+        XCTAssertEqual(back.chunks[0].baseLines, ["x() {", "}", ""])
+        // Sliding never crosses into the next change.
+        let hunks = ThreeWayMerge.slid([LineHunk(old: 1..<1, new: 1..<2, oldLines: [], newLines: ["x"]),
+                                        LineHunk(old: 1..<2, new: 2..<3, oldLines: ["x"], newLines: ["y"])],
+                                       old: ["a", "x", "z"], new: ["a", "x", "y", "z"])
+        XCTAssertEqual(hunks[0].old, 1..<1)
+    }
+
     func testNothingChangedHasNoChunks() {
         let merge = ThreeWayMerge(base: "a\n", ours: "a\n", theirs: "a\n")
         XCTAssertTrue(merge.chunks.isEmpty)

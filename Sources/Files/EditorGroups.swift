@@ -312,6 +312,7 @@ final class EditorGroupsController: NSViewController, NSSplitViewDelegate {
         right.onSendComments = primary.onSendComments
         right.document.pullRequestView = primary.document.pullRequestView
         right.document.transcriptView = primary.document.transcriptView
+        right.document.mergeView = primary.document.mergeView
     }
 }
 

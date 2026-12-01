@@ -11,6 +11,8 @@ enum ReaderDocument {
     case pullRequest(String)
     /// Another app's session (`ReaderTab.Kind.transcript`), drawn by the Agent Sessions area: its transcript's path.
     case transcript(String)
+    /// A conflicted file in the merge view (`ReaderTab.Kind.merge`, `MergeView`): its path.
+    case merge(String)
     /// The turn review (`ReviewDocument`), with what it was built from.
     case review(NSAttributedString, ReviewModel)
     case image(NSImage, pixels: NSSize, bytes: Int)
@@ -30,7 +32,7 @@ enum ReaderDocument {
         case .image(_, let pixels, let bytes): return StatusText.image(width: Int(pixels.width), height: Int(pixels.height), bytes: bytes)
         case .tooLarge(let bytes): return StatusText.bytes(bytes)
         case .review(_, let model): return model.summary
-        case .diff, .pullRequest, .transcript, .notText, .missing: return nil
+        case .diff, .pullRequest, .transcript, .merge, .notText, .missing: return nil
         }
     }
 
@@ -75,6 +77,8 @@ enum ReaderDocument {
             return Loaded(document: .pullRequest(ReaderPaths.pullRequestID(tab.path)))
         case .transcript:
             return Loaded(document: .transcript(tab.path))
+        case .merge:
+            return Loaded(document: .merge(tab.path))
         case .compare:
             return Loaded(document: await compare(tab, root: root))
         case .file:

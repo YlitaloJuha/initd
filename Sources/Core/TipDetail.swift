@@ -89,7 +89,9 @@ enum TipText {
         case "D": (name, meaning) = ("Deleted", "Removed since the last commit")
         case "R": (name, meaning) = ("Renamed", renamedFrom.map { "Was \($0)" } ?? "Moved or renamed since the last commit")
         case "C": (name, meaning) = ("Copied", "A copy of another file")
-        case "!": (name, meaning) = ("Ignored", "Git ignores this file")
+        // As VS Code marks it: both sides changed the file and git could not merge them (`git status --porcelain`
+        // never prints ignored files without `--ignored`, which nothing here asks for).
+        case "!": (name, meaning) = ("Conflicted", "Git could not merge it: resolve the conflicts, then commit")
         default: (name, meaning) = ("Modified", "Changed since the last commit")
         }
         let title: String

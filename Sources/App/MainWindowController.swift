@@ -23,6 +23,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     /// One file's commits, the History tool window (MainWindowController+History.swift).
     let history: HistoryModel
     let navigation = NavigationState()
+    /// The merge views of conflicted files (MainWindowController+Merge.swift).
+    let merges = MergeCenter()
     let tools: ToolWindowState
     let stripActions: StripActions
     let toolbarModel = ToolbarModel()
@@ -495,6 +497,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         wirePullRequestTabs() // MainWindowController+PullRequests.swift
         wireObservedSessions() // MainWindowController+SessionTree.swift
         wireHistory() // a file's commits: MainWindowController+History.swift
+        wireMerge() // conflicted files and the merge view: MainWindowController+Merge.swift
         wireNavigation() // go to definition, usages, symbols, recent places (after the reader's own hooks): MainWindowController+Navigation.swift
     }
 
