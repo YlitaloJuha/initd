@@ -40,7 +40,7 @@ struct HealthReport: Equatable {
     var alarm: HealthResult? { results.first { $0.isAlarm } }
 }
 
-/// What the user decides for the checks: today, which folders of a TwinCAT repo hold safety code.
+/// What the user decides for the checks: today, which folders Claude must not edit.
 struct HealthOptions: Equatable {
     /// Folder names (any depth, any case), such as the ones holding TwinSAFE code. Empty: not configured.
     var safetyFolders: [String] = []
@@ -238,11 +238,13 @@ enum HealthChecks {
         )
     }
 
-    /// P1: in a TwinCAT project, the folders the user named as safety code are protected by deny rules.
+    /// P1: the folders the user named as off limits to Claude (safety code, vendored code, migrations) are protected by
+    /// deny rules, in any repo that has them. Unnamed, only a TwinCAT project is nudged, since PLC safety code is
+    /// what most needs it; elsewhere the check stays quiet.
     static func plcSafety(_ facts: RepoFacts, _ options: HealthOptions) -> HealthResult {
-        guard facts.languages.contains(.twincat) else { return HealthResult("P1", .notApplicable, "") }
         guard !options.safetyFolders.isEmpty else {
-            return HealthResult("P1", .couldNotTell, "Which folders hold safety code isn't set yet, so their protection isn't checked.")
+            guard facts.languages.contains(.twincat) else { return HealthResult("P1", .notApplicable, "") }
+            return HealthResult("P1", .couldNotTell, "No protected folders are set yet, so this PLC project's safety code isn't checked.")
         }
         let wanted = Set(options.safetyFolders.map { $0.lowercased() })
         var folders: [String] = []
@@ -263,7 +265,7 @@ enum HealthChecks {
         let shown = folders.map { code($0 + "/") }.joined(separator: ", ")
         guard !open.isEmpty else { return HealthResult("P1", .passes, "Claude can't edit \(shown).", evidence: folders) }
         return HealthResult(
-            "P1", .fails, "Safety code in \(code(open[0] + "/"))\(more(open.count - 1)) isn't protected from Claude's edits.",
+            "P1", .fails, "\(code(open[0] + "/"))\(more(open.count - 1)) isn't protected from Claude's edits.",
             evidence: open.map { $0 + "/" },
             fix: "Add deny rules to .claude/settings.json so Claude can't edit anything under \(open.map { $0 + "/" }.joined(separator: ", ")). Change nothing inside those folders."
         )

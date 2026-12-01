@@ -342,10 +342,13 @@ final class HealthChecksTests: XCTestCase {
         XCTAssertEqual(result("P1", HealthOptions(safetyFolders: ["TwinSAFE"])).state, .notApplicable, "no folder by that name")
     }
 
-    func testSafetyFoldersOutsideTwinCATAreNotChecked() throws {
-        try write("Safety/notes.py", "\n")
+    func testProtectedFoldersAreCheckedInAnyRepoOnceNamed() throws {
+        try write("vendor/lib.py", "\n")
         try commit()
-        XCTAssertEqual(result("P1", HealthOptions(safetyFolders: ["Safety"])).state, .notApplicable)
+        XCTAssertEqual(result("P1").state, .notApplicable, "outside a PLC project, nothing is asked for until folders are named")
+        XCTAssertEqual(result("P1", HealthOptions(safetyFolders: ["vendor"])).state, .fails)
+        try write(".claude/settings.json", #"{"permissions":{"deny":["Edit(vendor/**)"]}}"#)
+        XCTAssertEqual(result("P1", HealthOptions(safetyFolders: ["vendor"])).state, .passes)
     }
 
     func testDenyRuleShapes() {

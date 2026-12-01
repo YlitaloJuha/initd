@@ -145,7 +145,7 @@ struct SettingsView: View {
     private var checksSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             section("Repo checks") {
-                row("Safety folders in PLC repos", note: "Folder names, separated by commas, that hold safety code in TwinCAT projects. Problems checks that Claude can't edit them. Empty: not checked.") {
+                row("Protected folders", note: "Folders Claude shouldn't edit, by name and separated by commas, such as Safety or vendor. Problems checks each repo keeps Claude out of them.") {
                     TextField("", text: $safetyFolders, prompt: Text("None set").foregroundStyle(Color.themeFaint))
                         .textFieldStyle(.plain)
                         .textStyle(TextStyle.body)
@@ -154,7 +154,7 @@ struct SettingsView: View {
                         .frame(width: Metric.nameColumn, height: Metric.field)
                         .background(RoundedRectangle(cornerRadius: Radius.s).fill(Color.themeBackground))
                         .overlay(RoundedRectangle(cornerRadius: Radius.s).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline))
-                        .accessibilityLabel("Safety folders in PLC repos")
+                        .accessibilityLabel("Protected folders")
                 }
                 rule
                 hiddenChecks

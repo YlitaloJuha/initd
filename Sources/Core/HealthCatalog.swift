@@ -79,8 +79,8 @@ enum HealthCatalog {
             why: "Claude Code reads AGENTS.md only when there's no CLAUDE.md, while most other coding agents read AGENTS.md. With both and no import, people edit one while Claude follows the other. A line `@AGENTS.md` in CLAUDE.md joins them."
         ),
         HealthCheck(
-            id: "P1", title: "PLC safety folders", group: .safety, priority: .must,
-            why: "Code that guards people and machines should change only when a person decides to change it. A line in the instructions asks Claude not to touch it; a deny rule in `.claude/settings.json` makes Claude's edit tools refuse, in every permission mode. Shell commands can still write files unless the sandbox is on."
+            id: "P1", title: "Protected folders", group: .safety, priority: .must,
+            why: "Some code should change only when a person decides to change it: safety code that guards people and machines, vendored code, migrations already run. A line in the instructions asks Claude not to touch it; a deny rule in `.claude/settings.json` makes Claude's edit tools refuse, in every permission mode. Shell commands can still write files unless the sandbox is on."
         ),
         HealthCheck(
             id: "F5", title: "Linter", group: .feedback, priority: .should,
