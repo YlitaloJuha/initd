@@ -35,6 +35,19 @@ enum MergeResolve {
 
     // MARK: The call
 
+    /// The result as Claude is shown it: the changes in `waiting` (ones that do not conflict, not taken or left out
+    /// yet) shown taken, as git's own merge has them, so each conflict is read in the file it will end up in. Without
+    /// this a rename one side made elsewhere looks missing, and Claude judges that side's lines wrong.
+    static func context(_ merge: ThreeWayMerge, result: [String], ranges: [Range<Int>], waiting: [Int]) -> (lines: [String], ranges: [Range<Int>]) {
+        var lines = result, ranges = ranges
+        for index in waiting.sorted() where merge.chunks.indices.contains(index) && ranges.indices.contains(index) && !merge.chunks[index].isConflict {
+            let new = merge.chunks[index].lines(.both)
+            lines.replaceSubrange(ranges[index], with: new)
+            ranges = MergeTracking.replaced(index, count: new.count, in: ranges)
+        }
+        return (lines, ranges)
+    }
+
     /// The call for the conflicts in `open` (chunk indexes of the merge, in order). `result` and `ranges` are the
     /// result column's lines and where each chunk sits in them. `names` are yours' and theirs' branches, when known.
     /// Nil when there is nothing to ask, or it cannot be made short enough.
@@ -83,6 +96,7 @@ enum MergeResolve {
         if let theirs = names.theirs { out += "Theirs is \"\(OneShot.attribute(theirs))\". " }
         out += "The file has \(count == 1 ? "1 conflict" : "\(count) conflicts"), numbered. In each, the lines between <<<<<<< and ||||||| are yours,"
             + " between ||||||| and ======= the base both sides started from, and between ======= and >>>>>>> theirs."
+            + " Outside the conflicts the file is shown as it will be merged, with both sides' other changes in it."
             + " Resolve each one so the code keeps what both sides meant to do; where they cannot both hold, keep the one that"
             + " fits the rest of the file and say so. Give one item per conflict in \"resolutions\": its number in \"conflict\","
             + " in \"lines\" the complete lines that replace it from <<<<<<< to >>>>>>> (no markers, no line numbers, no Markdown"

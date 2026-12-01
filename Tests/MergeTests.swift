@@ -405,6 +405,23 @@ final class MergeTests: XCTestCase {
         XCTAssertNil(MergeResolve.request(path: "a", language: nil, merge: merge, result: start.lines, ranges: start.ranges, open: []))
     }
 
+    /// Claude reads each conflict in the file it will end up in: a rename theirs made elsewhere (a change that does
+    /// not conflict, not taken yet) is shown taken, or theirs' use of the new name looks like a mistake. Found with a
+    /// real call on the fixture.
+    func testClaudeSeesTheChangesThatDoNotConflictAsTheyWillBeMerged() throws {
+        let base = "const RATE = 1;\n\nuse(RATE);\n"
+        let ours = "const RATE = 1;\n\nuse(RATE * 2);\n"
+        let theirs = "const RATES = [1];\n\nuse(RATES[0]);\n"
+        let merge = ThreeWayMerge(base: base, ours: ours, theirs: theirs)
+        XCTAssertEqual(merge.chunks.map(\.kind), [.theirs, .conflict])
+        let start = merge.start
+        let shown = MergeResolve.context(merge, result: start.lines, ranges: start.ranges, waiting: [0])
+        XCTAssertEqual(shown.lines.first, "const RATES = [1];")
+        let request = try XCTUnwrap(MergeResolve.request(path: "a.ts", language: nil, merge: merge, result: shown.lines, ranges: shown.ranges, open: [1]))
+        XCTAssertTrue(request.prompt.contains("const RATES = [1];\n\n<<<<<<< yours (conflict 1)"))
+        XCTAssertEqual(MergeResolve.context(merge, result: start.lines, ranges: start.ranges, waiting: [1]).lines, start.lines, "a conflict is never taken")
+    }
+
     func testALongFileShowsOnlyTheLinesAroundTheConflicts() {
         let marked = (0..<100).map { "line \($0)" } + ["<<<<<<< yours (conflict 1)", "y", "||||||| base", "b", "=======", "t", ">>>>>>> theirs (conflict 1)"]
             + (0..<100).map { "after \($0)" }

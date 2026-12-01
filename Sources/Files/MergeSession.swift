@@ -284,7 +284,9 @@ final class MergeSession {
     /// Asks Claude (or the recorded answer) for the open conflicts. The answers' count, or a sentence on why none.
     func askClaude(language: String?) async -> Result<[Int: MergeResolve.Resolution], AskFailure> {
         let open = openForClaude
-        guard let request = MergeResolve.request(path: path, language: language, merge: merge, result: lines, ranges: ranges, open: open,
+        let waiting = merge.chunks.indices.filter { !merge.chunks[$0].isConflict && status($0) == .pending }
+        let shown = MergeResolve.context(merge, result: lines, ranges: ranges, waiting: waiting)
+        guard let request = MergeResolve.request(path: path, language: language, merge: merge, result: shown.lines, ranges: shown.ranges, open: open,
                                                  names: (yoursName, theirsName)) else {
             return .failure(AskFailure(open.isEmpty ? "No conflicts left to ask about." : "This file is too long to send."))
         }
@@ -293,7 +295,7 @@ final class MergeSession {
         case .success(let answer): object = answer
         case .failure(let failure): return .failure(AskFailure(Self.words(failure)))
         }
-        let found = MergeResolve.resolutions(object, open: open, merge: merge, ranges: ranges, resultCount: lines.count)
+        let found = MergeResolve.resolutions(object, open: open, merge: merge, ranges: shown.ranges, resultCount: shown.lines.count)
         return found.isEmpty ? .failure(AskFailure("Claude's answer had no lines in it. Ask again?")) : .success(found)
     }
 
