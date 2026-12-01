@@ -344,8 +344,8 @@ final class CodeFolding: NSObject, NSLayoutManagerDelegate {
             ?? codeFont
     }
 
-    /// Each fold's placeholder on the glyphs being drawn: muted text on a quiet fill, or on the selection colour while
-    /// the selection holds the whole fold.
+    /// Each fold's placeholder on the glyphs being drawn: muted text on a quiet fill, or on the selection while the
+    /// selection holds the whole fold.
     func drawPlaceholders(forGlyphRange glyphs: NSRange, at origin: NSPoint, in manager: NSLayoutManager) {
         guard isEnabled, !state.outermost.isEmpty else { return }
         let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
@@ -364,9 +364,12 @@ final class CodeFolding: NSObject, NSLayoutManagerDelegate {
             let gap = gap(before: fold)
             let fill = NSRect(x: box.minX + gap, y: used.minY + Stroke.hairline, width: box.width - gap - Space.xxs, height: used.height - Stroke.hairline * 2)
                 .offsetBy(dx: origin.x, dy: origin.y)
+            // Inside a selection the selection's own colour shows through (grey while the editor is not focused).
             let selected = selection.contains { $0.length > 0 && NSIntersectionRange($0, fold.hidden).length == fold.hidden.length }
-            (selected ? Theme.textSelection : Theme.foldPlaceholder).setFill()
-            NSBezierPath(roundedRect: fill, xRadius: Radius.xs, yRadius: Radius.xs).fill()
+            if !selected {
+                Theme.foldPlaceholder.setFill()
+                NSBezierPath(roundedRect: fill, xRadius: Radius.xs, yRadius: Radius.xs).fill()
+            }
             let baseline = line.minY + manager.location(forGlyphAt: glyph).y + origin.y
             (fold.placeholder as NSString).draw(at: NSPoint(x: fill.minX + Space.xxs, y: baseline - font.ascender),
                                                 withAttributes: [.font: font, .foregroundColor: Theme.muted])
