@@ -21,6 +21,15 @@ enum OneShotRunner {
         return result
     }
 
+    /// A call the user started and is waiting on, such as an inline edit: it runs at once even after an earlier
+    /// failure (Retry means ask again), shares its process with no other caller, and cancelling the calling task ends
+    /// the process, so Esc stops the spending too.
+    static func runNow(_ request: OneShotRequest) async -> Result<OneShot.Reply, OneShot.Failure> {
+        let stop = StopSwitch()
+        let task = Task.detached(priority: .userInitiated) { await execute(request, stop: stop) }
+        return await withTaskCancellationHandler { await task.value } onCancel: { stop.flip() }
+    }
+
     /// True for a while after an item was asked for and not answered, so it is not asked for again at once.
     static func recentlyFailed(_ key: String) -> Bool {
         failedAt[key].map { Date().timeIntervalSince($0) < backOff } ?? false
@@ -37,7 +46,7 @@ enum OneShotRunner {
         return folder
     }()
 
-    nonisolated private static func execute(_ request: OneShotRequest) async -> Result<OneShot.Reply, OneShot.Failure> {
+    nonisolated private static func execute(_ request: OneShotRequest, stop: StopSwitch? = nil) async -> Result<OneShot.Reply, OneShot.Failure> {
         // The same binary the conversations use: a GUI app does not inherit the shell's PATH.
         guard let claude = ClaudeSession.locate() else { return .failure(.couldNotRun("Could not find the claude CLI.")) }
         var environment = ClaudeSession.environment
@@ -57,10 +66,15 @@ enum OneShotRunner {
                 process.standardError = stderr
                 // A write to a process that already exited must fail quietly, not kill the app with SIGPIPE.
                 _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+                if stop?.isFlipped == true {
+                    continuation.resume(returning: .failure(.cancelled))
+                    return
+                }
                 do { try process.run() } catch {
                     continuation.resume(returning: .failure(.couldNotRun(error.localizedDescription)))
                     return
                 }
+                stop?.onFlip { if process.isRunning { process.terminate() } }
                 let timedOut = TimeoutFlag()
                 DispatchQueue.global().asyncAfter(deadline: .now() + request.options.timeout) {
                     if process.isRunning {
@@ -81,11 +95,42 @@ enum OneShotRunner {
                 let output = stdout.fileHandleForReading.readDataToEndOfFile()
                 group.wait()
                 process.waitUntilExit()
+                if stop?.isFlipped == true { return continuation.resume(returning: .failure(.cancelled)) }
                 continuation.resume(returning: timedOut.isSet ? .failure(.timedOut) : OneShot.parse(output))
             }
         }
         CallLog.append(request: request, result: result, seconds: Date().timeIntervalSince(started))
         return result
+    }
+}
+
+/// Cancels a call: flipped from the task's cancellation handler, it ends the process (or keeps it from starting).
+private final class StopSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flipped = false
+    private var action: (() -> Void)?
+
+    var isFlipped: Bool { lock.lock(); defer { lock.unlock() }; return flipped }
+
+    /// Runs `action` when the switch flips, or at once if it already has.
+    func onFlip(_ action: @escaping () -> Void) {
+        lock.lock()
+        if flipped {
+            lock.unlock()
+            action()
+            return
+        }
+        self.action = action
+        lock.unlock()
+    }
+
+    func flip() {
+        lock.lock()
+        flipped = true
+        let action = self.action
+        self.action = nil
+        lock.unlock()
+        action?()
     }
 }
 
