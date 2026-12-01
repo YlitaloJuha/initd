@@ -421,6 +421,13 @@ private struct BranchCommitList: View {
                         .padding(.vertical, Space.xs)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .tip(TipDetail(commit.subject, lines: [String(commit.hash.prefix(12))] + commit.body.components(separatedBy: "\n").prefix(4)))
+                        .contextMenu {
+                            Button("Copy Commit Hash") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(commit.hash, forType: .string)
+                            }
+                            CommitWebItems(folder: files.repo?.url, hash: commit.hash, subject: commit.subject, body_: commit.body)
+                        }
                         .accessibilityElement(children: .combine)
                     }
                     if files.commits.count > Self.shown {

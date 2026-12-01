@@ -243,6 +243,8 @@ struct HistoryPanel: View {
             if let picked = model.picked, picked != row.id {
                 Button("Compare with Selected") { model.compare(with: row) }
             }
+            CommitWebItems(folder: model.repo?.url, hash: revision.hash, subject: revision.subject,
+                           file: revision.change == "D" ? nil : revision.path)
             Divider()
             Button("Copy Commit Hash") {
                 NSPasteboard.general.clearContents()
