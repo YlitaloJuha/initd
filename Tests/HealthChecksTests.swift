@@ -332,7 +332,7 @@ final class HealthChecksTests: XCTestCase {
         try write("Line.tsproj", "<TcSmProject/>")
         try write("Safety/FB_EStop.TcPOU", "FUNCTION_BLOCK FB_EStop\n")
         try commit()
-        XCTAssertEqual(result("P1").state, .couldNotTell)
+        XCTAssertEqual(result("P1").state, .notApplicable, "a PLC project isn't asked for anything until folders are named either")
         let named = HealthOptions(safetyFolders: ["safety"])
         XCTAssertEqual(result("P1", named).state, .fails)
         try write(".claude/settings.json", #"{"permissions":{"deny":["Write(Safety/**)"]}}"#)

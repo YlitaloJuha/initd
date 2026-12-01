@@ -5,7 +5,7 @@ import AppKit
 ///   -open problems              the Problems tool window, the repo in front checked (or `problems:<repo name>`)
 ///   -open healthfix:<id>        put that check's fix prompt in the composer without sending it
 ///   -open hide:<id> / unhide    mark a check "Not useful" for the repo in front / show its hidden checks again
-///   -plcSafetyFolders Safety    which folders of a TwinCAT repo hold safety code (normally Settings ▸ Checks)
+///   -plcSafetyFolders Safety    the protected folders, Claude kept out (normally Settings ▸ Checks)
 extension MainWindowController {
     /// The window controller that shows this workspace. SwiftUI views use it to reach these actions, since a
     /// nil-targeted action does not arrive while the app is in the background.

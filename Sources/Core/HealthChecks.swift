@@ -239,13 +239,9 @@ enum HealthChecks {
     }
 
     /// P1: the folders the user named as off limits to Claude (safety code, vendored code, migrations) are protected by
-    /// deny rules, in any repo that has them. Unnamed, only a TwinCAT project is nudged, since PLC safety code is
-    /// what most needs it; elsewhere the check stays quiet.
+    /// deny rules, in any repo that has them. Until some are named the check stays quiet.
     static func plcSafety(_ facts: RepoFacts, _ options: HealthOptions) -> HealthResult {
-        guard !options.safetyFolders.isEmpty else {
-            guard facts.languages.contains(.twincat) else { return HealthResult("P1", .notApplicable, "") }
-            return HealthResult("P1", .couldNotTell, "No protected folders are set yet, so this PLC project's safety code isn't checked.")
-        }
+        guard !options.safetyFolders.isEmpty else { return HealthResult("P1", .notApplicable, "") }
         let wanted = Set(options.safetyFolders.map { $0.lowercased() })
         var folders: [String] = []
         for path in facts.tracked {
