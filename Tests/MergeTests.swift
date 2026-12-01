@@ -290,6 +290,7 @@ final class MergeTests: XCTestCase {
         XCTAssertNil(ConflictedFile.kind(index: "A", tree: " "), "an added file is not a conflict")
         XCTAssertTrue(ConflictedFile(path: "a", kind: .bothAdded).canMerge)
         XCTAssertFalse(ConflictedFile(path: "a", kind: .deletedByThem).canMerge)
+        XCTAssertEqual(TipText.fileStatus("!").title, "Conflicted", "the tree's and the breadcrumb's letter for a conflict, as VS Code marks it")
     }
 
     func testAcceptingOneSidesWholeFile() {

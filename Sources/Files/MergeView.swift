@@ -260,13 +260,11 @@ final class MergeView: NSView, NSTextViewDelegate {
             footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
         ])
-        for (column, scroll) in [leftScroll, centreScroll, rightScroll].enumerated() {
-            for divider in [leftDivider, rightDivider] where column == 0 {
-                NSLayoutConstraint.activate([divider.topAnchor.constraint(equalTo: scroll.topAnchor), divider.bottomAnchor.constraint(equalTo: scroll.bottomAnchor)])
-            }
-            if column > 0 {
-                NSLayoutConstraint.activate([scroll.topAnchor.constraint(equalTo: leftScroll.topAnchor), scroll.bottomAnchor.constraint(equalTo: leftScroll.bottomAnchor)])
-            }
+        // The gaps and the other two columns run as tall as yours.
+        for view in [leftDivider, centreScroll, rightDivider, rightScroll] as [NSView] {
+            NSLayoutConstraint.activate([view.topAnchor.constraint(equalTo: leftScroll.topAnchor), view.bottomAnchor.constraint(equalTo: leftScroll.bottomAnchor)])
+        }
+        for scroll in [leftScroll, centreScroll, rightScroll] {
             NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self, weak scroll] _ in
                 MainActor.assumeIsolated {
                     guard let self, let scroll else { return }
