@@ -10,7 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Every tooltip (AppKit's toolTip and SwiftUI's help) goes through this one default. Registered, not set,
         // so a delay the user chose for all apps still wins.
-        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": Int(Motion.tooltipDelay * 1000)])
+        // Long lines wrap unless the user turns it off (⌥Z), so code and diffs stay in view.
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": Int(Motion.tooltipDelay * 1000), Settings.wrapCode: true])
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

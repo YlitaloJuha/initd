@@ -46,6 +46,9 @@ final class BreadcrumbBar: NSView {
 
     private let stack = NSStackView()
     private let tools = NSStackView()
+    /// From the diff's buttons to the path: wider while there are buttons, with a hairline between (`draw`), so the
+    /// buttons and the path read as two things.
+    private lazy var stackGap = stack.leadingAnchor.constraint(equalTo: tools.trailingAnchor, constant: Metric.sidebarInset - Space.xs)
     private let controls = NSStackView()
     private let summary = NSTextField(labelWithString: "")
     private let letter = NSTextField(labelWithString: "")
@@ -81,7 +84,7 @@ final class BreadcrumbBar: NSView {
             // The diff's buttons sit in from the edge by half a button, so their hover fill lines up with the text.
             tools.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.xs),
             tools.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.leadingAnchor.constraint(equalTo: tools.trailingAnchor, constant: Metric.sidebarInset - Space.xs),
+            stackGap,
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -Space.l),
             controls.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -101,6 +104,12 @@ final class BreadcrumbBar: NSView {
     override func draw(_ dirtyRect: NSRect) {
         Theme.background.setFill()
         bounds.fill()
+        // The hairline between a diff's buttons and the path, when both show.
+        if !tools.arrangedSubviews.isEmpty, stack.alphaValue > 0, !stack.arrangedSubviews.isEmpty {
+            let x = ((tools.frame.maxX + stack.frame.minX) / 2).rounded(.down) + 0.5
+            Theme.border.setFill()
+            NSRect(x: x - 0.5, y: Space.xs, width: Stroke.hairline, height: bounds.height - Space.xs * 2).fill()
+        }
     }
 
     /// In a narrow editor (a split group, a diff with its own buttons) the switches and counts can take the whole row.
@@ -121,6 +130,8 @@ final class BreadcrumbBar: NSView {
         controls.arrangedSubviews.forEach { $0.removeFromSuperview() }
         tools.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if let diff = next.diff { addDiffTools(diff) }
+        stackGap.constant = next.diff == nil ? Metric.sidebarInset - Space.xs : Space.l * 2
+        needsDisplay = true
         if let scope = next.reviewScope {
             for option in ReviewScope.allCases where option != .turn || next.turnAvailable {
                 let button = TextToggle(title: option.title, on: scope == option)
@@ -320,7 +331,8 @@ private final class CrumbButton: NSButton {
     @objc private func pressed() { onPress?() }
 }
 
-/// A switch in the breadcrumb as a word: `callout` in `text` when on, `muted` when off, `text` under the pointer.
+/// A switch in the breadcrumb as a word on a small pill, so it reads as a button of its own: filled with `control`
+/// when on, `hover` under the pointer, bare when off; `text` when on or pointed at, `muted` otherwise.
 private final class TextToggle: NSButton {
     var onPress: (() -> Void)?
     private let on: Bool
@@ -344,8 +356,23 @@ private final class TextToggle: NSButton {
 
     private func refresh() {
         let colour = on || hovering ? Theme.text : Theme.muted
-        let spec = on ? TextStyle.callout.weight(.medium) : TextStyle.callout
-        attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.font(spec), .foregroundColor: colour])
+        attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.font(TextStyle.callout), .foregroundColor: colour])
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let text = attributedTitle.size()
+        return NSSize(width: ceil(text.width) + Space.s * 2, height: Metric.breadcrumb - Space.xs)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if on || hovering {
+            (on ? Theme.control : Theme.hover).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: Radius.s, yRadius: Radius.s).fill()
+        }
+        let text = attributedTitle.size()
+        attributedTitle.draw(at: NSPoint(x: (bounds.width - text.width) / 2, y: (bounds.height - text.height) / 2))
     }
 
     override func updateTrackingAreas() {
