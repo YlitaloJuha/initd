@@ -121,7 +121,8 @@ Find in Files (each waits for the search before it): `findinfiles:<text>`, `find
 `findwait:<seconds>` and `findreport:<file>`; Replace changes the fixture, so use a fresh `INITD_WS`. Git Blame: `blame` (or `blame:off`),
 `blametip:<line>[|<file.png>]`, `blameclick:<line>`, `blamereport:<file>`. Keymap: `settings:keymap`, then `keymapsearch:<text>`,
 `keymaprecord:<title>`, `keymappress:<title>|<keys>` (`shift+cmd+f`), `keymapreplace`, `keymapcancel`, `keymapreset:<title>|all`,
-`keymapreport:<file>`; runs with `-windowSize` neither read nor write the saved shortcuts.
+`keymapreport:<file>`, `settingssnapshot:[<seconds>|]<file.png>` (the Settings window drawn while the display sleeps); runs with
+`-windowSize` neither read nor write the saved shortcuts.
 
 The Debug build is its own app (`dev.initd.app.debug`, data in `~/Library/Application Support/initd-debug`), so it never
 shares settings or saved conversations with an installed copy.
