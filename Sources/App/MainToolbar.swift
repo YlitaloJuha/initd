@@ -102,15 +102,17 @@ struct SearchEverywhereField: View {
 
     var body: some View {
         Button { model.onSearch?() } label: {
+            // Quiet at rest: no fill, a faint outline and faint words on the frame; the pointer brings the field
+            // and its ⇧⇧ keycap up. It is always there, so it need not call out.
             HStack(spacing: Space.s) {
-                Icon("magnifyingglass", size: IconSize.activity, bold: true).foregroundStyle(Color.themeMuted)
-                Text("Search everywhere").textStyle(TextStyle.body).foregroundStyle(Color.themeMuted).lineLimit(1)
+                Icon("magnifyingglass", size: IconSize.activity).foregroundStyle(hovering ? Color.themeMuted : Color.themeFaint)
+                Text("Search everywhere").textStyle(TextStyle.body).foregroundStyle(hovering ? Color.themeMuted : Color.themeFaint).lineLimit(1)
                 Spacer(minLength: Space.s)
-                Kbd("⇧⇧")
+                Kbd("⇧⇧").opacity(hovering ? 1 : 0)
             }
             .padding(.horizontal, Space.m)
             .frame(width: Metric.searchEverywhere, height: Metric.toolbarWidget)
-            .background(RoundedRectangle(cornerRadius: Radius.m).fill(hovering ? Color.themeHover : Color.themeSide))
+            .background(RoundedRectangle(cornerRadius: Radius.m).fill(hovering ? Color.themeHover : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(Color.themeBorder, lineWidth: Stroke.hairline))
             .contentShape(Rectangle())
         }
