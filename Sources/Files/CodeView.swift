@@ -175,11 +175,15 @@ final class LineNumberRuler: NSRulerView {
         let digits = String(lines.lineCount(length: storage.length)).count
         let thickness = diff.map { Self.diffColumns($0).total } ?? max(32, CGFloat(digits) * 7 + 16)
         if thickness != ruleThickness, let scrollView {
-            // Re-tiling moves the clip view; keep the text where the reader left it.
-            let top = scrollView.contentView.bounds.origin.y
+            // Re-tiling moves the clip view; keep the text where the reader left it. At rest sideways the clip starts
+            // under the numbers (minus its left inset): a wider gutter moves that rest, or the first column hides.
+            let clip = scrollView.contentView
+            let top = clip.bounds.origin.y
+            let atRest = clip.bounds.origin.x <= -clip.contentInsets.left + 0.5
+            let x = clip.bounds.origin.x
             ruleThickness = thickness
             scrollView.tile()
-            scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: top))
+            scrollView.contentView.scroll(to: NSPoint(x: atRest ? -clip.contentInsets.left : x, y: top))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
     }

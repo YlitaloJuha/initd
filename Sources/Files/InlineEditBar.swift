@@ -54,7 +54,7 @@ final class InlineEditBar: NSView, NSTextFieldDelegate {
         status.textColor = Theme.muted
         status.lineBreakMode = .byTruncatingTail
         // "+3 −2" is short and says what Accept does: the field gives way first.
-        status.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        status.setContentCompressionResistancePriority(.defaultHigh + 10, for: .horizontal)
         input.field.delegate = self
         input.field.setAccessibilityLabel("Instruction for Claude")
         input.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -87,7 +87,7 @@ final class InlineEditBar: NSView, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: Space.m),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -Space.s),
             stack.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            input.widthAnchor.constraint(greaterThanOrEqualToConstant: Metric.emptyStateWidth / 2),
+            input.widthAnchor.constraint(greaterThanOrEqualToConstant: Metric.emptyStateWidth / 3),
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -142,8 +142,13 @@ final class InlineEditBar: NSView, NSTextFieldDelegate {
         input.field.placeholderAttributedString = NSAttributedString(string: text, attributes: [.font: Theme.font(TextStyle.body), .foregroundColor: Theme.faint])
     }
 
+    /// The keyboard into the field, without the code scrolling sideways to show it.
     func focus() {
-        window?.makeFirstResponder(input.field)
+        guard let document else {
+            window?.makeFirstResponder(input.field)
+            return
+        }
+        document.keepingSidewaysPlace { _ = window?.makeFirstResponder(input.field) }
     }
 
     /// True while the keyboard is in the bar's field.

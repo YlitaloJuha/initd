@@ -62,7 +62,9 @@ extension FileViewController {
         bar.onRetry = { [weak self] in self?.retryInlineEdit() }
         textView.breakUndoCoalescing()
         textView.isEditable = false
-        zones.set(TextZones.Zone(id: Self.barZone, afterLine: target.lowerBound - 1, view: bar, height: InlineEditBar.zoneHeight, pinned: true))
+        textView.keepingSidewaysPlace {
+            zones.set(TextZones.Zone(id: Self.barZone, afterLine: target.lowerBound - 1, view: bar, height: InlineEditBar.zoneHeight, pinned: true))
+        }
         bar.focus()
         revealInlineEdit()
     }
@@ -163,7 +165,9 @@ extension FileViewController {
         for (index, insertion) in proposal.insertions.enumerated() {
             let view = ZoneCodeView(lines: insertion.lines, fileName: name, band: Theme.added.withAlphaComponent(Self.band), inset: inset, wraps: wraps)
             view.setAccessibilityLabel(insertion.lines.count == 1 ? "1 proposed line" : "\(insertion.lines.count) proposed lines")
-            zones.set(TextZones.Zone(id: Self.addedZone + "\(index)", afterLine: insertion.afterLine, view: view, height: 0, pinned: false))
+            textView.keepingSidewaysPlace {
+                zones.set(TextZones.Zone(id: Self.addedZone + "\(index)", afterLine: insertion.afterLine, view: view, height: 0, pinned: false))
+            }
         }
         session.bar.set(.proposed(summary: proposal.summary))
         revealInlineEdit()
@@ -182,7 +186,13 @@ extension FileViewController {
     /// Accept: the proposed lines replace the old ones as one undo step. The file stays unsaved until saved.
     func acceptInlineEdit() {
         guard let session = inlineEdit, let proposal = session.proposal, let storage = textView.textStorage, storage === session.buffer.storage else { return }
-        let edit = proposal.edit(in: TextLines.split(storage.string))
+        let lines = TextLines.split(storage.string)
+        // The lines are held while the bar is up; should they have changed anyway (an undo), nothing is put in blind.
+        guard proposal.target.upperBound <= lines.count, Array(lines[proposal.target]) == proposal.original else {
+            session.bar.set(.failed("These lines changed. Ask again."))
+            return
+        }
+        let edit = proposal.edit(in: lines)
         endInlineEdit()
         guard !proposal.isUnchanged else { return }
         textView.breakUndoCoalescing()
@@ -248,7 +258,10 @@ extension FileViewController {
             for zone in self.zones.zones where zone.id.hasPrefix(Self.addedZone) { rect = rect.union(zone.view.frame) }
             // Up or down only: the code keeps its place sideways.
             let visible = self.textView.visibleRect
-            if !rect.isEmpty { self.textView.scrollToVisible(NSRect(x: visible.minX, y: rect.minY - Space.xl, width: visible.width, height: rect.height + Space.xl * 2)) }
+            guard !rect.isEmpty else { return }
+            self.textView.keepingSidewaysPlace {
+                _ = self.textView.scrollToVisible(NSRect(x: visible.minX, y: rect.minY - Space.xl, width: visible.width, height: rect.height + Space.xl * 2))
+            }
         }
     }
 

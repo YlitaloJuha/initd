@@ -55,7 +55,7 @@ final class TextZones: NSObject, NSLayoutManagerDelegate {
     private func width(of zone: Zone) -> CGFloat {
         guard let textView else { return 0 }
         let visible = textView.visibleRect
-        return zone.pinned ? visible.maxX - max(visible.minX, 0) : max(textView.bounds.width, visible.width)
+        return zone.pinned ? visible.maxX - max(visible.minX, 0) : textView.bounds.width
     }
 
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
@@ -117,18 +117,18 @@ final class TextZones: NSObject, NSLayoutManagerDelegate {
 
     private func relayout(_ ranges: [NSRange]) {
         guard let textView, let manager = textView.layoutManager, let length = textView.textStorage?.length, length > 0 else { return }
+        var laidOut: [NSRange] = []
         for range in ranges {
             // Above the first line: the first paragraph lays out again.
             let range = range.location == NSNotFound ? (textView.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0)) : range
             let clamped = NSIntersectionRange(range, NSRange(location: 0, length: length))
-            manager.invalidateLayout(forCharacterRange: clamped.length > 0 ? clamped : range, actualCharacterRange: nil)
+            let target = clamped.length > 0 ? clamped : range
+            manager.invalidateLayout(forCharacterRange: target, actualCharacterRange: nil)
+            laidOut.append(target)
         }
-        if let container = textView.textContainer {
-            // Through the last zone, so the views can be placed; the rest of a long file stays lazy.
-            let end = anchors.values.filter { $0.location != NSNotFound }.map(NSMaxRange).max() ?? 1
-            manager.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(end, length)))
-            _ = container
-        }
+        // Only the zones' own lines, so the views can be placed; the rest of a long file stays lazy (the layout is
+        // not contiguous), and `didCompleteLayout` places the views again as more of it is laid out.
+        for range in laidOut where NSMaxRange(range) <= length { manager.ensureLayout(forCharacterRange: range) }
         textView.sizeToFit()
         textView.needsDisplay = true
         textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
@@ -189,6 +189,20 @@ final class TextZones: NSObject, NSLayoutManagerDelegate {
     private func placePinned() {
         guard zones.contains(where: \.pinned) else { return }
         place()
+    }
+}
+
+extension NSTextView {
+    /// Runs `body` and puts the text back where it was sideways: focusing a field inside the text, or showing a
+    /// zone, must not scroll the code under the line numbers.
+    func keepingSidewaysPlace(_ body: () -> Void) {
+        guard let scrollView = enclosingScrollView else { return body() }
+        let clip = scrollView.contentView
+        let x = clip.bounds.origin.x
+        body()
+        guard clip.bounds.origin.x != x else { return }
+        clip.scroll(to: NSPoint(x: x, y: clip.bounds.origin.y))
+        scrollView.reflectScrolledClipView(clip)
     }
 }
 

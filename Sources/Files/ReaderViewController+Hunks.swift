@@ -85,7 +85,9 @@ extension ReaderViewController {
         peek.onRevert = { [weak self] in self?.revertGutterHunk(index) }
         peek.onClose = { [weak self] in self?.closeHunkPeek() }
         let after = hunk.new.isEmpty ? hunk.new.lowerBound - 1 : hunk.new.upperBound - 1
-        document.zones.set(TextZones.Zone(id: Self.peekZone, afterLine: after, view: peek, height: 0, pinned: true))
+        text.keepingSidewaysPlace {
+            document.zones.set(TextZones.Zone(id: Self.peekZone, afterLine: after, view: peek, height: 0, pinned: true))
+        }
         peekIndex = index
         if moveCaret {
             let start = FileViewController.start(ofLine: max(hunk.firstLine, 1), in: text.string as NSString)
@@ -96,7 +98,9 @@ extension ReaderViewController {
             // The change's own lines above the peek as well, as many as fit.
             let above = CGFloat(min(max(hunk.new.count, 1), 6)) * TextStyle.code.lineHeight
             let visible = text.visibleRect // up or down only: the code keeps its place sideways
-            text.scrollToVisible(NSRect(x: visible.minX, y: frame.minY - above, width: visible.width, height: frame.height + above + Space.xl))
+            text.keepingSidewaysPlace {
+                _ = text.scrollToVisible(NSRect(x: visible.minX, y: frame.minY - above, width: visible.width, height: frame.height + above + Space.xl))
+            }
         }
     }
 
