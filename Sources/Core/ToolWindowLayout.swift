@@ -10,7 +10,7 @@ enum ToolWindow: String, CaseIterable, Codable {
     // Right of the conversation.
     case editor, pins, browser
     // Below the conversation.
-    case run, problems
+    case run, problems, usages
 
     enum Side: String, CaseIterable, Codable { case left, right, bottom }
 
@@ -18,7 +18,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         switch self {
         case .sessions, .files, .changes, .branches, .pullRequests: return .left
         case .editor, .pins, .browser: return .right
-        case .run, .problems: return .bottom
+        case .run, .problems, .usages: return .bottom
         }
     }
 
@@ -35,6 +35,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .browser: return "Browser"
         case .run: return "Run"
         case .problems: return "Problems"
+        case .usages: return "Usages"
         }
     }
 
@@ -51,6 +52,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .browser: return "globe"
         case .run: return "apple.terminal" // a console (IconArt's console); ▶ is the toolbar's run button
         case .problems: return "exclamationmark.triangle"
+        case .usages: return "text.magnifyingglass"
         }
     }
 }
@@ -105,6 +107,7 @@ extension ToolWindow {
     /// ⌘ and this key shows the tool window, or hides its side when it already shows, as JetBrains IDEs do: ⌘1 Project,
     /// ⌘0 Commit, ⌘9 Git (here Branches), ⌘4 Run, ⌘6 Problems. The rest take free numbers near their JetBrains
     /// cousins: ⌘2 Pins (Bookmarks), ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests, ⌘8 Agent Sessions (the one left).
+    /// Usages has no digit left: ⌥F7 opens it with a search (Navigate ▸ Find Usages).
     var shortcut: String {
         switch self {
         case .sessions: return "8"
@@ -117,6 +120,7 @@ extension ToolWindow {
         case .pullRequests: return "7"
         case .branches: return "9"
         case .changes: return "0"
+        case .usages: return ""
         }
     }
 }

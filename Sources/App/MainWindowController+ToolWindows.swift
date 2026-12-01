@@ -120,6 +120,7 @@ extension MainWindowController {
     @objc func toggleBrowserTool(_ sender: Any?) { toggleTool(.browser) }
     @objc func toggleRunTool(_ sender: Any?) { toggleTool(.run) }
     @objc func toggleProblemsTool(_ sender: Any?) { toggleTool(.problems) }
+    @objc func toggleUsagesTool(_ sender: Any?) { toggleTool(.usages) }
 
     static func toggleAction(for tool: ToolWindow) -> Selector {
         switch tool {
@@ -133,6 +134,7 @@ extension MainWindowController {
         case .browser: return #selector(toggleBrowserTool(_:))
         case .run: return #selector(toggleRunTool(_:))
         case .problems: return #selector(toggleProblemsTool(_:))
+        case .usages: return #selector(toggleUsagesTool(_:))
         }
     }
 

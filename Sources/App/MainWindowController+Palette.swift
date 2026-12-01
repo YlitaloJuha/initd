@@ -13,6 +13,7 @@ extension MainWindowController: PaletteHost {
     func paletteSources() -> [PaletteSource] {
         [
             FileSource(),
+            SymbolSource(),
             PullRequestSource(requests: pullRequests.requests(.open)) { [weak self] request in self?.showPullRequest(request.id) },
         ]
     }

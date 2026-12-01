@@ -170,6 +170,8 @@ enum Metric {
     static let codeBlockPad: CGFloat = 12
     /// From the right edge of line numbers to the code.
     static let gutterGap: CGFloat = 20
+    /// A line number column in a list of code lines (the Usages tool window): five digits, right-aligned.
+    static let lineNumberColumn: CGFloat = 40
 
     static let buttonCompact: CGFloat = 24
     static let button: CGFloat = 28
