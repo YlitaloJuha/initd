@@ -41,6 +41,8 @@ final class Tooltips {
     /// The detail loading for the tooltip on screen; cancelled when it goes.
     private var loading: Task<Void, Never>?
     private var timing = TooltipTiming()
+    /// When the first tooltip's fade in ends (system uptime); fuller words loaded meanwhile wait for it.
+    private var fadeEnds: TimeInterval = 0
     private let log: FileHandle?
 
     private init() {
@@ -176,14 +178,16 @@ final class Tooltips {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         let anchor = window.convertToScreen(view.convert(content.rect ?? view.bounds, to: nil))
-        place(content.detail, keys: content.keys, in: panel, anchor: anchor, screen: (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
         // Only the first tooltip fades in; the next ones along a row of controls swap in at once.
         let cold = !timing.isWarm(at: Self.now) && !panel.isVisible
+        place(content.detail, keys: content.keys, in: panel, anchor: anchor, screen: (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
         if cold, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             panel.alphaValue = 0
             panel.orderFront(nil)
+            fadeEnds = Self.now + Motion.tooltipIn
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Motion.tooltipIn
+                context.allowsImplicitAnimation = true
                 context.timingFunction = CAMediaTimingFunction(controlPoints: Float(Motion.easeOut.x1), Float(Motion.easeOut.y1),
                                                                Float(Motion.easeOut.x2), Float(Motion.easeOut.y2))
                 panel.animator().alphaValue = 1
@@ -206,6 +210,10 @@ final class Tooltips {
         // Off the main thread: git and the like. The answer is drawn only if this tooltip is still the one up.
         loading = Task { [weak self, weak view] in
             let more = await Task.detached(priority: .userInitiated) { await load() }.value
+            // Growing while it fades in made the first fade look choppy: the fuller words wait for the fade to end.
+            if let self, case let left = self.fadeEnds - Self.now, left > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            }
             guard !Task.isCancelled, let self, let view, let more, self.shownFor === view, self.shownPart == part,
                   let panel = self.panel, panel.isVisible else { return }
             self.place(more, keys: content.keys, in: panel, anchor: anchor, screen: (view.window?.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
@@ -227,12 +235,17 @@ final class Tooltips {
             panel.contentView = host
         }
         host.appearance = Theme.appearance
+        // A swap is a cut, never an animation: no implicit layer animation of the new words or size.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
         var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - Space.xs - size.height)
         if origin.y < screen.minY { origin.y = anchor.maxY + Space.xs }
         origin.x = min(max(origin.x, screen.minX + Space.xs), screen.maxX - size.width - Space.xs)
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true, animate: false)
+        panel.invalidateShadow() // the shadow follows the new size at once rather than catching up
     }
 
     private func makePanel() -> NSPanel {

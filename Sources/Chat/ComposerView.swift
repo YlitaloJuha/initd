@@ -540,8 +540,18 @@ final class SendButton: NSButton {
             rect.fill(using: .sourceAtop)
             return true
         }
-        tinted.draw(in: NSRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2,
-                               width: image.size.width, height: image.size.height))
+        tinted.draw(in: pixelAligned(NSRect(x: bounds.midX - image.size.width / 2, y: bounds.midY - image.size.height / 2,
+                                            width: image.size.width, height: image.size.height)))
+    }
+}
+
+extension NSView {
+    /// The rect moved so it starts on a whole device pixel, its size kept: an icon drawn half a pixel off is
+    /// smeared across two and looks blurry.
+    func pixelAligned(_ rect: NSRect) -> NSRect {
+        let origin = convertToBacking(rect.origin)
+        let snapped = convertFromBacking(NSPoint(x: origin.x.rounded(), y: origin.y.rounded()))
+        return NSRect(origin: snapped, size: rect.size)
     }
 }
 
@@ -621,7 +631,7 @@ final class ControlChip: NSButton {
         let colour = isOn ? Theme.strong : (hovering || isChosen) ? Theme.text : Theme.muted
         var x = Space.s
         if let symbol {
-            tinted(symbol, colour).draw(in: NSRect(x: x, y: (bounds.height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height))
+            tinted(symbol, colour).draw(in: pixelAligned(NSRect(x: x, y: (bounds.height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height)))
             x += symbol.size.width + Space.xs
         }
         let room = bounds.width - x - trailing - Space.s
@@ -632,7 +642,7 @@ final class ControlChip: NSButton {
         text.draw(with: NSRect(x: x, y: (bounds.height - height) / 2, width: max(room, 0), height: height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         if showsChevron, let chevron = Self.chevron {
             let rect = NSRect(x: bounds.width - Space.s - chevron.size.width, y: (bounds.height - chevron.size.height) / 2, width: chevron.size.width, height: chevron.size.height)
-            tinted(chevron, colour).draw(in: rect)
+            tinted(chevron, colour).draw(in: pixelAligned(rect))
         }
     }
 

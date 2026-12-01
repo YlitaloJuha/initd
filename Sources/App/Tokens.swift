@@ -399,7 +399,7 @@ enum Motion {
     static let tooltipDelay = TooltipTiming.windUp
     /// A tooltip fading in when it opens cold, a touch slower than an overlay so it reads as arriving. Moving on to
     /// the next control's tooltip while warm swaps it at once, without fading again.
-    static let tooltipIn = 0.22
+    static let tooltipIn = 0.32
     /// How far a card rises as it appears.
     static let rise: CGFloat = 8
     /// The scale an overlay starts from.
