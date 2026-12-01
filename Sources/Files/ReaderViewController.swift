@@ -490,9 +490,10 @@ final class ReaderViewController: NSViewController {
         if case .diff(let diff)? = shown { summary = diff.summary }
         // A review is the whole repo and a pull request is not a file: no path to show.
         let path = tab.kind == .review || tab.kind == .pullRequest || tab.kind == .transcript ? [] : ReaderPaths.crumbs(for: tab.path, root: rootPath)
-        // The path is the status bar's (its left end, JetBrains style); this bar keeps the headings and switches.
+        // The path is shown here, at the top of the file, where the eye already is; the status bar only keeps it for
+        // the line's blame and no longer draws it.
         onPath?(path)
-        crumbs.update(crumbs: [], headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
+        crumbs.update(crumbs: path, headings: headings, summary: summary, gitLetter: letter, warning: warning, help: help)
         var controls = BreadcrumbBar.Controls()
         if shown != nil {
             if document.isMarkdown { controls.markdownMode = MarkdownMode.current }

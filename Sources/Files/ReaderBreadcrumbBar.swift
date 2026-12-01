@@ -103,6 +103,17 @@ final class BreadcrumbBar: NSView {
         bounds.fill()
     }
 
+    /// In a narrow editor (a split group, a diff with its own buttons) the switches and counts can take the whole row.
+    /// The path then steps out rather than being drawn over them; it comes back as soon as there is room. Alpha, not
+    /// `isHidden`, so showing it again doesn't lay the row out again.
+    override func layout() {
+        super.layout()
+        let end = (controls.frame.width > 0 ? controls.frame.minX : summary.frame.minX) - Space.l
+        let fits = stack.frame.maxX <= end + 0.5 && stack.frame.width >= Metric.breadcrumbMinimum
+        stack.alphaValue = fits ? 1 : 0
+        stack.setAccessibilityElement(fits)
+    }
+
     /// Shows the switches the document offers.
     func update(controls next: Controls) {
         guard next != shownControls else { return }

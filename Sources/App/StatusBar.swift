@@ -100,7 +100,7 @@ struct StatusBarView: View {
 
     var body: some View {
         HStack(spacing: Space.xxs) {
-            path
+            // The open file's path is in the editor's bar under its tabs (`BreadcrumbBar`), not here: one place.
             Spacer(minLength: Space.m)
             claude
             if let name = model.model {

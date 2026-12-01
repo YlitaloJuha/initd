@@ -91,6 +91,8 @@ enum Metric {
     static let statusBar: CGFloat = 22
     static let tabStrip: CGFloat = 32
     static let breadcrumb: CGFloat = 22
+    /// The narrowest the path under the tabs is shown at; with less room it steps out of the row.
+    static let breadcrumbMinimum: CGFloat = 48
     /// The viewer header when there are no tabs, and the browser address bar.
     static let viewerBar: CGFloat = 32
     /// Reader tabs: the narrowest and widest a tab gets, and the close slot at its end.
