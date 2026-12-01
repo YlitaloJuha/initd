@@ -9,6 +9,11 @@ import AppKit
 /// own selection is the primary caret, the others are drawn on top, and every keystroke is turned into an edit at
 /// all of them. With one caret it is an ordinary text view, apart from brackets and quotes.
 final class CodeTextView: NSTextView {
+    /// Posted (the object is the view) when typing starts or stops going to a file being edited here: some of the
+    /// editor's shortcuts mean something else in other text (⌘⌫ deletes to the line start), so the menu holds them
+    /// only while it does.
+    static let keyboardChanged = Notification.Name("initd.codeKeyboardChanged")
+
     /// The file being edited: its language, indentation and line ending. Nil for everything read-only.
     weak var buffer: EditBuffer? {
         didSet {
@@ -17,6 +22,22 @@ final class CodeTextView: NSTextView {
             primary = 0
             insertionPointColor = Theme.text
             updateBracketMatch()
+            announceKeyboard()
+        }
+    }
+
+    /// True while keys typed go to a file being edited here: this view has focus in the key window (or in the
+    /// app's only window while no window is key, as when launched in the background for a screenshot).
+    var hasKeyboard: Bool {
+        guard isEditingFile, let window, window.firstResponder === self else { return false }
+        return window.isKeyWindow || NSApp.keyWindow == nil
+    }
+
+    /// After the focus has settled: during `becomeFirstResponder` the window's first responder is still the old one.
+    private func announceKeyboard() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            NotificationCenter.default.post(name: Self.keyboardChanged, object: self)
         }
     }
 
@@ -436,12 +457,14 @@ final class CodeTextView: NSTextView {
 
     override func becomeFirstResponder() -> Bool {
         needsDisplay = true
+        announceKeyboard()
         return super.becomeFirstResponder()
     }
 
     private var keyObservers: [NSObjectProtocol] = []
 
-    /// The window becoming key or not changes the selections' colour; AppKit redraws only the primary's.
+    /// The window becoming key or not changes the selections' colour (AppKit redraws only the primary's) and where
+    /// typing goes.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         keyObservers.forEach(NotificationCenter.default.removeObserver)
@@ -449,14 +472,16 @@ final class CodeTextView: NSTextView {
         guard let window else { return }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                guard let self, self.carets.count > 1 else { return }
-                self.needsDisplay = true
+                guard let self else { return }
+                if self.carets.count > 1 { self.needsDisplay = true }
+                self.announceKeyboard()
             })
         }
     }
 
     override func resignFirstResponder() -> Bool {
         needsDisplay = true
+        announceKeyboard()
         return super.resignFirstResponder()
     }
 

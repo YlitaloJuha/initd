@@ -4,11 +4,11 @@ import AppKit
 /// several carets. The shortcuts are JetBrains' (⌘/, ⌘D, ⌘⌫, ⌥⇧↑ ↓, ⌃G, ⌃⌘G) with VS Code's ⌥⌘↑ ↓ for a caret
 /// above or below; the text view does the work (`CodeTextView`), the rules are in `Sources/Core`.
 extension MainWindowController {
-    /// The editor's text view while it has focus on a file that can be edited.
+    /// The editor's text view while typing goes to a file being edited in it.
     private var focusedCode: CodeTextView? {
-        guard main.overlay == nil, reader.document.hasFocus, reader.document.buffer != nil else { return nil }
+        guard main.overlay == nil, reader.document.buffer != nil else { return nil }
         let view = reader.document.codeView
-        return view.isEditingFile ? view : nil
+        return view.hasKeyboard ? view : nil
     }
 
     @objc func toggleLineComment(_ sender: Any?) { focusedCode?.toggleLineComment() }
@@ -21,8 +21,8 @@ extension MainWindowController {
     @objc func addCaretAbove(_ sender: Any?) { focusedCode?.addCaret(below: false) }
     @objc func addCaretBelow(_ sender: Any?) { focusedCode?.addCaret(below: true) }
 
-    /// The editing commands' part of `validateMenuItem`: on only while a file being edited has focus, so their keys
-    /// (⌘⌫ above all) keep their usual meaning in the composer and everywhere else.
+    /// The editing commands' part of `validateMenuItem`: on only while a file being edited has the keyboard. (Off
+    /// is not enough for ⌘⌫ and ⌥⇧↑ ↓ to keep their meaning elsewhere: `MainMenu` holds those keys only then.)
     func validateCodeEditingMenuItem(_ item: NSMenuItem) -> Bool? {
         switch item.action {
         case #selector(toggleLineComment(_:)):
@@ -111,14 +111,51 @@ extension MainWindowController {
                         let flags = item.keyEquivalentModifierMask
                         let keys = (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") + (flags.contains(.shift) ? "⇧" : "")
                             + (flags.contains(.command) ? "⌘" : "")
-                        let names: [String: String] = ["\u{8}": "⌫", "\u{F700}": "↑", "\u{F701}": "↓"]
+                        let names: [String: String] = ["\u{7F}": "⌫", "\u{F700}": "↑", "\u{F701}": "↓"]
                         return "\(item.title) \(keys)\(names[item.keyEquivalent] ?? item.keyEquivalent.uppercased()) \(self.validateMenuItem(item) ? "on" : "off")"
                     }.joined(separator: "; "),
+                    "menu keys: " + CodeEditingLog.keys.joined(separator: ", "),
                     "--- text", code.string,
                 ]
                 try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
             }
         case "codebench": queueEditStep { [weak self] in self?.codeBenchmark(to: argument) }
+        case "menukey":
+            // "menukey:cmd+delete", "menukey:opt+shift+up", "menukey:ctrl+g": the menu bar is offered that key, as
+            // it is before the focused view sees it, to check the shortcuts match. Nothing is posted to the system.
+            // "|composer" after it offers the key with the composer focused instead, where it must not be taken.
+            queueEditStep { [weak self] in
+                guard let self, let window = self.window else { return }
+                let away = argument.hasSuffix("|composer")
+                if away { self.focusComposer(nil) } else { window.makeFirstResponder(code) }
+                let parts = argument.replacingOccurrences(of: "|composer", with: "").lowercased().split(separator: "+").map(String.init)
+                var flags: NSEvent.ModifierFlags = []
+                for part in parts.dropLast() {
+                    switch part {
+                    case "cmd": flags.insert(.command)
+                    case "opt": flags.insert(.option)
+                    case "shift": flags.insert(.shift)
+                    case "ctrl": flags.insert(.control)
+                    default: break
+                    }
+                }
+                let keys: [String: (String, UInt16)] = ["delete": ("\u{7F}", 51), "up": ("\u{F700}", 126), "down": ("\u{F701}", 125),
+                                                        "d": ("d", 2), "g": ("g", 5), "/": ("/", 44), "-": ("-", 44), "´": ("´", 24)]
+                guard let (characters, keyCode) = parts.last.flatMap({ keys[$0] }),
+                      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, characters: characters,
+                                                   charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode) else { return }
+                // Once the menu has heard where the keyboard went (`CodeTextView.keyboardChanged`).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    // Launched in the background there is no key window for the menu to find this controller through.
+                    let items = self.codeEditingMenuItems()
+                    items.forEach { $0.target = self }
+                    let enabled = items.filter { self.validateMenuItem($0) }.count
+                    let handled = NSApp.mainMenu?.performKeyEquivalent(with: event) ?? false
+                    items.forEach { $0.target = nil }
+                    CodeEditingLog.keys.append("\(argument) \(handled ? "taken by the menu" : "left to the focused view") (\(enabled) of \(items.count) on)")
+                }
+            }
         default:
             return false
         }
@@ -209,4 +246,9 @@ extension MainWindowController {
         let x = code.textContainerOrigin.x + container.lineFragmentPadding + CGFloat(max(0, (parts.count > 1 ? parts[1] : 1) - 1)) * space
         return NSPoint(x: x, y: fragment.midY + code.textContainerOrigin.y)
     }
+}
+
+/// What the `menukey` launch actions found, for `codereport`.
+private enum CodeEditingLog {
+    static var keys: [String] = []
 }

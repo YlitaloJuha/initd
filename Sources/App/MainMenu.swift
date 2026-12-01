@@ -90,15 +90,27 @@ enum MainMenu {
         }
     }
 
-    /// Editing the file in front, with JetBrains' shortcuts: ⌘/, ⌘D, ⌘⌫ (on only while a file being edited has
-    /// focus, so it still deletes to the line start elsewhere), ⌥⇧↑ ↓, ⌃G, ⌃⌘G; VS Code's ⌥⌘↑ ↓ adds a caret.
+    /// Shortcuts that mean something else in other text: ⌘⌫ deletes to the line start, ⌥⇧↑ ↓ select to a
+    /// paragraph's edge. A disabled menu item still takes its key, so these are on their items only while a file
+    /// being edited has the keyboard (`CodeTextView.keyboardChanged`).
+    private static var editorKeys: [(item: NSMenuItem, key: String)] = []
+
+    /// Editing the file in front, with JetBrains' shortcuts: ⌘/, ⌘D, ⌘⌫, ⌥⇧↑ ↓, ⌃G, ⌃⌘G; VS Code's ⌥⌘↑ ↓ adds a caret.
     private static func codeEditing(_ m: NSMenu) {
         m.addItem(.separator())
         add(m, "Toggle Line Comment", #selector(MainWindowController.toggleLineComment(_:)), "/")
         add(m, "Duplicate Line or Selection", #selector(MainWindowController.duplicateLineOrSelection(_:)), "d")
-        add(m, "Delete Line", #selector(MainWindowController.deleteLines(_:)), "\u{8}")
-        add(m, "Move Line Up", #selector(MainWindowController.moveLinesUp(_:)), "\u{F700}", [.option, .shift])
-        add(m, "Move Line Down", #selector(MainWindowController.moveLinesDown(_:)), "\u{F701}", [.option, .shift])
+        let editorOnly = [
+            add(m, "Delete Line", #selector(MainWindowController.deleteLines(_:)), "\u{7F}"), // ⌫, what the Delete key types
+            add(m, "Move Line Up", #selector(MainWindowController.moveLinesUp(_:)), "\u{F700}", [.option, .shift]),
+            add(m, "Move Line Down", #selector(MainWindowController.moveLinesDown(_:)), "\u{F701}", [.option, .shift]),
+        ]
+        editorKeys = editorOnly.map { ($0, $0.keyEquivalent) }
+        editorOnly.forEach { $0.keyEquivalent = "" }
+        NotificationCenter.default.addObserver(forName: CodeTextView.keyboardChanged, object: nil, queue: .main) { note in
+            let on = (note.object as? CodeTextView)?.hasKeyboard == true
+            for (item, key) in editorKeys { item.keyEquivalent = on ? key : "" }
+        }
         m.addItem(.separator())
         add(m, "Add Next Occurrence", #selector(MainWindowController.addNextOccurrence(_:)), "g", [.control])
         add(m, "Select All Occurrences", #selector(MainWindowController.selectAllOccurrences(_:)), "g", [.control, .command])
