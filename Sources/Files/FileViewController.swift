@@ -68,6 +68,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     private var diffRow: Int?
 
     private let scrollView = CodeTextView.scrollableTextView()
+    /// The lasting sideways scroll bar for unwrapped code (`HorizontalScrollBar`).
+    private lazy var sideways = HorizontalScrollBar(scrollView: scrollView)
     var textView: NSTextView { scrollView.documentView as! NSTextView }
     /// The same view, with the editing commands: several carets, brackets, comments and line moves.
     var codeView: CodeTextView { scrollView.documentView as! CodeTextView }
@@ -148,12 +150,14 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.scrollView.verticalRulerView?.needsDisplay = true
+            self.sideways.refresh()
             self.onScroll?()
         }
-        // New text, or the same text wrapping differently: the numbers must follow.
+        // New text, or the same text wrapping differently: the numbers and the sideways bar must follow.
         textView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: textView, queue: .main) { [weak self] _ in
             self?.scrollView.verticalRulerView?.needsDisplay = true
+            self?.sideways.refresh()
         }
         zones.attach(to: textView)
         folding.attach(to: codeView, zones: zones, ruler: ruler)
@@ -179,6 +183,16 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
                 v.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             ])
         }
+        // Over the bottom of the code, from the end of the gutter: stays while there is more to the right.
+        sideways.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(sideways)
+        NSLayoutConstraint.activate([
+            sideways.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
+            sideways.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: Metric.gutterGap),
+            sideways.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            sideways.heightAnchor.constraint(equalToConstant: Metric.scrollBarHeight),
+        ])
+        sideways.isHidden = true
         imageArea.addSubview(imageView)
         NSLayoutConstraint.activate([
             imageView.topAnchor.constraint(equalTo: imageArea.topAnchor, constant: Space.x3),
@@ -387,6 +401,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         let line = keepingPlace && isCode ? topLine : nil
         CodeLayout.setWraps(followsWrapSetting ? CodeLayout.wrapsCode : true, textView: textView, in: scrollView)
         if let line { scroll(toLine: line, placement: .top) }
+        sideways.refresh()
     }
 
     /// Preview | Source for a markdown file: shows the other view at the same heading, and remembers the choice.
