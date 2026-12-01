@@ -196,7 +196,8 @@ final class ToolWindowsTests: XCTestCase {
     }
 
     func testEveryToolHasItsOwnShortcut() {
-        let keys = ToolWindow.allCases.map(\.shortcut)
+        // A tool with no digit left (Usages) opens by its own command instead.
+        let keys = ToolWindow.allCases.map(\.shortcut).filter { !$0.isEmpty }
         XCTAssertEqual(Set(keys).count, keys.count)
         XCTAssertEqual([ToolWindow.files, .changes, .branches, .run, .problems].map(\.shortcut), ["1", "0", "9", "4", "6"])
     }

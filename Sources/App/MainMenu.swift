@@ -83,7 +83,7 @@ enum MainMenu {
             ("Find and Replace…", .showReplaceInterface, "f", [.command, .option]), // in a file being edited
             ("Find Next", .nextMatch, "g", [.command]),
             ("Find Previous", .previousMatch, "g", [.command, .shift]),
-            ("Use Selection for Find", .setSearchString, "e", [.command]),
+            ("Use Selection for Find", .setSearchString, "", [.command]), // ⌘E is Recent Files, as in JetBrains IDEs
         ]
         for (title, action, key, modifiers) in finds {
             add(m, title, #selector(NSTextView.performFindPanelAction(_:)), key, modifiers).tag = action.rawValue
@@ -128,6 +128,8 @@ enum MainMenu {
     private static func go(_ m: NSMenu) {
         add(m, "Search or Ask…", #selector(MainWindowController.showPalette(_:)), "k")
         m.addItem(.separator())
+        navigate(m)
+        m.addItem(.separator())
         add(m, "Back", #selector(MainWindowController.goBackInReader(_:)), "[")
         hidden(m, #selector(MainWindowController.goBackInReader(_:)), "-", [.control]) // ⌃-, as in VS Code
         add(m, "Forward", #selector(MainWindowController.goForwardInReader(_:)), "]")
@@ -149,6 +151,20 @@ enum MainMenu {
         // F2 and ⇧F2, as in JetBrains IDEs: the errors and warnings a run printed about the file in front.
         add(m, "Next Problem", #selector(MainWindowController.nextProblem(_:)), String(UnicodeScalar(NSF2FunctionKey)!), [])
         add(m, "Previous Problem", #selector(MainWindowController.previousProblem(_:)), String(UnicodeScalar(NSF2FunctionKey)!), [.shift])
+    }
+
+    /// Code navigation, with JetBrains' keys (MainWindowController+Navigation.swift). Back and Forward (⌘[ ⌘]) undo
+    /// every jump.
+    private static func navigate(_ m: NSMenu) {
+        add(m, "Go to Declaration", #selector(MainWindowController.goToDeclaration(_:)), "b") // ⌘B; ⌘-click too
+        hidden(m, #selector(MainWindowController.goToDeclaration(_:)), String(UnicodeScalar(NSF12FunctionKey)!), []) // F12, as in VS Code
+        add(m, "Find Usages", #selector(MainWindowController.findUsages(_:)), String(UnicodeScalar(NSF7FunctionKey)!), [.option])
+        add(m, "Show Usages", #selector(MainWindowController.showUsagesPopup(_:)), String(UnicodeScalar(NSF7FunctionKey)!), [.option, .command])
+        add(m, "Next Usage", #selector(MainWindowController.nextUsage(_:)), "\u{F701}", [.option, .command]) // ⌥⌘↓
+        add(m, "Previous Usage", #selector(MainWindowController.previousUsage(_:)), "\u{F700}", [.option, .command]) // ⌥⌘↑
+        add(m, "Go to Symbol…", #selector(MainWindowController.goToSymbol(_:)), "o", [.option, .command])
+        add(m, "Recent Files", #selector(MainWindowController.showRecentFiles(_:)), "e")
+        add(m, "Recent Locations", #selector(MainWindowController.showRecentLocations(_:)), "e", [.command, .shift])
     }
 
     private static func session(_ m: NSMenu) {

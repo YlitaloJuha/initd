@@ -55,6 +55,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     let zones = TextZones()
     /// Edit with Claude under way in this document (FileViewController+InlineEdit.swift).
     var inlineEdit: InlineEditSession?
+    /// ⌘-hover and ⌘-click on names in code (DefinitionLinks.swift).
+    let links = DefinitionLinks()
 
     /// The diff shown, when the document is one.
     private(set) var diff: DiffDocument?
@@ -116,6 +118,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         textView.drawsBackground = true
         textView.backgroundColor = Theme.background
         textView.delegate = self
+        links.attach(to: textView)
+        links.isActive = { [weak self] in self?.showsCode ?? false }
         Theme.style(textView)
         // Links read as VS Code's preview: the link colour, no underline, the pointing hand.
         textView.linkTextAttributes = [.foregroundColor: Theme.link, .cursor: NSCursor.pointingHand]
@@ -208,6 +212,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         // An edit's bar and a peek belong to the text that is leaving.
         endInlineEdit(focus: false)
         zones.removeAll()
+        links.clear() // a ⌘-hover underline belongs to the text that leaves
         let keepY = topLine == nil ? scrollView.contentView.bounds.origin.y : nil
         let keepLine = topLine == nil && isCode ? self.topLine : nil
         message?.removeFromSuperview()

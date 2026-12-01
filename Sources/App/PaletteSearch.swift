@@ -185,7 +185,20 @@ struct PaletteSearch {
     /// Files larger than this are not outlined.
     static let outlineLimit = 2_000_000
 
+    /// `@name` with no file named searches the open file and then the whole repo (PaletteSymbols.swift); `cart@name`
+    /// searches that file only.
     private func symbols(file: String?, filter: String) async -> [PaletteGroup<PaletteRow>] {
+        guard let repo = context.repo else { return [note("Open a repo first", .outline)] }
+        guard file == nil, !filter.isEmpty || context.openFile == nil else { return await fileSymbols(file: file, filter: filter) }
+        guard !filter.isEmpty else { return [note("Type a name to find it in \(repo.name)", .outline)] }
+        // The open file's matches (not its "nothing matches" note), then the repo's.
+        let here = context.openFile == nil ? [] : await fileSymbols(file: nil, filter: filter).filter { $0.rows.contains { $0.item.enabled } }
+        let project = await ProjectSymbols.groups(filter, in: repo, context: context, excluding: here.isEmpty ? nil : context.openFile)
+        if here.isEmpty, project.isEmpty { return [note("No symbol matches “\(filter)” in \(repo.name)", .outline)] }
+        return here + project
+    }
+
+    private func fileSymbols(file: String?, filter: String) async -> [PaletteGroup<PaletteRow>] {
         guard let repo = context.repo else { return [note("Open a repo first", .outline)] }
         var path = context.openFile
         if let file, !file.isEmpty {

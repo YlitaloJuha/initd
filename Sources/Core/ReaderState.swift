@@ -141,6 +141,14 @@ struct ReaderState: Codable, Equatable {
         tabs[activeIndex].topLine = max(1, line)
     }
 
+    /// Leaves a step in the history from where the active tab is now, however near the next place is: go to
+    /// definition within one file is always a step Back undoes, as in JetBrains IDEs.
+    mutating func remember() {
+        guard let here = location else { return }
+        push(here, onto: &back)
+        forward.removeAll()
+    }
+
     /// A jump within the active tab (to a line or a heading). A long one leaves a step in the history.
     mutating func jump(to line: Int) {
         guard let current = location else { return }

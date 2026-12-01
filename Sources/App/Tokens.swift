@@ -175,6 +175,8 @@ enum Metric {
     static let squigglePeriod: CGFloat = 4
     static let squiggleDepth: CGFloat = 1.5
     static let squiggleDrop: CGFloat = 2
+    /// A line number column in a list of code lines (the Usages tool window): five digits, right-aligned.
+    static let lineNumberColumn: CGFloat = 40
 
     static let buttonCompact: CGFloat = 24
     static let button: CGFloat = 28
