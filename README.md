@@ -98,6 +98,7 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Terminal | — Run window instead | ✅ | ✅ |
 | Change marks in the gutter, revert a change | ✅ | ✅ | ✅ |
 | Blame in the gutter | ✅ | 🟡 | ✅ |
+| A file's history: each commit's change, any two compared | ✅ | 🟡 timeline | ✅ |
 | Commit, branches, pull requests | ✅ | 🟡 | ✅ |
 | Three-way merge conflict view | ❌ | ✅ | ✅ |
 | Local history | ❌ | 🟡 timeline | ✅ |

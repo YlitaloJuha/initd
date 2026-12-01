@@ -761,6 +761,7 @@ final class ReaderViewController: NSViewController {
         add("Copy Relative Path") { [weak self] in Self.copy(self?.relativePath(tab.path) ?? tab.path) }
         add("Reveal in Files") { NotificationCenter.default.post(name: .revealInFiles, object: URL(fileURLWithPath: tab.path)) }
         add("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tab.path)]) }
+        add("Show History") { NotificationCenter.default.post(name: .showFileHistory, object: URL(fileURLWithPath: tab.path)) }
         menu.addItem(.separator())
         add("Ask Claude About This File") { [weak self] in self?.onAsk?("About `\(self?.relativePath(tab.path) ?? tab.name)`: ") }
         return menu

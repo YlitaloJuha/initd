@@ -20,6 +20,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let runOutput: RunOutputViewController
     /// Find usages, code navigation and recent places (MainWindowController+Navigation.swift).
     let usages: UsagesModel
+    /// One file's commits, the History tool window (MainWindowController+History.swift).
+    let history: HistoryModel
     let navigation = NavigationState()
     let tools: ToolWindowState
     let stripActions: StripActions
@@ -103,7 +105,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             MainWindowController.owning(workspace: store)?.askHealthFix(result, in: repo)
         })
         let usages = UsagesModel()
-        let bottomPanel = ToolPanelHost([.run: runOutput, .problems: problems, .usages: PaneHost(rootView: UsagesPanel(model: usages))])
+        let history = HistoryModel()
+        let bottomPanel = ToolPanelHost([.run: runOutput, .problems: problems, .usages: PaneHost(rootView: UsagesPanel(model: usages)),
+                                         .history: PaneHost(rootView: HistoryPanel(model: history))])
         let bottomItem = NSSplitViewItem(viewController: bottomPanel)
         bottomItem.minimumThickness = Metric.bottomPanelMin
         bottomItem.canCollapse = true
@@ -143,7 +147,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         // The tool windows as the last launch left them (sizes follow in `wireToolWindows`).
         if Self.remembersLayout { tools.layout = Self.savedToolWindows.layout.forLaunch() }
         let stripActions = StripActions()
-        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .findInFiles, .changes, .branches, .pullRequests], bottom: [.run, .problems, .usages],
+        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .findInFiles, .changes, .branches, .pullRequests], bottom: [.run, .problems, .usages, .history],
                                                      toggle: { stripActions.toggle?($0) }))
         let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.editor, .pins, .browser], toggle: { stripActions.toggle?($0) }))
         let root = WindowRootViewController(split: split, leftStrip: leftStrip.view, rightStrip: rightStrip.view, status: status)
@@ -178,6 +182,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.bottomPanel = bottomPanel
         self.runOutput = runOutput
         self.usages = usages
+        self.history = history
         self.tools = tools
         self.stripActions = stripActions
         self.main = main
@@ -489,6 +494,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         reader.onLocalLink = { [weak self] url in self?.openInSideBrowser(url) }
         wirePullRequestTabs() // MainWindowController+PullRequests.swift
         wireObservedSessions() // MainWindowController+SessionTree.swift
+        wireHistory() // a file's commits: MainWindowController+History.swift
         wireNavigation() // go to definition, usages, symbols, recent places (after the reader's own hooks): MainWindowController+Navigation.swift
     }
 

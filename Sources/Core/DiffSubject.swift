@@ -20,6 +20,9 @@ struct DiffSubject: Codable, Equatable {
         /// What a session changed: the tree before its first changing turn against the tree after its latest
         /// (`SessionChanges`). Trees, not commits, so uncommitted work counts; `title` is the session's.
         case session(from: String, to: String, title: String)
+        /// Two versions of a file from its history (`FileLog`): commit `from` against commit `to`, or against the file
+        /// as it is now on disk when `to` is nil.
+        case versions(from: String, to: String?)
     }
 
     let sides: Sides
@@ -58,6 +61,8 @@ struct DiffSubject: Codable, Equatable {
             return ["diff", "--no-color", Self.wholeFile, "-M", "\(base)...\(head)", "--"] + paths
         case .session(let from, let to, _):
             return ["diff", "--no-color", Self.wholeFile, "-M", from, to, "--"] + paths
+        case .versions(let from, let to):
+            return ["diff", "--no-color", Self.wholeFile, "-M", from] + (to.map { [$0] } ?? []) + ["--"] + paths
         }
     }
 
@@ -74,6 +79,7 @@ struct DiffSubject: Codable, Equatable {
         case .refs(_, let to): return to
         case .pullRequest(let number, _, _, _): return "#\(number)"
         case .session: return "session"
+        case .versions(let from, let to): return Self.short(from) + "…" + (to.map(Self.short) ?? "now")
         }
     }
 
@@ -91,6 +97,8 @@ struct DiffSubject: Codable, Equatable {
             return "pull request #\(number)" + (branches.isEmpty ? "" : ", " + branches)
         case .session(_, _, let title):
             return "what the session “\(title)” changed"
+        case .versions(let from, let to):
+            return "commit \(Self.short(from)) compared with " + (to.map { "commit \(Self.short($0))" } ?? "the file as it is now")
         }
     }
 
@@ -102,6 +110,7 @@ struct DiffSubject: Codable, Equatable {
         case .refs(let from, let to): return "This file is the same in \(to) and \(from)."
         case .pullRequest: return "No changes to this file in the pull request."
         case .session: return "The session's changes to this file were undone since."
+        case .versions(_, let to): return to == nil ? "The file is the same now as in that commit." : "The file is the same in both commits."
         }
     }
 
@@ -113,6 +122,7 @@ struct DiffSubject: Codable, Equatable {
         case .refs(let from, let to): return "git couldn't compare \(to) with \(from)"
         case .pullRequest: return "git couldn't show this pull request's changes"
         case .session: return "git couldn't show this session's changes"
+        case .versions: return "git couldn't compare these versions of the file"
         }
     }
 

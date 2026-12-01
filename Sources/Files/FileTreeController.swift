@@ -752,6 +752,7 @@ final class FileTreeController: NSObject {
             if files.status(of: model.relativePath(item)) != nil { add("Show Changes", #selector(menuShowChanges(_:))) }
             add("Quick Look", #selector(menuQuickLook(_:)))
             add("Reveal in Finder", #selector(menuReveal(_:)))
+            add("Show History", #selector(menuShowHistory(_:)))
             menu.addItem(.separator())
             add("Copy Path", #selector(menuCopyPath(_:)))
             add("Copy Relative Path", #selector(menuCopyRelativePath(_:)))
@@ -783,6 +784,9 @@ final class FileTreeController: NSObject {
     @objc private func menuToggle(_ sender: Any?) { if let item = menuItem(sender) { toggle(item) } }
     @objc private func menuCollapseAll(_ sender: Any?) { collapseAll() }
     @objc private func menuOpen(_ sender: Any?) { if let item = menuItem(sender) { open(item, keep: true) } }
+    @objc private func menuShowHistory(_ sender: Any?) {
+        if let item = menuItem(sender) { NotificationCenter.default.post(name: .showFileHistory, object: item.url) }
+    }
     @objc private func menuReveal(_ sender: Any?) { if let item = menuItem(sender) { NSWorkspace.shared.activateFileViewerSelecting([item.url]) } }
     @objc private func menuCopyPath(_ sender: Any?) { if let item = menuItem(sender) { copy(item.path) } }
     @objc private func menuRun(_ sender: Any?) { if let item = menuItem(sender) { runFile(item) } }

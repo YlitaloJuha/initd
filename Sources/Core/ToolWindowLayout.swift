@@ -13,6 +13,8 @@ enum ToolWindow: String, CaseIterable, Codable {
     case editor, pins, browser
     // Below the conversation.
     case run, problems, usages
+    /// One file's history, JetBrains' Show History: the commits that changed it, each one's change, and any two compared.
+    case history
 
     enum Side: String, CaseIterable, Codable { case left, right, bottom }
 
@@ -21,7 +23,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .sessions, .files, .changes, .branches, .pullRequests: return .left
         case .findInFiles: return .left
         case .editor, .pins, .browser: return .right
-        case .run, .problems, .usages: return .bottom
+        case .run, .problems, .usages, .history: return .bottom
         }
     }
 
@@ -40,6 +42,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .run: return "Run"
         case .problems: return "Problems"
         case .usages: return "Usages"
+        case .history: return "History"
         }
     }
 
@@ -58,6 +61,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .run: return "apple.terminal" // a console (IconArt's console); ▶ is the toolbar's run button
         case .problems: return "exclamationmark.triangle"
         case .usages: return "text.magnifyingglass"
+        case .history: return "clock.arrow.circlepath"
         }
     }
 }
@@ -127,6 +131,7 @@ extension ToolWindow {
         case .changes: return "0"
         case .findInFiles: return "" // every digit is taken; Edit ▸ Find in Files… is ⇧⌘F
         case .usages: return ""
+        case .history: return "" // View ▸ Show File History, or a file's right-click menu
         }
     }
 }

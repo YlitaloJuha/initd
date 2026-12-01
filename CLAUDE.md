@@ -142,6 +142,10 @@ in the Run output), `runreport:<file>[|<seconds>]` (the output with its links as
 since panels are not in window pictures), `problemsreport:<file>[|<seconds>]` (the problems per run and the marks in the file in
 front). Editor groups (`MainWindowController+EditorGroups.swift`): `split:<path>` (open and Split Right), `movetabgroup:<right|left>`,
 `focusgroup:<left|right>`, `closegroup`, `groupreport:<file>[|<seconds>]` (both groups' tabs, the focus, one buffer or two).
+A file's history (View ▸ Show File History, or Show History on a file's or tab's right-click; the History tool window below,
+`App/HistoryPanel.swift`, `MainWindowController+History.swift`; `git log --follow` read by `Core/FileLog.swift`, two versions
+compared as `DiffSubject.versions`): `filehistory:<path>`, then `historyclick:<n>` (a row's change), `historycompare:<n>` (⌘-click:
+compared with the row before), `historycurrent:<n>` (Compare with Current File) and `historyreport:<file>[|<seconds>]`.
 Code navigation (each step waits for the one before it, the file and the index): `gotodef:<path>:<line>:<col>` (the caret there,
 then ⌘B), `hoverlink:<line>:<col>` (the ⌘-hover underline), `usages[:<word>]` (⌥F7; `tool:usages` shows the window),
 `usagenext[:<n>]`, `usageprev`, `usagesreport:<file>`, `showusages` (⌥⌘F7), `symbols:<text>` (⌥⌘O), `recent` (⌘E),
