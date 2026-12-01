@@ -606,6 +606,7 @@ final class ReaderViewController: NSViewController {
             case .pullRequest?: symbol = "arrow.triangle.pull"
             case .refs?: symbol = "arrow.triangle.branch"
             case .session?: symbol = "bubble.left"
+            case .local?: symbol = "clock.arrow.circlepath"
             default: symbol = "smallcircle.filled.circle"
             }
             return TabStripItem(id: tab.id, title: tab.name, suffix: subject?.label ?? "diff",
@@ -643,10 +644,13 @@ final class ReaderViewController: NSViewController {
     /// A watched file changed (or Claude says it did). The tab in front reloads where it is; others get the dot.
     /// A file with unsaved edits is never reloaded over them: the bar asks (`diskChanged`).
     func fileChanged(_ path: String, byClaude: Bool = false) {
+        let hadBuffer = buffers[path] != nil
         if !diskChanged(path) { return }
         let date = Self.modified(path)
         // Reading a file, or git looking at it, can raise an event without a change: compare with what was shown.
         if !byClaude, let date, seen[path] == date { return }
+        // Local history: with a buffer, `diskChanged` kept it, knowing what the file was before.
+        if !hadBuffer { LocalHistoryRecorder.shared.recordDisk(path, LocalAction(kind: .outside), before: nil) }
         cache[ReaderTab.id(.file, path)] = nil
         let exists = FileManager.default.fileExists(atPath: path)
         if exists { deleted.remove(path) } else { deleted.insert(path) }

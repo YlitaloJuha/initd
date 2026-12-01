@@ -42,11 +42,13 @@ extension ChatViewController {
         inputs.blocked = conversation.turnBlocked
         let haveStart = recording.snapshot != nil
         let previous = conversation.record.changes
+        let title = conversation.record.displayTitle
         Task { @MainActor [weak self, weak conversation] in
             let (built, changes) = await Task.detached(priority: .userInitiated) { () -> (TurnRecord, SessionChanges?) in
                 var inputs = inputs
                 if haveStart { inputs.end = TurnGit.snapshot(root) }
                 let built = TurnGit.record(inputs, root: root)
+                LocalHistoryRecorder.shared.recordTurn(built, root: root, title: title) // each file before and after the turn
                 return (built, Self.sessionChanges(after: built, previous: previous, root: root))
             }.value
             guard let self, let conversation else { return }
@@ -63,6 +65,19 @@ extension ChatViewController {
             self.add(.review(built), to: conversation)
             self.save(conversation)
         }
+    }
+
+    /// One of Claude's edit tools reported back: local history keeps the file as it is now, and the first time in the
+    /// turn also as the turn's starting snapshot had it. The turn's end keeps every file it changed again
+    /// (`recordTurn`), so a command's changes are kept too; this gives each edit its own step to go back to.
+    func keepClaudeEdit(_ outcome: ToolOutcome, in conversation: Conversation) {
+        guard !outcome.isError, let recording = conversation.recording,
+              let call = conversation.turnCalls.last(where: { $0.id == outcome.toolUseID }), TurnBuilder.editTools.contains(call.name),
+              let path = call.input["file_path"]?.string ?? call.input["notebook_path"]?.string, !path.isEmpty else { return }
+        let root = conversation.target.workingCopy
+        LocalHistoryRecorder.shared.recordClaudeEdit(path.hasPrefix("/") ? path : root.appendingPathComponent(path).path, root: root,
+                                                     title: conversation.record.displayTitle, startTree: recording.snapshot?.tree,
+                                                     started: recording.started)
     }
 
     /// The session's changes after a turn: git compares the tree before its first change with the one after this
@@ -209,7 +224,11 @@ extension ChatViewController {
                 self.composer.text = prompt
             }
             let root = conversation.target.workingCopy
-            NotificationCenter.default.post(name: .claudeChangedFiles, object: plan.restore.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : root.appendingPathComponent($0) })
+            let restored = plan.restore.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : root.appendingPathComponent($0) }
+            for file in restored { // local history keeps each file as the undo left it
+                LocalHistoryRecorder.shared.recordDisk(file.path, LocalAction(kind: .revert, detail: "Undid Claude's turn"), before: nil, root: root.path)
+            }
+            NotificationCenter.default.post(name: .claudeChangedFiles, object: restored)
             self.links.statusChanged?()
             self.save(conversation)
         }

@@ -189,6 +189,12 @@ enum ReaderDocument {
         guard let subject = tab.compare, let root else {
             return .diff(note("Open this file again from the Branches or Pull Requests tool window to see its changes."))
         }
+        if case .local = subject.sides { // local history's versions are written out as files for git first
+            guard let ready = await LocalHistoryRecorder.shared.prepare(subject, in: root) else {
+                return .diff(note("That version is no longer kept in local history."))
+            }
+            return await diff(ready, in: root)
+        }
         return await diff(subject, in: root)
     }
 
@@ -198,7 +204,7 @@ enum ReaderDocument {
         var result = await Shell.run("git", subject.arguments, in: folder)
         if result.output.isEmpty, let fallback = subject.fallback { // untracked: the whole file is new
             result = await Shell.run("git", fallback, in: folder)
-        } else if !result.ok {
+        } else if !subject.succeeded(result.status) {
             return .diff(note(subject.failure + ": " + result.error.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
         return .diff(DiffDocument.make(diff: result.output, fileName: (subject.file as NSString).lastPathComponent, empty: subject.empty))

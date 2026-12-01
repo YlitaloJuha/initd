@@ -18,9 +18,12 @@ extension MainWindowController {
     func wireHistory() {
         history.open = { [weak self] subject in self?.openHistoryDiff(subject) }
         history.reload = { [weak self] in
-            guard let self, let path = self.history.path, let repo = self.historyRepo else { return }
+            guard let self else { return }
+            if self.history.mode == .recent { return self.loadRecentChanges() }
+            guard let path = self.history.path, let repo = self.historyRepo else { return }
             self.loadHistory(path, in: repo)
         }
+        wireLocalHistory() // local versions and recent changes: MainWindowController+LocalHistory.swift
         NotificationCenter.default.addObserver(forName: .showFileHistory, object: nil, queue: .main) { [weak self] note in
             guard let url = note.object as? URL else { return }
             self?.showHistory(of: url)
@@ -40,6 +43,7 @@ extension MainWindowController {
     }
 
     func validateHistoryMenuItem(_ item: NSMenuItem) -> Bool? {
+        if item.action == #selector(showRecentChanges(_:)) { return store.activeWorkingCopy != nil }
         guard item.action == #selector(showFileHistory(_:)) else { return nil }
         return historyCandidate != nil
     }
@@ -57,6 +61,7 @@ extension MainWindowController {
 
     private func loadHistory(_ path: String, in repo: Repo) {
         history.begin(path)
+        loadLocalVersions()
         let folder = repo.url
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let log = Subprocess.run(["git"] + FileLog.arguments(path: path), in: folder)
@@ -74,7 +79,7 @@ extension MainWindowController {
     /// A row's diff in the editor, in the repo the history was read from. Uncommitted changes open as the file's own
     /// diff tab, which follows the disk; a commit or a comparison as a read-only revision tab.
     private func openHistoryDiff(_ subject: DiffSubject) {
-        guard let repo = historyRepo else { return }
+        guard let repo = history.mode == .recent ? history.recentRepo : historyRepo else { return }
         if subject.sides == .workingTree {
             if store.selectedID != repo.id, store.repos.contains(where: { $0.id == repo.id }) { store.selectedID = repo.id }
             openInReader(.diff, path: repo.url.appendingPathComponent(subject.file).path, keep: false)
@@ -84,7 +89,7 @@ extension MainWindowController {
     }
 
     /// The repo the History window's file belongs to.
-    private var historyRepo: Repo? {
+    var historyRepo: Repo? {
         get { history.repo }
         set { history.repo = newValue }
     }
@@ -112,7 +117,7 @@ extension MainWindowController {
                 try? self?.history.reportText().write(toFile: file, atomically: true, encoding: .utf8)
             }
         default:
-            return false
+            return localHistoryLaunchAction(name, argument)
         }
         return true
     }

@@ -79,6 +79,7 @@ extension ChatViewController {
             if conversation.doingToolID == outcome.toolUseID { setDoing(WorkingLine.thinking, in: conversation) }
             collectImages(outcome, in: conversation) // pictures it returned or wrote go on the turn's images card
             if conversation.recording != nil { conversation.turnOutcomes[outcome.toolUseID] = outcome }
+            keepClaudeEdit(outcome, in: conversation) // local history: ChatViewController+Review.swift
 
         case .usage(let usage):
             conversation.contextTokens = usage.contextTokens

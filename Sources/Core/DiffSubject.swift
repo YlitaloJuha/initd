@@ -23,6 +23,10 @@ struct DiffSubject: Codable, Equatable {
         /// Two versions of a file from its history (`FileLog`): commit `from` against commit `to`, or against the file
         /// as it is now on disk when `to` is nil.
         case versions(from: String, to: String?)
+        /// Versions from the file's local history (`LocalHistory`): `from` against `to`, or against the file as it is
+        /// now on disk when `to` is nil. Each is a blob of the local store, or "" for the file not being there; git
+        /// compares them written out as files. `title` names the version: "Claude: Fix rounding, 14:02".
+        case local(from: String, to: String?, title: String)
     }
 
     let sides: Sides
@@ -63,7 +67,16 @@ struct DiffSubject: Codable, Equatable {
             return ["diff", "--no-color", Self.wholeFile, "-M", from, to, "--"] + paths
         case .versions(let from, let to):
             return ["diff", "--no-color", Self.wholeFile, "-M", from] + (to.map { [$0] } ?? []) + ["--"] + paths
+        case .local(let from, let to, _):
+            return ["diff", "--no-color", Self.wholeFile, "--no-index", "--", LocalHistory.checkoutPath(from), to.map(LocalHistory.checkoutPath) ?? file]
         }
+    }
+
+    /// Whether git's exit status means it worked: comparing two files outside the repo (`--no-index`) ends with 1
+    /// when they differ, as diff(1) does.
+    func succeeded(_ status: Int32) -> Bool {
+        if case .local = sides { return status == 0 || status == 1 }
+        return status == 0
     }
 
     /// When the diff prints nothing, what to run instead: an untracked file is all new, which `git diff HEAD` leaves out.
@@ -80,6 +93,7 @@ struct DiffSubject: Codable, Equatable {
         case .pullRequest(let number, _, _, _): return "#\(number)"
         case .session: return "session"
         case .versions(let from, let to): return Self.short(from) + "…" + (to.map(Self.short) ?? "now")
+        case .local(_, let to, _): return to == nil ? "local…now" : "local"
         }
     }
 
@@ -99,6 +113,8 @@ struct DiffSubject: Codable, Equatable {
             return "what the session “\(title)” changed"
         case .versions(let from, let to):
             return "commit \(Self.short(from)) compared with " + (to.map { "commit \(Self.short($0))" } ?? "the file as it is now")
+        case .local(_, let to, let title):
+            return to == nil ? "local version “\(title)” compared with the file as it is now" : "local change “\(title)”"
         }
     }
 
@@ -111,6 +127,7 @@ struct DiffSubject: Codable, Equatable {
         case .pullRequest: return "No changes to this file in the pull request."
         case .session: return "The session's changes to this file were undone since."
         case .versions(_, let to): return to == nil ? "The file is the same now as in that commit." : "The file is the same in both commits."
+        case .local(_, let to, _): return to == nil ? "The file is the same now as in that version." : "The file is the same in both versions."
         }
     }
 
@@ -123,6 +140,7 @@ struct DiffSubject: Codable, Equatable {
         case .pullRequest: return "git couldn't show this pull request's changes"
         case .session: return "git couldn't show this session's changes"
         case .versions: return "git couldn't compare these versions of the file"
+        case .local: return "git couldn't compare the local versions of this file"
         }
     }
 
