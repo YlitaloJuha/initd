@@ -63,6 +63,30 @@ enum HunkRevert {
         edit(hunk, in: TextLines.split(text)).map { $0.applied(to: text) }
     }
 
+    enum WriteBack: Equatable {
+        case written
+        /// The hunk's lines are not in the file any more: it changed again since.
+        case changedSince
+        /// Not text the editor could write back byte for byte (`TextFileFormat`).
+        case notText
+        /// The file changed on disk while it was being reverted; nothing was written.
+        case conflict
+        case failed(String)
+    }
+
+    /// Reverts one hunk in a file on disk as the editor saves: read, revert, and write only over what was read
+    /// (`SaveCheck`), in one step (`FileSave`), in the file's own encoding and line endings (`TextFileFormat`). Call it
+    /// off the main thread, and only when no open tab has unsaved edits to the file: those go into the tab instead.
+    static func writeBack(_ hunk: DiffHunk, to url: URL) -> WriteBack {
+        guard let base = try? Data(contentsOf: url) else { return .failed("The file is not there.") }
+        guard let (text, format) = TextFileFormat.read(base) else { return .notText }
+        guard let reverted = revert(hunk, in: text) else { return .changedSince }
+        let data = format.write(reverted)
+        guard SaveCheck.decide(base: base, disk: try? Data(contentsOf: url)) == .write else { return .conflict }
+        do { try FileSave.write(data, to: url) } catch { return .failed(error.localizedDescription) }
+        return .written
+    }
+
     /// Where `lines` sit in `text`, looking at `expected` first, then ever further above and below it. Lines that end
     /// the file must be the last lines of the text.
     static func find(_ lines: [String], endsFile: Bool, near expected: Int, in text: [String]) -> Int? {

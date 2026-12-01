@@ -130,6 +130,17 @@ enum TurnGit {
         return git(["apply", "-R", "--recount", "-"], in: root, input: patch)
     }
 
+    /// The file as the last commit has it, as a checkout would write it (line endings and filters applied): what the
+    /// editor compares the open text with, live, for its change marks. Nil when git does not track the file; empty
+    /// when it is new since the last commit.
+    static func headText(path: String, root: URL) -> String? {
+        let tracked = git(["ls-files", "--error-unmatch", "--", path], in: root, timeout: 5)
+        guard tracked.ok else { return nil }
+        // `./` makes the path relative to the working folder, not to the top of the repo.
+        let blob = git(["cat-file", "--filters", "HEAD:./\(path)"], in: root, timeout: 10)
+        return blob.ok ? blob.output : ""
+    }
+
     /// `git diff -U0 HEAD -- <path>` for the reader's gutter; an untracked file is nil (all of it is new).
     static func gutter(path: String, root: URL) -> GutterMarks? {
         let tracked = git(["ls-files", "--error-unmatch", "--", path], in: root, timeout: 5)

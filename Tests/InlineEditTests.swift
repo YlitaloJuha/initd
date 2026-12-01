@@ -171,6 +171,43 @@ final class InlineEditTests: XCTestCase {
         XCTAssertNotEqual(DiffHunks.key(path: "x.ts", hunk: a), DiffHunks.key(path: "y.ts", hunk: a))
     }
 
+    // MARK: Writing a revert back, and the last commit's text
+
+    func testWriteBackRevertsOneHunkKeepingTheFileFormat() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("x.txt")
+        let old = "one\r\ntwo\r\nthree\r\n", new = "one\r\nTWO\r\nthree\r\nfour\r\n"
+        let file = try XCTUnwrap(DiffModel.parse(try gitDiff(old: old, new: new, context: 1)).first)
+        XCTAssertEqual(file.hunks.count, 1)
+        try Data(new.utf8).write(to: url)
+        XCTAssertEqual(HunkRevert.writeBack(file.hunks[0], to: url), .written)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), old, "CRLF kept, only the hunk's lines changed")
+        XCTAssertEqual(HunkRevert.writeBack(file.hunks[0], to: url), .changedSince, "a second time its lines are gone")
+        try Data([0xFF, 0xFE, 0x00]).write(to: url)
+        XCTAssertEqual(HunkRevert.writeBack(file.hunks[0], to: url), .notText)
+    }
+
+    func testHeadTextIsTheLastCommitsVersion() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func git(_ arguments: String...) { _ = TurnGit.git(["-c", "user.name=T", "-c", "user.email=t@example.com"] + arguments, in: folder) }
+        git("init", "-q", "-b", "main")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("src"), withIntermediateDirectories: true)
+        try Data("a\nb\nc\n".utf8).write(to: folder.appendingPathComponent("src/x.ts"))
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        try Data("a\nB\nc\nd\n".utf8).write(to: folder.appendingPathComponent("src/x.ts"))
+        try Data("new\n".utf8).write(to: folder.appendingPathComponent("src/y.ts"))
+        XCTAssertEqual(TurnGit.headText(path: "src/x.ts", root: folder), "a\nb\nc\n")
+        XCTAssertNil(TurnGit.headText(path: "src/y.ts", root: folder), "untracked")
+        git("add", "src/y.ts")
+        XCTAssertEqual(TurnGit.headText(path: "src/y.ts", root: folder), "", "new since the last commit")
+        // The live marks agree with git's own for the file on disk.
+        let base = try XCTUnwrap(TurnGit.headText(path: "src/x.ts", root: folder))
+        XCTAssertEqual(GutterMarks(hunks: LineDiff.hunks(old: base, new: "a\nB\nc\nd\n")), TurnGit.gutter(path: "src/x.ts", root: folder))
+    }
+
     // MARK: Edit with Claude: what is edited
 
     func testTargetLines() {
@@ -251,10 +288,15 @@ final class InlineEditTests: XCTestCase {
 
     // MARK: Helpers
 
-    /// `git diff --no-index` of two texts, as the review reads diffs.
-    private func gitDiff(old: String, new: String, context: Int) throws -> String {
+    private func temporaryFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("initd-hunks-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// `git diff --no-index` of two texts, as the review reads diffs.
+    private func gitDiff(old: String, new: String, context: Int) throws -> String {
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         try Data(old.utf8).write(to: folder.appendingPathComponent("old"))
         try Data(new.utf8).write(to: folder.appendingPathComponent("new"))

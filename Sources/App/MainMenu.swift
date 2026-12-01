@@ -87,6 +87,9 @@ enum MainMenu {
         for (title, action, key, modifiers) in finds {
             add(m, title, #selector(NSTextView.performFindPanelAction(_:)), key, modifiers).tag = action.rawValue
         }
+        m.addItem(.separator())
+        // ⌘I, as VS Code's inline chat: ⌘K is the palette here.
+        add(m, "Edit with Claude…", #selector(MainWindowController.editWithClaude(_:)), "i")
     }
 
     private static func view(_ m: NSMenu) {

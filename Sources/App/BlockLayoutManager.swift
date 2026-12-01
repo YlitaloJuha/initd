@@ -45,6 +45,11 @@ final class BlockLayoutManager: NSLayoutManager {
     /// AppKit uses then. For the conversation's rows: one selection runs across many text views, and only one of
     /// them can have focus.
     var keepsSelectionColour = false
+    /// Bands drawn like `.lineBand` but kept out of the text, for text that must not change: an inline edit's
+    /// removed lines over a file's unsaved buffer.
+    var overlayBands: [(range: NSRange, color: NSColor)] = [] {
+        didSet { textContainers.first?.textView?.needsDisplay = true }
+    }
 
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: NSColor) {
         let unemphasised: [NSColor] = [.unemphasizedSelectedContentBackgroundColor, .unemphasizedSelectedTextBackgroundColor, .secondarySelectedControlColor]
@@ -80,14 +85,23 @@ final class BlockLayoutManager: NSLayoutManager {
     }
 
     private func drawLineBands(in characters: NSRange, storage: NSTextStorage, origin: NSPoint) {
+        var bands: [(NSRange, NSColor, overlay: Bool)] = []
         storage.enumerateAttribute(.lineBand, in: characters) { value, range, _ in
-            guard let color = value as? NSColor else { return }
+            if let color = value as? NSColor { bands.append((range, color, false)) }
+        }
+        for band in overlayBands {
+            let range = NSIntersectionRange(band.range, characters)
+            if range.length > 0 { bands.append((range, band.color, true)) }
+        }
+        for (range, color, overlay) in bands {
             let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            enumerateLineFragments(forGlyphRange: glyphs) { rect, _, container, _, _ in
-                // From the text view's left edge to its right edge, whatever the container inset.
+            enumerateLineFragments(forGlyphRange: glyphs) { rect, used, container, _, _ in
+                // From the text view's left edge to its right edge, whatever the container inset. An overlay band
+                // covers the line only, not room made below it for other views (`TextZones`).
                 let width = container.textView?.bounds.width ?? rect.maxX + origin.x
+                let line = overlay ? NSRect(x: rect.minX, y: used.minY, width: rect.width, height: used.height) : rect
                 color.setFill()
-                NSRect(x: 0, y: rect.minY + origin.y, width: width, height: rect.height).fill()
+                NSRect(x: 0, y: line.minY + origin.y, width: width, height: line.height).fill()
             }
         }
     }

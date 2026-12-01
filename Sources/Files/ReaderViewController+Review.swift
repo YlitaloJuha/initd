@@ -57,6 +57,7 @@ extension ReaderViewController {
         let base = request.scope == .branch ? await BranchController.baseBranch(of: repo) : nil
         var presentation = reviewPresentation
         presentation.ask = request.record.flatMap { askForTurn?($0) }
+        presentation.accepted = acceptedHunks
         if reviewHeld { presentation.byPurpose = false }
         let (text, model) = await ReviewDocument.load(record: request.record, scope: request.scope, base: base, root: repo.url,
                                                       comments: comments, presentation: presentation)
@@ -76,22 +77,38 @@ extension ReaderViewController {
         refreshGutter(for: tab, lines: lines)
     }
 
-    /// The gutter marks of a file against the last commit, worked out off the main thread: when it shows, and after
-    /// it is saved (`lines` counts a new file's lines; nil counts the text shown).
+    /// The gutter marks of a file against the last commit, worked out off the main thread when it shows and after it
+    /// is saved (`lines` counts a new file's lines; nil counts the text shown). The text shown is compared with the
+    /// last commit's, so the marks follow edits before they are saved (`gutterEdited`), and each mark is a change the
+    /// peek can show and revert (ReaderViewController+Hunks.swift).
     func refreshGutter(for tab: ReaderTab, lines: Int? = nil) {
         gutter = nil
+        gutterBase = nil
+        gutterHunks = nil
+        gutterWork?.cancel()
+        closeHunkPeek()
         gutterToken += 1
         guard tab.kind == .file, document.isCode, let repo, let relative = rootPath.flatMap({ ReaderPaths.relative(tab.path, to: $0) }) else { return }
         let token = gutterToken
         let untracked = gitLetter?(relative) == "U"
-        let lines = lines ?? LineIndex(document.textView.string).lineCount(length: (document.textView.string as NSString).length)
+        let text = shownText
+        let lines = lines ?? LineIndex(text).lineCount(length: (text as NSString).length)
         let root = repo.url
         Task { @MainActor in
-            let marks = await Task.detached(priority: .utility) { untracked ? GutterMarks.allAdded(lines: lines) : TurnGit.gutter(path: relative, root: root) }.value
+            let found = await Task.detached(priority: .utility) { () -> (base: String?, hunks: [LineHunk], marks: GutterMarks?) in
+                if untracked { return (nil, [], GutterMarks.allAdded(lines: lines)) }
+                guard let base = TurnGit.headText(path: relative, root: root) else { return (nil, [], nil) }
+                let hunks = LineDiff.hunks(old: base, new: text)
+                return (base, hunks, GutterMarks(hunks: hunks))
+            }.value
             guard token == self.gutterToken, self.loaded?.id == tab.id else { return }
-            self.gutter = (tab.id, marks)
-            self.document.setGutterMarks(marks)
+            self.gutterBase = found.base.map { (tab.id, $0) }
+            self.gutterHunks = found.base == nil ? nil : (text, found.hunks)
+            self.gutter = (tab.id, found.marks)
+            self.document.setGutterMarks(found.marks)
             self.updateCrumbs()
+            // The text may have been edited while git was asked.
+            if self.shownText != text, let buffer = self.document.buffer { self.gutterEdited(buffer) }
         }
     }
 
@@ -112,6 +129,8 @@ extension ReaderViewController {
     func followReview(_ link: ReviewDocument.Link) {
         switch link {
         case .revert(let index): revertHunk(index)
+        case .accept(let index): acceptReviewHunk(index, accepted: true)
+        case .unaccept(let index): acceptReviewHunk(index, accepted: false)
         case .open(let path):
             guard let repo else { return }
             NotificationCenter.default.post(name: .openFile, object: repo.url.appendingPathComponent(path), userInfo: ["keep": true])
@@ -154,32 +173,9 @@ extension ReaderViewController {
         }
     }
 
-    /// Puts one hunk back, after asking. Only the working copy changes; history is never rewritten.
-    func revertHunk(_ index: Int, confirm: Bool = true) {
-        guard let model = reviewModel, model.patches.indices.contains(index), let repo else { return }
-        let patch = model.patches[index]
-        let detail = switch model.scope {
-        case .turn: "The lines go back to how they were before this turn."
-        case .uncommitted: "The lines go back to how they are in the last commit."
-        case .branch: "The lines go back to how they were on the base branch. If they were committed, this becomes an uncommitted change."
-        }
-        let perform = { [weak self] in
-            let root = repo.url
-            Task { @MainActor in
-                let result = await Task.detached(priority: .userInitiated) { TurnGit.revert(patch: patch, root: root) }.value
-                guard let self else { return }
-                if result.ok {
-                    self.reloadActive()
-                } else {
-                    self.alert("Couldn't revert this hunk", "This hunk changed again later, so it can't be reverted on its own.", buttons: ["OK"]) { _ in }
-                }
-            }
-        }
-        guard confirm else { return perform() }
-        alert("Revert this hunk?", detail, buttons: ["Revert Hunk", "Cancel"]) { first in if first { perform() } }
-    }
+    // Revert hunk (after asking, through the save rules) is `revertHunk` in ReaderViewController+Hunks.swift.
 
-    private func alert(_ title: String, _ text: String, buttons: [String], then: @escaping (Bool) -> Void) {
+    func alert(_ title: String, _ text: String, buttons: [String], then: @escaping (Bool) -> Void) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text

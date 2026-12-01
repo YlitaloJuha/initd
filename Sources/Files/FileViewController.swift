@@ -47,6 +47,14 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     var transcriptView: ((String) -> NSView?)?
     /// A diff's folds or the change it is at moved: the bar above it says where it is.
     var onDiffChanged: (() -> Void)?
+    /// A click on a change mark in the gutter (the line, 1-based): the reader shows that change's peek.
+    var onMarkClick: ((Int) -> Void)?
+    /// A key command in the code (Esc, Tab…) before the text takes it; true when handled (the change peek's Esc).
+    var onCommand: ((Selector) -> Bool)?
+    /// Room between lines for views: Edit with Claude's bar and proposal, the change peek.
+    let zones = TextZones()
+    /// Edit with Claude under way in this document (FileViewController+InlineEdit.swift).
+    var inlineEdit: InlineEditSession?
 
     /// The diff shown, when the document is one.
     private(set) var diff: DiffDocument?
@@ -121,6 +129,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         let ruler = LineNumberRuler(textView: textView, scrollView: scrollView)
         // The ruler draws past its own edge unless clipped: that was the stray line through the breadcrumb.
         ruler.clipsToBounds = true
+        ruler.onMarkClick = { [weak self] line in self?.onMarkClick?(line) }
         scrollView.verticalRulerView = ruler
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = false
@@ -136,6 +145,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: textView, queue: .main) { [weak self] _ in
             self?.scrollView.verticalRulerView?.needsDisplay = true
         }
+        zones.attach(to: textView)
 
         imageView.imageScaling = .scaleProportionallyDown // fit, never enlarge
         imageView.imageAlignment = .alignCenter
@@ -195,6 +205,9 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     /// code and markdown Source, with the caret where it was left.
     func show(_ document: ReaderDocument, topLine: Int?, buffer: EditBuffer? = nil) {
         loadViewIfNeeded()
+        // An edit's bar and a peek belong to the text that is leaving.
+        endInlineEdit(focus: false)
+        zones.removeAll()
         let keepY = topLine == nil ? scrollView.contentView.bounds.origin.y : nil
         let keepLine = topLine == nil && isCode ? self.topLine : nil
         message?.removeFromSuperview()
@@ -601,6 +614,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
 
     /// Return keeps the line's indentation; Tab and ⇧Tab indent with the file's own (`IndentStyle`).
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if inlineEditCommand(selector) || onCommand?(selector) == true { return true }
         guard let buffer, textView.isEditable else { return false }
         let text = textView.string as NSString
         let selection = textView.selectedRange()
