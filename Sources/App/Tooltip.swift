@@ -216,9 +216,18 @@ final class Tooltips {
     /// Draws `detail` in the panel and puts it by `anchor`: below, centred on it; above when there is no room below;
     /// always on the screen.
     private func place(_ detail: TipDetail, keys: [String], in panel: NSPanel, anchor: NSRect, screen: NSRect) {
-        let host = NSHostingView(rootView: TooltipView(detail: detail, keys: keys))
+        // One view, its content swapped: a new hosting view draws empty for a frame first, which read as the tooltip
+        // fading out and in again when moving to the next control.
+        let host: NSHostingView<TooltipView>
+        if let shown = panel.contentView as? NSHostingView<TooltipView> {
+            host = shown
+            host.rootView = TooltipView(detail: detail, keys: keys)
+        } else {
+            host = NSHostingView(rootView: TooltipView(detail: detail, keys: keys))
+            panel.contentView = host
+        }
         host.appearance = Theme.appearance
-        panel.contentView = host
+        host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
         var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - Space.xs - size.height)
         if origin.y < screen.minY { origin.y = anchor.maxY + Space.xs }
