@@ -99,7 +99,9 @@ enum ChatStyle {
         return out
     }
 
-    /// Relative links, and code spans naming a file in the repo (`src/api.ts`, `src/api.ts:12`), become file links.
+    /// Relative links, and code spans naming a file in the repo (`src/api.ts`, `src/api.ts:12`), become file links;
+    /// so do places as compilers and stack traces print them (`src/cart.ts:12:5`, `File "x.py", line 3`), in prose
+    /// or in code blocks, when the file exists.
     static func linkPaths(_ text: NSMutableAttributedString, root: URL?) {
         guard let root else { return }
         let whole = NSRange(location: 0, length: text.length)
@@ -108,6 +110,7 @@ enum ChatStyle {
             if let file = TranscriptLink.file(url.relativeString, root: root) { text.addAttribute(.link, value: file, range: range) }
         }
         linkCodeSpans(text, root: root)
+        OutputLinks.link(text, bases: [root.path], placedOnly: true)
     }
 
     /// Code spans naming a file in the repo become links to it. Used by the chat and by the reader's markdown, where

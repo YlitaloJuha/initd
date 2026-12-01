@@ -61,7 +61,7 @@ final class ReaderViewController: NSViewController {
     private static let cacheLimit = 8
     private var loadToken = 0
     /// Where to scroll once the tab in front has loaded: a line or a heading asked for by whoever opened it.
-    private var target: (id: String, line: Int?, anchor: String?)?
+    private var target: (id: String, line: Int?, anchor: String?, column: Int?)?
     private var lastHeadingPath: [String] = []
     private var saveWork: DispatchWorkItem?
 
@@ -90,15 +90,33 @@ final class ReaderViewController: NSViewController {
     var commentBarHeight: NSLayoutConstraint?
 
     // Editing (ReaderViewController+Editing.swift).
+    /// What this group shares with the other editor group (`EditorGroups`): a file open in both is one buffer.
+    var editing = SharedEditing()
+    /// Where this group's tabs are saved, before the repo's id: the right editor group has its own.
+    var stateKeyPrefix = "reader:"
     /// Files open for editing, by path: each tab's text, undo history and unsaved state while it is open. A buffer
     /// let go (saved and pruned, reloaded, its edits not saved) takes its crash backup with it.
-    var buffers: [String: EditBuffer] = [:] {
-        didSet { for (path, old) in oldValue where buffers[path] !== old { buffersLetGo(path) } }
+    var buffers: [String: EditBuffer] {
+        get { editing.buffers }
+        set {
+            let old = editing.buffers
+            editing.buffers = newValue
+            for (path, buffer) in old where newValue[path] !== buffer {
+                buffersLetGo(path)
+                editing.letGo(buffer, by: self)
+            }
+        }
     }
     /// The pending backup write of each file with unsaved edits, a moment after typing stops.
-    var backupWork: [String: DispatchWorkItem] = [:]
+    var backupWork: [String: DispatchWorkItem] {
+        get { editing.backupWork }
+        set { editing.backupWork = newValue }
+    }
     /// Repos already checked for backups in this launch.
-    var backupsChecked: Set<String> = []
+    var backupsChecked: Set<String> {
+        get { editing.backupsChecked }
+        set { editing.backupsChecked = newValue }
+    }
     /// "Changed on disk" above the document, while the file in front has unsaved edits and changed on disk.
     let diskBar = DiskChangeBar()
     var diskBarHeight: NSLayoutConstraint?
@@ -142,6 +160,7 @@ final class ReaderViewController: NSViewController {
         view = root
         wireReview()
         wireEditing()
+        wireRunProblems() // ReaderViewController+Problems.swift
 
         strip.onSelect = { [weak self] index in self?.mutate { $0.activate(index) } }
         strip.onClose = { [weak self] index in self?.close { $0.close(index) } }
@@ -224,7 +243,7 @@ final class ReaderViewController: NSViewController {
         saveNow()
         self.repo = repo
         if states[repo.id] == nil {
-            var restored = Self.restore(repo)
+            var restored = restore(repo)
             restored.removeMissing { FileManager.default.fileExists(atPath: $0) }
             states[repo.id] = restored
         }
@@ -234,9 +253,10 @@ final class ReaderViewController: NSViewController {
 
     /// Opens a file or a diff in a repo (the repo whose tree the file is in). A file at some revision (`compare`) open
     /// already for another commit, branch or pull request is pointed at this one and loads again.
-    func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil, compare: DiffSubject? = nil) {
+    func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil, compare: DiffSubject? = nil,
+              column: Int? = nil) {
         show(repo: repo)
-        if line != nil || anchor != nil { target = (ReaderTab.id(kind, path), line, anchor) }
+        if line != nil || anchor != nil { target = (ReaderTab.id(kind, path), line, anchor, column) }
         let wasActive = state.active?.id == ReaderTab.id(kind, path)
         if let compare, let index = state.index(of: kind, path: path), state.tabs[index].compare != compare { requested = nil }
         mutate { $0.open(kind, path: path, keep: keep, compare: compare) }
@@ -251,7 +271,7 @@ final class ReaderViewController: NSViewController {
     /// the one showing and the file in front is shown as text (a rendered page's lines are not the file's).
     func toolSnapshot(of repo: Repo) -> OpenFilesSnapshot {
         let inFront = self.repo?.id == repo.id
-        let state = inFront ? self.state : states[repo.id] ?? Self.restore(repo)
+        let state = inFront ? self.state : states[repo.id] ?? restore(repo)
         var snapshot = OpenFilesSnapshot(tabs: state.tabs.map { tab in
             OpenFilesSnapshot.Tab(path: tab.path, kind: tab.kind.rawValue, preview: tab.isPreview,
                                   unsaved: tab.kind == .file && buffers[tab.path]?.isDirty == true, changedOnDisk: changed.contains(tab.id))
@@ -288,11 +308,11 @@ final class ReaderViewController: NSViewController {
             mutate { added = $0.openBehind(.file, path: path, topLine: line) }
             return added
         }
-        var other = states[repo.id] ?? Self.restore(repo)
+        var other = states[repo.id] ?? restore(repo)
         let added = other.openBehind(.file, path: path, topLine: line)
         states[repo.id] = other
         changed.insert(id)
-        if let data = try? JSONEncoder().encode(other) { UserDefaults.standard.set(data, forKey: Self.key(repo)) }
+        if let data = try? JSONEncoder().encode(other) { UserDefaults.standard.set(data, forKey: key(repo)) }
         return added
     }
 
@@ -419,6 +439,7 @@ final class ReaderViewController: NSViewController {
                 if let index = MarkdownOutline.index(containingLine: line, in: document.headings) { document.scroll(toHeading: index, mark: true) }
             } else if let line = target.line, document.isCode {
                 document.scroll(toLine: line, placement: .third, mark: true)
+                if let column = target.column { document.placeCaret(line: line, column: column) }
             }
         }
     }
@@ -795,12 +816,12 @@ final class ReaderViewController: NSViewController {
         guard let repo, var current = states[repo.id] else { return }
         if let loaded, loaded.id == current.active?.id { current.setTopLine(document.topLine) }
         states[repo.id] = current
-        if let data = try? JSONEncoder().encode(current) { UserDefaults.standard.set(data, forKey: Self.key(repo)) }
+        if let data = try? JSONEncoder().encode(current) { UserDefaults.standard.set(data, forKey: key(repo)) }
     }
 
-    private static func key(_ repo: Repo) -> String { "reader:" + repo.id }
+    private func key(_ repo: Repo) -> String { stateKeyPrefix + repo.id }
 
-    private static func restore(_ repo: Repo) -> ReaderState {
+    private func restore(_ repo: Repo) -> ReaderState {
         guard let data = UserDefaults.standard.data(forKey: key(repo)), var state = try? JSONDecoder().decode(ReaderState.self, from: data) else { return ReaderState() }
         state.removeTranscripts()
         return state

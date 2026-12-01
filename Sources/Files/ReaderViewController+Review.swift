@@ -74,6 +74,7 @@ extension ReaderViewController {
         updateCommentBar()
         let lines: Int = if case .text(_, _, let count, _, _, _) = result { count } else { 0 }
         refreshGutter(for: tab, lines: lines)
+        showRunProblems(for: tab) // ReaderViewController+Problems.swift
     }
 
     /// The gutter marks of a file against the last commit, worked out off the main thread: when it shows, and after

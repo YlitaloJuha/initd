@@ -140,6 +140,51 @@ final class BlockLayoutManager: NSLayoutManager {
         }
     }
 
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        drawProblemLines(in: glyphsToShow, at: origin)
+    }
+
+    /// A wavy line under the characters a run's error (red) or warning (amber) is about: `.problem`, a temporary
+    /// attribute (FileViewController+Problems.swift), so each view of a shared text has its own.
+    private func drawProblemLines(in glyphs: NSRange, at origin: NSPoint) {
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        var index = characters.location
+        while index < NSMaxRange(characters) {
+            var effective = NSRange()
+            let value = temporaryAttribute(.problem, atCharacterIndex: index, longestEffectiveRange: &effective, in: characters)
+            if let mark = value as? ProblemMark {
+                let marked = glyphRange(forCharacterRange: effective, actualCharacterRange: nil)
+                enumerateLineFragments(forGlyphRange: marked) { rect, _, container, fragmentGlyphs, _ in
+                    let part = NSIntersectionRange(fragmentGlyphs, marked)
+                    guard part.length > 0 else { return }
+                    let box = self.boundingRect(forGlyphRange: part, in: container)
+                    let baseline = rect.minY + self.location(forGlyphAt: part.location).y
+                    Self.wave(from: box.minX + origin.x, to: max(box.maxX, box.minX + Metric.squigglePeriod) + origin.x,
+                              y: baseline + Metric.squiggleDrop + origin.y, colour: mark.colour)
+                }
+            }
+            index = max(NSMaxRange(effective), index + 1)
+        }
+    }
+
+    private static func wave(from start: CGFloat, to end: CGFloat, y: CGFloat, colour: NSColor) {
+        let path = NSBezierPath()
+        path.lineWidth = Stroke.hairline
+        let half = Metric.squigglePeriod / 2
+        var x = start
+        var down = true
+        path.move(to: NSPoint(x: x, y: y))
+        while x < end {
+            x = min(x + half, end)
+            path.line(to: NSPoint(x: x, y: down ? y + Metric.squiggleDepth : y))
+            down.toggle()
+        }
+        colour.setStroke()
+        path.stroke()
+    }
+
     /// The width text can use: the container's, or the visible width when the container is unbounded (code that does not wrap).
     private func columnWidth(_ container: NSTextContainer) -> CGFloat {
         let visible = container.textView.map { $0.bounds.width - $0.textContainerInset.width * 2 } ?? container.size.width

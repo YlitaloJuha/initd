@@ -155,13 +155,16 @@ final class TabbedColumnView: NSView {
     }
 }
 
-/// The editor tool window: the reader (tabs, breadcrumb, document), or the ways in while no file is open.
+/// The editor tool window: the reader (tabs, breadcrumb, document) and, after Split Right, a second group beside it
+/// (`EditorGroupsController`); or the ways in while no file is open.
 final class EditorViewController: NSViewController {
     let reader: ReaderViewController
+    let groups: EditorGroupsController
     private let empty = PaneHost(rootView: EditorEmptyState())
 
     init(reader: ReaderViewController) {
         self.reader = reader
+        groups = EditorGroupsController(primary: reader)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -170,7 +173,7 @@ final class EditorViewController: NSViewController {
 
     override func loadView() {
         let root = FrameHostView(fill: Theme.background)
-        for child in [reader, empty] {
+        for child in [groups, empty] {
             addChild(child)
             root.host(child.view)
         }
@@ -178,10 +181,10 @@ final class EditorViewController: NSViewController {
         update()
     }
 
-    /// The reader while it has tabs, the empty state otherwise.
+    /// The groups while the reader has tabs (the right group never has tabs without it), the empty state otherwise.
     func update() {
         guard isViewLoaded else { return }
-        reader.view.isHidden = !reader.hasTabs
+        groups.view.isHidden = !reader.hasTabs
         empty.view.isHidden = reader.hasTabs
     }
 }

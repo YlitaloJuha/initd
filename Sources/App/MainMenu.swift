@@ -107,6 +107,13 @@ enum MainMenu {
         add(m, "Word Wrap", #selector(MainWindowController.toggleWordWrap(_:)), "z", [.option]) // ⌥Z, as in VS Code
         add(m, "Markdown Source", #selector(MainWindowController.toggleMarkdownSource(_:)))
         m.addItem(.separator())
+        // Editor groups: ⌘\ as in VS Code; ⌃⌘← and → move the tab in front across (⌃⇧⌘ moves it along its strip).
+        add(m, "Split Right", #selector(MainWindowController.splitEditorRight(_:)), "\\")
+        add(m, "Move Tab to Right Group", #selector(MainWindowController.moveTabToRightGroup(_:)), "\u{F703}", [.command, .control])
+        add(m, "Move Tab to Left Group", #selector(MainWindowController.moveTabToLeftGroup(_:)), "\u{F702}", [.command, .control])
+        add(m, "Focus Other Group", #selector(MainWindowController.focusOtherEditorGroup(_:)))
+        add(m, "Close Group", #selector(MainWindowController.closeEditorGroup(_:)))
+        m.addItem(.separator())
         add(m, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
     }
 
@@ -131,6 +138,9 @@ enum MainMenu {
         add(m, "Files", #selector(MainWindowController.focusFileTree(_:))) // ⌘2 is Pins now (View ▸ Tool Windows)
         add(m, "Pull Requests", #selector(MainWindowController.showPullRequests(_:)), "p", [.command, .shift])
         add(m, "Problems", #selector(MainWindowController.showProblems(_:)), "h", [.command, .shift])
+        // F2 and ⇧F2, as in JetBrains IDEs: the errors and warnings a run printed about the file in front.
+        add(m, "Next Problem", #selector(MainWindowController.nextProblem(_:)), String(UnicodeScalar(NSF2FunctionKey)!), [])
+        add(m, "Previous Problem", #selector(MainWindowController.previousProblem(_:)), String(UnicodeScalar(NSF2FunctionKey)!), [.shift])
     }
 
     private static func session(_ m: NSMenu) {
