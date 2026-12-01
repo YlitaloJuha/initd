@@ -54,6 +54,7 @@ extension ChatViewController {
             fiveHour: fiveHour.map { RateLimit.Window(utilization: $0, resetsAt: reset) },
             sevenDay: RateLimit.Window(utilization: sevenDay ?? 0.12, resetsAt: reset + 4 * 86400)
         )
+        if let limit = conversation.rateLimit { PlanUsageStore.shared.record(limit) }
         claudeStatusChanged(conversation)
     }
 }

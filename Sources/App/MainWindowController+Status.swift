@@ -31,15 +31,27 @@ extension MainWindowController {
         status.onModel = { [weak self] anchor in self?.popModelMenu(above: anchor) }
         status.onContext = { [weak self] anchor in self?.popContextMenu(above: anchor) }
         status.onUsage = { [weak self] anchor in self?.popUsageMenu(above: anchor) }
+        // Any session's report, in any window, moves the usage shown here.
+        PlanUsageStore.shared.$usage.receive(on: RunLoop.main).sink { [weak self] _ in
+            DispatchQueue.main.async { self?.updateClaudeStatus() }
+        }.store(in: &bag)
     }
 
     /// Puts the conversation in front's model, context and usage into the status bar. Quiet: nothing shows until the
     /// CLI has said it, and only 80 % or more earns the accent.
     func updateClaudeStatus() {
+        // Plan usage is the account's, so it shows with no conversation in front too.
+        let plan = PlanUsageStore.shared.current
+        status.usageText = plan.text
         guard let conversation = chat.current else {
             status.model = nil
             status.context = nil
-            status.usage = nil
+            let windows = plan.windows
+            let claude = ClaudeStatus(fiveHour: windows.fiveHour, sevenDay: windows.sevenDay)
+            status.usage = claude.usage
+            status.usageHelp = claude.usageHelp()
+            status.usageNeedsYou = claude.usageNeedsYou
+            status.usageTip = plan.isEmpty ? nil : TipText.usage(claude)
             return
         }
         let claude = conversation.claudeStatus
@@ -52,7 +64,7 @@ extension MainWindowController {
         status.usageNeedsYou = claude.usageNeedsYou
         status.modelTip = TipText.model(claude)
         status.contextTip = TipText.context(claude)
-        status.usageTip = TipText.usage(claude)
+        status.usageTip = plan.isEmpty ? nil : TipText.usage(claude)
     }
 
     // MARK: Menus from the status bar

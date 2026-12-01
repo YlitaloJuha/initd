@@ -123,6 +123,7 @@ extension ChatViewController {
 
         case .rateLimit(let limit):
             conversation.rateLimit = limit
+            PlanUsageStore.shared.record(limit) // the account's, for the status bar whichever conversation is in front
 
         case .userEcho(let uuid, let text):
             conversation.confirmPrompt(uuid: uuid, text: text)

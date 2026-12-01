@@ -57,6 +57,8 @@ final class StatusBarModel: ObservableObject {
     @Published var permissionMode: String?
     /// The fuller of the plan's five-hour and seven-day windows, 0…1.
     @Published var usage: Double?
+    /// "5 h 45 % · week 20 %" (`PlanUsage.text`), always shown.
+    @Published var usageText = "Usage"
     /// Hover text: tokens, cost estimate and model id; each usage window and when it resets.
     @Published var contextHelp: String?
     @Published var usageHelp: String?
@@ -111,11 +113,10 @@ struct StatusBarView: View {
                 StatusItem(symbol: "circle.dashed", text: text, tip: model.contextTip ?? TipDetail(text: model.contextHelp ?? "Context window in use"), label: "Context \(text) used",
                            tint: model.contextNeedsYou ? .themeAccent : nil, action: model.onContext)
             }
-            if let usage = model.usage {
-                let text = StatusText.context(usage)
-                StatusItem(symbol: "gauge.with.dots.needle.33percent", text: text, tip: model.usageTip ?? TipDetail(text: model.usageHelp ?? "Plan usage"), label: "Plan usage \(text)",
-                           tint: model.usageNeedsYou ? .themeAccent : nil, action: model.onUsage)
-            }
+            // Always there, so usage can be followed: the account's two windows, "Usage" until the CLI first reports.
+            StatusItem(symbol: "gauge.with.dots.needle.33percent", text: model.usageText,
+                       tip: model.usageTip ?? TipDetail("Plan usage", lines: [model.usageHelp ?? "Shown once Claude has replied in any session"]),
+                       label: "Plan usage \(model.usageText)", tint: model.usageNeedsYou ? .themeAccent : nil, action: model.onUsage)
             if let mode = model.permissionMode {
                 StatusItem(text: mode, tip: TipText.permissionMode(mode), label: "Permission mode \(mode)", action: model.onPermissionMode)
             }

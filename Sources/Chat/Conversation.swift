@@ -192,8 +192,9 @@ final class Conversation {
             contextWindow: contextUsage?.maxTokens ?? lastResult?.contextWindow,
             contextPercent: contextUsage?.percentage,
             costUSD: lastResult?.totalCostUSD,
-            fiveHour: rateLimit?.fiveHour,
-            sevenDay: rateLimit?.sevenDay
+            // Plan usage is the account's: the newest any session reported, not only this one's.
+            fiveHour: PlanUsageStore.shared.current.windows.fiveHour,
+            sevenDay: PlanUsageStore.shared.current.windows.sevenDay
         )
     }
 
