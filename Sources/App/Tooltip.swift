@@ -177,7 +177,21 @@ final class Tooltips {
         self.panel = panel
         let anchor = window.convertToScreen(view.convert(content.rect ?? view.bounds, to: nil))
         place(content.detail, keys: content.keys, in: panel, anchor: anchor, screen: (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
-        panel.orderFront(nil)
+        // Only the first tooltip fades in; the next ones along a row of controls swap in at once.
+        let cold = !timing.isWarm(at: Self.now) && !panel.isVisible
+        if cold, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.alphaValue = 0
+            panel.orderFront(nil)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Motion.tooltipIn
+                context.timingFunction = CAMediaTimingFunction(controlPoints: Float(Motion.easeOut.x1), Float(Motion.easeOut.y1),
+                                                               Float(Motion.easeOut.x2), Float(Motion.easeOut.y2))
+                panel.animator().alphaValue = 1
+            }
+        } else {
+            panel.alphaValue = 1
+            panel.orderFront(nil)
+        }
         // It takes the place of one still lingering from the control before.
         lingering?.cancel()
         lingering = nil
@@ -220,6 +234,8 @@ final class Tooltips {
         panel.level = .popUpMenu
         panel.ignoresMouseEvents = true
         panel.isReleasedWhenClosed = false
+        // AppKit's own fade would play on every show; ours plays only on the first (`show`).
+        panel.animationBehavior = .none
         panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
         return panel
     }

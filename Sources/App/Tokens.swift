@@ -397,6 +397,9 @@ enum Motion {
     /// resting on it does. Ours count it from the pointer resting, then dwell, linger and relax by `TooltipTiming`;
     /// AppKit's own tooltips get the same first wait (`NSInitialToolTipDelay`).
     static let tooltipDelay = TooltipTiming.windUp
+    /// A tooltip fading in when it opens cold, a touch slower than an overlay so it reads as arriving. Moving on to
+    /// the next control's tooltip while warm swaps it at once, without fading again.
+    static let tooltipIn = 0.22
     /// How far a card rises as it appears.
     static let rise: CGFloat = 8
     /// The scale an overlay starts from.
