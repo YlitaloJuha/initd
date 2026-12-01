@@ -84,6 +84,15 @@ final class LineNumberRuler: NSRulerView {
             needsDisplay = true
         }
     }
+    /// Folded code (CodeFolding.swift): while set, a column of fold chevrons at the gutter's right edge, and no numbers
+    /// for the lines a fold hides.
+    weak var folding: CodeFolding? {
+        didSet {
+            guard folding !== oldValue else { return }
+            updateThickness()
+            needsDisplay = true
+        }
+    }
 
     init(textView: NSTextView, scrollView: NSScrollView) {
         self.textView = textView
@@ -131,6 +140,8 @@ final class LineNumberRuler: NSRulerView {
         } else if let (index, _) = blameBlock(at: point), let blame {
             Tooltips.shared.hide()
             onBlameClick?(blame.blocks[index])
+        } else if clickFold(at: point) {
+            return
         } else {
             super.mouseDown(with: event)
         }
@@ -141,7 +152,7 @@ final class LineNumberRuler: NSRulerView {
 
     /// The marked line (1-based) under a point in the mark strip, if any.
     private func markedLine(at point: NSPoint) -> Int? {
-        guard diff == nil, let marks, !marks.isEmpty, point.x >= ruleThickness - Self.markHitWidth,
+        guard diff == nil, let marks, !marks.isEmpty, point.x >= ruleThickness - foldColumn - Self.markHitWidth, point.x < ruleThickness - foldColumn,
               let textView, let manager = textView.layoutManager, let container = textView.textContainer,
               let length = textView.textStorage?.length, length > 0 else { return nil }
         if !linesAreCurrent { refreshLines() }
@@ -198,6 +209,7 @@ final class LineNumberRuler: NSRulerView {
     /// problems' popover elsewhere in the gutter and over their wavy lines.
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        hoverFolds(at: point)
         if let blameColumn, blame != nil, bounds.contains(point), point.x < blameColumn.width {
             hoverBlame(at: point)
             return
@@ -209,6 +221,7 @@ final class LineNumberRuler: NSRulerView {
 
     override func mouseExited(with event: NSEvent) {
         hoveredBlock = nil
+        hoverFolds(at: nil)
         Tooltips.shared.hovering(false, view: self, content: TipContent(detail: TipDetail("")))
         if let textView { Tooltips.shared.hovering(false, view: textView, content: TipContent(detail: TipDetail(""))) }
     }
@@ -239,9 +252,9 @@ final class LineNumberRuler: NSRulerView {
     private func updateThickness() {
         guard let storage = textView?.textStorage else { return }
         let digits = String(lines.lineCount(length: storage.length)).count
-        // From the left: the blame column, the problem marks' column, then the numbers.
+        // From the left: the blame column, the problem marks' column, the numbers, then the fold chevrons.
         let thickness = diff.map { Self.diffColumns($0).total }
-            ?? max(32, CGFloat(digits) * 7 + 16) + (blameColumn?.width ?? 0) + (problemCount > 0 ? Self.problemColumn : 0)
+            ?? max(32, CGFloat(digits) * 7 + 16) + (blameColumn?.width ?? 0) + (problemCount > 0 ? Self.problemColumn : 0) + foldColumn
         if thickness != ruleThickness, let scrollView {
             // Re-tiling moves the clip view; keep the text where the reader left it. The ruler is the clip view's left
             // inset, so a wider ruler moves the bounds' origin by the change: kept as a scroll from the inset, the text
@@ -286,6 +299,11 @@ final class LineNumberRuler: NSRulerView {
         while line < starts.count {
             let start = starts[line]
             guard start < length, start <= end else { break }
+            // Lines inside a fold are not shown: on to the first line after it.
+            if let hidden = foldHiding(lineStart: start) {
+                line = lines.line(containing: NSMaxRange(hidden) - 1) + 1
+                continue
+            }
             let glyph = manager.glyphIndexForCharacter(at: start)
             // The used rect: the line itself, without room made above or below it for other views (`TextZones`).
             let fragment = manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
@@ -297,10 +315,14 @@ final class LineNumberRuler: NSRulerView {
             if let blame, let blameColumn {
                 drawBlame(line + 1, first: line == firstShown, blame: blameColumn, of: blame, fragment: fragment, origin: origin, y: y, font: font)
             }
-            label.draw(at: NSPoint(x: ruleThickness - 8 - width, y: y), withAttributes: attributes)
+            label.draw(at: NSPoint(x: ruleThickness - foldColumn - 8 - width, y: y), withAttributes: attributes)
             if let marks, !marks.isEmpty { drawMark(for: line + 1, marks: marks, fragment: fragment, origin: origin, textView: textView) }
             if problemCount > 0, let problem = problem(onLine: line) {
                 drawProblem(problem, in: problemRect(fragment: fragment, origin: origin, textView: textView))
+            }
+            if foldColumn > 0 {
+                let next = line + 1 < starts.count ? starts[line + 1] : length
+                drawFoldChevron(line: NSRange(location: start, length: next - start), fragment: fragment, origin: origin, textView: textView)
             }
             line += 1
         }
@@ -357,7 +379,7 @@ final class LineNumberRuler: NSRulerView {
     private func drawMark(for number: Int, marks: GutterMarks, fragment: NSRect, origin: NSPoint, textView: NSTextView) {
         let top = convert(NSPoint(x: 0, y: fragment.minY + origin.y), from: textView).y
         let bottom = convert(NSPoint(x: 0, y: fragment.maxY + origin.y), from: textView).y
-        let x = ruleThickness - Stroke.ring * 2 - 1
+        let x = ruleThickness - foldColumn - Stroke.ring * 2 - 1 // the fold chevrons, when there are any, are right of the marks
         if let kind = marks.lines[number] {
             (kind == .added ? Theme.added : Theme.modified).setFill()
             NSRect(x: x, y: min(top, bottom), width: Stroke.ring * 2, height: abs(bottom - top)).fill()
@@ -367,9 +389,9 @@ final class LineNumberRuler: NSRulerView {
             let edge = number == 1 && marks.deletedAfter.contains(0) && !marks.deletedAfter.contains(1) ? min(top, bottom) : max(top, bottom)
             let wedge = NSBezierPath()
             let size = Space.s
-            wedge.move(to: NSPoint(x: ruleThickness - size, y: edge))
-            wedge.line(to: NSPoint(x: ruleThickness, y: edge - size / 2))
-            wedge.line(to: NSPoint(x: ruleThickness, y: edge + size / 2))
+            wedge.move(to: NSPoint(x: ruleThickness - foldColumn - size, y: edge))
+            wedge.line(to: NSPoint(x: ruleThickness - foldColumn, y: edge - size / 2))
+            wedge.line(to: NSPoint(x: ruleThickness - foldColumn, y: edge + size / 2))
             wedge.close()
             Theme.removed.setFill()
             wedge.fill()

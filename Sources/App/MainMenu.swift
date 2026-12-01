@@ -148,6 +148,7 @@ enum MainMenu {
         add(m, "Show File History", #selector(MainWindowController.showFileHistory(_:))) // JetBrains' Git ▸ Show History
         // JetBrains' Recent Changes (⌥⇧C there): no key here, since ⌥⇧C types Ç in the composer.
         add(m, "Recent Changes", #selector(MainWindowController.showRecentChanges(_:)))
+        m.addItem(submenu("Folding", folding))
         m.addItem(.separator())
         // Editor groups: ⌘\ as in VS Code; ⌃⌘← and → move the tab in front across (⌃⇧⌘ moves it along its strip).
         add(m, "Split Right", #selector(MainWindowController.splitEditorRight(_:)), "\\")
@@ -157,6 +158,23 @@ enum MainMenu {
         add(m, "Close Group", #selector(MainWindowController.closeEditorGroup(_:)))
         m.addItem(.separator())
         add(m, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
+    }
+
+    /// Code folding in the file in front (MainWindowController+Folding.swift): VS Code's ⌥⌘[ and ⌥⌘], ⌥⇧⌘[ and ⌥⇧⌘]
+    /// for all; JetBrains' ⌘- ⌘= ⇧⌘- ⇧⌘= as second keys.
+    private static func folding(_ m: NSMenu) {
+        add(m, "Fold", #selector(MainWindowController.foldRegion(_:)), "[", [.command, .option])
+        hidden(m, #selector(MainWindowController.foldRegion(_:)), "-", [.command])
+        add(m, "Unfold", #selector(MainWindowController.unfoldRegion(_:)), "]", [.command, .option])
+        hidden(m, #selector(MainWindowController.unfoldRegion(_:)), "=", [.command])
+        add(m, "Fold All", #selector(MainWindowController.foldAllRegions(_:)), "{", [.command, .option]) // ⌥⇧⌘[
+        hidden(m, #selector(MainWindowController.foldAllRegions(_:)), "_", [.command]) // ⇧⌘-
+        add(m, "Unfold All", #selector(MainWindowController.unfoldAllRegions(_:)), "}", [.command, .option]) // ⌥⇧⌘]
+        hidden(m, #selector(MainWindowController.unfoldAllRegions(_:)), "+", [.command]) // ⇧⌘=
+        m.addItem(.separator())
+        for level in 1...5 {
+            add(m, "Fold Level \(level)", #selector(MainWindowController.foldToLevel(_:))).tag = level
+        }
     }
 
     private static func go(_ m: NSMenu) {

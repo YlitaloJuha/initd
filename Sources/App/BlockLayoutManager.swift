@@ -39,8 +39,9 @@ final class BlockStyle: NSObject {
 
 /// A TextKit 1 layout manager that draws `.lineBand`, `.block` and `.rule` behind the text. Install it on the
 /// chat, markdown and diff text views in place of the plain layout manager. These are drawing attributes only:
-/// RTF does not save them, so a saved transcript must add them again when it is rendered.
-final class BlockLayoutManager: NSLayoutManager {
+/// RTF does not save them, so a saved transcript must add them again when it is rendered. The file editor's is a
+/// `FoldingLayoutManager`, which also folds code.
+class BlockLayoutManager: NSLayoutManager {
     /// Draws the selection in the selection colour even when the text view does not have focus, instead of the grey
     /// AppKit uses then. For the conversation's rows: one selection runs across many text views, and only one of
     /// them can have focus.

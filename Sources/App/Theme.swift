@@ -98,6 +98,7 @@ enum Theme {
     static let lineNumber = dynamic(dark: 0x6F737A, light: 0x6E7681) // the gutter's line numbers
     static let lineNumberActive = dynamic(dark: 0xA1A3AB, light: 0x171184) // the caret's line number
     static let bracketMatch = dynamic(dark: 0x3B514D, light: 0xD2E8D6) // the bracket beside the caret and its partner (Darcula's)
+    static let foldPlaceholder = dynamic(dark: 0x393B40, light: 0xE4E6EB) // behind a folded region's `{…}` (JetBrains' folded text)
 
     /// "dark" (default), "light" or "system".
     static var appearance: NSAppearance? {

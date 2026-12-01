@@ -57,6 +57,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     var inlineEdit: InlineEditSession?
     /// ⌘-hover and ⌘-click on names in code (DefinitionLinks.swift).
     let links = DefinitionLinks()
+    /// Folded code: View ▸ Folding and the gutter's chevrons (CodeFolding.swift).
+    let folding = CodeFolding()
 
     /// The diff shown, when the document is one.
     private(set) var diff: DiffDocument?
@@ -95,7 +97,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     override func loadView() {
         let root = FlatView(Theme.background)
 
-        textView.textContainer?.replaceLayoutManager(BlockLayoutManager()) // full-width diff bands, markdown blocks and rules
+        textView.textContainer?.replaceLayoutManager(FoldingLayoutManager()) // full-width diff bands, markdown blocks and rules; folds
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.isEditable = false
         textView.isSelectable = true
@@ -152,6 +154,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
             self?.scrollView.verticalRulerView?.needsDisplay = true
         }
         zones.attach(to: textView)
+        folding.attach(to: codeView, zones: zones, ruler: ruler)
 
         imageView.imageScaling = .scaleProportionallyDown // fit, never enlarge
         imageView.imageAlignment = .alignCenter
@@ -215,6 +218,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         endInlineEdit(focus: false)
         zones.removeAll()
         links.clear() // a ⌘-hover underline belongs to the text that leaves
+        folding.documentWillChange() // an edited file's folds are kept for when its tab is back
         let keepY = topLine == nil ? scrollView.contentView.bounds.origin.y : nil
         let keepLine = topLine == nil && isCode ? self.topLine : nil
         message?.removeFromSuperview()
@@ -279,6 +283,7 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
         case .missing:
             showMessage(EmptyState(symbol: "trash", title: "This file was deleted", detail: "It is no longer on disk."))
         }
+        folding.documentShown(code: isCode && diff == nil && !scrollView.isHidden, buffer: self.buffer, language: self.buffer?.language)
 
         guard !scrollView.isHidden else { return }
         // An edited file keeps its caret; scrolling to the place it was read at must not move it.
@@ -568,6 +573,8 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     func scroll(toCharacter character: Int, placement: Placement, mark: Bool, select: Bool = true) {
         guard let manager = textView.layoutManager, let storage = textView.textStorage, storage.length > 0 else { return }
         let index = min(max(0, character), storage.length - 1)
+        // Going to a line inside a fold opens it first, so the scroll is to the line, not to the fold's first line.
+        if select || mark { folding.reveal(index) }
         let glyph = manager.glyphIndexForCharacter(at: index)
         manager.ensureLayout(forGlyphRange: NSRange(location: 0, length: glyph + 1))
         let rect = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
