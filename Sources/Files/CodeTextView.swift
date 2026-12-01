@@ -48,6 +48,10 @@ final class CodeTextView: NSTextView {
     private var applying = false
     /// The two brackets highlighted now.
     private var matched: [NSRange] = []
+    /// Folded code (CodeFolding.swift): where a selection that lands in a fold goes.
+    weak var folding: CodeFolding?
+    /// How the selection is being moved now: by the arrow keys, by the pointer, or (otherwise) by a jump.
+    private var moving = CaretMove.jump
 
     /// More changes than this go in as one replacement from the first to the last (see `EditResult.merged`).
     private static let separateLimit = 300
@@ -120,6 +124,7 @@ final class CodeTextView: NSTextView {
         defer { applying = false }
         let length = text.length
         let clamped = list.map { Caret(anchor: min($0.anchor, length), head: min($0.head, length), goal: $0.goal) }
+        if clamped.count > 1 { folding?.reveal(carets: clamped) }
         if clamped.count > 1 {
             carets = clamped
             primary = min(max(0, index), clamped.count - 1)
@@ -143,6 +148,7 @@ final class CodeTextView: NSTextView {
     }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let ranges = folding?.landing(ranges, from: selectedRanges, by: moving) ?? ranges
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         guard !applying else { return }
         if carets.count > 1 || (ranges.count > 1 && isEditingFile) {
@@ -218,6 +224,8 @@ final class CodeTextView: NSTextView {
                 return
             }
         }
+        moving = .key
+        defer { moving = .jump }
         super.doCommand(by: selector)
     }
 
@@ -415,8 +423,12 @@ final class CodeTextView: NSTextView {
     /// ⌥-click adds a caret (or takes one away); ⌥-drag selects a column. Any other click is the text view's own,
     /// and leaves one caret.
     override func mouseDown(with event: NSEvent) {
+        // A fold's placeholder opens it.
+        if folding?.clickPlaceholder(at: convert(event.locationInWindow, from: nil)) == true { return }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard isEditingFile, flags.contains(.option), !flags.contains(.command), !flags.contains(.control), event.clickCount == 1, let window else {
+            moving = .pointer
+            defer { moving = .jump }
             return super.mouseDown(with: event)
         }
         window.makeFirstResponder(self)

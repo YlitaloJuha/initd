@@ -34,8 +34,14 @@ final class EditBuffer: NSObject, NSTextStorageDelegate {
     private let attributes: [NSAttributedString.Key: Any]
     private var styles: [SyntaxKind: [NSAttributedString.Key: Any]] = [:]
     private var tokens: [SyntaxToken] = []
+    /// The `version` the tokens were read from.
+    private var tokensVersion = -1
     private var span = EditSpan()
-    private var version = 0
+    /// Counts edits to the text: the editor's folds kept for a tab in the background come back only for the same text.
+    private(set) var version = 0
+
+    /// The tokens of the whole text as it is now, when the last full pass is current (code folding reuses them).
+    var currentTokens: [SyntaxToken]? { tokensVersion == version ? tokens : nil }
     /// Lines edited since the text view last finished an edit: coloured at once.
     private var pendingLines: NSRange?
     private var colourWork: DispatchWorkItem?
@@ -234,6 +240,7 @@ final class EditBuffer: NSObject, NSTextStorageDelegate {
             DispatchQueue.main.async {
                 guard let self, self.version == expected else { return }
                 self.tokens = new
+                self.tokensVersion = expected
                 self.span = EditSpan()
                 // A buffer made from text that was already coloured needs only its tokens.
                 if old.isEmpty, span.isEmpty, self.isColoured(new) { return }
