@@ -1,9 +1,12 @@
 # initd
 
-A native macOS app: a calm, files-first front end for the Claude Code CLI across all of a developer's repos.
-The human mostly reads (files, diffs, rendered markdown) and Claude writes. Files have light editing, so the human
-can fix a line themselves (save, undo, find and replace, the file's own indentation), but it is not an IDE: no language
-servers, completion or multi-cursor, and no terminal emulator.
+A native macOS app: a lightning-fast agentic coding text editor on the Claude Code CLI, across all of a developer's
+repos. Claude does most of the writing and the conversation stays the centre, but the editor is a real one: several
+carets, line commands, brackets, find and replace in files, go to declaration and usages from a symbol index of our
+own, a split editor, blame, Edit with Claude on a selection, and accept or revert per change. It stays an editor, not
+an IDE: no language servers, no completion popups (Claude writes), no debugger, no extensions and no terminal
+emulator (runs go to the Run window). Speed is a feature: anything that cannot keep a keystroke well under a frame on
+a large file does not ship.
 
 ## Principles: decide by these
 
@@ -48,6 +51,9 @@ Conventions that keep parallel work from colliding:
 - **Interface values come from `Tokens`, colours from `Theme`, controls from `Components`.** No literal sizes, colours
   or one-off button styles in views. The blue accent is only for Claude and for what needs the user.
 - **Menu item enabling** is decided in one place: `validateMenuItem` in `MainWindowController+Git.swift`. Extend it.
+  A disabled menu item still swallows its key, so a shortcut that also means something in text fields (⌘⌫, ⌥⇧↑) is
+  attached only while the code editor has the keyboard (see `MainMenu`). Settings ▸ Keymap shows every shortcut; check
+  it for a clash before taking keys.
 - **Launch actions** (`-open "name:argument;name"`) are how a state gets shown for a screenshot. Add a `case` to your
   area's `…LaunchAction` function; several can be chained with `;`. `-windowSize 1100x720` sets the window size.
 
