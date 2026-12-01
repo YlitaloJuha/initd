@@ -328,7 +328,8 @@ extension MainWindowController {
         return true
     }
 
-    private func queueEditStep(needsFile: Bool = true, after pause: TimeInterval = 0.4, _ step: @escaping () -> Void) {
+    /// Also used by the code-editing steps (`codeEditingLaunchAction`), so all of them run in one queue, in order.
+    func queueEditStep(needsFile: Bool = true, after pause: TimeInterval = 0.4, _ step: @escaping () -> Void) {
         EditSteps.queue.append((needsFile, pause, step))
         runEditSteps()
     }

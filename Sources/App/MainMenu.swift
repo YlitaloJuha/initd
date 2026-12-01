@@ -75,6 +75,7 @@ enum MainMenu {
         add(m, "Copy", #selector(NSText.copy(_:)), "c")
         add(m, "Paste", #selector(NSText.paste(_:)), "v")
         add(m, "Select All", #selector(NSText.selectAll(_:)), "a")
+        codeEditing(m)
         m.addItem(.separator())
         // The find bar of whatever has focus: the conversation, a file in the reader. Each item's tag is its action.
         let finds: [(String, NSTextFinder.Action, String, NSEvent.ModifierFlags)] = [
@@ -87,6 +88,22 @@ enum MainMenu {
         for (title, action, key, modifiers) in finds {
             add(m, title, #selector(NSTextView.performFindPanelAction(_:)), key, modifiers).tag = action.rawValue
         }
+    }
+
+    /// Editing the file in front, with JetBrains' shortcuts: ⌘/, ⌘D, ⌘⌫ (on only while a file being edited has
+    /// focus, so it still deletes to the line start elsewhere), ⌥⇧↑ ↓, ⌃G, ⌃⌘G; VS Code's ⌥⌘↑ ↓ adds a caret.
+    private static func codeEditing(_ m: NSMenu) {
+        m.addItem(.separator())
+        add(m, "Toggle Line Comment", #selector(MainWindowController.toggleLineComment(_:)), "/")
+        add(m, "Duplicate Line or Selection", #selector(MainWindowController.duplicateLineOrSelection(_:)), "d")
+        add(m, "Delete Line", #selector(MainWindowController.deleteLines(_:)), "\u{8}")
+        add(m, "Move Line Up", #selector(MainWindowController.moveLinesUp(_:)), "\u{F700}", [.option, .shift])
+        add(m, "Move Line Down", #selector(MainWindowController.moveLinesDown(_:)), "\u{F701}", [.option, .shift])
+        m.addItem(.separator())
+        add(m, "Add Next Occurrence", #selector(MainWindowController.addNextOccurrence(_:)), "g", [.control])
+        add(m, "Select All Occurrences", #selector(MainWindowController.selectAllOccurrences(_:)), "g", [.control, .command])
+        add(m, "Add Caret Above", #selector(MainWindowController.addCaretAbove(_:)), "\u{F700}", [.option, .command])
+        add(m, "Add Caret Below", #selector(MainWindowController.addCaretBelow(_:)), "\u{F701}", [.option, .command])
     }
 
     private static func view(_ m: NSMenu) {

@@ -170,6 +170,8 @@ enum Metric {
     static let codeBlockPad: CGFloat = 12
     /// From the right edge of line numbers to the code.
     static let gutterGap: CGFloat = 20
+    /// The width of each caret drawn while the editor has several (the system draws a single one itself).
+    static let caretWidth: CGFloat = 2
 
     static let buttonCompact: CGFloat = 24
     static let button: CGFloat = 28

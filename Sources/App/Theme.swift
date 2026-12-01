@@ -97,6 +97,7 @@ enum Theme {
     static let syntaxListMarker = dynamic(dark: 0x56A8F5, light: 0x0451A5) // markdown list and quote markers
     static let lineNumber = dynamic(dark: 0x6F737A, light: 0x6E7681) // the gutter's line numbers
     static let lineNumberActive = dynamic(dark: 0xA1A3AB, light: 0x171184) // the caret's line number
+    static let bracketMatch = dynamic(dark: 0x3B514D, light: 0xD2E8D6) // the bracket beside the caret and its partner (Darcula's)
 
     /// "dark" (default), "light" or "system".
     static var appearance: NSAppearance? {

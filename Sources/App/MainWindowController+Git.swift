@@ -162,6 +162,7 @@ extension MainWindowController: NSMenuItemValidation {
     /// Every other item stays enabled, as it was before this check existed.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let decided = validateReaderMenuItem(item) { return decided }
+        if let decided = validateCodeEditingMenuItem(item) { return decided }
         if let decided = validateFilesMenuItem(item) { return decided }
         if let decided = validateToolWindowMenuItem(item) { return decided }
         // Go ▸ Next That Needs You: only when some other conversation waits, failed or has an unread result.
