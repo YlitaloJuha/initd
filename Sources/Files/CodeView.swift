@@ -43,6 +43,8 @@ final class LineNumberRuler: NSRulerView {
     /// Lines changed since the last commit: a 3 pt bar at the gutter's right edge (added green, modified amber) and
     /// a small red wedge where lines were deleted, as VS Code does.
     var marks: GutterMarks? { didSet { if marks != oldValue { needsDisplay = true } } }
+    /// A click on a change mark: the line it is on (1-based). The reader shows that change's peek.
+    var onMarkClick: ((Int) -> Void)?
     /// A diff's rows, one per line of the text: the old and new numbers drawn in two columns, and what changed as a
     /// bar at the gutter's edge. Nil draws ordinary line numbers.
     var diff: DiffLayout? {
@@ -119,6 +121,39 @@ final class LineNumberRuler: NSRulerView {
     }
 
     override var requiredThickness: CGFloat { ruleThickness }
+
+    /// A click on the change marks at the gutter's right edge shows that change (`onMarkClick`); on the blame column
+    /// (BlameGutter.swift), that block's commit.
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let line = markedLine(at: point) {
+            onMarkClick?(line)
+        } else if let (index, _) = blameBlock(at: point), let blame {
+            Tooltips.shared.hide()
+            onBlameClick?(blame.blocks[index])
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    /// The width at the gutter's right edge that answers clicks on change marks.
+    private static let markHitWidth = Space.l
+
+    /// The marked line (1-based) under a point in the mark strip, if any.
+    private func markedLine(at point: NSPoint) -> Int? {
+        guard diff == nil, let marks, !marks.isEmpty, point.x >= ruleThickness - Self.markHitWidth,
+              let textView, let manager = textView.layoutManager, let container = textView.textContainer,
+              let length = textView.textStorage?.length, length > 0 else { return nil }
+        if !linesAreCurrent { refreshLines() }
+        let inText = convert(point, to: textView)
+        let origin = textView.textContainerOrigin
+        let glyph = manager.glyphIndex(for: NSPoint(x: 0, y: inText.y - origin.y), in: container)
+        let line = lines.line(containing: manager.characterIndexForGlyph(at: glyph)) + 1
+        if marks.lines[line] != nil || marks.deletedAfter.contains(line) || (line == 1 && marks.deletedAfter.contains(0)) { return line }
+        // A deletion's wedge sits on the boundary: the line below it answers too.
+        if marks.deletedAfter.contains(line - 1) { return line - 1 }
+        return nil
+    }
 
     /// The text changed, or another storage was put in: the line starts are worked out again.
     func textStorageChanged() {
@@ -252,7 +287,8 @@ final class LineNumberRuler: NSRulerView {
             let start = starts[line]
             guard start < length, start <= end else { break }
             let glyph = manager.glyphIndexForCharacter(at: start)
-            let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            // The used rect: the line itself, without room made above or below it for other views (`TextZones`).
+            let fragment = manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
             let baseline = fragment.minY + baselineOffset + origin.y
             let y = convert(NSPoint(x: 0, y: baseline), from: textView).y - font.ascender
             let label = String(line + 1) as NSString
@@ -317,7 +353,7 @@ final class LineNumberRuler: NSRulerView {
         }
     }
 
-    /// The change mark for one line (1-based), beside its number.
+    /// The change mark for one line (1-based), beside its number. `fragment` is the line's used rect.
     private func drawMark(for number: Int, marks: GutterMarks, fragment: NSRect, origin: NSPoint, textView: NSTextView) {
         let top = convert(NSPoint(x: 0, y: fragment.minY + origin.y), from: textView).y
         let bottom = convert(NSPoint(x: 0, y: fragment.maxY + origin.y), from: textView).y

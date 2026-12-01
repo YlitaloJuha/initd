@@ -84,6 +84,16 @@ final class ReaderViewController: NSViewController {
     /// The gutter marks of the file in front and its "+12 −3", worked out off the main thread.
     var gutter: (id: String, marks: GutterMarks?)?
     var gutterToken = 0
+    // Changes against the last commit in a file tab (ReaderViewController+Hunks.swift).
+    /// The file as the last commit has it, for the tab in front: what its text is compared with as it is edited.
+    var gutterBase: (id: String, text: String)?
+    /// The changes, and the text they were worked out from.
+    var gutterHunks: (text: String, hunks: [LineHunk])?
+    var gutterWork: DispatchWorkItem?
+    /// The change whose peek is open.
+    var peekIndex: Int?
+    /// Changes accepted in the review, by `DiffHunks.key`: they fold away until they change again.
+    var acceptedHunks: Set<String> = []
     /// "Send to Claude": the comments as one message.
     var onSendComments: ((String) -> Void)?
     let commentBar = CommentBar()
@@ -161,6 +171,7 @@ final class ReaderViewController: NSViewController {
         wireReview()
         wireEditing()
         wireRunProblems() // ReaderViewController+Problems.swift
+        wireHunks()
 
         strip.onSelect = { [weak self] index in self?.mutate { $0.activate(index) } }
         strip.onClose = { [weak self] index in self?.close { $0.close(index) } }
@@ -508,11 +519,15 @@ final class ReaderViewController: NSViewController {
     /// True while a markdown file is in front.
     var showsMarkdown: Bool { loaded?.id == state.active?.id && document.isMarkdown }
 
-    /// Go ▸ Next Change (F7) and Previous Change (⇧F7) in the diff in front.
-    func canMoveToChange(forward: Bool) -> Bool { loaded?.id == state.active?.id && document.canMoveToChange(forward: forward) }
+    /// Go ▸ Next Change (F7) and Previous Change (⇧F7) in the diff in front, or through a file's changes against the
+    /// last commit with their peek (ReaderViewController+Hunks.swift).
+    func canMoveToChange(forward: Bool) -> Bool {
+        loaded?.id == state.active?.id && (document.canMoveToChange(forward: forward) || canMoveToHunk)
+    }
 
     func moveToChange(forward: Bool) {
         guard canMoveToChange(forward: forward) else { return }
+        if document.diff == nil, canMoveToHunk { return moveToHunk(forward: forward) }
         document.moveToChange(forward: forward)
     }
 

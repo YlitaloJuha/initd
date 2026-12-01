@@ -39,7 +39,7 @@ extension MainWindowController {
         if findInFilesLaunchAction(name, argument) || blameLaunchAction(name, argument) || keymapLaunchAction(name, argument) { return }
         let areas = [chatLaunchAction, filesLaunchAction, readerLaunchAction, gitLaunchAction, overviewLaunchAction, paletteLaunchAction, problemsLaunchAction, glimLaunchAction, firstLaunchAction, toolWindowLaunchAction,
                      pullRequestsLaunchAction, sessionTreeLaunchAction, detailsLaunchAction, composerLaunchAction]
-            + [runProblemsLaunchAction, editorGroupsLaunchAction]
+            + [runProblemsLaunchAction, editorGroupsLaunchAction, inlineEditLaunchAction]
         for area in areas where area(name, argument) { return }
         NSLog("initd: unknown launch action %@", name)
     }

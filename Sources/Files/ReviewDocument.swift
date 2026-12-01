@@ -30,6 +30,11 @@ struct ReviewModel {
     var base: String?
     var files: [DiffFile] = []
     var patches: [String] = []
+    /// Beside each patch: its file and hunk, for Revert through the save rules, and the key Accept remembers it by.
+    var revertible: [(file: DiffFile, hunk: DiffHunk)] = []
+    var hunkKeys: [String] = []
+    /// Hunks accepted (by key): drawn folded.
+    var accepted: Set<String> = []
     /// The changes grouped by purpose, when there is a story for this diff (from the cache or a finished call).
     var story: ReviewStory?
     var hunks: [StoryHunk] = []
@@ -48,7 +53,7 @@ struct ReviewModel {
 }
 
 /// The review: one scrollable document of every changed file in a scope, with old and new line numbers, changed
-/// words, "Revert hunk" on each hunk and the user's comments under their lines. For "This turn" it starts with the
+/// words, Accept and Revert on each hunk and the user's comments under their lines. For "This turn" it starts with the
 /// turn's evidence: the commands Claude ran and the flags. Built off the main thread.
 enum ReviewDocument {
     static let scheme = "initd-review"
@@ -56,6 +61,9 @@ enum ReviewDocument {
     /// Links inside the document.
     enum Link: Equatable {
         case revert(Int)
+        /// Accept a hunk (fold it away as kept) or take that back.
+        case accept(Int)
+        case unaccept(Int)
         case open(String)
         case removeComment(Int)
         /// By purpose (true) or by file.
@@ -66,6 +74,8 @@ enum ReviewDocument {
         var url: URL {
             switch self {
             case .revert(let index): URL(string: "\(ReviewDocument.scheme)://revert/\(index)")!
+            case .accept(let index): URL(string: "\(ReviewDocument.scheme)://accept/\(index)")!
+            case .unaccept(let index): URL(string: "\(ReviewDocument.scheme)://unaccept/\(index)")!
             case .open(let path): URL(string: "\(ReviewDocument.scheme)://open/")!.appendingPathComponent(path)
             case .removeComment(let index): URL(string: "\(ReviewDocument.scheme)://uncomment/\(index)")!
             case .byPurpose(let on): URL(string: "\(ReviewDocument.scheme)://\(on ? "purpose" : "files")")!
@@ -78,6 +88,8 @@ enum ReviewDocument {
             let parts = url.pathComponents.filter { $0 != "/" }
             switch url.host {
             case "revert": guard let n = parts.first.flatMap(Int.init) else { return nil }; self = .revert(n)
+            case "accept": guard let n = parts.first.flatMap(Int.init) else { return nil }; self = .accept(n)
+            case "unaccept": guard let n = parts.first.flatMap(Int.init) else { return nil }; self = .unaccept(n)
             case "uncomment": guard let n = parts.first.flatMap(Int.init) else { return nil }; self = .removeComment(n)
             case "open": self = .open(parts.joined(separator: "/"))
             case "purpose": self = .byPurpose(true)
@@ -96,6 +108,8 @@ enum ReviewDocument {
         var unfolded: Set<String> = []
         /// What the developer asked for in the turn, which tells the story its intent.
         var ask: String?
+        /// Hunks accepted, by `DiffHunks.key`.
+        var accepted: Set<String> = []
     }
 
     /// A long diff stops here; the rest is counted.
@@ -108,11 +122,13 @@ enum ReviewDocument {
     static func load(record: TurnRecord?, scope: ReviewScope, base: String?, root: URL, comments: [ReviewComment],
                      presentation: Presentation = Presentation()) async -> (NSAttributedString, ReviewModel) {
         let ask = scope == .turn ? presentation.ask : nil
+        let accepted = presentation.accepted
         // `-reviewStoryFixture <file.json>`: a recorded answer instead of the model, for screenshots. Never cached.
         let fixture = UserDefaults.standard.string(forKey: "reviewStoryFixture")
         let read = await Task.detached(priority: .userInitiated) { () -> Unchecked<(ReviewModel, String?)> in
             let result = TurnGit.diff(scope, record: record, base: base, root: root)
             var model = ReviewModel(scope: scope, record: record, base: base)
+            model.accepted = accepted
             model.files = DiffModel.parse(result.output)
             model.hunks = ReviewStories.hunks(model.files)
             if let request = ReviewStories.request(files: model.files, hunks: model.hunks, ask: ask) {
@@ -237,7 +253,16 @@ enum ReviewDocument {
         for hunk in hunks {
             if budget.full || linesInFile >= maxLinesPerFile { break }
             model.patches.append(file.patch(for: hunk))
-            hunkHeader(hunk, revert: model.patches.count - 1, into: out, style: style)
+            model.revertible.append((file, hunk))
+            let key = DiffHunks.key(path: file.path, hunk: hunk)
+            model.hunkKeys.append(key)
+            let accepted = model.accepted.contains(key)
+            hunkHeader(hunk, index: model.patches.count - 1, accepted: accepted, into: out, style: style)
+            // Accepted: kept as it is and folded to its header, until its lines change again.
+            if accepted {
+                linesInFile += hunk.lines.count
+                continue
+            }
             for diffLine in hunk.lines {
                 if budget.full || linesInFile >= maxLinesPerFile { break }
                 renderLine(diffLine, path: file.path, width: width, into: out, style: style)
@@ -463,10 +488,16 @@ enum ReviewDocument {
         out.append(NSAttributedString(string: "\n", attributes: attributes))
     }
 
-    private static func hunkHeader(_ hunk: DiffHunk, revert: Int, into out: NSMutableAttributedString, style: Style) {
+    /// "Lines 15–19  func total()  Accept  Revert"; an accepted hunk is just its place, "accepted" and Undo.
+    private static func hunkHeader(_ hunk: DiffHunk, index: Int, accepted: Bool, into out: NSMutableAttributedString, style: Style) {
         var attributes = ReaderMarkdown.paragraph(style.muted) {
             $0.paragraphSpacingBefore = Space.s
             $0.paragraphSpacing = Space.xxs
+        }
+        if accepted {
+            var mark = attributes
+            mark[.foregroundColor] = Theme.added
+            out.append(NSAttributedString(string: "✓ ", attributes: mark))
         }
         out.append(NSAttributedString(string: hunk.title, attributes: attributes))
         if !hunk.context.isEmpty {
@@ -474,12 +505,20 @@ enum ReviewDocument {
             context[.font] = Theme.codeFont(TextStyle.callout)
             out.append(NSAttributedString(string: "   " + hunk.context, attributes: context))
         }
-        out.append(NSAttributedString(string: "   ", attributes: attributes))
-        attributes[.link] = Link.revert(revert).url
-        attributes[.toolTip] = "Put these lines back as they were before"
-        out.append(NSAttributedString(string: "Revert hunk", attributes: attributes))
-        attributes[.link] = nil
-        attributes[.toolTip] = nil
+        func link(_ title: String, _ target: Link, _ tip: String) {
+            out.append(NSAttributedString(string: "   ", attributes: attributes))
+            var linked = attributes
+            linked[.link] = target.url
+            linked[.toolTip] = tip
+            out.append(NSAttributedString(string: title, attributes: linked))
+        }
+        if accepted {
+            out.append(NSAttributedString(string: "   accepted", attributes: attributes))
+            link("Undo", .unaccept(index), "Show this hunk again")
+        } else {
+            link("Accept", .accept(index), "Keep these lines as they are and fold them away")
+            link("Revert", .revert(index), "Put these lines back as they were before")
+        }
         out.append(NSAttributedString(string: "\n", attributes: attributes))
     }
 

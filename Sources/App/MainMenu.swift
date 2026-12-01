@@ -92,6 +92,8 @@ enum MainMenu {
         // Every file of the repo, in the Find in Files tool window: ⇧⌘F and ⇧⌘R, as in JetBrains IDEs.
         add(m, "Find in Files…", #selector(MainWindowController.findInFiles(_:)), "f", [.command, .shift])
         add(m, "Replace in Files…", #selector(MainWindowController.replaceInFiles(_:)), "r", [.command, .shift])
+        // ⌘I, as VS Code's inline chat: ⌘K is the palette here.
+        add(m, "Edit with Claude…", #selector(MainWindowController.editWithClaude(_:)), "i")
     }
 
     private static func view(_ m: NSMenu) {

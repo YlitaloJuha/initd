@@ -87,6 +87,8 @@ enum OneShot {
         case noStructuredOutput
         case timedOut
         case couldNotRun(String)
+        /// The user took the call back (Esc on an inline edit); its process was ended.
+        case cancelled
     }
 
     /// Reads `--output-format json` output. Only a successful result with a structured answer counts.

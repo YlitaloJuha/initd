@@ -32,6 +32,7 @@ extension ReaderViewController {
         buffer.onEdit = { [weak self] buffer in
             self?.headingsEdited()
             self?.scheduleBackup(buffer)
+            self?.gutterEdited(buffer)
         }
         buffers[buffer.path] = buffer
     }

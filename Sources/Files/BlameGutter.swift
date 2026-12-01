@@ -69,16 +69,7 @@ extension LineNumberRuler {
 
     // MARK: The pointer
 
-    // Tracking, mouseMoved and mouseExited are shared with the run problems' marks, in CodeView.swift.
-
-    override func mouseDown(with event: NSEvent) {
-        guard let (index, _) = blameBlock(at: convert(event.locationInWindow, from: nil)), let blame else {
-            super.mouseDown(with: event)
-            return
-        }
-        Tooltips.shared.hide()
-        onBlameClick?(blame.blocks[index])
-    }
+    // Tracking, mouseMoved, mouseExited and mouseDown are shared with the run problems' and change marks, in CodeView.swift.
 
     override func resetCursorRects() {
         super.resetCursorRects()
