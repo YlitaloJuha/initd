@@ -170,6 +170,11 @@ enum Metric {
     static let codeBlockPad: CGFloat = 12
     /// From the right edge of line numbers to the code.
     static let gutterGap: CGFloat = 20
+    /// The wavy line under a run's error or warning in code: one wave's length, how deep it goes, and how far
+    /// under the baseline it runs.
+    static let squigglePeriod: CGFloat = 4
+    static let squiggleDepth: CGFloat = 1.5
+    static let squiggleDrop: CGFloat = 2
 
     static let buttonCompact: CGFloat = 24
     static let button: CGFloat = 28

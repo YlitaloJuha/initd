@@ -101,23 +101,26 @@ extension ReaderViewController {
         onRestoredEdits?()
     }
 
-    /// Buffers stay while their file has a tab and they hold something: unsaved edits or undo history. A clean
-    /// one is made again from the file when its tab comes back.
+    /// Buffers stay while their file has a tab (in either editor group) and they hold something: unsaved edits or
+    /// undo history. A clean one is made again from the file when its tab comes back.
     func pruneBuffers() {
-        let open = openFilePaths
-        let front = state.active?.path
-        buffers = buffers.filter { path, buffer in open.contains(path) && (buffer.isWorthKeeping || path == front) }
+        let open = openFilePaths.union(editing.openPaths(besides: self))
+        let fronts = editing.frontPaths(with: self)
+        buffers = buffers.filter { path, buffer in open.contains(path) && (buffer.isWorthKeeping || fronts.contains(path)) }
     }
 
-    private func dirtyChanged(_ buffer: EditBuffer) {
+    /// `echo`: the other editor group showing the same buffer hears of it too.
+    private func dirtyChanged(_ buffer: EditBuffer, echo: Bool = true) {
         // An edited preview tab is kept, so the next file opened never replaces it.
         if buffer.isDirty, let index = state.index(of: .file, path: buffer.path), state.tabs[index].isPreview {
             mutate { $0.keep(index) }
         }
         scheduleBackup(buffer)
         refreshTabs()
+        updateDiskBar()
         view.window?.isDocumentEdited = hasUnsavedChanges
         onChange?()
+        if echo { editing.others(than: self).forEach { $0.dirtyChanged(buffer, echo: false) } }
     }
 
     var unsavedBuffers: [EditBuffer] { buffers.values.filter(\.isDirty).sorted { $0.path < $1.path } }
@@ -175,6 +178,7 @@ extension ReaderViewController {
         change(&next)
         let staying = Set(next.tabs.filter { $0.kind == .file }.map(\.path))
             .union(openFilePaths.subtracting(state.tabs.map(\.path))) // open in another repo's tabs
+            .union(editing.openPaths(besides: self)) // open in the other editor group
         let leaving = state.tabs.filter { $0.kind == .file && !staying.contains($0.path) }.compactMap { buffers[$0.path] }.filter(\.isDirty)
         guard !leaving.isEmpty else {
             mutate(change)

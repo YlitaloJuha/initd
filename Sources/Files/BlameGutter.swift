@@ -69,20 +69,7 @@ extension LineNumberRuler {
 
     // MARK: The pointer
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        hoverBlame(at: convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hoveredBlock = nil
-        Tooltips.shared.hovering(false, view: self, content: TipContent(detail: TipDetail("")))
-    }
+    // Tracking, mouseMoved and mouseExited are shared with the run problems' marks, in CodeView.swift.
 
     override func mouseDown(with event: NSEvent) {
         guard let (index, _) = blameBlock(at: convert(event.locationInWindow, from: nil)), let blame else {

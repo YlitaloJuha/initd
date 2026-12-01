@@ -57,6 +57,32 @@ print(f"seeded {args.orders} orders for {args.customer} in {args.region} (dry ru
 EOF
 # Like a real server it keeps running until stopped, so a running script can be pictured; the hour bounds a stray one.
 print '#!/bin/sh\n# Start the local server.\necho "Serving on http://localhost:8000"\nexec sleep 3600' > scripts/serve.sh; chmod +x scripts/serve.sh
+# A check that fails the way real tools do, naming real files at real lines: the Run window's links, the Problems
+# tool window and the editor's error marks are tried on it (`-open "run:scripts/check.sh"`).
+cat > scripts/check.sh <<'EOF'
+#!/bin/sh
+# Type-check, lint and test the shop, as CI prints it.
+echo "\$ tsc --noEmit"
+echo "src/cart.ts(2,10): error TS2339: Property 'round' does not exist on type 'Math'."
+echo "src/components/Cart.tsx:4:9 - warning TS6133: 'total' is declared but its value is never read."
+echo "\$ swiftc -typecheck mac/Totals.swift"
+echo "mac/Totals.swift:1:6: warning: function 'lineTotal' is never used"
+echo "\$ python scripts/seed_db.py acme"
+echo "Traceback (most recent call last):"
+echo '  File "scripts/seed_db.py", line 10, in <module>'
+echo '    print(f"seeded {args.orders} orders for {args.customer}")'
+echo "ZeroDivisionError: division by zero"
+echo "\$ node src/index.js"
+echo "TypeError: lineTotal is not a function"
+echo "    at Object.<anonymous> (src/index.js:3:13)"
+echo "    at Module._compile (node:internal/modules/cjs/loader:1554:14)"
+echo "\$ pytest -q"
+echo "E       assert 3 == 2"
+echo "tests/test_seed.py:5: AssertionError"
+echo "FAILED tests/test_seed.py::test_placeholder - assert 3 == 2"
+echo "4 errors, 2 warnings: see docs/architecture.md"
+exit 1
+EOF
 print 'export function lineTotal(price: number, quantity: number): number {\n  return Math.round(price * quantity * 100) / 100;\n}' > src/cart.ts
 print 'import { lineTotal } from "../cart";\n\nexport function Cart({ items }: { items: { price: number; quantity: number }[] }) {\n  const total = items.reduce((sum, item) => sum + lineTotal(item.price, item.quantity), 0);\n  return <output>{total}</output>;\n}' > src/components/Cart.tsx
 print ':root {\n  --ink: #1f1f1f;\n  --paper: #ffffff;\n  --accent: #d97757;\n}' > src/styles/tokens.css

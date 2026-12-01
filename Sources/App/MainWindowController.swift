@@ -37,7 +37,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let main: MainAreaViewController
     /// The editor tool window: the reader, or the ways in while no file is open.
     let editor: EditorViewController
-    let reader: ReaderViewController
+    /// The editor group in focus: the reader, or after Split Right the group last clicked (`EditorGroupsController`).
+    /// Menu commands act on it and files open in it; what concerns both groups goes through `editor.groups`.
+    var reader: ReaderViewController { editor.groups.focused }
     let root: WindowRootViewController
     /// The status bar's slots. Claude's slots are set by the packages that know them (see `StatusBarModel`).
     let status: StatusBarModel
@@ -175,7 +177,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.stripActions = stripActions
         self.main = main
         self.editor = editor
-        self.reader = reader
         self.root = root
         self.status = status
         self.runs = runs
@@ -271,7 +272,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
 
         // Script output goes to the Run tool window, which comes forward as a run starts.
-        runs.onOutput = { [weak self] id, line in self?.runOutput.append(line, to: id) }
+        runs.onOutput = { [weak self] id, line, links in self?.runOutput.append(line, links: links, to: id) }
         runs.onStart = { [weak self] _ in self?.showTool(.run) }
         runs.onLocalURL = { [weak self] url, id in
             guard let self else { return }
@@ -289,6 +290,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         wireFirstLaunch() // the requirement checks: MainWindowController+FirstLaunch.swift
         wireSessions() // the session tabs and the repo menu: MainWindowController+Sessions.swift
         wireInitdTools() // the tools sessions use to see open files and run scripts: MainWindowController+InitdTools.swift
+        wireRunProblems() // errors and warnings runs print: MainWindowController+RunProblems.swift
     }
 
     func showSelection() {
@@ -316,7 +318,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         store.sessionWorkingCopy = Self.ownWorkingCopy(of: chat.current, showingRepo: repo != nil)
         let place = repo == nil ? nil : store.activeWorkingCopy
         branches.show(place)
-        reader.show(repo: place)
+        editor.groups.show(repo: place) // both editor groups
         main.show(nil)
         syncSessionTabs()
         refreshChanges()
@@ -345,7 +347,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         store.sessionWorkingCopy = place
         let target = place ?? repo
         branches.show(target)
-        reader.show(repo: target)
+        editor.groups.show(repo: target) // both editor groups
         refreshChanges()
         syncOpenPath()
         updateFileStatus()
@@ -393,7 +395,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             await files.refresh(repo)
             // A new repo's refresh forgets the open path; the reader still knows it.
             self.syncOpenPath()
-            self.reader.refreshDecorations()
+            self.editor.groups.refreshDecorations()
             self.status.behind = await Self.behind(repo)
         }
     }
@@ -419,7 +421,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func shutdown() {
-        reader.saveNow()
+        editor.groups.saveNow()
         chat.terminateAll()
         // The app is about to go: the runs' child processes are found and ended now, not after it has gone.
         runs.stopAll(beforeQuitting: true)
@@ -431,7 +433,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         NotificationCenter.default.addObserver(forName: .openFile, object: nil, queue: .main) { [weak self] note in
             guard let self, let file = note.object as? URL else { return }
             let info = note.userInfo ?? [:]
-            self.openInReader(.file, path: file.path, keep: info["keep"] as? Bool ?? false, line: info["line"] as? Int, anchor: info["anchor"] as? String)
+            self.openInReader(.file, path: file.path, keep: info["keep"] as? Bool ?? false, line: info["line"] as? Int, anchor: info["anchor"] as? String,
+                              column: info["column"] as? Int)
         }
         // Diffs come with a path inside the active repo.
         NotificationCenter.default.addObserver(forName: .openDiff, object: nil, queue: .main) { [weak self] note in
@@ -485,12 +488,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from a pin may
     /// live in another one). A file in no repo opens among the active repo's tabs.
-    func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil) {
+    func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil, column: Int? = nil) {
         let path = ReaderPaths.normal(path)
         // A file in the session's own worktree opens there; the repo it belongs to is already the one showing.
         if let own = store.sessionWorkingCopy, ReaderPaths.relative(path, to: ReaderPaths.normal(own.url.path)) != nil {
             main.reveal(.reader)
-            reader.open(kind, path: path, in: own, keep: keep, line: line, anchor: anchor)
+            reader.open(kind, path: path, in: own, keep: keep, line: line, anchor: anchor, column: column)
             return
         }
         let roots = store.repos.map { (root: ReaderPaths.normal($0.url.path), repo: $0) }
@@ -498,7 +501,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         guard let repo = owner ?? store.activeWorkingCopy else { return }
         if store.selectedID != repo.id, store.repos.contains(where: { $0.id == repo.id }) { store.selectedID = repo.id }
         main.reveal(.reader)
-        reader.open(kind, path: path, in: repo, keep: keep, line: line, anchor: anchor)
+        reader.open(kind, path: path, in: repo, keep: keep, line: line, anchor: anchor, column: column)
     }
 
     /// The tree and the changes list highlight what the reader has in front.

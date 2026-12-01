@@ -30,7 +30,7 @@ enum TranscriptRenderer {
         case .reply(let markdown): out = reply(markdown, settled: context.settled, root: context.root)
         case .steps(let group): out = steps(group, index: index, context: context)
         case .note(let kind, let text): out = note(kind, text)
-        case .output(let text): out = output(text)
+        case .output(let text): out = output(text, root: context.root)
         case .command(let text): out = reply(text, settled: nil, root: context.root)
         case .error(let text): out = error(text)
         case .turnEnd(let footer): out = turnEnd(footer)
@@ -147,13 +147,14 @@ enum TranscriptRenderer {
                 out.append(NSAttributedString(string: "  " + said, attributes: quiet))
             }
             out.append(NSAttributedString(string: "\n", attributes: row))
-            if context.openSteps.contains("\(index)/\(position)") { out.append(stepDetail(step, indent: indent)) }
+            if context.openSteps.contains("\(index)/\(position)") { out.append(stepDetail(step, indent: indent, root: context.root)) }
         }
         return out
     }
 
-    /// What one step was given and what it returned, in a code block under its line.
-    private static func stepDetail(_ step: TranscriptStep, indent: CGFloat) -> NSAttributedString {
+    /// What one step was given and what it returned, in a code block under its line. Places in files the repo has
+    /// (`src/cart.ts:12:5`, a traceback's frames) are links to them.
+    private static func stepDetail(_ step: TranscriptStep, indent: CGFloat, root: URL?) -> NSAttributedString {
         let block = BlockStyle(fill: Theme.codeBackground, radius: Radius.m, outdent: 0)
         func inside(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
             var attributes = ReaderMarkdown.paragraph(attributes) {
@@ -167,16 +168,21 @@ enum TranscriptRenderer {
         let label = inside(Theme.attributes(TextStyle.caption, color: Theme.muted))
         let code = inside(Theme.attributes(TextStyle.mono, color: Theme.text, font: Theme.codeFont(TextStyle.mono)))
         let out = NSMutableAttributedString()
+        func linked(_ string: String) -> NSAttributedString {
+            let text = NSMutableAttributedString(string: string, attributes: code)
+            if let root { OutputLinks.link(text, bases: [root.path]) }
+            return text
+        }
         if !step.input.isEmpty {
             out.append(NSAttributedString(string: "Input\n", attributes: label))
-            out.append(NSAttributedString(string: untabbed(step.input) + "\n", attributes: code))
+            out.append(linked(untabbed(step.input) + "\n"))
         }
         // A little room between what went in and what came out.
         var outputLabel = label
         if !step.input.isEmpty { outputLabel = ReaderMarkdown.paragraph(label) { $0.paragraphSpacingBefore = Space.s } }
         out.append(NSAttributedString(string: (step.failed ? "Output · failed" : "Output") + "\n", attributes: outputLabel))
         let output = step.output.map { untabbed(StepDetail.lines($0.trimmingCharacters(in: .whitespacesAndNewlines), prefix: "", limit: 30)) }
-        out.append(NSAttributedString(string: (output.map { $0.isEmpty ? "(no output)" : $0 } ?? (step.finished ? "(no output)" : "Running…")) + "\n", attributes: code))
+        out.append(linked((output.map { $0.isEmpty ? "(no output)" : $0 } ?? (step.finished ? "(no output)" : "Running…")) + "\n"))
         restyleFirst(out) { $0.paragraphSpacingBefore = Metric.blockPadV + Space.xs }
         restyleLast(out) { $0.paragraphSpacing = Metric.blockPadV + Space.xs }
         return out
@@ -493,9 +499,11 @@ enum TranscriptRenderer {
         return out
     }
 
-    private static func output(_ text: String) -> NSMutableAttributedString {
+    private static func output(_ text: String, root: URL?) -> NSMutableAttributedString {
         let attributes = ReaderMarkdown.paragraph(Theme.attributes(TextStyle.mono, color: Theme.muted, font: Theme.codeFont(TextStyle.mono))) { $0.lineBreakMode = .byCharWrapping }
-        return NSMutableAttributedString(string: text.trimmingCharacters(in: .newlines) + "\n", attributes: attributes)
+        let out = NSMutableAttributedString(string: text.trimmingCharacters(in: .newlines) + "\n", attributes: attributes)
+        if let root { OutputLinks.link(out, bases: [root.path]) }
+        return out
     }
 
     private static func error(_ text: String) -> NSMutableAttributedString {

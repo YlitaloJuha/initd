@@ -182,13 +182,15 @@ struct PinsPanel: View {
     }
 }
 
-/// The Problems tool window: what the repo checks (`HealthChecks`) find wrong in the repo in front, most serious
-/// first, each with its fix prompt. Checks only read files and ask git, off the main thread; they run when a repo is
-/// first shown here, when asked, and quietly again after a Claude turn ends there.
+/// The Problems tool window: the errors and warnings runs printed, under their run (`RunProblemsSection`), then what
+/// the repo checks (`HealthChecks`) find wrong in the repo in front, most serious first, each with its fix prompt.
+/// Checks only read files and ask git, off the main thread; they run when a repo is first shown here, when asked,
+/// and quietly again after a Claude turn ends there.
 struct ProblemsPanel: View {
     @ObservedObject var workspace: WorkspaceStore
     @ObservedObject var activity: ActivityModel
     @ObservedObject private var health = HealthStore.shared
+    @ObservedObject private var runProblems = RunProblemStore.shared
     @AppStorage(HealthSettings.plcSafetyFolders) private var safetyFolders = ""
     var askFix: (HealthResult, Repo) -> Void
 
@@ -205,7 +207,13 @@ struct ProblemsPanel: View {
                         .accessibilityLabel("Check again")
                 }
             }
-            if let repo { list(repo) } else { line("checkmark", Color.themeMuted, "Choose a repo to check it.") }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    RunProblemsSection()
+                    if let repo { list(repo) } else { line("checkmark", Color.themeMuted, "Choose a repo to check it.") }
+                }
+            }
+            .scrollIndicators(.never)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.themeSide)
@@ -222,14 +230,11 @@ struct ProblemsPanel: View {
             let failing = report.results.filter { $0.state == .fails }
                 .sorted { ($0.isAlarm ? 0 : $0.priority == .must ? 1 : 2) < ($1.isAlarm ? 0 : $1.priority == .must ? 1 : 2) }
             if failing.isEmpty {
-                line("checkmark", Color.themeAdded, "No problems in \(repo.name).")
+                line("checkmark", Color.themeAdded, runProblems.list.isEmpty ? "No problems in \(repo.name)." : "The repo checks find nothing in \(repo.name).")
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(failing) { row($0, repo: repo) }
-                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(failing) { row($0, repo: repo) }
                 }
-                .scrollIndicators(.never)
             }
         } else {
             line("arrow.clockwise", Color.themeMuted, "Checking \(repo.name)…")
@@ -305,8 +310,9 @@ struct EditorEmptyState: View {
 
 /// The Run tool window: a tab for each run, its output as plain monospaced text, newest at the foot. Stop acts on
 /// the run in front only; a tab's ✕ stops its run too. The text view is AppKit so a chatty script costs an append,
-/// not a SwiftUI layout; each run keeps its own text storage, swapped in when its tab comes forward.
-final class RunOutputViewController: NSViewController {
+/// not a SwiftUI layout; each run keeps its own text storage, swapped in when its tab comes forward. Places in files
+/// the output names are links that open the editor at the line (`OutputLinks`).
+final class RunOutputViewController: NSViewController, NSTextViewDelegate {
     private let textView = NSTextView()
     private let header: NSHostingView<ToolHeader<RunHeaderActions>>
     private let actions: RunHeaderActions
@@ -356,6 +362,7 @@ final class RunOutputViewController: NSViewController {
         textView.textContainer?.widthTracksTextView = true
         Theme.style(textView)
         textView.setAccessibilityLabel("Run output")
+        textView.delegate = self // links to places in files (`Theme.style` gives them the link colour)
         scroll.documentView = textView
         strip.onSelect = { [weak self] index in self?.select(index) }
         strip.onClose = { [weak self] index in self?.close(index) }
@@ -384,8 +391,8 @@ final class RunOutputViewController: NSViewController {
     }
 
     /// Adds a line at the foot of a run's output, and keeps the foot in view if it was. A run seen for the first
-    /// time gets a tab and comes to the front.
-    func append(_ line: String, to id: UUID) {
+    /// time gets a tab and comes to the front. `links` are the places in files the line names, found in it as given.
+    func append(_ line: String, links: [FileLocation] = [], to id: UUID) {
         loadViewIfNeeded()
         if texts[id] == nil {
             texts[id] = NSTextStorage()
@@ -398,7 +405,9 @@ final class RunOutputViewController: NSViewController {
         let colour = line.hasPrefix("▶") || ended ? Theme.muted : Theme.text
         // Terminal colour codes would show as "[34m": there is no terminal here, so they go.
         let text = InitdToolText.plain(line)
-        storage.append(NSAttributedString(string: text + "\n", attributes: Theme.attributes(TextStyle.mono, color: colour)))
+        let added = NSMutableAttributedString(string: text + "\n", attributes: Theme.attributes(TextStyle.mono, color: colour))
+        if text == line { OutputLinks.apply(links, to: added) } // the places were found in the line as given
+        storage.append(added)
         lineCounts[id, default: 0] += 1
         if lineCounts[id, default: 0] > Self.maxLines, let first = storage.string.firstIndex(of: "\n") {
             storage.deleteCharacters(in: NSRange(storage.string.startIndex...first, in: storage.string))
@@ -406,6 +415,35 @@ final class RunOutputViewController: NSViewController {
         }
         if id == front, atFoot { textView.scrollToEndOfDocument(nil) }
         if ended { refreshTabs() }
+    }
+
+    /// A click on a place in a file: the editor opens there. Anything else is not followed.
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let url = link as? URL else { return true }
+        OutputLinks.open(url)
+        return true
+    }
+
+    /// The links in the output in front, in order (for the `runlink` launch action and checks).
+    var links: [URL] {
+        guard let storage = textView.textStorage else { return [] }
+        var found: [URL] = []
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if let url = value as? URL { found.append(url) }
+        }
+        return found
+    }
+
+    /// The output in front as text, each link written "[its text → path#L12C5]" (the `runreport` launch action).
+    var report: String {
+        guard let storage = textView.textStorage else { return "" }
+        var out = ""
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            let text = storage.attributedSubstring(from: range).string
+            guard let url = value as? URL else { return out += text }
+            out += "[\(text) → \(url.path)" + (url.fragment.map { "#" + $0 } ?? "") + "]"
+        }
+        return out
     }
 
     /// Brings a run's tab to the front.

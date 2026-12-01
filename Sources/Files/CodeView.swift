@@ -73,6 +73,15 @@ final class LineNumberRuler: NSRulerView {
     var onToggleBlame: (() -> Void)?
     /// Whether the gutter's menu shows Git Blame ticked.
     var blameIsOn: () -> Bool = { false }
+    /// How many run problems are marked in the text (`.problem`, FileViewController+Problems.swift). While there are
+    /// any, the gutter has a column on its left for their marks.
+    var problemCount = 0 {
+        didSet {
+            guard problemCount != oldValue else { return }
+            updateThickness()
+            needsDisplay = true
+        }
+    }
 
     init(textView: NSTextView, scrollView: NSScrollView) {
         self.textView = textView
@@ -81,6 +90,9 @@ final class LineNumberRuler: NSRulerView {
         // Without this the ruler can paint outside its frame, over the path bar above the text (a stray 1 pt line).
         clipsToBounds = true
         ruleThickness = 32
+        // The pointer over a problem's wavy line shows its message, as over its mark here (`mouseMoved`).
+        textView.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                                owner: self, userInfo: nil))
         let center = NotificationCenter.default
         // Any storage: the reader swaps in each edited file's own storage (`EditBuffer`), so only the one shown counts.
         observers.append(center.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: nil, queue: nil) { [weak self] note in
@@ -140,6 +152,32 @@ final class LineNumberRuler: NSRulerView {
         drawHashMarksAndLabels(in: dirtyRect)
     }
 
+    // The pointer over a problem's mark here, or over its wavy line in the text, shows its message.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+    }
+
+    /// The blame column (BlameGutter.swift) and the run problems' marks share the pointer: blame on its column, the
+    /// problems' popover elsewhere in the gutter and over their wavy lines.
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let blameColumn, blame != nil, bounds.contains(point), point.x < blameColumn.width {
+            hoverBlame(at: point)
+            return
+        }
+        if hoveredBlock != nil { hoverBlame(at: point) }
+        guard problemCount > 0 else { return }
+        if bounds.contains(point) { hoverGutter(at: point) } else { hoverText(event) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredBlock = nil
+        Tooltips.shared.hovering(false, view: self, content: TipContent(detail: TipDetail("")))
+        if let textView { Tooltips.shared.hovering(false, view: textView, content: TipContent(detail: TipDetail(""))) }
+    }
+
     /// Re-indexes after the text changes; deferred so the thickness never changes while the text system is editing.
     private func queueRefresh() {
         guard !refreshQueued else { return }
@@ -166,7 +204,9 @@ final class LineNumberRuler: NSRulerView {
     private func updateThickness() {
         guard let storage = textView?.textStorage else { return }
         let digits = String(lines.lineCount(length: storage.length)).count
-        let thickness = diff.map { Self.diffColumns($0).total } ?? max(32, CGFloat(digits) * 7 + 16) + (blameColumn?.width ?? 0)
+        // From the left: the blame column, the problem marks' column, then the numbers.
+        let thickness = diff.map { Self.diffColumns($0).total }
+            ?? max(32, CGFloat(digits) * 7 + 16) + (blameColumn?.width ?? 0) + (problemCount > 0 ? Self.problemColumn : 0)
         if thickness != ruleThickness, let scrollView {
             // Re-tiling moves the clip view; keep the text where the reader left it. The ruler is the clip view's left
             // inset, so a wider ruler moves the bounds' origin by the change: kept as a scroll from the inset, the text
@@ -223,6 +263,9 @@ final class LineNumberRuler: NSRulerView {
             }
             label.draw(at: NSPoint(x: ruleThickness - 8 - width, y: y), withAttributes: attributes)
             if let marks, !marks.isEmpty { drawMark(for: line + 1, marks: marks, fragment: fragment, origin: origin, textView: textView) }
+            if problemCount > 0, let problem = problem(onLine: line) {
+                drawProblem(problem, in: problemRect(fragment: fragment, origin: origin, textView: textView))
+            }
             line += 1
         }
     }
@@ -295,6 +338,104 @@ final class LineNumberRuler: NSRulerView {
             Theme.removed.setFill()
             wedge.fill()
         }
+    }
+}
+
+// MARK: - Run problems in the gutter
+
+extension LineNumberRuler {
+    /// The column on the gutter's left that holds the problem marks.
+    static let problemColumn: CGFloat = IconSize.stateDot + Space.m
+
+    /// The most serious problem marked on a line (0-based), if any.
+    fileprivate func problem(onLine line: Int) -> ProblemMark? {
+        guard let manager = textView?.layoutManager, let length = textView?.textStorage?.length, line < lines.starts.count else { return nil }
+        let start = lines.starts[line]
+        let end = min(line + 1 < lines.starts.count ? lines.starts[line + 1] : length, length)
+        guard start < end else { return nil }
+        let range = NSRange(location: start, length: end - start)
+        var worst: ProblemMark?
+        var index = start
+        while index < end {
+            var effective = NSRange()
+            if let mark = manager.temporaryAttribute(.problem, atCharacterIndex: index, longestEffectiveRange: &effective, in: range) as? ProblemMark,
+               worst == nil || mark.severity == .error {
+                worst = mark
+            }
+            index = max(NSMaxRange(effective), index + 1)
+        }
+        return worst
+    }
+
+    /// Where a line's mark goes, in the gutter's coordinates: centred on the line's first fragment.
+    fileprivate func problemRect(fragment: NSRect, origin: NSPoint, textView: NSTextView) -> NSRect {
+        let top = convert(NSPoint(x: 0, y: fragment.minY + origin.y), from: textView).y
+        let bottom = convert(NSPoint(x: 0, y: fragment.maxY + origin.y), from: textView).y
+        let size = IconSize.stateDot
+        return NSRect(x: (blameColumn?.width ?? 0) + (Self.problemColumn - size) / 2, y: (top + bottom) / 2 - size / 2, width: size, height: size)
+    }
+
+    /// A red dot for an error, an amber triangle for a warning, as JetBrains marks them.
+    fileprivate func drawProblem(_ mark: ProblemMark, in rect: NSRect) {
+        mark.colour.setFill()
+        if mark.severity == .error {
+            NSBezierPath(ovalIn: rect).fill()
+        } else {
+            let triangle = NSBezierPath()
+            triangle.move(to: NSPoint(x: rect.midX, y: isFlipped ? rect.minY : rect.maxY))
+            triangle.line(to: NSPoint(x: rect.maxX, y: isFlipped ? rect.maxY : rect.minY))
+            triangle.line(to: NSPoint(x: rect.minX, y: isFlipped ? rect.maxY : rect.minY))
+            triangle.close()
+            triangle.fill()
+        }
+    }
+
+    /// The line (0-based) under a point of the gutter, and its first fragment.
+    private func line(at point: NSPoint) -> (line: Int, fragment: NSRect)? {
+        guard let textView, let manager = textView.layoutManager, let container = textView.textContainer, let length = textView.textStorage?.length, length > 0 else { return nil }
+        let inText = textView.convert(point, from: self)
+        let glyph = manager.glyphIndex(for: NSPoint(x: 0, y: inText.y - textView.textContainerOrigin.y), in: container)
+        let line = lines.line(containing: manager.characterIndexForGlyph(at: glyph))
+        guard line < lines.starts.count, lines.starts[line] < length else { return nil }
+        return (line, manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: lines.starts[line]), effectiveRange: nil))
+    }
+
+    fileprivate func hoverGutter(at point: NSPoint) {
+        guard let textView, let (line, fragment) = line(at: point), let mark = problem(onLine: line) else {
+            Tooltips.shared.hovering(false, view: self, content: TipContent(detail: TipDetail("")))
+            return
+        }
+        let rect = problemRect(fragment: fragment, origin: textView.textContainerOrigin, textView: textView)
+        Tooltips.shared.hovering(true, view: self, content: TipContent(detail: mark.detail, part: "line \(line)", rect: rect))
+    }
+
+    fileprivate func hoverText(_ event: NSEvent) {
+        guard let textView, let manager = textView.layoutManager, let container = textView.textContainer, let storage = textView.textStorage, storage.length > 0 else { return }
+        let point = textView.convert(event.locationInWindow, from: nil)
+        let inContainer = NSPoint(x: point.x - textView.textContainerOrigin.x, y: point.y - textView.textContainerOrigin.y)
+        let glyph = manager.glyphIndex(for: inContainer, in: container)
+        var range = NSRange()
+        let character = manager.characterIndexForGlyph(at: glyph)
+        guard manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(inContainer), character < storage.length,
+              let mark = manager.temporaryAttribute(.problem, atCharacterIndex: character, longestEffectiveRange: &range,
+                                                    in: NSRange(location: 0, length: storage.length)) as? ProblemMark
+        else {
+            Tooltips.shared.hovering(false, view: textView, content: TipContent(detail: TipDetail("")))
+            return
+        }
+        var rect = manager.boundingRect(forGlyphRange: manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container)
+        rect.origin.x += textView.textContainerOrigin.x
+        rect.origin.y += textView.textContainerOrigin.y
+        Tooltips.shared.hovering(true, view: textView, content: TipContent(detail: mark.detail, part: "problem \(range.location)", rect: rect))
+    }
+
+    /// The popover of the problem on a line (1-based), as the pointer resting on its mark would show it.
+    func showTip(line: Int) {
+        guard let textView, let manager = textView.layoutManager, let length = textView.textStorage?.length, line >= 1, line <= lines.starts.count,
+              lines.starts[line - 1] < length, let mark = problem(onLine: line - 1) else { return }
+        let fragment = manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: lines.starts[line - 1]), effectiveRange: nil)
+        let rect = problemRect(fragment: fragment, origin: textView.textContainerOrigin, textView: textView)
+        Tooltips.shared.hovering(true, view: self, content: TipContent(detail: mark.detail, part: "line \(line - 1)", rect: rect))
     }
 }
 

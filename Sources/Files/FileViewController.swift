@@ -291,7 +291,14 @@ final class FileViewController: NSViewController, NSTextViewDelegate {
     private func use(_ storage: NSTextStorage?, buffer: EditBuffer?) {
         guard let storage else { return }
         if textView.textStorage !== storage {
-            textView.layoutManager?.replaceTextStorage(storage)
+            if let shared = textView.textStorage, shared.layoutManagers.count > 1, let manager = textView.layoutManager {
+                // The other editor group shows this text too: only this view's layout manager moves across
+                // (`replaceTextStorage` would take the other group's along).
+                shared.removeLayoutManager(manager)
+                storage.addLayoutManager(manager)
+            } else {
+                textView.layoutManager?.replaceTextStorage(storage)
+            }
             (scrollView.verticalRulerView as? LineNumberRuler)?.textStorageChanged()
         }
         textView.isEditable = buffer != nil

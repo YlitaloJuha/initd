@@ -511,8 +511,9 @@ extension ChatViewController: NSTableViewDataSource, NSTableViewDelegate {
             return true
         }
         if url.isFileURL {
-            let line = url.fragment.flatMap { $0.hasPrefix("L") ? Int($0.dropFirst()) : nil }
-            window?.openInReader(.file, path: url.path, keep: false, line: line)
+            // "L12", or "L12C5" from a compiler's or a stack trace's place (`OutputLinks`).
+            let place = FileLocationLink.place(url.fragment)
+            window?.openInReader(.file, path: url.path, keep: false, line: place?.line, column: place?.column)
             return true
         }
         if let host = url.host, ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host) || host.hasSuffix(".localhost"), let window {
