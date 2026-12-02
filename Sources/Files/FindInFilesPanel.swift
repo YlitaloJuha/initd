@@ -328,7 +328,7 @@ private struct HitRow: View {
                 .textStyle(TextStyle.mono)
                 .monospacedDigit()
                 .foregroundStyle(selected ? Color.themeMuted : Color.themeFaint)
-            Text(Self.attributed(excerpt))
+            Text(excerpt.attributed)
                 .textStyle(TextStyle.mono)
                 .foregroundStyle(Color.themeText)
                 .lineLimit(1)
@@ -354,12 +354,14 @@ private struct HitRow: View {
         .accessibilityAction(named: "Replace on this line") { model.replace(.line(hit.path, hit.line)) }
         .accessibilityAction(named: "Leave out") { model.dismiss(hit) }
     }
+}
 
+extension FindExcerpt {
     /// The excerpt's runs: matches on the selection colour; a replaced match struck out in the removed colour and
-    /// its replacement in the added one.
-    static func attributed(_ excerpt: FindExcerpt) -> AttributedString {
+    /// its replacement in the added one. Rename's preview draws its places the same way.
+    var attributed: AttributedString {
         var out = AttributedString()
-        for segment in excerpt.segments {
+        for segment in segments {
             var run = AttributedString(segment.text)
             switch segment.kind {
             case .plain: break

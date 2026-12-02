@@ -381,6 +381,36 @@ struct Hairline: View {
     }
 }
 
+/// A tick box in the theme's own colours, never the system accent: empty, ticked, or a dash for a partly ticked group
+/// (the Commit tool window's files, Rename's places).
+struct TickBox: View {
+    let state: CommitPlan.Tick
+    let label: String
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            ZStack {
+                RoundedRectangle(cornerRadius: Radius.xs).fill(state == .none ? Color.clear : Color.themeControl)
+                RoundedRectangle(cornerRadius: Radius.xs).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline)
+                switch state {
+                case .all:
+                    Image(systemName: "checkmark").font(.system(size: Metric.tickGlyph, weight: .bold)).foregroundStyle(Color.themeStrong)
+                case .some:
+                    Capsule().fill(Color.themeStrong).frame(width: Metric.tickDash, height: Stroke.indicator)
+                case .none:
+                    EmptyView()
+                }
+            }
+            .frame(width: Metric.tickBox, height: Metric.tickBox)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(state == .all ? "ticked" : state == .some ? "partly ticked" : "not ticked")
+    }
+}
+
 // MARK: - Empty states
 
 /// What a pane shows when it has nothing: a 28 pt glyph in `muted`, a `title3` title in `strong`, a short

@@ -6,7 +6,8 @@ import AppKit
 /// Open files with unsaved edits are searched from their text, not the disk. Replace goes through the editor: an
 /// open file's buffer takes the change on its own undo history (and is saved when it had nothing unsaved before);
 /// any other file is written only while the disk still holds what was read (`SaveCheck`), the safe way
-/// (`FileSave`), in its own encoding and line endings (`TextFileFormat`). The rules are in `FindInFiles.swift`.
+/// (`FileSave`), in its own encoding and line endings (`TextFileFormat`); that writing is `MultiFileEdit`, which Rename
+/// shares. The rules are in `FindInFiles.swift`.
 @MainActor
 final class FindInFilesModel: ObservableObject {
     @Published var query = FindQuery() { didSet { if query != oldValue { queryChanged() } } }
@@ -22,7 +23,7 @@ final class FindInFilesModel: ObservableObject {
     /// Files whose lines are folded away.
     @Published var folded: Set<String> = []
     /// What the last Replace changed, for Undo.
-    @Published private(set) var lastReplace: ReplaceRecord?
+    @Published private(set) var lastReplace: MultiFileEdit.Record?
     /// The last Replace or Undo, in a line at the foot.
     @Published var note: String?
     /// Bumped to put the keyboard in the query field (⇧⌘F, ⇧⌘R).
@@ -279,32 +280,8 @@ final class FindInFilesModel: ObservableObject {
         case line(String, Int)
     }
 
-    /// One file's planned change: where its text comes from, the edits and the text they make.
-    private struct Planned {
-        enum Source {
-            /// Open in the editor: the buffer's text, as it was when planned.
-            case buffer(EditBuffer, text: String)
-            /// On disk: the bytes read and their format.
-            case disk(Data, TextFileFormat)
-        }
-
-        let path: String
-        let source: Source
-        let edits: [FindMatcher.Edit]
-        let newText: String
-    }
-
-    /// What Replace changed, to undo it: files written (undone only while the disk still holds what was written) and
-    /// unsaved buffers changed (undone only while the buffer still holds that text).
-    struct ReplaceRecord {
-        enum Change {
-            case file(path: String, before: Data, after: Data)
-            case buffer(path: String, before: String, after: String)
-        }
-
-        let changes: [Change]
-        let matches: Int
-    }
+    /// One file's planned change (written by `MultiFileEdit`, which Rename shares).
+    private typealias Planned = MultiFileEdit.Planned
 
     /// Replace in one file, one line, or everywhere (asked first, with the count).
     func replace(_ scope: Scope, confirmed: Bool = false) {
@@ -387,55 +364,13 @@ final class FindInFilesModel: ObservableObject {
 
     /// Makes the planned changes. Buffers first, on the main thread; then the files on disk, off it.
     private func apply(_ planned: [Planned], root: URL, matches: Int) async {
-        var changes: [ReplaceRecord.Change] = []
-        var skipped = 0, leftUnsaved = 0, changedMatches = 0
-        var diskWork: [(path: String, url: URL, base: Data, data: Data, edits: Int)] = []
-        let action = replaceAction
-        for item in planned {
-            switch item.source {
-            case .buffer(let buffer, let text):
-                // The text moved on since it was planned (typing, Claude): leave it.
-                guard buffer.storage.string == text else {
-                    skipped += 1
-                    continue
-                }
-                let wasDirty = buffer.isDirty
-                let base = buffer.base
-                Self.edit(buffer, item.edits.map { ($0.range, $0.replacement) }, actionName: "Replace in Files")
-                buffer.finishEdit()
-                changedMatches += item.edits.count
-                if !wasDirty, let base, save(buffer, as: action), let written = buffer.base {
-                    changes.append(.file(path: buffer.path, before: base, after: written))
-                } else {
-                    leftUnsaved += 1
-                    changes.append(.buffer(path: buffer.path, before: text, after: item.newText))
-                }
-            case .disk(let data, let format):
-                diskWork.append((item.path, root.appendingPathComponent(item.path), data, format.write(item.newText), item.edits.count))
-            }
+        let outcome = await MultiFileEdit.apply(planned, root: root, action: replaceAction, actionName: "Replace in Files") { [weak self] buffer, action in
+            self?.save(buffer, as: action) ?? false
         }
-        let work = diskWork
-        let written = await Task.detached(priority: .userInitiated) { () -> [(path: String, before: Data, after: Data, edits: Int)?] in
-            work.map { item in
-                // Only over what was read: anything else changed it since, and would be lost unseen.
-                let disk = try? Data(contentsOf: item.url)
-                guard SaveCheck.decide(base: item.base, disk: disk) == .write, (try? FileSave.write(item.data, to: item.url)) != nil else { return nil }
-                LocalHistoryRecorder.shared.record(item.url.path, action, before: item.base, after: item.data)
-                return (ReaderPaths.normal(item.url.path), item.base, item.data, item.edits)
-            }
-        }.value
-        for item in written {
-            guard let item else {
-                skipped += 1
-                continue
-            }
-            changes.append(.file(path: item.path, before: item.before, after: item.after))
-            changedMatches += item.edits
-        }
-        lastReplace = changes.isEmpty ? nil : ReplaceRecord(changes: changes, matches: changedMatches)
-        var words = "Replaced \(FindResults.count(changedMatches, "match", "matches")) in \(FindResults.count(changes.count, "file", "files"))"
-        if leftUnsaved > 0 { words += "; \(FindResults.count(leftUnsaved, "file", "files")) left unsaved in the editor" }
-        if skipped > 0 { words += "; \(FindResults.count(skipped, "file", "files")) changed meanwhile and left alone" }
+        lastReplace = outcome.record
+        var words = "Replaced \(FindResults.count(outcome.edits, "match", "matches")) in \(FindResults.count(outcome.files, "file", "files"))"
+        if outcome.leftUnsaved > 0 { words += "; \(FindResults.count(outcome.leftUnsaved, "file", "files")) left unsaved in the editor" }
+        if outcome.skipped > 0 { words += "; \(FindResults.count(outcome.skipped, "file", "files")) changed meanwhile and left alone" }
         note = words
         search()
         busy = false
@@ -446,61 +381,11 @@ final class FindInFilesModel: ObservableObject {
         guard !busy, let record = lastReplace else { return }
         lastReplace = nil
         busy = true
-        let open = buffers()
-        var undone = 0, kept = 0
-        var files: [(path: String, before: Data, after: Data)] = []
-        for change in record.changes {
-            switch change {
-            case .buffer(let path, let before, let after):
-                guard let buffer = open[path], buffer.storage.string == after else {
-                    kept += 1
-                    continue
-                }
-                Self.edit(buffer, [(NSRange(location: 0, length: buffer.storage.length), before)], actionName: "Undo Replace in Files")
-                buffer.finishEdit()
-                undone += 1
-            case .file(let path, let before, let after):
-                files.append((path, before, after))
-            }
-        }
         Task {
-            let restored = await Task.detached(priority: .userInitiated) { () -> Int in
-                files.reduce(0) { count, file in
-                    let url = URL(fileURLWithPath: file.path)
-                    guard SaveCheck.decide(base: file.after, disk: try? Data(contentsOf: url)) == .write,
-                          (try? FileSave.write(file.before, to: url)) != nil else { return count }
-                    LocalHistoryRecorder.shared.record(file.path, LocalAction(kind: .revert, detail: "Undid Replace in Files"),
-                                                       before: file.after, after: file.before)
-                    return count + 1
-                }
-            }.value
-            undone += restored
-            kept += files.count - restored
+            let (undone, kept) = await MultiFileEdit.undo(record, buffers: buffers(), actionName: "Undo Replace in Files", revertDetail: "Undid Replace in Files")
             note = "Undid the replace in \(FindResults.count(undone, "file", "files"))" + (kept > 0 ? "; \(FindResults.count(kept, "file", "files")) changed since and left as they are" : "")
             search()
             busy = false
         }
-    }
-
-    /// Edits a buffer's text as one step on its own undo history, so ⌘Z in its tab takes it back (and ⇧⌘Z does it
-    /// again). `edits` are ranges of the text as it is now, first to last, not overlapping.
-    static func edit(_ buffer: EditBuffer, _ edits: [(range: NSRange, text: String)], actionName: String) {
-        let storage = buffer.storage
-        let current = storage.string as NSString
-        // What puts it back: each new range with the text it replaced, measured in the text after the edit.
-        var inverse: [(range: NSRange, text: String)] = []
-        var shift = 0
-        for edit in edits {
-            let length = (edit.text as NSString).length
-            inverse.append((NSRange(location: edit.range.location + shift, length: length), current.substring(with: edit.range)))
-            shift += length - edit.range.length
-        }
-        storage.beginEditing()
-        for edit in edits.reversed() { storage.replaceCharacters(in: edit.range, with: edit.text) }
-        storage.endEditing()
-        buffer.undo.registerUndo(withTarget: buffer) { buffer in
-            edit(buffer, inverse, actionName: actionName)
-        }
-        buffer.undo.setActionName(actionName)
     }
 }
