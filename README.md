@@ -67,9 +67,9 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Auto-closed brackets and quotes, matching bracket | ✅ | ✅ | ✅ |
 | Keeps a file's encoding, line endings and indentation | ✅ | ✅ | ✅ |
 | Split editor | 🟡 two groups | ✅ | ✅ |
-| Code folding | ❌ | ✅ | ✅ |
+| Code folding | ✅ | ✅ | ✅ |
 | Rename symbol, refactorings | ❌ | ✅ (language server) | ✅ |
-| Format document | ❌ | ✅ | ✅ |
+| Format document | — the repo's own scripts | ✅ | ✅ |
 | Snippets and live templates | — | ✅ | ✅ |
 | Rendered markdown beside the source | ✅ | ✅ | ✅ |
 
@@ -84,7 +84,7 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Go to symbol in file and project | ✅ | ✅ | ✅ |
 | Recent files and recent locations | ✅ | 🟡 recent files | ✅ |
 | Outline and breadcrumbs | ✅ | ✅ | ✅ |
-| Type hierarchy, call hierarchy | ❌ | ✅ | ✅ |
+| Type hierarchy, call hierarchy | — | ✅ | ✅ |
 
 ### Running, errors and git
 
@@ -93,15 +93,15 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Run configurations, a tab per run, Stop per run | ✅ | 🟡 tasks | ✅ |
 | `file:line` in output is a link | ✅ | ✅ | ✅ |
 | Errors from a run in the editor and Problems | ✅ | ✅ problem matchers | ✅ |
-| Live errors as you type | ❌ (no language server) | ✅ | ✅ |
+| Live errors as you type | — errors from runs instead | ✅ | ✅ |
 | Debugger | — | ✅ | ✅ |
 | Terminal | — Run window instead | ✅ | ✅ |
 | Change marks in the gutter, revert a change | ✅ | ✅ | ✅ |
 | Blame in the gutter | ✅ | 🟡 | ✅ |
 | A file's history: each commit's change, any two compared | ✅ | 🟡 timeline | ✅ |
 | Commit, branches, pull requests | ✅ | 🟡 | ✅ |
-| Three-way merge conflict view | ❌ | ✅ | ✅ |
-| Local history | ❌ | 🟡 timeline | ✅ |
+| Three-way merge conflict view | ✅ with Ask Claude | ✅ | ✅ |
+| Local history | ✅ Claude's edits included | 🟡 timeline | ✅ |
 
 ### The app
 
@@ -110,7 +110,7 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Native macOS (no Electron, no JVM) | ✅ | ❌ | ❌ |
 | Customisable shortcuts | ✅ | ✅ | ✅ |
 | Extensions | — | ✅ | ✅ |
-| Remote and SSH development | ❌ | ✅ | ✅ |
+| Remote and SSH development | — | ✅ | ✅ |
 | Windows and Linux | — | ✅ | ✅ |
 
 ## Building
