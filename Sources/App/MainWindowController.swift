@@ -20,6 +20,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let runOutput: RunOutputViewController
     /// Find usages, code navigation and recent places (MainWindowController+Navigation.swift).
     let usages: UsagesModel
+    /// Refactor ▸ Rename (⇧F6): its preview shows in the Usages tool window (MainWindowController+Rename.swift).
+    let rename: RenameModel
     /// One file's commits, the History tool window (MainWindowController+History.swift).
     let history: HistoryModel
     let navigation = NavigationState()
@@ -107,8 +109,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             MainWindowController.owning(workspace: store)?.askHealthFix(result, in: repo)
         })
         let usages = UsagesModel()
+        let rename = RenameModel()
         let history = HistoryModel()
-        let bottomPanel = ToolPanelHost([.run: runOutput, .problems: problems, .usages: PaneHost(rootView: UsagesPanel(model: usages)),
+        let bottomPanel = ToolPanelHost([.run: runOutput, .problems: problems, .usages: PaneHost(rootView: UsagesWindow(usages: usages, rename: rename)),
                                          .history: PaneHost(rootView: HistoryPanel(model: history))])
         let bottomItem = NSSplitViewItem(viewController: bottomPanel)
         bottomItem.minimumThickness = Metric.bottomPanelMin
@@ -184,6 +187,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         self.bottomPanel = bottomPanel
         self.runOutput = runOutput
         self.usages = usages
+        self.rename = rename
         self.history = history
         self.tools = tools
         self.stripActions = stripActions
@@ -499,6 +503,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         wireHistory() // a file's commits: MainWindowController+History.swift
         wireMerge() // conflicted files and the merge view: MainWindowController+Merge.swift
         wireNavigation() // go to definition, usages, symbols, recent places (after the reader's own hooks): MainWindowController+Navigation.swift
+        wireRename() // Refactor ▸ Rename: MainWindowController+Rename.swift
     }
 
     /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from a pin may

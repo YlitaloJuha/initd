@@ -70,6 +70,17 @@ final class UsagesModel: ObservableObject {
     }
 }
 
+/// The Usages tool window: the last search, or a rename's preview while one is open (`RenamePanel`), as JetBrains'
+/// Find window holds both a name's usages and a refactoring's preview.
+struct UsagesWindow: View {
+    @ObservedObject var usages: UsagesModel
+    @ObservedObject var rename: RenameModel
+
+    var body: some View {
+        if rename.showsPreview { RenamePanel(model: rename) } else { UsagesPanel(model: usages) }
+    }
+}
+
 /// Usages, below the conversation, JetBrains' Find window for one name: the files that use it, the declaring ones
 /// first, each line with the name marked; a click opens the file at that line and the list stays.
 struct UsagesPanel: View {

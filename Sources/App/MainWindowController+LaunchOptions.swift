@@ -40,7 +40,7 @@ extension MainWindowController {
         let areas = [chatLaunchAction, filesLaunchAction, readerLaunchAction, gitLaunchAction, overviewLaunchAction, paletteLaunchAction, problemsLaunchAction, glimLaunchAction, firstLaunchAction, toolWindowLaunchAction,
                      pullRequestsLaunchAction, sessionTreeLaunchAction, detailsLaunchAction, composerLaunchAction]
             + [runProblemsLaunchAction, editorGroupsLaunchAction, inlineEditLaunchAction, navigationLaunchAction, codeEditingLaunchAction, historyLaunchAction]
-            + [foldingLaunchAction, mergeLaunchAction]
+            + [foldingLaunchAction, mergeLaunchAction, renameLaunchAction]
         for area in areas where area(name, argument) { return }
         NSLog("initd: unknown launch action %@", name)
     }

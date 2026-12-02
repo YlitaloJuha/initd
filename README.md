@@ -21,6 +21,8 @@ SwiftUI with no web views for the interface, and nothing blocks the main thread.
   - auto-closed brackets and quotes;
   - find and replace in files (⇧⌘F, ⇧⌘R);
   - go to declaration (⌘B), find usages (⌥F7), symbols (⌥⌘O), recent files (⌘E);
+  - rename (⇧F6): every place with the name is found, Claude says which ones are really the same symbol, and you
+    tick through them as changes before anything is written;
   - a split editor (⌘\);
   - blame in the gutter;
   - change marks you can revert.
@@ -68,7 +70,7 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Keeps a file's encoding, line endings and indentation | ✅ | ✅ | ✅ |
 | Split editor | 🟡 two groups | ✅ | ✅ |
 | Code folding | ✅ | ✅ | ✅ |
-| Rename symbol, refactorings | ❌ | ✅ (language server) | ✅ |
+| Rename symbol, refactorings | 🟡 rename ⇧F6, places checked by Claude, previewed | ✅ (language server) | ✅ |
 | Format document | — the repo's own scripts | ✅ | ✅ |
 | Snippets and live templates | — | ✅ | ✅ |
 | Rendered markdown beside the source | ✅ | ✅ | ✅ |

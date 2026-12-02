@@ -465,35 +465,6 @@ private struct CommitButtons: View {
     }
 }
 
-/// A tick box in the theme's own colours, never the system accent: empty, ticked, or a dash for a partly ticked group.
-private struct TickBox: View {
-    let state: CommitPlan.Tick
-    let label: String
-    let toggle: () -> Void
-
-    var body: some View {
-        Button(action: toggle) {
-            ZStack {
-                RoundedRectangle(cornerRadius: Radius.xs).fill(state == .none ? Color.clear : Color.themeControl)
-                RoundedRectangle(cornerRadius: Radius.xs).strokeBorder(Color.themeInputBorder, lineWidth: Stroke.hairline)
-                switch state {
-                case .all:
-                    Image(systemName: "checkmark").font(.system(size: Metric.tickGlyph, weight: .bold)).foregroundStyle(Color.themeStrong)
-                case .some:
-                    Capsule().fill(Color.themeStrong).frame(width: Metric.tickDash, height: Stroke.indicator)
-                case .none:
-                    EmptyView()
-                }
-            }
-            .frame(width: Metric.tickBox, height: Metric.tickBox)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityValue(state == .all ? "ticked" : state == .some ? "partly ticked" : "not ticked")
-    }
-}
-
 /// The branch's commits as summaries: the subject, then the message's plain words underneath. Files are left to
 /// the diff, which is what the commit-summaries rule asks of the messages.
 private struct BranchCommitList: View {
