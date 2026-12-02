@@ -14,6 +14,7 @@ enum MainMenu {
         main.addItem(submenu("Edit", edit))
         main.addItem(submenu("View", view))
         main.addItem(submenu("Go", go))
+        main.addItem(submenu("Refactor", refactor))
         main.addItem(submenu("Session", session))
 
         let windowMenu = NSMenu(title: "Window")
@@ -217,6 +218,12 @@ enum MainMenu {
         add(m, "Go to Symbol…", #selector(MainWindowController.goToSymbol(_:)), "o", [.option, .command])
         add(m, "Recent Files", #selector(MainWindowController.showRecentFiles(_:)), "e")
         add(m, "Recent Locations", #selector(MainWindowController.showRecentLocations(_:)), "e", [.command, .shift])
+    }
+
+    /// JetBrains' Refactor menu, with its keys: Rename (⇧F6) checks its places with Claude and previews them in the
+    /// Usages tool window before anything is written (MainWindowController+Rename.swift).
+    private static func refactor(_ m: NSMenu) {
+        add(m, "Rename…", #selector(MainWindowController.renameSymbol(_:)), String(UnicodeScalar(NSF6FunctionKey)!), [.shift])
     }
 
     private static func session(_ m: NSMenu) {

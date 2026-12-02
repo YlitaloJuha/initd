@@ -220,6 +220,8 @@ enum Metric {
     static let composerMax: CGFloat = 168
     static let sendButton: CGFloat = 24
     static let paletteWidth: CGFloat = 600
+    /// Rename's field (⇧F6), under the name: room for a long name and the count of its places.
+    static let renameWidth: CGFloat = 420
     /// Sheets over the window (the new-session sheet).
     static let sheetWidth: CGFloat = 520
     /// The Settings window: its list of panes, and the smallest it can be made. It opens at a third of the screen's

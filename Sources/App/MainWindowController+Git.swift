@@ -171,6 +171,7 @@ extension MainWindowController: NSMenuItemValidation {
         if let decided = validateInlineEditMenuItem(item) { return decided }
         if let decided = validateHistoryMenuItem(item) { return decided }
         if let decided = validateNavigationMenuItem(item) { return decided }
+        if let decided = validateRenameMenuItem(item) { return decided }
         if let decided = validateFoldingMenuItem(item) { return decided }
         // Go ▸ Next That Needs You: only when some other conversation waits, failed or has an unread result.
         if item.action == #selector(showNextNeedingYou(_:)) { return nextNeedingYou != nil }

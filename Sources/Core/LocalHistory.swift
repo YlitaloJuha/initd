@@ -16,6 +16,8 @@ struct LocalVersion: Equatable, Identifiable {
         case outside
         /// Replace in Files; `detail` is what was replaced with what.
         case replace
+        /// Refactor ▸ Rename; `detail` is the old name and the new.
+        case rename
         /// Put back: a local version restored, a hunk reverted, a turn or a replace undone. `detail` says which.
         case revert
     }
@@ -90,6 +92,7 @@ extension LocalVersion {
         case .claude: return (before ? "Before Claude" : "Claude") + named
         case .outside: return before ? "Before a change outside initd" : "Changed outside initd"
         case .replace: return (before ? "Before Replace in Files" : "Replace in Files") + named
+        case .rename: return (before ? "Before renaming" : "Rename") + named
         case .revert: return before ? "Before reverting" : detail ?? "Reverted"
         }
     }
@@ -97,7 +100,7 @@ extension LocalVersion {
     /// Who made it, where a commit names its author.
     var who: String {
         switch kind {
-        case .saved, .replace, .revert: return "You"
+        case .saved, .replace, .rename, .revert: return "You"
         case .claude: return "Claude"
         case .outside: return "Outside"
         }

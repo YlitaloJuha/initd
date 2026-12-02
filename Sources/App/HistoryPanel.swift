@@ -558,6 +558,7 @@ struct LocalMark: View {
         case .claude: return "sparkle"
         case .outside: return "arrow.down.doc"
         case .replace: return "arrow.left.arrow.right"
+        case .rename: return "pencil"
         case .revert: return "arrow.uturn.backward"
         }
     }

@@ -256,6 +256,8 @@ extension MainWindowController {
 
     func findUsages(of name: String) {
         guard let repo = store.activeWorkingCopy else { return }
+        // The window shows a rename's preview while one is open: a new search takes its place.
+        if rename.showsPreview { rename.close() }
         usages.begin(name)
         showTool(.usages)
         Task { @MainActor in
