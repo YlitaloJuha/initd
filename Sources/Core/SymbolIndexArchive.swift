@@ -8,9 +8,9 @@ import Foundation
 /// another folder, damaged) is ignored and the index is built from nothing, as on a first launch.
 ///
 /// Our own format, read and written in one pass. Measured on 50,000 files (40,000 of code, 1.35 million symbols): 22 MB,
-/// 0.4 s to write, 0.08 s to decode; JSON through Codable was 112 MB, 2.1 s and 2.0 s; a binary property list 63 MB,
-/// 4.4 s and 3.3 s. LZFSE would halve the file but take 2.3 s more to write, so it is not compressed. `indexbench`
-/// measures it on any folder.
+/// 0.3 s to write, 0.05 s to decode (0.27 s with the index's lookup tables); JSON through Codable was 112 MB and 1.6 to
+/// 2.4 s each way, a binary property list 63 MB and 2.8 to 4.4 s. LZFSE would halve the file but take 2.2 s more to
+/// write, so it is not compressed. `indexbench` measures it on any folder.
 ///
 ///     "ISYM", format (4 bytes, little-endian)
 ///     the scanner's key, the repo's folder, its skipped folders (one a line), saved at (8 bytes)

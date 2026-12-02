@@ -153,8 +153,9 @@ final class SymbolIndex: @unchecked Sendable {
     ///
     /// Size and date (to the nanosecond), not git's blob ids: `git ls-files -s` names what is staged, so a file edited
     /// and not yet added keeps its old id; finding those takes `git ls-files -m`, which checks every tracked file's
-    /// date itself, and untracked files have no id at all. On 50,000 files the two git calls took 0.3 to 0.6 s
-    /// together against 0.5 s for one `stat` a code file spread over every core, which covers every file the same way.
+    /// date itself, and untracked files have no id at all. On 50,000 files the two git calls took 0.25 to 0.6 s
+    /// together, about what one `stat` a code file spread over every core takes (0.3 to 0.6 s), which covers tracked
+    /// and untracked files the same way and needs no git.
     static func build(root: URL, paths: [String], previous: SymbolIndex? = nil, isCancelled: @escaping () -> Bool = { false }) -> SymbolIndex {
         let started = Date()
         let code = paths.compactMap { path in CodeLanguage.of(fileName: path).map { (path, $0) } }
