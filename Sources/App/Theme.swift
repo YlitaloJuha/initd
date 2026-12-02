@@ -22,6 +22,7 @@ enum Theme {
 
     // Lines. With Increase Contrast on, borders take the field-outline value.
     static let border = color(Swatch.border, increasedContrast: Swatch.inputBorder)
+    static let quietBorder = color(Swatch.quietBorder, increasedContrast: Swatch.inputBorder)
     static let inputBorder = color(Swatch.inputBorder)
     static let inputBorderFocused = color(Swatch.inputBorderFocused)
     static let mint = color(Swatch.mint)
@@ -330,6 +331,7 @@ extension Color {
     static let themeTextSelection = Color(nsColor: Theme.textSelection)
 
     static let themeBorder = Color(nsColor: Theme.border)
+    static let themeQuietBorder = Color(nsColor: Theme.quietBorder)
     static let themeInputBorder = Color(nsColor: Theme.inputBorder)
     static let themeInputBorderFocused = Color(nsColor: Theme.inputBorderFocused)
     /// The floating panels' glass edge, top to bottom.

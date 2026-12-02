@@ -133,7 +133,8 @@ with paths rewritten to `/Users/dev`; a test fails if one contains another home 
 Find in Files (each waits for the search before it): `findinfiles:<text>`, `findoptions:case,word,regex`, `findmask:<globs>`,
 `replaceinfiles:<text>|<replacement>` (the preview), `findselect:<n>`, `findopen`, `findreplace:all|ask|file=<path>`, `findundo`,
 `findwait:<seconds>` and `findreport:<file>`; Replace changes the fixture, so use a fresh `INITD_WS`. Git Blame: `blame` (or `blame:off`),
-`blametip:<line>[|<file.png>]`, `blameclick:<line>`, `blamereport:<file>`. Keymap: `settings:keymap`, then `keymapsearch:<text>`,
+`blametip:<line>[|<file.png>]`, `blameclick:<line>`, `blamereport:<file>`. The editor's right-click menu (`Files/CodeContextMenu.swift`: the main menu's own commands,
+copied with their keys): `editormenu:<line>:<col>|<file>` writes it as text, as if clicked there. Keymap: `settings:keymap`, then `keymapsearch:<text>`,
 `keymaprecord:<title>`, `keymappress:<title>|<keys>` (`shift+cmd+f`), `keymapreplace`, `keymapcancel`, `keymapreset:<title>|all`,
 `keymapreport:<file>`, `settingssnapshot:[<seconds>|]<file.png>` (the Settings window drawn while the display sleeps); runs with
 `-windowSize` neither read nor write the saved shortcuts.

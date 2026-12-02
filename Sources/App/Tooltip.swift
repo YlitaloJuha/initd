@@ -224,28 +224,36 @@ final class Tooltips {
     /// Draws `detail` in the panel and puts it by `anchor`: below, centred on it; above when there is no room below;
     /// always on the screen.
     private func place(_ detail: TipDetail, keys: [String], in panel: NSPanel, anchor: NSRect, screen: NSRect) {
-        // One view, its content swapped: a new hosting view draws empty for a frame first, which read as the tooltip
-        // fading out and in again when moving to the next control.
-        let host: NSHostingView<TooltipView>
-        if let shown = panel.contentView as? NSHostingView<TooltipView> {
-            host = shown
-            host.rootView = TooltipView(detail: detail, keys: keys)
+        // The bubble and the words are separate views, kept for the panel's life: when the tooltip moves on to the
+        // next control the bubble glides and resizes to it while the words cross-fade inside, so it never reads as
+        // one tooltip going and another coming.
+        let frame: TipFrame
+        if let shown = panel.contentView as? TipFrame {
+            frame = shown
         } else {
-            host = NSHostingView(rootView: TooltipView(detail: detail, keys: keys))
-            panel.contentView = host
+            frame = TipFrame()
+            panel.contentView = frame
         }
-        host.appearance = Theme.appearance
-        // A swap is a cut, never an animation: no implicit layer animation of the new words or size.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        host.layoutSubtreeIfNeeded()
-        let size = host.fittingSize
+        frame.appearance = Theme.appearance
+        let moving = panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let size = frame.show(detail: detail, keys: keys, fading: moving)
         var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - Space.xs - size.height)
         if origin.y < screen.minY { origin.y = anchor.maxY + Space.xs }
         origin.x = min(max(origin.x, screen.minX + Space.xs), screen.maxX - size.width - Space.xs)
-        panel.setFrame(NSRect(origin: origin, size: size), display: true, animate: false)
-        panel.invalidateShadow() // the shadow follows the new size at once rather than catching up
+        let target = NSRect(origin: origin, size: size)
+        guard moving, panel.frame != target else {
+            panel.setFrame(target, display: true, animate: false)
+            panel.invalidateShadow() // the shadow follows the new size at once rather than catching up
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.tooltipMove
+            context.timingFunction = CAMediaTimingFunction(controlPoints: Float(Motion.easeOut.x1), Float(Motion.easeOut.y1),
+                                                           Float(Motion.easeOut.x2), Float(Motion.easeOut.y2))
+            panel.animator().setFrame(target, display: true)
+        } completionHandler: { [weak panel] in
+            panel?.invalidateShadow()
+        }
     }
 
     private func makePanel() -> NSPanel {
@@ -263,16 +271,81 @@ final class Tooltips {
     }
 }
 
+/// The panel's content: the bubble filling it, and the words centred on top. The bubble stretches with the panel
+/// as it glides to the next control; the words are swapped with a short cross-fade.
+private final class TipFrame: NSView {
+    private let bubble = NSHostingView(rootView: TooltipBubble(isPlain: true))
+    private let words = NSHostingView(rootView: TooltipView(detail: TipDetail(text: ""), keys: [], drawsBubble: false))
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        bubble.autoresizingMask = [.width, .height]
+        words.wantsLayer = true
+        words.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        addSubview(bubble)
+        addSubview(words)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Puts in the new words and returns the size the panel should take.
+    func show(detail: TipDetail, keys: [String], fading: Bool) -> NSSize {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if fading, let layer = words.layer {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = Motion.tooltipMove
+            layer.add(fade, forKey: "swap")
+        }
+        if bubble.rootView.isPlain != detail.isPlain { bubble.rootView = TooltipBubble(isPlain: detail.isPlain) }
+        words.rootView = TooltipView(detail: detail, keys: keys, drawsBubble: false)
+        words.layoutSubtreeIfNeeded()
+        let size = words.fittingSize
+        // Centred in the panel's size to come; while the panel is still on its way it stays centred in it.
+        words.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
+                             width: size.width, height: size.height)
+        CATransaction.commit()
+        return size
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        let size = words.frame.size
+        words.setFrameOrigin(NSPoint(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded()))
+    }
+}
+
+/// The tooltip's bubble on its own, filling whatever size it is given.
+struct TooltipBubble: View {
+    let isPlain: Bool
+
+    var body: some View {
+        if isPlain {
+            RoundedRectangle(cornerRadius: Radius.l).fill(Color.themeRaised)
+                .glassEdge(cornerRadius: Radius.l)
+        } else {
+            RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).fill(Color.themeRaised)
+                .glassEdge(cornerRadius: Radius.bubble, style: .continuous)
+        }
+    }
+}
+
 /// What a tooltip shows. A plain one: the line, then the shortcut's keys, one keycap each. One with detail is a
 /// popover: the title (semibold) with the keys beside it, the lines under it in `muted`, the note in `faint`, on a
 /// softer, rounder bubble.
 struct TooltipView: View {
     let detail: TipDetail
     let keys: [String]
+    /// Off in the live panel, which draws its bubble apart so it can glide and resize (`TipFrame`).
+    var drawsBubble = true
 
-    init(detail: TipDetail, keys: [String]) {
+    init(detail: TipDetail, keys: [String], drawsBubble: Bool = true) {
         self.detail = detail
         self.keys = keys
+        self.drawsBubble = drawsBubble
     }
 
     init(text: String, keys: [String]) {
@@ -306,8 +379,7 @@ struct TooltipView: View {
             }
             .padding(.horizontal, Space.m)
             .padding(.vertical, Space.s)
-            .background(RoundedRectangle(cornerRadius: Radius.l).fill(Color.themeRaised))
-            .glassEdge(cornerRadius: Radius.l)
+            .background { if drawsBubble { TooltipBubble(isPlain: true) } }
             .fixedSize()
         } else {
             VStack(alignment: .leading, spacing: Space.xs) {
@@ -341,8 +413,7 @@ struct TooltipView: View {
             }
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.m)
-            .background(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).fill(Color.themeRaised))
-            .glassEdge(cornerRadius: Radius.bubble, style: .continuous)
+            .background { if drawsBubble { TooltipBubble(isPlain: false) } }
             .fixedSize()
         }
     }

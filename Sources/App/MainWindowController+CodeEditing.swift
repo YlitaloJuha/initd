@@ -122,6 +122,42 @@ extension MainWindowController {
                 ]
                 try? lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
             }
+        // "editormenu:<line>:<col>|<file>": the editor's right-click menu as if clicked there (the caret moves to it),
+        // as text: each item, its keys and whether it is on. A context menu can't be pictured in the background.
+        case "editormenu":
+            queueEditStep(needsFile: false) { [weak self] in
+                guard let self else { return }
+                let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+                let place = parts[0].split(separator: ":").compactMap { Int($0) }
+                let out = parts.count > 1 ? parts[1] : parts[0]
+                if place.count == 2 {
+                    let text = code.string as NSString
+                    var offset = 0
+                    for _ in 1..<max(place[0], 1) {
+                        let next = text.range(of: "\n", range: NSRange(location: offset, length: text.length - offset))
+                        guard next.location != NSNotFound else { break }
+                        offset = NSMaxRange(next)
+                    }
+                    // As the right-click does: a click inside the selection keeps it.
+                    let index = min(offset + place[1] - 1, text.length)
+                    if !code.selectedRanges.map(\.rangeValue).contains(where: { $0.length > 0 && NSLocationInRange(index, $0) }) {
+                        code.setSelectedRange(NSRange(location: index, length: 0))
+                    }
+                }
+                self.window?.makeFirstResponder(code)
+                let menu = CodeContextMenu.menu()
+                let lines = menu.items.map { item -> String in
+                    if item.isSeparatorItem { return "---" }
+                    let keys = Self.keys(of: item).joined()
+                    // Up the window's own chain: launched in the background no window is key, so NSApp finds none.
+                    var responder: NSResponder? = self.window?.firstResponder
+                    while let next = responder, let action = item.action, !next.responds(to: action) { responder = next.nextResponder }
+                    let on = (responder as? NSMenuItemValidation)?.validateMenuItem(item)
+                        ?? (responder as? NSUserInterfaceValidations)?.validateUserInterfaceItem(item) ?? (responder != nil)
+                    return item.title + (keys.isEmpty ? "" : " " + keys) + (on ? "" : " (off)")
+                }
+                try? lines.joined(separator: "\n").appending("\n").write(toFile: out, atomically: true, encoding: .utf8)
+            }
         case "codebench": queueEditStep { [weak self] in self?.codeBenchmark(to: argument) }
         case "menukey":
             // "menukey:cmd+delete", "menukey:opt+shift+up", "menukey:ctrl+g": the menu bar is offered that key, as

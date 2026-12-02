@@ -422,6 +422,8 @@ final class CodeTextView: NSTextView {
 
     /// ⌥-click adds a caret (or takes one away); ⌥-drag selects a column. Any other click is the text view's own,
     /// and leaves one caret.
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu(for: event) }
+
     override func mouseDown(with event: NSEvent) {
         // A fold's placeholder opens it.
         if folding?.clickPlaceholder(at: convert(event.locationInWindow, from: nil)) == true { return }

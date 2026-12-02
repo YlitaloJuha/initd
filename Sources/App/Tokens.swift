@@ -404,6 +404,9 @@ enum Motion {
     /// A tooltip fading in when it opens cold, a touch slower than an overlay so it reads as arriving. Moving on to
     /// the next control's tooltip while warm swaps it at once, without fading again.
     static let tooltipIn = 0.32
+    /// Moving on to the next control while warm: the bubble glides and resizes to it (easeOut) and the words
+    /// cross-fade, so it reads as one tooltip following the pointer.
+    static let tooltipMove = 0.16
     /// How far a card rises as it appears.
     static let rise: CGFloat = 8
     /// The scale an overlay starts from.

@@ -113,7 +113,7 @@ struct SearchEverywhereField: View {
             .padding(.horizontal, Space.m)
             .frame(width: Metric.searchEverywhere, height: Metric.toolbarWidget)
             .background(RoundedRectangle(cornerRadius: Radius.m).fill(hovering ? Color.themeHover : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(Color.themeBorder, lineWidth: Stroke.hairline))
+            .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(Color.themeQuietBorder, lineWidth: Stroke.hairline))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

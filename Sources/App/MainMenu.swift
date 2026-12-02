@@ -103,6 +103,11 @@ enum MainMenu {
     /// being edited has the keyboard (`CodeTextView.keyboardChanged`).
     private static var editorKeys: [(item: NSMenuItem, key: String)] = []
 
+    /// The key an editor-only item holds while the editor has the keyboard (for the editor's right-click menu).
+    static func editorKey(for item: NSMenuItem) -> String? {
+        editorKeys.first { $0.item === item }?.key
+    }
+
     /// Editing the file in front, with JetBrains' shortcuts: ⌘/, ⌘D, ⌘⌫, ⌥⇧↑ ↓, ⌃G, ⌃⌘G; VS Code's ⌥⌘↑ ↓ adds a caret.
     private static func codeEditing(_ m: NSMenu) {
         m.addItem(.separator())
