@@ -441,6 +441,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
 
     func shutdown() {
         editor.groups.saveNow()
+        keepFoldsForQuit()
         chat.terminateAll()
         // The app is about to go: the runs' child processes are found and ended now, not after it has gone.
         runs.stopAll(beforeQuitting: true)

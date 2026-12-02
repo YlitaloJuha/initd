@@ -467,6 +467,17 @@ final class CodeTextView: NSTextView {
         }
     }
 
+    /// With wrapping on, a line drawn again up to the wrap edge is drawn to the view's own edge: a fold's placeholder
+    /// may hang into the margin there (`CodeFolding.placeholderShape`), and must not be left half drawn.
+    override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
+        var rect = rect
+        if let container = textContainer, container.widthTracksTextView, rect.maxX >= textContainerOrigin.x + container.size.width - 1,
+           rect.maxX < bounds.maxX {
+            rect.size.width = bounds.maxX - rect.minX
+        }
+        super.setNeedsDisplay(rect, avoidAdditionalLayout: flag)
+    }
+
     override func becomeFirstResponder() -> Bool {
         needsDisplay = true
         announceKeyboard()

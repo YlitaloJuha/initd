@@ -204,17 +204,6 @@ final class CodeFoldingTests: XCTestCase {
         XCTAssertEqual(folds.outermost.map(\.hidden), [NSRange(location: 2, length: 7)])
     }
 
-    func testATabsFoldsComeBackByTheirFirstLinesAfterTheTextChanged() {
-        // Folded on lines 4 (`b`) and 7 (`c`); then two lines came in at the top and `c` was renamed.
-        let text = "// new\n// new\na {\n  1\n}\nb {\n  2\n}\nd {\n  3\n}\n" as NSString
-        var folds = FoldState(regions: FoldRegions.find(in: text, language: .swift))
-        let header: (FoldRegion) -> String = {
-            text.substring(with: text.lineRange(for: NSRange(location: $0.lineStart, length: 0))).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        _ = folds.foldHeaders([3: "b {", 6: "c {"], header: header)
-        XCTAssertEqual(folds.folded.map(\.startLine), [5], "b moved down two lines and still folds; c is gone, and d is not taken for it")
-    }
-
     // MARK: Carets
 
     func testCaretsLandingInAFold() {

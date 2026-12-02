@@ -2,9 +2,9 @@ import Foundation
 
 /// A stretch of a file that folds away in the editor, as in VS Code and JetBrains IDEs. The line it starts on stays
 /// in view; `hidden` (from somewhere on that line onwards) is drawn as `placeholder`: `function f() {…}`,
-/// `def run(): …`, `## Seed data …`.
-struct FoldRegion: Equatable {
-    enum Kind: String {
+/// `def run(): …`, `## Seed data …`. Codable, as a fold is kept between launches (`SavedFolds.swift`).
+struct FoldRegion: Equatable, Codable {
+    enum Kind: String, Codable {
         /// `{ … }`, `[ … ]` or `( … )` over more than one line: hidden from the opener to the closer, both included.
         case brackets
         /// The lines indented under a line (Python, YAML, and languages without brackets).
@@ -531,22 +531,10 @@ struct FoldState {
         return opened + foldWhere { $0.level >= level }
     }
 
-    /// A tab's folds coming back after its text changed (Claude rewrote the file): for each fold, given as the line
-    /// it started on and that line's text, the region whose first line reads the same, the nearest to that line, as
-    /// lines above it may have come or gone. `header` gives a region's first line, trimmed.
-    mutating func foldHeaders(_ wanted: [Int: String], header: (FoldRegion) -> String) -> [NSRange] {
-        let texts = Set(wanted.values)
-        var candidates: [String: [Int]] = [:]
-        for (index, region) in regions.enumerated() {
-            let text = header(region)
-            if texts.contains(text) { candidates[text, default: []].append(index) }
-        }
-        var chosen = Set<Int>()
-        for (line, text) in wanted.sorted(by: { $0.key < $1.key }) {
-            let free = (candidates[text] ?? []).filter { !chosen.contains($0) }
-            if let nearest = free.min(by: { abs(regions[$0].startLine - line) < abs(regions[$1].startLine - line) }) { chosen.insert(nearest) }
-        }
-        let hidden = Set(chosen.map { regions[$0].hidden })
+    /// Kept folds coming back (`FoldMemory.restore` chose these of `regions`): they fold, along with any folded now.
+    mutating func restore(_ chosen: [FoldRegion]) -> [NSRange] {
+        guard !chosen.isEmpty else { return [] }
+        let hidden = Set(chosen.map(\.hidden))
         return foldWhere { hidden.contains($0.hidden) }
     }
 
