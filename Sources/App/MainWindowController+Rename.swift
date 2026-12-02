@@ -159,7 +159,8 @@ extension MainWindowController {
         case "renamereport":
             renameStep {
                 await self.renameSettled()
-                let item = NSApp.mainMenu?.item(withTitle: "Refactor")?.submenu?.items.first { $0.action == #selector(self.renameSymbol(_:)) }
+                let refactor = NSApp.mainMenu?.items.first { $0.submenu?.title == "Refactor" }?.submenu
+                let item = refactor?.items.first { $0.action == #selector(self.renameSymbol(_:)) }
                 let menu = "menu Refactor ▸ Rename…: " + (item.map { self.validateMenuItem($0) ? "enabled" : "disabled" } ?? "missing") + "\n"
                 let field = RenameField.shared.isVisible ? RenameField.shared.report() : ""
                 try? (menu + field + self.rename.reportText()).write(toFile: argument, atomically: true, encoding: .utf8)
