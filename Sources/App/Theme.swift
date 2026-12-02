@@ -22,7 +22,14 @@ enum Theme {
 
     // Lines. With Increase Contrast on, borders take the field-outline value.
     static let border = color(Swatch.border, increasedContrast: Swatch.inputBorder)
-    static let quietBorder = color(Swatch.quietBorder, increasedContrast: Swatch.inputBorder)
+    /// The toolbar's search field at rest: a faint see-through hairline over the frosted frame, a touch lighter than
+    /// what is under it (darker in light), so it reads as an edge, never as a dark line. The field outline with
+    /// Increase Contrast.
+    static let quietBorder = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if DisplayOptions.shared.increaseContrast(appearance) { return srgb(Swatch.inputBorder.value(dark: dark)) }
+        return dark ? NSColor.white.withAlphaComponent(Opacity.quietEdgeDark) : NSColor.black.withAlphaComponent(Opacity.quietEdgeLight)
+    }
     static let inputBorder = color(Swatch.inputBorder)
     static let inputBorderFocused = color(Swatch.inputBorderFocused)
     static let mint = color(Swatch.mint)

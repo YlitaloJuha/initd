@@ -43,7 +43,48 @@ final class Tooltips {
     private var timing = TooltipTiming()
     /// When the first tooltip's fade in ends (system uptime); fuller words loaded meanwhile wait for it.
     private var fadeEnds: TimeInterval = 0
+    /// What each control's popover last loaded (git and the like), so coming back to it shows the full words at once
+    /// instead of growing from the short ones again. Still loaded afresh every time, and updated if it changed.
+    private var loaded: [LoadedKey: LoadedTip] = [:]
     private let log: FileHandle?
+
+    private struct LoadedKey: Hashable {
+        let view: ObjectIdentifier
+        let part: String
+        /// The words it opens with: when they change (another branch, a new count), what was loaded is out of date.
+        let opening: TipDetail
+        static func == (a: LoadedKey, b: LoadedKey) -> Bool { a.view == b.view && a.part == b.part && a.opening == b.opening }
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(view)
+            hasher.combine(part)
+            hasher.combine(opening.title)
+        }
+    }
+
+    private struct LoadedTip {
+        /// Checked on use: an identifier can be reused by a new view once the old one is gone.
+        weak var view: NSView?
+        let detail: TipDetail
+        let at: TimeInterval
+    }
+
+    /// How long a loaded popover is shown at once on coming back; after that it opens short and fills in again.
+    private static let loadedFor: TimeInterval = 10 * 60
+    private static let loadedLimit = 200
+
+    private func cached(_ content: TipContent, over view: NSView) -> TipDetail? {
+        let key = LoadedKey(view: ObjectIdentifier(view), part: content.part, opening: content.detail)
+        guard let entry = loaded[key], entry.view === view, Self.now - entry.at < Self.loadedFor else { return nil }
+        return entry.detail
+    }
+
+    private func remember(_ detail: TipDetail, for content: TipContent, over view: NSView) {
+        if loaded.count >= Self.loadedLimit {
+            loaded = loaded.filter { $0.value.view != nil && Self.now - $0.value.at < Self.loadedFor }
+            if loaded.count >= Self.loadedLimit { loaded.removeAll() }
+        }
+        loaded[LoadedKey(view: ObjectIdentifier(view), part: content.part, opening: content.detail)] = LoadedTip(view: view, detail: detail, at: Self.now)
+    }
 
     private init() {
         if let path = UserDefaults.standard.string(forKey: "tipLog") {
@@ -180,7 +221,8 @@ final class Tooltips {
         let anchor = window.convertToScreen(view.convert(content.rect ?? view.bounds, to: nil))
         // Only the first tooltip fades in; the next ones along a row of controls swap in at once.
         let cold = !timing.isWarm(at: Self.now) && !panel.isVisible
-        place(content.detail, keys: content.keys, in: panel, anchor: anchor, screen: (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
+        let opening = content.load == nil ? content.detail : cached(content, over: view) ?? content.detail
+        place(opening, keys: content.keys, in: panel, anchor: anchor, screen: (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
         if cold, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             panel.alphaValue = 0
             panel.orderFront(nil)
@@ -214,8 +256,9 @@ final class Tooltips {
             if let self, case let left = self.fadeEnds - Self.now, left > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
             }
-            guard !Task.isCancelled, let self, let view, let more, self.shownFor === view, self.shownPart == part,
-                  let panel = self.panel, panel.isVisible else { return }
+            guard !Task.isCancelled, let self, let view, let more else { return }
+            self.remember(more, for: content, over: view)
+            guard self.shownFor === view, self.shownPart == part, let panel = self.panel, panel.isVisible, more != opening else { return }
             self.place(more, keys: content.keys, in: panel, anchor: anchor, screen: (view.window?.screen ?? NSScreen.main)?.visibleFrame ?? anchor)
             self.write("fill " + more.text.replacingOccurrences(of: "\n", with: " | "))
         }

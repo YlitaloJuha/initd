@@ -76,8 +76,6 @@ enum Swatch {
 
     /// The one-point line at a pane edge, under a header, between rows.
     static let border = Hex(dark: 0x393B40, light: 0xE5E5E5)
-    /// The toolbar's search field at rest: a border sunk part way into the frame, so the field stays quiet.
-    static let quietBorder = frame.mixed(with: border, Derived.quietBorder)
     /// The outline of fields, keycaps and floating panels.
     static let inputBorder = Hex(dark: 0x4E5157, light: 0xCECECE)
     /// The outline of a field while you type in it.
@@ -137,7 +135,6 @@ enum Swatch {
         static let washDark = 0.12
         static let washLight = 0.08
         static let border = 0.40
-        static let quietBorder = 0.55
         static let hover = 0.08
         static let pressedDark = 0.07
         static let pressedLight = 0.15

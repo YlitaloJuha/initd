@@ -319,6 +319,9 @@ enum Opacity {
     /// The mint glow at its strongest, in the frame's top-left corner; it fades to nothing.
     static let mintGlowDark: CGFloat = 0.32
     static let mintGlowLight: CGFloat = 0.26
+    /// The search field's see-through edge on the frame (`Theme.quietBorder`).
+    static let quietEdgeDark: CGFloat = 0.09
+    static let quietEdgeLight: CGFloat = 0.10
 }
 
 enum TextStyle {

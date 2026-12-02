@@ -112,8 +112,9 @@ struct SearchEverywhereField: View {
             }
             .padding(.horizontal, Space.m)
             .frame(width: Metric.searchEverywhere, height: Metric.toolbarWidget)
-            .background(RoundedRectangle(cornerRadius: Radius.m).fill(hovering ? Color.themeHover : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(Color.themeQuietBorder, lineWidth: Stroke.hairline))
+            // Rounder than a button, with continuous corners: an edge that softens into the frame.
+            .background(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).fill(hovering ? Color.themeHover : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).strokeBorder(Color.themeQuietBorder, lineWidth: Stroke.hairline))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
