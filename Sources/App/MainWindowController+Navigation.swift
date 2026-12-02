@@ -18,8 +18,10 @@ import AppKit
 ///   quicksnap:<file.png>, navsnap:<file.png>   the list, or the window, drawn into a file (while the display sleeps)
 ///   navopen:<path>:<line>      opens a file at a line, in turn; navtype:<text> types at the caret, in turn
 ///   navwait:<seconds>          the next step waits
-///   navreport:<file>           the index of the repo in front: files, symbols, build and lookup times
-///   indexbench:<folder>|<file> builds an index of any folder and writes the timings (for big repos)
+///   navreport:<file>           the index of the repo in front: files, symbols, build and lookup times, and (once it has
+///                              settled and been saved) whether it came from disk, time to the first index, the first
+///                              refresh and the save. `-symbolIndexCold YES` never reads the saved index (a first launch)
+///   indexbench:<folder>|<file> builds an index of any folder, saves and reads it back, and writes the timings (for big repos)
 extension MainWindowController {
     // MARK: Wiring
 
@@ -77,7 +79,8 @@ extension MainWindowController {
         navigation.refreshedAt = Date()
         let skipping = navigationSkipping
         Task { @MainActor in
-            if let cached = await SymbolIndexStore.shared.cached(for: root, skipping: skipping) { self.adopt(cached, root) }
+            // The index in memory, or the one saved at the last launch: usable at once while the refresh checks it.
+            if let first = await SymbolIndexStore.shared.available(for: root, skipping: skipping) { self.adopt(first, root) }
             let fresh = await SymbolIndexStore.shared.refresh(root, skipping).value
             self.adopt(fresh, root)
             self.navigation.refreshing = false
@@ -599,9 +602,19 @@ extension MainWindowController {
         return true
     }
 
-    /// The index of the repo in front, and how fast it answers.
+    /// The index of the repo in front, and how fast it answers; then where it came from at launch (the saved index or
+    /// a build), how long until one was in hand, its first refresh and its save. Waits (up to two minutes) for the
+    /// index to settle and be saved first, so the numbers are whole.
     @MainActor private func writeNavigationReport(to path: String) async {
-        guard let index = await symbolIndex() else { return }
+        guard let root = store.activeWorkingCopy?.url, await symbolIndex() != nil else { return }
+        let skipping = navigationSkipping
+        for _ in 0..<1_200 {
+            let report = await SymbolIndexStore.shared.report(for: root, skipping: skipping)
+            if let report, !report.busy, !report.unsaved, report.firstRefresh != nil { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard let index = await SymbolIndexStore.shared.cached(for: root, skipping: skipping) else { return }
+        let persisted = await SymbolIndexStore.shared.report(for: root, skipping: skipping)
         let names = ["lineTotal", "Cart", "batchTotal7", "nothingNamedThis"]
         let started = Date()
         for _ in 0..<1_000 { for name in names { _ = index.definitions(of: name) } }
@@ -616,15 +629,65 @@ extension MainWindowController {
             String(format: "definitions(of:) lookup: %.4f ms", lookup * 1000),
             String(format: "fuzzy search “bt7”: %.2f ms, %d results, first %@", search * 1000, found.count, found.first?.hit.symbol.name ?? "-"),
             "lineTotal: " + DefinitionRanking.rank(index.definitions(of: "lineTotal"), from: "src/components/Cart.tsx").map { "\($0.path):\($0.symbol.line)" }.joined(separator: ", "),
-        ]
+        ] + (persisted.map(Self.persistenceLines) ?? [])
         try? (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    /// Builds an index of any folder twice (from nothing, then again with nothing changed) and writes the timings.
+    /// The saved index's part of the report.
+    private static func persistenceLines(_ report: SymbolIndexStore.Report) -> [String] {
+        func ms(_ seconds: Double) -> String { String(format: "%.0f ms", seconds * 1000) }
+        func mb(_ bytes: Int) -> String { String(format: "%.1f MB", Double(bytes) / 1_048_576) }
+        var lines: [String] = []
+        if let load = report.load {
+            if let rejection = load.rejection {
+                lines.append("saved index: not used, \(rejection.rawValue)" + (load.bytes > 0 ? " (\(mb(load.bytes)), deleted)" : ""))
+            } else {
+                let age = load.savedAt.map { " saved " + RelativeDateTimeFormatter().localizedString(for: $0, relativeTo: Date()) } ?? ""
+                lines.append("saved index: read from disk\(age): \(mb(load.bytes)) in \(ms(load.seconds)) (read \(ms(load.readSeconds)), decode \(ms(load.decodeSeconds)), name tables \(ms(load.tableSeconds)))")
+            }
+        } else {
+            lines.append("saved index: not read (-symbolIndexCold, or no data folder)")
+        }
+        if let asked = report.askedAt, let ready = report.readyAt {
+            var line = "first index in hand: \(ms(ready.timeIntervalSince(asked))) after it was asked for, " + (report.readyFromDisk ? "the saved one" : "built from nothing")
+            if let launched = Self.processStart { line += "; \(ms(ready.timeIntervalSince(launched))) after launch" }
+            lines.append(line)
+        }
+        if let refresh = report.firstRefresh {
+            let c = refresh.changes
+            lines.append("first refresh: \(ms(refresh.listSeconds + refresh.buildSeconds)) (git listing \(ms(refresh.listSeconds)), build \(ms(refresh.buildSeconds))): "
+                + "read \(refresh.filesRead); kept \(c.reused), changed \(c.changed), new \(c.added), dropped \(c.dropped)")
+        }
+        if let save = report.lastSave {
+            if let failure = save.failure {
+                lines.append("saved: no, \(failure)")
+            } else {
+                lines.append("saved: \(mb(save.bytes)) in \(ms(save.seconds)) (encode \(ms(save.encodeSeconds)), write \(ms(save.writeSeconds))); saves since launch: \(report.saves)")
+            }
+        } else {
+            lines.append("saved: nothing to save since launch")
+        }
+        return lines
+    }
+
+    /// When this process started, from the kernel.
+    private static let processStart: Date? = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&name, u_int(name.count), &info, &size, nil, 0) == 0 else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+    }()
+
+    /// Builds an index of any folder twice (from nothing, then again with nothing changed), saves it and reads it
+    /// back as a launch would (into a scratch folder, not the app's saved indexes), and writes the timings.
     private static func benchmarkIndex(of root: URL, to path: String) async {
         let report: String = await Task.detached(priority: .userInitiated) {
+            func ms(_ seconds: Double) -> String { String(format: "%.0f ms", seconds * 1000) }
+            let skipping = SkippedFolders.names
             let listStart = Date()
-            let list = FileList.load(root: root, skipping: SkippedFolders.names)
+            let list = FileList.load(root: root, skipping: skipping)
             let listing = Date().timeIntervalSince(listStart)
             let first = SymbolIndex.build(root: root, paths: list.paths)
             let second = SymbolIndex.build(root: root, paths: list.paths, previous: first)
@@ -634,16 +697,43 @@ extension MainWindowController {
             let searchStart = Date()
             let found = first.search("vwc", limit: 50)
             let search = Date().timeIntervalSince(searchStart)
+
+            let disk = SymbolIndexDisk(folder: FileManager.default.temporaryDirectory.appendingPathComponent("initd-indexbench-\(UUID().uuidString)"))
+            defer { try? FileManager.default.removeItem(at: disk.folder) }
+            let saved = disk.save(first, skipping: skipping)
+            let loaded = disk.load(root: root, skipping: skipping)
+            let checked = loaded.index.map { SymbolIndex.build(root: root, paths: list.paths, previous: $0) }
+            // What git's blob ids would cost instead of a size and date per file (and they name what is staged, not
+            // what is on disk).
+            let stagedStart = Date()
+            let staged = Subprocess.run(["git", "ls-files", "-s", "-z"], in: root)
+            let stagedSeconds = Date().timeIntervalSince(stagedStart)
             return [
                 "folder: \(root.path)",
                 "files listed: \(list.count) in \(Int(listing * 1000)) ms; code files indexed: \(first.files.count), read: \(first.filesRead)",
                 "symbols: \(first.symbolCount)",
                 String(format: "first build: %.0f ms; again with nothing changed: %.0f ms (read %d)", first.buildSeconds * 1000, second.buildSeconds * 1000, second.filesRead),
                 String(format: "lookup by name: %.4f ms; fuzzy search “vwc”: %.1f ms (%d results)", lookup * 1000, search * 1000, found.count),
+                String(format: "saved: %.1f MB in %@ (encode %@, write %@)%@", Double(saved.bytes) / 1_048_576, ms(saved.seconds), ms(saved.encodeSeconds),
+                       ms(saved.writeSeconds), saved.failure.map { ", not saved: " + $0 } ?? ""),
+                "loaded: \(ms(loaded.seconds)) (read \(ms(loaded.readSeconds)), decode \(ms(loaded.decodeSeconds)), name tables \(ms(loaded.tableSeconds)))"
+                    + (loaded.rejection.map { ", not used: " + $0.rawValue } ?? ""),
+                "checked against the disk after loading: \(checked.map { "\(ms($0.buildSeconds)), read \($0.filesRead)" } ?? "-")",
+                "cold start: listing \(ms(listing)) + first build \(ms(first.buildSeconds)) = \(ms(listing + first.buildSeconds)) before go to definition can answer",
+                "warm start: the saved index in hand after \(ms(loaded.seconds)); its check (listing + build) runs behind it",
+                "git ls-files -s (staged blob ids): \(ms(stagedSeconds)), status \(staged.status)",
             ].joined(separator: "\n") + "\n"
         }.value
         try? report.write(toFile: path, atomically: true, encoding: .utf8)
     }
+}
+
+extension SymbolIndexStore {
+    /// Every window's store: each repo's index saved between launches in the app's own data folder
+    /// (`Application Support/initd/SymbolIndex`, the Debug build's in `initd-debug`). `-symbolIndexCold YES` never reads
+    /// a saved index, so a launch can be timed from nothing (the index is still saved afterwards).
+    static let shared = SymbolIndexStore(disk: SymbolIndexDisk(folder: AppSupport.folder.appendingPathComponent("SymbolIndex")),
+                                         readsSaved: !UserDefaults.standard.bool(forKey: "symbolIndexCold"))
 }
 
 /// Code navigation's state for one window, on the main thread.

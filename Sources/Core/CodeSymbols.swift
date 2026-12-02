@@ -2,7 +2,7 @@ import Foundation
 
 /// A declaration in a code file: where go to definition lands and what ⌥⌘O lists.
 struct CodeSymbol: Equatable, Sendable {
-    enum Kind: String, Sendable {
+    enum Kind: String, Sendable, CaseIterable {
         case type, function, method, property, variable, constant, field, enumCase, module, other
 
         /// Which kind wins when one name is declared several times: types, then functions, then the rest.
@@ -74,6 +74,10 @@ enum CodeLanguage: String, Sendable, CaseIterable {
 /// follows nesting by indentation (so a `let` inside a function is a local and a `let` inside a type is a property).
 /// It never resolves which declaration a use means: go to definition offers every declaration with the name.
 enum CodeSymbols {
+    /// Raise it whenever what the scanner (or the outline's rules it borrows) reads changes: the symbol index saved
+    /// between launches holds what an older scanner found, and a different number throws it away
+    /// (`SymbolIndexArchive.scannerKey`, which also notices most changes on its own from a sample of each language).
+    static let version = 1
     /// Larger files are not read: generated code, bundles and data, not something to navigate by name.
     static let sizeLimit = 1_000_000
     /// Longer lines are minified code or data.
