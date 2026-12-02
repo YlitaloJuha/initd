@@ -331,6 +331,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let place = repo == nil ? nil : store.activeWorkingCopy
         branches.show(place)
         editor.groups.show(repo: place) // both editor groups
+        // The repo's symbol index, the one saved at the last launch or a new build, in the background before the first
+        // ⌘B or ⌘-hover asks for it: MainWindowController+Navigation.swift.
+        refreshSymbolIndex(maxAge: 10)
         main.show(nil)
         syncSessionTabs()
         refreshChanges()
