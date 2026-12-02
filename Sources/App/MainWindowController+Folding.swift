@@ -12,8 +12,13 @@ import AppKit
 ///   -open foldhover[:off]                  the gutter as with the pointer over it: every chevron shows
 ///   -open "foldclick:<line>"               a click on that line's chevron
 ///   -open "foldplaceholder:<line>"         a click on the placeholder of the fold on that line
-///   -open "foldreport:<file>[|<seconds>]"  the regions, the folds, the menu and the lines as laid out, as text
+///   -open "foldreport:<file>[|<seconds>]"  the regions, the folds, the menu and the lines as laid out, as text; its
+///                                          `kept:` line says how many folds the store keeps for the file and how many
+///                                          came back when it opened ("restored 2 of 2, same text")
 ///   -open "foldbench:<file>"               times finding the regions, Fold All, scrolling and Unfold All
+///   -open "foldopen:<path>"  foldclose     a file opened, or the tab in front closed, in turn with these steps
+/// Folds are kept between launches (`CodeFolding.store`): fold, quit, and launch again on the same workspace without
+/// the fold steps; the file's tab comes back with its folds, in either editor group.
 extension MainWindowController {
     /// The folding of the document in front, while it is code that folds.
     private var folding: CodeFolding? {
@@ -94,10 +99,24 @@ extension MainWindowController {
             }
         case "foldbench":
             foldStep { [weak self] folding in self?.foldBenchmark(folding, to: argument) }
+        case "foldopen":
+            // `file:` opens at once; this opens in turn with the steps, and the next waits until the file shows.
+            queueEditStep(needsFile: false) { [weak self] in
+                guard let repo = self?.store.activeWorkingCopy else { return }
+                NotificationCenter.default.post(name: .openFile, object: repo.url.appendingPathComponent(argument), userInfo: ["keep": true])
+            }
+        case "foldclose":
+            queueEditStep { [weak self] in self?.reader.closeActive() }
         default:
             return false
         }
         return true
+    }
+
+    /// The app is quitting: each editor group's folds as they are now, written at once.
+    func keepFoldsForQuit() {
+        for group in [editor.groups.primary, editor.groups.secondary].compactMap({ $0 }) { group.document.folding.keepNow() }
+        CodeFolding.store.flush()
     }
 
     /// A step in turn with the editing steps, once the file in front has its regions.
@@ -146,6 +165,15 @@ extension MainWindowController {
         }
         report.append("folds: \(folding.state.folded.count), in view: \(folding.state.outermost.count); lines hidden: "
             + folding.state.outermost.prefix(20).map { "\(line($0.hidden.location) + 1)-\(line(NSMaxRange($0.hidden) - 1))" }.joined(separator: ", "))
+        // Kept between launches: what the store has for this file now, and what came back when it opened.
+        let kept = document.buffer.flatMap { CodeFolding.store.folds(for: $0.path) }
+        let opened = folding.lastRestore.map { restore in
+            "restored \(restore.restored) of \(restore.kept), " + (restore.sameText
+                ? String(format: "same text, %.1f ms on the main thread", restore.took * 1000)
+                : "text changed since: found among the regions off the main thread")
+        } ?? "nothing kept to restore"
+        report.append("kept: \(kept?.folds.count ?? 0) folds kept for this file (\(CodeFolding.store.fileCount) files in "
+            + "\(CodeFolding.store.url.lastPathComponent)); on opening: \(opened)")
         let caret = textView.selectedRange()
         report.append("caret: line \(line(caret.location)), offset \(caret.location)\(caret.length > 0 ? ", \(caret.length) selected" : "")")
         // The menu bar cannot be pictured: the Folding items, their keys and whether they are on.
@@ -159,7 +187,8 @@ extension MainWindowController {
         if let ruler = textView.enclosingScrollView?.verticalRulerView as? LineNumberRuler {
             report.append("gutter: \(Int(ruler.ruleThickness)) wide, fold column \(Int(ruler.foldColumn)), every chevron shown: \(folding.gutterHovered)")
         }
-        report.append("--- as laid out (each line on screen: its first line's number, then what is drawn; ⟦…⟧ a placeholder)")
+        report.append("--- as laid out (each line on screen: its first line's number, then what is drawn; ⟦…⟧ a placeholder, "
+            + "⟦…⟧→ one hanging past the wrap edge)")
         report += laidOutLines(textView, folding: folding, lines: lines, limit: 60)
         try? report.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
     }
@@ -181,7 +210,10 @@ extension MainWindowController {
                 let property = manager.propertyForGlyph(at: g)
                 if property.contains(.null) { continue }
                 if property.contains(.controlCharacter) {
-                    if let fold = folding.state.fold(holding: character), fold.hidden.location == character { drawn += "⟦\(fold.placeholder)⟧" }
+                    if let fold = folding.state.fold(holding: character), fold.hidden.location == character,
+                       let shape = folding.placeholderShape(fold, in: manager, origin: textView.textContainerOrigin) {
+                        drawn += "⟦\(shape.text)⟧" + (shape.hangs ? "→" : "")
+                    }
                     continue
                 }
                 drawn += text.substring(with: NSRange(location: character, length: 1))
