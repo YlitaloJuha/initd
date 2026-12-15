@@ -65,6 +65,21 @@ struct ReaderState: Codable, Equatable {
 
     var active: ReaderTab? { activeIndex.map { tabs[$0] } }
     var isEmpty: Bool { tabs.isEmpty }
+
+    /// Show only as much of the parent path as distinguishes like-named tabs.
+    func disambiguation(for tab: ReaderTab) -> String? {
+        let peers = tabs.filter { $0.path != tab.path && $0.name == tab.name }
+        guard !peers.isEmpty else { return nil }
+        let parent = (tab.path as NSString).deletingLastPathComponent
+        let parts = parent.split(separator: "/")
+        for count in parts.indices {
+            let suffix = parts.suffix(count + 1).joined(separator: "/")
+            if !peers.contains(where: { ($0.path as NSString).deletingLastPathComponent.hasSuffix("/" + suffix) }) {
+                return suffix
+            }
+        }
+        return parent
+    }
     var canGoBack: Bool { !back.isEmpty }
     var canGoForward: Bool { !forward.isEmpty }
     var canReopen: Bool { closed.contains { tab in !tabs.contains { $0.id == tab.id } } }

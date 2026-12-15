@@ -71,15 +71,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// File ▸ Open Workspace… — pick the folder that holds your repos.
+    /// File ▸ Open… accepts individual documents as well as a session folder.
     @objc func openWorkspace(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
-        panel.message = "Choose the folder that holds your repos."
+        panel.message = "Choose a file or a folder to open."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        store.setRoot(url)
+        if url.hasDirectoryPath {
+            store.setRoot(url)
+        } else {
+            if store.root.map({ ReaderPaths.contains($0.path, url.path) }) != true {
+                store.setRoot(url.deletingLastPathComponent())
+            }
+            windowController?.showSelection()
+            windowController?.openInReader(.file, path: url.path, keep: true)
+        }
     }
 }

@@ -21,7 +21,7 @@ struct FileTreeView: NSViewRepresentable {
     }
 }
 
-/// The Files tab below the changes: the repo's header (Collapse All, show or hide skipped folders) and the tree.
+/// The folder header and its tree.
 struct FilesPane: View {
     let repo: Repo
     let files: FilesModel
@@ -38,6 +38,10 @@ struct FilesPane: View {
                 Text(repo.name).textStyle(TextStyle.label).foregroundStyle(Color.themeText).lineLimit(1)
                 Spacer(minLength: Space.s)
                 HStack(spacing: Space.xxs) {
+                    HeaderIconButton(symbol: "arrow.up", label: "Open Parent Folder", visible: true) {
+                        let parent = repo.url.deletingLastPathComponent()
+                        if parent.path != repo.id { MainWindowController.owning(files)?.store.setRoot(parent) }
+                    }
                     HeaderIconButton(symbol: "rectangle.compress.vertical", label: "Collapse All", visible: hovering) {
                         FileTreeController.shared(for: files).collapseAll()
                     }

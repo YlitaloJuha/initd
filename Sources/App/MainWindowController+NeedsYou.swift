@@ -68,7 +68,7 @@ extension MainWindowController {
         case .working: chip = .working
         case .idle, .failed, .ready, .stopped: chip = .idle
         }
-        reader.chip = main.conversationHidden ? chip : nil
+        reader.chip = main.conversationHidden && chip != .idle ? chip : nil
     }
 
     // MARK: Go ▸ Next That Needs You

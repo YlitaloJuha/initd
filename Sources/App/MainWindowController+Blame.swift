@@ -16,7 +16,7 @@ extension MainWindowController {
     /// Ticked while it is on; there is something to blame while a file's code is in front.
     func validateBlameMenuItem(_ item: NSMenuItem) -> Bool {
         item.state = ReaderBlame.of(reader).isOn ? .on : .off
-        return tools.layout.isShown(.editor) && reader.active?.kind == .file && reader.document.isCode
+        return main.visible.reader && reader.active?.kind == .file && reader.document.isCode
     }
 
     func blameLaunchAction(_ name: String, _ argument: String) -> Bool {

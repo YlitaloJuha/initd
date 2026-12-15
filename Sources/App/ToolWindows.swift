@@ -282,26 +282,121 @@ struct ProblemsPanel: View {
     }
 }
 
-/// The editor island with no file open: the ways in, JetBrains style.
-struct EditorEmptyState: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            hint("Search everywhere", "⇧⇧")
-            hint("Run", "⌃R")
-            hint("Message Claude", "⌘L")
-            hint("New session", "⌘N")
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.themeBackground)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("No file open")
+/// The last tab leaves an editable note. Its backup belongs to the folder, so a
+/// repository switch never stores it in a user's working tree.
+final class EditorScratch: NSViewController, NSTextViewDelegate {
+    private let scroll = NSTextView.scrollableTextView()
+    private var text: NSTextView { scroll.documentView as! NSTextView }
+    private let header = NSTextField(labelWithString: "")
+    private let undo = UndoManager()
+    private let drafts = UnsavedBackupStore(folder: AppSupport.folder.appendingPathComponent("Scratch"))
+    private var root: String?
+    private var pending: DispatchWorkItem?
+    private var modified = false
+    var canSave: Bool { root != nil && !text.string.isEmpty }
+
+    override func loadView() {
+        let column = TabbedColumnView(fill: Theme.side)
+        header.font = Theme.font(TextStyle.label)
+        header.textColor = Theme.muted
+        header.lineBreakMode = .byTruncatingTail
+        let strip = NSView()
+        strip.addSubview(header)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: Space.l),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: strip.trailingAnchor, constant: -Space.l),
+            header.centerYAnchor.constraint(equalTo: strip.centerYAnchor)
+        ])
+        column.top = strip
+        column.body = scroll
+        text.isRichText = false
+        text.allowsUndo = true
+        text.isAutomaticQuoteSubstitutionEnabled = false
+        text.isAutomaticDashSubstitutionEnabled = false
+        text.isAutomaticTextReplacementEnabled = false
+        text.isAutomaticSpellingCorrectionEnabled = false
+        text.font = Theme.codeFont()
+        text.textColor = Theme.text
+        text.insertionPointColor = Theme.strong
+        text.backgroundColor = Theme.background
+        text.textContainerInset = NSSize(width: Space.l, height: Space.l)
+        text.setAccessibilityLabel("Untitled note")
+        text.delegate = self
+        view = column
     }
 
-    private func hint(_ title: String, _ keys: String) -> some View {
-        HStack(spacing: Space.l) {
-            Text(title).textStyle(TextStyle.body).foregroundStyle(Color.themeMuted)
-                .frame(width: Metric.nameColumn, alignment: .trailing)
-            Kbd(keys).frame(width: Metric.nameColumn, alignment: .leading)
+    func show(_ path: String) {
+        let entering = root != path || view.isHidden
+        if root != path {
+            flush()
+            root = path
+            text.string = drafts.backup(for: path).flatMap { String(data: $0.edited, encoding: .utf8) } ?? ""
+            undo.removeAllActions()
+            updateHeader()
+        }
+        view.isHidden = false
+        guard entering else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.view.isHiddenOrHasHiddenAncestor else { return }
+            self.view.window?.makeFirstResponder(self.text)
+        }
+    }
+
+    private func updateHeader() {
+        header.stringValue = text.string.isEmpty
+            ? "Untitled      Type here or open a file  ⌘O"
+            : "Untitled      Save to file  ⌘S"
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+    func textDidChange(_ notification: Notification) {
+        modified = true
+        updateHeader()
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flush() }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    func flush() {
+        pending?.cancel()
+        guard let root, modified else { return }
+        do {
+            if text.string.isEmpty {
+                drafts.remove(path: root)
+            } else {
+                try drafts.write(UnsavedBackup(path: root, base: nil, edited: Data(text.string.utf8), saved: Date()))
+            }
+            modified = false
+        } catch {
+            header.stringValue = "Backup failed. Save this note with ⌘S."
+        }
+    }
+
+    func save(in reader: ReaderViewController) {
+        guard let root, canSave else { return }
+        let dialog = NSSavePanel()
+        dialog.directoryURL = URL(fileURLWithPath: root)
+        dialog.nameFieldStringValue = "Untitled.txt"
+        guard dialog.runModal() == .OK, let url = dialog.url else { return }
+        if reader.openText(url.path)?.unsaved == true {
+            let alert = NSAlert()
+            alert.messageText = "This file has unsaved edits. Choose another filename."
+            alert.runModal()
+            return
+        }
+        do {
+            try text.string.write(to: url, atomically: true, encoding: .utf8)
+            text.string = ""
+            undo.removeAllActions()
+            modified = true
+            flush()
+            updateHeader()
+            NotificationCenter.default.post(name: .openFile, object: url, userInfo: ["keep": true])
+        } catch {
+            NSApp.presentError(error)
         }
     }
 }

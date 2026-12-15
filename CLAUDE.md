@@ -1,12 +1,9 @@
 # initd
 
-A native macOS app: a lightning-fast agentic coding text editor on the Claude Code CLI, across all of a developer's
-repos. Claude does most of the writing and the conversation stays the centre, but the editor is a real one: several
-carets, line commands, brackets, find and replace in files, go to declaration and usages from a symbol index of our
-own, a split editor, blame, Edit with Claude on a selection, and accept or revert per change. It stays an editor, not
-an IDE: no language servers, no completion popups (Claude writes), no debugger, no extensions and no terminal
-emulator (runs go to the Run window). Speed is a feature: anything that cannot keep a keystroke well under a frame on
-a large file does not ship.
+A native macOS editor built with AppKit and SwiftUI. The session root is a folder on disk and can
+contain zero or many Git repositories. Files, splits, unsaved text and the folder conversation survive
+a change of active repository. Git commands use the nearest owning repository. Keep editing responsive
+on large files. See [CHECKLIST.md](CHECKLIST.md) for the current pass.
 
 ## Principles: decide by these
 
@@ -14,13 +11,9 @@ a large file does not ship.
 2. Summaries before detail.
 3. Quiet until something needs you.
 4. Fast and light: native AppKit and SwiftUI, nothing blocks the main thread, no web views for interface.
-5. It looks like JetBrains Air: the conversation is the centre, with its sessions as tabs above it and code opening on
-   the right when you open a file. A main toolbar (repo, branch, search everywhere, run) and tool-window strips sit on a
-   grey frame a step lighter than the rounded islands, with Darcula syntax colours. Colours come only from `Theme`;
-   the only translucency is the window's frame, frosted glass as in the JetBrains IDEs (`FrostedFrame`; solid with Reduce
-   Transparency), and the islands stay solid; no system accent. The blue accent is reserved for Claude and for things that need the user (links
-   are a cyan-blue so they never read as it). Glim, the mascot, acts out what Claude is doing; motion says something
-   happened or is happening, never decoration, and Reduce Motion stills it.
+5. The editor stays in the centre. Files is on the left, Chat with its session tabs, Pins or Browser on
+   the right, and Run output below. Use Theme tokens for the T3 Code black appearance and the light
+   appearance. The frame is opaque and focus uses blue. Respect Reduce Motion.
 6. Deterministic where it can be: rules that must hold are code (for example `GitPolicy`), not prompt text.
 
 ## Map
@@ -36,7 +29,7 @@ a large file does not ship.
 | Merge conflicts | JetBrains' Merge dialog as an editor tab (yours, result, theirs). `Core/ThreeWayMerge.swift`, `Core/MergeConflicts.swift`, `Core/MergeResolve.swift` (Ask Claude, one one-shot call), `Files/MergeSession.swift`, `Files/MergeView.swift`, `Files/MergeConflictsSection.swift`, `Files/ReaderViewController+Conflicts.swift`, `App/MainWindowController+Merge.swift`. Nothing commits or continues a merge or rebase |
 | `Sources/Core` | Rules and parsing that need only Foundation (no AppKit, no SwiftUI), compiled by the tests: `GitPolicy` (what runs without asking), `OneShot` (the only way to make a one-shot model call: isolated, schema-checked, cached by content), `Push`, `StreamParser` / `StreamEvent` (everything the CLI says, as typed events), `Swatch` and `Contrast` (colour values and their contrast tests), `SessionPrompt` (what initd appends to a session's prompt: the git policy or the read-only notice; a repo's own instructions stay in its `CLAUDE.md`), `CommitMessageCheck` (commit messages are reworded once when they break the summary rule), `HealthChecks` (repo checks), `SessionWorktree` (branch sessions), editing rules (`TextFileFormat` keeps a file's encoding and line endings, `DiskChange` and `SaveCheck` never let a disk change and unsaved edits overwrite each other, `FileSave`, `IndentStyle`, `SyntaxRepaint`), editing commands (`TextChanges`: carets and changes; `MultiCaret`: typing, deleting and moving at every caret, occurrences, columns; `BracketPairs`; `LineComments`; `LineEdits`: duplicate, delete, move, indent). Put logic here so it can be tested |
 | `Sources/Git` | Branch menu, summaries cache |
-| `Sources/Workspace` | Repo scan, the left tool window (Agent Sessions, Project, Commit, Branches, Pull Requests), first launch |
+| `Sources/Workspace` | Repo scan, the left tool window (Files, Find in Files, Commit, Branches, Agent Sessions), first launch |
 | `Sources/Health` | The repo checks' results and settings, shown in the Problems tool window (`ProblemsPanel` in `ToolWindows.swift`); above them the errors and warnings runs printed, per run configuration (`RunProblemStore`, `RunProblemsSection`; read from the output by `Core/FileLocations.swift`'s `OutputScanner`, kept by `Core/RunProblems.swift`) |
 | `Sources/PullRequests`, `Sources/Pins`, `Sources/Browser` | The Pull Requests tool window (list, details, create form; actions in `MainWindowController+PullRequests.swift`, rules in `Core/PRList.swift`, `PRDetails`, `PRGit`, `PRPublish`), pinned context, side browser (a tab per page; a run's localhost server opens in a tab named after the run) |
 | `Tests` | Logic tests; they compile `Sources/Core` directly, the app never launches |

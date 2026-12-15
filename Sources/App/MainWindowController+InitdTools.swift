@@ -51,7 +51,7 @@ extension MainWindowController {
             let show = arguments["show"]?.bool ?? false
             let line = arguments["line"]?.int
             reader.openForClaude(path, in: repo, line: line, show: show)
-            if show { showTool(.editor) }
+            if show { main.reveal(.reader) }
             return MCPToolResult(text: show ? "Opened \(path) in front" + (line.map { " at line \($0)" } ?? "") + "."
                 : "Opened \(path) in a tab behind the one the user is reading; it is marked as new.")
 

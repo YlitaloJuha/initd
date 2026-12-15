@@ -5,6 +5,13 @@ import XCTest
 final class FileTreeTests: XCTestCase {
     private var folder: URL!
 
+    func testGitStatusDistinguishesRenamesConflictsAndLiteralPaths() {
+        let listing = TreeGitStatus(" M src/new name.ts\0R  café/a\nb\0old.ts\0?? untracked.txt\0UU merge.txt\0")
+        XCTAssertEqual(listing.files, ["src/new name.ts": "M", "café/a\nb": "R", "untracked.txt": "U", "merge.txt": "!"])
+        XCTAssertEqual(listing.folders, ["src", "café"])
+        XCTAssertTrue(TreeGitStatus("").files.isEmpty)
+    }
+
     override func setUpWithError() throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("initd-tree-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

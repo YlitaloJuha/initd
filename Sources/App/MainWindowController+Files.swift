@@ -21,7 +21,7 @@ extension MainWindowController {
         NotificationCenter.default.post(name: .revealInFiles, object: URL(fileURLWithPath: tab.path))
         // The tree follows the open file by itself only when it changes; reveal it now in case it has not.
         DispatchQueue.main.async {
-            guard var path = self.files.openPath else { return }
+            guard var path = self.files.treeOpenPath else { return }
             if path.hasPrefix("diff:") { path = String(path.dropFirst("diff:".count)) }
             self.fileTree.script { self.fileTree.reveal(path) }
         }
@@ -96,7 +96,7 @@ extension MainWindowController {
         case #selector(focusFileTree(_:)):
             return true
         case #selector(revealOpenFile(_:)):
-            return main.overlay == nil && store.selected != nil && reader.active != nil
+            return main.overlay == nil && store.editorFolder != nil && reader.active != nil
         case #selector(collapseAllFolders(_:)):
             return treeShowing
         case #selector(runSelectedFile(_:)):
@@ -114,8 +114,8 @@ extension MainWindowController {
 
     /// "Ask Claude About This File" in the tree's menu: the repo's conversation, with the composer started.
     func askAbout(_ relativePath: String) {
-        if store.selected == nil, let repo = store.activeRepo { store.selectedID = repo.id }
         showSelection()
+        main.reveal(.conversation)
         chat.previewComposer("About \(relativePath): ")
         chat.focusComposer()
     }

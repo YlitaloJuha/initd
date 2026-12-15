@@ -106,10 +106,13 @@ final class EditorGroupsController: NSViewController, NSSplitViewDelegate {
 
     /// Shows a repo's tabs in both groups (`ReaderViewController.show(repo:)`).
     func show(repo: Repo?) {
+        // Finish switching both groups before moving any tabs out of an empty group.
+        arranging = true
         primary.show(repo: repo)
         if let repo, secondary != nil || UserDefaults.standard.data(forKey: Self.secondaryStateKey + repo.id) != nil {
             makeSecondary().show(repo: repo)
         }
+        arranging = false
         arrange()
     }
 
@@ -268,6 +271,7 @@ final class EditorGroupsController: NSViewController, NSSplitViewDelegate {
         let right = ReaderViewController()
         right.stateKeyPrefix = Self.secondaryStateKey
         right.editing = primary.editing
+        right.workspace = primary.workspace
         primary.editing.join(primary)
         primary.editing.join(right)
         secondary = right

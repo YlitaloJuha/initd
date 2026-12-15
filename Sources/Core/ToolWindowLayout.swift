@@ -1,17 +1,14 @@
 import Foundation
 
-/// The panels around the conversation, JetBrains Air style: the conversation is always the centre (its open sessions
-/// are tabs above it; Agent Sessions on the left is the overview of every session), and each tool window belongs to
-/// one side of it. Each side shows at most one at a time; a strip of icons on the window's edge shows or hides them.
-/// Code is a tool window too (the editor, on the right), opened when you open a file.
+/// Files stay in the centre. Each edge can host one optional panel at a time.
 enum ToolWindow: String, CaseIterable, Codable {
-    // Left of the conversation.
+    // Left of the editor.
     case sessions, files, changes, branches, pullRequests
     /// Find in Files (⇧⌘F), on the left as VS Code's search is: results stay beside the code as you open them.
     case findInFiles
-    // Right of the conversation.
-    case editor, pins, browser
-    // Below the conversation.
+    // Right of the editor.
+    case chat, pins, browser
+    // Below the editor.
     case run, problems, usages
     /// One file's history, JetBrains' Show History: the commits that changed it, each one's change, and any two compared.
     case history
@@ -22,7 +19,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         switch self {
         case .sessions, .files, .changes, .branches, .pullRequests: return .left
         case .findInFiles: return .left
-        case .editor, .pins, .browser: return .right
+        case .chat, .pins, .browser: return .right
         case .run, .problems, .usages, .history: return .bottom
         }
     }
@@ -31,12 +28,12 @@ enum ToolWindow: String, CaseIterable, Codable {
     var title: String {
         switch self {
         case .sessions: return "Agent Sessions"
-        case .files: return "Project"
+        case .files: return "Files"
         case .changes: return "Commit"
         case .branches: return "Branches"
         case .pullRequests: return "Pull Requests"
         case .findInFiles: return "Find in Files"
-        case .editor: return "Editor"
+        case .chat: return "Chat"
         case .pins: return "Pins"
         case .browser: return "Browser"
         case .run: return "Run"
@@ -55,7 +52,7 @@ enum ToolWindow: String, CaseIterable, Codable {
         case .branches: return "arrow.triangle.branch"
         case .pullRequests: return "arrow.triangle.pull"
         case .findInFiles: return "magnifyingglass"
-        case .editor: return "doc.text"
+        case .chat: return "bubble.left"
         case .pins: return "pin"
         case .browser: return "globe"
         case .run: return "apple.terminal" // a console (IconArt's console); ▶ is the toolbar's run button
@@ -72,10 +69,10 @@ struct ToolWindowLayout: Equatable {
     private var shown: [ToolWindow.Side: ToolWindow]
     private var last: [ToolWindow.Side: ToolWindow]
 
-    /// The layout a window opens with: the project on the left, nothing on the right until a file opens, nothing below.
+    /// The layout a window opens with: Files beside the editor. Chat and the lower panel open on request.
     init(left: ToolWindow? = .files, right: ToolWindow? = nil, bottom: ToolWindow? = nil) {
         shown = [:]
-        last = [.left: .files, .right: .editor, .bottom: .run]
+        last = [.left: .files, .right: .chat, .bottom: .run]
         for tool in [left, right, bottom].compactMap({ $0 }) { show(tool) }
     }
 
@@ -115,14 +112,14 @@ struct ToolWindowLayout: Equatable {
 extension ToolWindow {
     /// ⌘ and this key shows the tool window, or hides its side when it already shows, as JetBrains IDEs do: ⌘1 Project,
     /// ⌘0 Commit, ⌘9 Git (here Branches), ⌘4 Run, ⌘6 Problems. The rest take free numbers near their JetBrains
-    /// cousins: ⌘2 Pins (Bookmarks), ⌘3 Editor, ⌘5 Browser, ⌘7 Pull Requests, ⌘8 Agent Sessions (the one left).
+    /// cousins: ⌘2 Pins (Bookmarks), ⌘3 Chat, ⌘5 Browser, ⌘7 Pull Requests, ⌘8 Agent Sessions (the one left).
     /// Usages has no digit left: ⌥F7 opens it with a search (Navigate ▸ Find Usages).
     var shortcut: String {
         switch self {
         case .sessions: return "8"
         case .files: return "1"
         case .pins: return "2"
-        case .editor: return "3"
+        case .chat: return "3"
         case .run: return "4"
         case .browser: return "5"
         case .problems: return "6"
@@ -172,11 +169,11 @@ extension ToolWindowLayout: Codable {
         return tool
     }
 
-    /// The saved layout as a new launch opens it. The right side opens only with something to show: the editor with
-    /// a file, the browser with a page. Each still comes back to that side when it is shown again.
+    /// The saved layout as a new launch opens it. The right side opens only with something to show: chat when requested,
+    /// the browser with a page. Each still comes back to that side when it is shown again.
     func forLaunch() -> ToolWindowLayout {
         var layout = self
-        if let right = layout[.right], right == .editor || right == .browser { layout.hide(.right) }
+        if let right = layout[.right], right == .chat || right == .browser { layout.hide(.right) }
         return layout
     }
 }

@@ -25,7 +25,7 @@ final class ReaderViewController: NSViewController {
     var onPath: (([Crumb]) -> Void)?
     /// The caret in code and the open file's language, for the status bar (both nil when nothing is open).
     var onStatus: ((TextSelection?, String?) -> Void)?
-    /// The git letter (M, A, U, D, R) of a path inside the repo, if it has uncommitted changes.
+    /// The git letter (M, A, U, D, R) of an absolute path, if it has uncommitted changes.
     var gitLetter: ((String) -> String?)?
     /// A link to a local server (`http://localhost:8000`) in a markdown file: the side browser. Without it the
     /// system opens the address.
@@ -35,7 +35,18 @@ final class ReaderViewController: NSViewController {
     /// An observed session's title, from its transcript's path, for its tab.
     var transcriptTitle: ((String) -> String?)?
 
+    /// Tab state is scoped to the session folder. Git operations use the focused
+    /// tab's nearest worktree, which can differ between the two editor groups.
+    weak var workspace: WorkspaceStore?
     private(set) var repo: Repo?
+    var gitRepo: Repo? { active.flatMap { workspace?.owner(of: $0.path) } }
+    var gitRootPath: String? { gitRepo?.id }
+
+    private func documentRoot(for tab: ReaderTab) -> URL? {
+        if let owner = workspace?.owner(of: tab.path) { return owner.url }
+        return tab.kind == .file ? repo?.url : nil
+    }
+
     /// The repo's folder, spelt as the tabs' paths are (`ReaderPaths.normal`).
     var rootPath: String? { repo.map { ReaderPaths.normal($0.url.path) } }
     private var states: [Repo.ID: ReaderState] = [:]
@@ -275,7 +286,7 @@ final class ReaderViewController: NSViewController {
     /// already for another commit, branch or pull request is pointed at this one and loads again.
     func open(_ kind: ReaderTab.Kind, path: String, in repo: Repo, keep: Bool, line: Int? = nil, anchor: String? = nil, compare: DiffSubject? = nil,
               column: Int? = nil) {
-        show(repo: repo)
+        show(repo: workspace?.editorFolder ?? repo)
         if line != nil || anchor != nil { target = (ReaderTab.id(kind, path), line, anchor, column) }
         let wasActive = state.active?.id == ReaderTab.id(kind, path)
         if let compare, let index = state.index(of: kind, path: path), state.tabs[index].compare != compare { requested = nil }
@@ -407,7 +418,7 @@ final class ReaderViewController: NSViewController {
             display(cached.document, for: tab, topLine: topLine)
             return
         }
-        let root = repo?.url
+        let root = documentRoot(for: tab)
         Task { @MainActor in
             let loaded = await self.loadDocument(tab, root: root)
             let result = loaded.document
@@ -493,7 +504,7 @@ final class ReaderViewController: NSViewController {
             help = InstructionGauge.help
         }
         // The letter is the file's state on disk now; a revision's diff is about something else, so it has none.
-        let letter = tab.followsDisk ? rootPath.flatMap { ReaderPaths.relative(tab.path, to: $0) }.flatMap { gitLetter?($0) } : nil
+        let letter = tab.followsDisk ? gitLetter?(tab.path) : nil
         let headings = document.isMarkdown ? lastHeadingPath : []
         // A diff says how much it changes in its own bar.
         if case .diff(let diff)? = shown { summary = diff.summary }
@@ -514,7 +525,7 @@ final class ReaderViewController: NSViewController {
                 controls.wraps = CodeLayout.wrapsCode
             }
         }
-        if tab.kind == .review, let repo {
+        if tab.kind == .review, let repo = gitRepo {
             let request = reviews[repo.id]
             controls.reviewScope = request?.scope ?? .uncommitted
             controls.turnAvailable = request?.record != nil
@@ -546,7 +557,7 @@ final class ReaderViewController: NSViewController {
         guard showsMarkdown else { return }
         if mode == .preview, let tab = state.active, let buffer = buffers[tab.path], buffer.isDirty {
             let text = buffer.storage.string
-            let root = repo?.url
+            let root = documentRoot(for: tab)
             Task { @MainActor in
                 let rendered = await ReaderDocument.markdown(text, file: URL(fileURLWithPath: tab.path), root: root)
                 guard self.state.active?.id == tab.id, self.showsMarkdown else { return }
@@ -594,7 +605,7 @@ final class ReaderViewController: NSViewController {
 
     private func item(_ tab: ReaderTab) -> TabStripItem {
         if tab.kind == .review {
-            let scope = repo.flatMap { reviews[$0.id]?.scope } ?? .uncommitted
+            let scope = reviews[tab.path]?.scope ?? .uncommitted
             return TabStripItem(id: tab.id, title: "Review", suffix: scope.title.lowercased(), tooltip: "What changed: \(scope.title.lowercased())",
                                 symbol: "checklist", isPreview: false, changed: false, deleted: false)
         }
@@ -629,7 +640,7 @@ final class ReaderViewController: NSViewController {
         }
         let symbol = tab.kind == .diff ? "plusminus" : DocumentKind.of(tab.name) == .image ? "photo" : "doc"
         return TabStripItem(
-            id: tab.id, title: tab.name, suffix: subject?.label,
+            id: tab.id, title: tab.name, suffix: subject?.label ?? state.disambiguation(for: tab),
             tooltip: ReaderPaths.display(tab.path, root: rootPath) + (subject.map { " · " + $0.detail } ?? ""),
             symbol: symbol, isPreview: tab.isPreview, changed: changed.contains(tab.id), deleted: tab.kind == .file && deleted.contains(tab.path),
             unsaved: tab.kind == .file && buffers[tab.path]?.isDirty == true,
@@ -683,7 +694,7 @@ final class ReaderViewController: NSViewController {
     func reload(_ tab: ReaderTab) {
         loadToken += 1
         let token = loadToken
-        let root = repo?.url
+        let root = documentRoot(for: tab)
         Task { @MainActor in
             let loaded = await self.loadDocument(tab, root: root)
             let result = loaded.document

@@ -24,7 +24,10 @@ extension MainWindowController {
     @objc func keepReaderTabOpen(_ sender: Any?) { reader.keepActive() }
 
     /// File ▸ Save (⌘S): the file in front, if it has unsaved edits.
-    @objc func saveReaderTab(_ sender: Any?) { reader.saveActive() }
+    @objc func saveReaderTab(_ sender: Any?) {
+        if reader.hasTabs { reader.saveActive() }
+        else if main.overlay == nil { editor.scratch.save(in: reader) }
+    }
 
     /// Before quitting: Save / Don't Save / Cancel when files have unsaved edits. `reply(true)` lets the app quit.
     func confirmQuit(_ reply: @escaping (Bool) -> Void) {
@@ -100,9 +103,9 @@ extension MainWindowController {
     // MARK: Menu enabling
 
     /// True while the reader's tabs are on screen.
-    private var readerInView: Bool { main.overlay == nil && store.selected != nil && main.visible.reader }
+    private var readerInView: Bool { main.overlay == nil && store.editorFolder != nil && main.visible.reader }
     /// True while the repo in front has tabs, shown or not.
-    private var readerHasTabs: Bool { main.overlay == nil && store.selected != nil && reader.hasTabs }
+    private var readerHasTabs: Bool { main.overlay == nil && store.editorFolder != nil && reader.hasTabs }
 
     /// The reader's part of `validateMenuItem`; nil for items that are not the reader's.
     func validateReaderMenuItem(_ item: NSMenuItem) -> Bool? {
@@ -113,11 +116,11 @@ extension MainWindowController {
         case #selector(closeOtherReaderTabs(_:)):
             return readerInView && reader.tabCount > 1
         case #selector(reopenClosedReaderTab(_:)):
-            return main.overlay == nil && store.selected != nil && reader.canReopen
+            return main.overlay == nil && store.editorFolder != nil && reader.canReopen
         case #selector(keepReaderTabOpen(_:)):
             return readerInView && reader.activeIsPreview
         case #selector(saveReaderTab(_:)):
-            return readerInView && reader.canSaveActive
+            return reader.hasTabs ? readerInView && reader.canSaveActive : main.overlay == nil && editor.scratch.canSave
         case #selector(goBackInReader(_:)):
             return readerHasTabs && reader.canGoBack
         case #selector(goForwardInReader(_:)):
@@ -177,7 +180,7 @@ extension MainWindowController {
     /// `snapshot:[<seconds>|]<file.png>` draws the window into a file: both for when the display is asleep or the
     /// accessibility API cannot see into a background window. `statusdemo` fills Claude's status bar slots.
     func readerLaunchAction(_ name: String, _ argument: String) -> Bool {
-        let repo = store.activeWorkingCopy
+        let repo = UserDefaults.standard.string(forKey: "repo") == nil ? store.editorFolder : store.activeWorkingCopy
         func url(_ path: String) -> URL? { repo.map { $0.url.appendingPathComponent(path) } }
         switch name {
         case "file", "preview":

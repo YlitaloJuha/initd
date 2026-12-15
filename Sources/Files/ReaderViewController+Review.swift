@@ -26,14 +26,14 @@ extension ReaderViewController {
         reviewHeld = false
         reviews[repo.id] = (record ?? previous?.record, scope)
         let path = ReaderPaths.normal(repo.url.path)
-        let wasActive = state.active?.id == ReaderTab.id(.review, path) && self.repo?.id == repo.id
+        let wasActive = state.active?.id == ReaderTab.id(.review, path) && self.gitRepo?.id == repo.id
         open(.review, path: path, in: repo, keep: true)
         if wasActive { reloadActive() }
     }
 
     /// The breadcrumb's scope switch.
     func setReviewScope(_ scope: ReviewScope) {
-        guard let repo, state.active?.kind == .review else { return }
+        guard let repo = gitRepo, state.active?.kind == .review else { return }
         reviews[repo.id] = (reviews[repo.id]?.record, scope)
         reloadActive()
         updateCrumbs()
@@ -44,7 +44,7 @@ extension ReaderViewController {
     func noteTurn(_ record: TurnRecord, repoID: Repo.ID) {
         turnFiles[repoID] = Set(record.files.filter { !$0.outsideRepo }.map(\.path))
         if reviews[repoID] != nil { reviews[repoID]?.record = record }
-        if repo?.id == repoID, state.active?.kind == .review { reloadActive() }
+        if gitRepo?.id == repoID, state.active?.kind == .review { reloadActive() }
         updateCrumbs()
     }
 
@@ -52,7 +52,7 @@ extension ReaderViewController {
 
     /// Loads any tab: reviews here, everything else through `ReaderDocument`.
     func loadDocument(_ tab: ReaderTab, root: URL?) async -> ReaderDocument.Loaded {
-        guard tab.kind == .review, let repo else { return await ReaderDocument.load(tab, root: root) }
+        guard tab.kind == .review, let repo = workspace?.owner(of: tab.path) else { return await ReaderDocument.load(tab, root: root) }
         let request = reviews[repo.id] ?? (nil, .uncommitted)
         let base = request.scope == .branch ? await BranchController.baseBranch(of: repo) : nil
         var presentation = reviewPresentation
@@ -68,7 +68,6 @@ extension ReaderViewController {
     func documentShown(_ result: ReaderDocument, for tab: ReaderTab) {
         if case .review(_, let model) = result {
             reviewModel = model
-            if let request = model.storyRequest { tellStory(request, hunks: model.hunks, tab: tab.id) }
         } else if tab.kind != .review {
             reviewModel = nil
         }
@@ -90,9 +89,9 @@ extension ReaderViewController {
         gutterWork?.cancel()
         closeHunkPeek()
         gutterToken += 1
-        guard tab.kind == .file, document.isCode, let repo, let relative = rootPath.flatMap({ ReaderPaths.relative(tab.path, to: $0) }) else { return }
+        guard tab.kind == .file, document.isCode, let repo = gitRepo, let relative = gitRootPath.flatMap({ ReaderPaths.relative(tab.path, to: $0) }) else { return }
         let token = gutterToken
-        let untracked = gitLetter?(relative) == "U"
+        let untracked = gitLetter?(tab.path) == "U"
         let text = shownText
         let lines = lines ?? LineIndex(text).lineCount(length: (text as NSString).length)
         let root = repo.url
@@ -116,7 +115,7 @@ extension ReaderViewController {
 
     /// "+12 −3 · changed in this turn" for a file tab, with its tooltip.
     func changeSummary(for tab: ReaderTab) -> (text: String, help: String)? {
-        guard tab.kind == .file, let repo, let relative = rootPath.flatMap({ ReaderPaths.relative(tab.path, to: $0) }) else { return nil }
+        guard tab.kind == .file, let repo = gitRepo, let relative = gitRootPath.flatMap({ ReaderPaths.relative(tab.path, to: $0) }) else { return nil }
         let inTurn = turnFiles[repo.id]?.contains(relative) == true
         let counts = gutter?.id == tab.id ? gutter?.marks?.summary : nil
         guard counts != nil || inTurn else { return nil }
@@ -134,7 +133,7 @@ extension ReaderViewController {
         case .accept(let index): acceptReviewHunk(index, accepted: true)
         case .unaccept(let index): acceptReviewHunk(index, accepted: false)
         case .open(let path):
-            guard let repo else { return }
+            guard let repo = gitRepo else { return }
             NotificationCenter.default.post(name: .openFile, object: repo.url.appendingPathComponent(path), userInfo: ["keep": true])
         case .removeComment(let index):
             guard comments.indices.contains(index) else { return }

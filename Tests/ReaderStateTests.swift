@@ -2,6 +2,19 @@ import XCTest
 
 /// The reader's tabs, preview rules, history and saved state.
 final class ReaderStateTests: XCTestCase {
+    func testFolderTabsKeepSiblingFilesAndDisambiguateDuplicateNames() throws {
+        var state = ReaderState()
+        for file in ["/work/api/src/user.ts", "/work/notes.md", "/work/web/src/user.ts"] {
+            state.open(.file, path: file, keep: true)
+        }
+        let restored = try JSONDecoder().decode(ReaderState.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(restored.tabs.count, 3)
+        XCTAssertEqual(restored.tabs.map { restored.disambiguation(for: $0) }, ["api/src", nil, "web/src"])
+        XCTAssertEqual(restored.active?.path, "/work/web/src/user.ts")
+        XCTAssertEqual(state.goBack()?.path, "/work/notes.md")
+        XCTAssertEqual(state.goBack()?.path, "/work/api/src/user.ts")
+    }
+
     private func names(_ state: ReaderState) -> [String] {
         state.tabs.map { ($0.isPreview ? "~" : "") + $0.name }
     }

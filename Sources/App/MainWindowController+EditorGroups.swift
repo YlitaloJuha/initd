@@ -31,7 +31,7 @@ extension MainWindowController {
 
     /// This area's part of `validateMenuItem`; nil for items that are not its own.
     func validateEditorGroupsMenuItem(_ item: NSMenuItem) -> Bool? {
-        let inView = main.overlay == nil && store.selected != nil && main.visible.reader
+        let inView = main.overlay == nil && store.editorFolder != nil && main.visible.reader
         switch item.action {
         case #selector(splitEditorRight(_:)): return inView && editor.groups.canSplitRight
         case #selector(moveTabToRightGroup(_:)): return inView && editor.groups.canMoveTab(right: true)

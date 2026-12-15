@@ -170,7 +170,7 @@ extension ReaderViewController {
     /// write it (`HunkRevert.writeBack`); a file the hunk adds or deletes whole goes through git. History is never
     /// rewritten.
     func revertHunk(_ index: Int, confirm: Bool = true) {
-        guard let model = reviewModel, model.patches.indices.contains(index), model.revertible.indices.contains(index), let repo else { return }
+        guard let model = reviewModel, model.patches.indices.contains(index), model.revertible.indices.contains(index), let repo = gitRepo else { return }
         let (file, hunk) = model.revertible[index]
         let patch = model.patches[index]
         let url = repo.url.appendingPathComponent(file.path)

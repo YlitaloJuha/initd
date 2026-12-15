@@ -1,18 +1,21 @@
 # initd
 
-A lightning-fast agentic coding text editor for macOS, built on the Claude Code CLI.
+A native macOS text editor for ordinary files and folders that span several Git repositories.
 
-The conversation with Claude is the centre of the window. Its sessions are tabs above it, and code opens beside it
-when you open a file. Claude does most of the writing; you read, steer, review and fix. It's native AppKit and
-SwiftUI with no web views for the interface, and nothing blocks the main thread.
+Open a file or folder with ⌘O. Files live in the centre, with the folder tree on the left.
+Click a file to keep it open. When you close the last tab, type in the untitled note and press ⌘S to save it.
+Open Chat with ⌘3 or the embedded browser with ⌘5. Both use the right panel.
 
 ## What it does
 
-- **Agent sessions across all your repos.** One long-lived Claude Code process per session, as tabs. You can split
-  a session off onto its own branch (a worktree) or open one read-only. Agent Sessions lists every session by project,
-  including the ones running in the Claude app or a terminal, which initd only watches.
-- **Review what Claude changed.** Each turn's changes come as a story you can read, with Accept and Revert per hunk.
-  You can rewind a turn's files.
+- **One folder session.** The folder owns the tabs, splits, tree expansion and default conversation.
+  The up arrow opens the parent folder. A folder’s context menu can make it the session root.
+- **Git per file.** The nearest discovered repository supplies the branch, diff and Git actions.
+  Loose files have no Git target. Opening files or expanding folders continues the initial bounded scan.
+- **Black appearance.** The dark palette follows [T3 Code](https://github.com/pingdotgg/t3code).
+  Light and Match System remain available in Settings.
+- **Optional chat.** A conversation can span sibling repositories. Earlier repository conversations remain in Agent Sessions.
+- **Review what changed.** Inspect the diff, accept or revert a hunk, or rewind a turn’s files.
 - **Edit with Claude (⌘I).** Select lines, say what to change, and the proposal appears in place as a diff you accept
   or reject.
 - **A real editor:**
@@ -29,8 +32,7 @@ SwiftUI with no web views for the interface, and nothing blocks the main thread.
 - **Runs and problems.** Scripts run in the Run window, a tab per run, and Stop ends that run's whole process tree.
   `file:line` in output and in the conversation is a link. Errors from a run show in the editor and in Problems (F2).
   A run's localhost server opens in the side browser.
-- **Git and pull requests.** A branch menu, a commit window, branches, and a pull-request desk. Which git commands run
-  without asking is decided in code (`GitPolicy`), not in the prompt.
+- **Git.** The branch menu and Commit panel operate on one working copy at a time.
 - **Claude knows initd.** Every session gets initd's own tools over MCP. With them Claude can:
   - see what you have open (unsaved edits, the cursor and the selection);
   - run scripts in the Run window and read their output;
@@ -47,10 +49,10 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 
 | | initd | VS Code | JetBrains IDEs |
 |---|---|---|---|
-| Agent conversation as the main view | ✅ | 🟡 chat side panel | 🟡 AI chat tool window (Air: ✅) |
+| Agent conversation as the main view | Optional right panel | 🟡 chat side panel | 🟡 AI chat tool window (Air: ✅) |
 | Several agent sessions as tabs, across repos | ✅ | 🟡 | 🟡 |
 | A session on its own branch (worktree) | ✅ | 🟡 | 🟡 |
-| Sessions from other apps, watched | ✅ | ❌ | ❌ |
+| Sessions from other apps, watched | Parked | ❌ | ❌ |
 | Inline edit on a selection, shown as a diff | ✅ ⌘I | ✅ ⌘I | ✅ |
 | Accept or revert each change Claude made | ✅ | ✅ | ✅ |
 | Rewind a turn's file changes | ✅ | ✅ | 🟡 |
@@ -97,7 +99,7 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Errors from a run in the editor and Problems | ✅ | ✅ problem matchers | ✅ |
 | Live errors as you type | — errors from runs instead | ✅ | ✅ |
 | Debugger | — | ✅ | ✅ |
-| Terminal | — Run window instead | ✅ | ✅ |
+| Terminal | ❌ Run output available | ✅ | ✅ |
 | Change marks in the gutter, revert a change | ✅ | ✅ | ✅ |
 | Blame in the gutter | ✅ | 🟡 | ✅ |
 | A file's history: each commit's change, any two compared | ✅ | 🟡 timeline | ✅ |
@@ -117,8 +119,9 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 
 ## Building
 
-Needs macOS, Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), plus the
-[Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in.
+The standard build uses macOS, Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Install and sign in to [Claude Code](https://docs.claude.com/en/docs/claude-code) to use the assistant.
+The editor works independently. See the [implementation checklist](CHECKLIST.md) for scope and verification.
 
 ```bash
 scripts/build.sh            # Debug build

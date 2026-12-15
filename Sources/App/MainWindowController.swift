@@ -3,10 +3,7 @@ import SwiftUI
 import Combine
 import Carbon.HIToolbox
 
-/// One window, JetBrains Air style: the main toolbar (repo, branch, search everywhere, run) above; tool-window strips
-/// on both edges; the conversation island (the repo's sessions as tabs, then the conversation or an overview screen)
-/// with one tool window on each side of it (left: project, commit, branches, pull requests; right: the editor, pins,
-/// browser; below: run, problems); the status bar along the foot.
+/// One folder per window, with a persistent editor and optional panels on three edges.
 final class MainWindowController: NSWindowController, NSToolbarDelegate {
     let store: WorkspaceStore
     let chat: ChatViewController
@@ -34,7 +31,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     var shiftMonitor: Any?
     /// The bottom tool window gets its first height when it first opens; after that it keeps the user's.
     var bottomSized = false
-    /// The right tool window (usually the editor) gets its width the first time it opens in a launch.
+    /// The right tool window (Chat, Pins or Browser) gets its width the first time it opens in a launch.
     var rightSized = false
     /// The left tool window gets its width the first time it opens in a launch, too (it may start hidden).
     var leftSized = false
@@ -42,9 +39,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     var sizeSave: DispatchWorkItem?
     /// The open file's path, kept while the reader is out of view so the status bar can show it again.
     var readerPath: [Crumb] = []
-    /// The centre: the conversation, or an overview screen over it.
+    /// The central editor and the first-launch screen.
     let main: MainAreaViewController
-    /// The editor tool window: the reader, or the ways in while no file is open.
+    /// The editor groups and the untitled note when the last tab closes.
     let editor: EditorViewController
     /// The editor group in focus: the reader, or after Split Right the group last clicked (`EditorGroupsController`).
     /// Menu commands act on it and files open in it; what concerns both groups goes through `editor.groups`.
@@ -69,6 +66,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     var holdFront = false
     var bag = Set<AnyCancellable>()
     var pendingPrompt: String?
+    private var displayedRoot: String?
+    private var displayedGitTarget: Repo?
+    private var displayedFile: String?
     var hotKey: GlobalHotKey?
     /// The reader's caret and language, shown in the status bar while the reader is in view.
     private var readerSelection: TextSelection?
@@ -93,17 +93,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         sidebarItem.canCollapse = true
         sidebarItem.holdingPriority = .defaultLow + 1
 
-        // Before there are repos: first launch, or "no repos" (WorkspaceGate, FirstLaunch.swift).
+        // A folder is enough to start editing.
         let welcome = PaneHost(rootView: WorkspaceGate(workspace: store) { Color.themeBackground })
         let reader = ReaderViewController()
+        reader.workspace = store
         let sessionTabs = SessionTabStrip()
-        let main = MainAreaViewController(reader: reader, sessionTabs: sessionTabs, conversation: chat, overlays: [.welcome: welcome])
+        let editor = EditorViewController(reader: reader)
+        let main = MainAreaViewController(editor: editor, sessionTabs: sessionTabs, chat: chat, welcome: welcome)
         let mainItem = NSSplitViewItem(viewController: main)
         mainItem.minimumThickness = Metric.paneMinWidth
         mainItem.holdingPriority = .defaultLow - 1
-        let editor = EditorViewController(reader: reader)
 
-        // Below the conversation: run output and problems.
+        // Below the editor: run output and problems.
         let runOutput = RunOutputViewController()
         let problems = PaneHost(rootView: ProblemsPanel(workspace: store, activity: activity) { result, repo in
             MainWindowController.owning(workspace: store)?.askHealthFix(result, in: repo)
@@ -118,7 +119,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         bottomItem.canCollapse = true
         bottomItem.holdingPriority = .defaultLow + 1
 
-        // The conversation above the bottom tool window, as one column between the left and right ones.
+        // The editor above the bottom tool window, as one column between the left and right ones.
         let centre = IslandSplitViewController()
         centre.splitView = FlatSplitView()
         centre.splitView.isVertical = false
@@ -128,14 +129,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         centreItem.minimumThickness = Metric.paneMinWidth
         centreItem.holdingPriority = .defaultLow - 1
 
-        // Right of the conversation: the editor, pins and the browser.
+        // Chat, pins and browser share the right panel.
         let pins = PinStore()
         let pinned = PaneHost(rootView: PinsPanel(
             store: pins,
             openFile: { NotificationCenter.default.post(name: .openFile, object: $0) },
             openPage: { [weak browser] in browser?.load($0) }
         ))
-        let rightPanel = ToolPanelHost([.editor: editor, .pins: pinned, .browser: browser])
+        let rightPanel = ToolPanelHost([.chat: main.conversation, .pins: pinned, .browser: browser])
         let rightItem = NSSplitViewItem(viewController: rightPanel)
         rightItem.minimumThickness = Metric.rightPanelMin
         rightItem.canCollapse = true
@@ -146,26 +147,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         split.splitView.isVertical = true
         split.splitView.dividerStyle = .thick
         split.splitViewItems = [sidebarItem, centreItem, rightItem]
-        for item in [sidebarItem, mainItem, bottomItem, rightItem] { item.viewController.view.makeIsland() }
 
         let tools = ToolWindowState()
         // The tool windows as the last launch left them (sizes follow in `wireToolWindows`).
         if Self.remembersLayout { tools.layout = Self.savedToolWindows.layout.forLaunch() }
         let stripActions = StripActions()
-        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.sessions, .files, .findInFiles, .changes, .branches, .pullRequests], bottom: [.run, .problems, .usages, .history],
+        let leftStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.files, .findInFiles, .changes, .branches, .sessions], bottom: [.run, .problems, .usages, .history],
                                                      toggle: { stripActions.toggle?($0) }))
-        let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.editor, .pins, .browser], toggle: { stripActions.toggle?($0) }))
+        let rightStrip = PaneHost(rootView: ToolStrip(state: tools, top: [.chat, .pins, .browser], toggle: { stripActions.toggle?($0) }))
         let root = WindowRootViewController(split: split, leftStrip: leftStrip.view, rightStrip: rightStrip.view, status: status)
         let window = NSWindow(contentViewController: root)
         // Flat black chrome: the toolbar on the frame. The title stays out of it so the widgets never move; the repo
         // is the toolbar's first widget.
         window.appearance = Theme.appearance
         window.titlebarAppearsTransparent = true
-        // The frame is frosted glass (`FrostedFrame`), under the toolbar too: the content runs under the title bar,
-        // laid out below it by the safe area, and the window itself is clear.
         window.styleMask.insert(.fullSizeContentView)
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        window.isOpaque = true
+        window.backgroundColor = Theme.frame
         window.toolbarStyle = .unifiedCompact
         window.titleVisibility = .hidden
         window.title = "initd"
@@ -234,11 +232,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             }
         }
 
-        store.$selectedID
-            .combineLatest(store.$repos)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _, _ in self?.showSelection() }
-            .store(in: &bag)
+        store.$root.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.showSelection() }.store(in: &bag)
+        store.$repos.receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self else { return }
+            self.chat.migrateSessions(repos: self.store.sessionLocations, pins: self.pins)
+            self.fileTree.updateRepositories(self.store.repos)
+            self.followFile(force: true)
+            self.syncGitTarget()
+        }.store(in: &bag)
+        store.$selectedID.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.syncGitTarget() }.store(in: &bag)
     }
 
     @available(*, unavailable)
@@ -256,7 +260,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             else { return }
             self.store.selectedID = repo.id
             DispatchQueue.main.async {
-                self.showSelection()
+                self.main.reveal(.conversation)
+                self.chat.showRepo(repo)
                 self.chat.send(message)
             }
         }
@@ -300,53 +305,67 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         palette.provider = { [weak self] in self?.paletteItems() ?? [] }
         palette.onAsk = { [weak self] text in
             guard let self else { return }
-            DispatchQueue.main.async { self.chat.send(text) }
+            DispatchQueue.main.async { self.ask(text) }
         }
         wireClaudeStatus() // composer controls, pins sent, Claude's status slots: MainWindowController+Status.swift
-        wireFirstLaunch() // the requirement checks: MainWindowController+FirstLaunch.swift
         wireSessions() // the session tabs and the repo menu: MainWindowController+Sessions.swift
         wireInitdTools() // the tools sessions use to see open files and run scripts: MainWindowController+InitdTools.swift
         wireRunProblems() // errors and warnings runs print: MainWindowController+RunProblems.swift
     }
 
+    /// Only choosing another folder switches the editor's saved state and default thread.
     func showSelection() {
-        // First launch, or a folder with no repos: the welcome says what to do (FirstLaunch.swift).
-        switch store.state {
-        case .noWorkspace, .noRepos:
+        guard let folder = store.folder else {
             showOverview(.welcome, title: "initd")
             return
-        case .scanning, .ready:
-            break
         }
-        // Conversations saved before sessions come over once the repos are known (a no-op after the first time).
-        chat.migrateSessions(repos: store.repos, pins: pins)
-        let repo = store.selected
-        window?.title = repo?.name ?? "initd"
-        // The session first: whether it has a worktree of its own decides where files, changes and git are read.
-        if let repo, let id = store.pendingSessionID, let record = chat.sessions.record(id), record.repo == repo.id {
-            store.pendingSessionID = nil
-            chat.show(session: record, repo: repo)
-        } else if let repo {
-            chat.showRepo(repo)
-        } else {
-            chat.showNothing()
-        }
-        store.sessionWorkingCopy = Self.ownWorkingCopy(of: chat.current, showingRepo: repo != nil)
-        let place = repo == nil ? nil : store.activeWorkingCopy
-        branches.show(place)
-        editor.groups.show(repo: place) // both editor groups
-        // The repo's symbol index, the one saved at the last launch or a new build, in the background before the first
-        // ⌘B or ⌘-hover asks for it: MainWindowController+Navigation.swift.
-        refreshSymbolIndex(maxAge: 10)
+        guard folder.id != displayedRoot else { return }
+        displayedRoot = folder.id
+        displayedFile = nil
+        window?.title = folder.name
+        chat.migrateSessions(repos: [folder], pins: pins)
+        chat.showRepo(folder)
+        store.sessionWorkingCopy = Self.ownWorkingCopy(of: chat.current, showingRepo: true)
         main.show(nil)
+        editor.groups.show(repo: store.editorFolder)
         syncSessionTabs()
-        refreshChanges()
-        pins.activeKey = chat.current?.target.id
         syncOpenPath()
+        syncGitTarget()
+        pins.activeKey = chat.current?.target.id
         updateFileStatus()
-        if repo != nil, let prompt = pendingPrompt {
+        if let prompt = pendingPrompt {
             pendingPrompt = nil
+            main.reveal(.conversation)
             chat.send(prompt)
+        }
+    }
+
+    /// The active tab selects a Git target without replacing the tree, editor or conversation.
+    private func followFile(force: Bool = false) {
+        guard store.sessionWorkingCopy == nil, reader.repo?.id == store.folder?.id else { return }
+        let tab = reader.active
+        guard force || displayedFile != tab?.path else { return }
+        displayedFile = tab?.path
+        if let tab, tab.path.hasPrefix("/") {
+            let url = URL(fileURLWithPath: tab.path)
+            store.discover(tab.kind == .review ? url : url.deletingLastPathComponent())
+            let id = store.owner(of: tab.path)?.id
+            if store.selectedID != id { store.selectedID = id }
+        } else if !force || tab != nil {
+            store.selectedID = nil
+        }
+        syncGitTarget()
+    }
+
+    private func syncGitTarget() {
+        let target = store.activeWorkingCopy
+        syncToolbar()
+        guard displayedGitTarget != target else { return }
+        displayedGitTarget = target
+        branches.show(target)
+        refreshChanges()
+        for group in editor.groups.groups {
+            if let tab = group.active, group.loaded?.id == tab.id { group.refreshGutter(for: tab) }
         }
     }
 
@@ -357,19 +376,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         return Repo(url: url, branch: RepoScan.branch(of: url) ?? conversation.record.branch, nameOverride: conversation.target.repo.name)
     }
 
-    /// The session in front changed without the repo changing (⌘N, a reopened or archived session): files, changes
-    /// and git move to its working copy if it has its own.
+    /// Explicitly opened worktree sessions retain their own working copy.
     func followWorkingCopy() {
-        guard let repo = store.selected else { return }
-        let place = Self.ownWorkingCopy(of: chat.current, showingRepo: true)
+        let place = Self.ownWorkingCopy(of: chat.current, showingRepo: store.folder != nil)
         guard place != store.sessionWorkingCopy else { return }
         store.sessionWorkingCopy = place
-        let target = place ?? repo
-        branches.show(target)
-        editor.groups.show(repo: target) // both editor groups
-        refreshChanges()
+        editor.groups.show(repo: store.editorFolder)
+        followFile(force: true)
         syncOpenPath()
-        updateFileStatus()
+        syncGitTarget()
     }
 
     /// An overview screen takes the conversation's place; the repo's conversation waits behind it, and its session
@@ -382,15 +397,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         updateFileStatus()
     }
 
-    /// Sends a prompt to Claude in the active repo and brings that conversation forward.
+    /// File navigation leaves the current conversation intact.
     func ask(_ prompt: String, remote: Bool = false) {
-        guard let repo = store.activeRepo else { return }
-        if store.selectedID != repo.id { store.selectedID = repo.id }
+        guard store.folder != nil else { return }
+        showSelection()
         main.reveal(.conversation)
-        DispatchQueue.main.async {
-            self.showSelection()
-            self.chat.send(prompt, remote: remote)
+        let message: String
+        if prompt == GitPolicy.commit || prompt == GitPolicy.pullRequest {
+            guard let target = store.activeWorkingCopy,
+                  let workingCopy = chat.current?.target.workingCopy,
+                  ReaderPaths.contains(workingCopy.path, target.id) else { return }
+            message = "Work only in the Git repository at \(target.id). Run all Git commands there.\n\n" + prompt
+        } else {
+            message = prompt
         }
+        chat.send(message, remote: remote)
     }
 
     /// Adds something to the pinned list of the conversation in front. The Pins tool window comes forward only when
@@ -411,11 +432,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     func refreshChanges() {
         let repo = store.activeWorkingCopy
         Task { @MainActor in
+            guard self.store.activeWorkingCopy == repo else { return }
             await files.refresh(repo)
+            guard self.store.activeWorkingCopy == repo else { return }
             // A new repo's refresh forgets the open path; the reader still knows it.
             self.syncOpenPath()
             self.editor.groups.refreshDecorations()
-            self.status.behind = await Self.behind(repo)
+            let behind = await Self.behind(repo)
+            if self.store.activeWorkingCopy == repo { self.status.behind = behind }
         }
     }
 
@@ -427,11 +451,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func open(conversation id: String) {
-        guard let record = chat.sessions.record(id), let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
+        guard let record = chat.sessions.record(id) else { return }
         window?.makeKeyAndOrderFront(nil)
-        store.selectedID = repo.id
-        main.reveal(.conversation)
-        DispatchQueue.main.async { self.chat.show(session: record, repo: repo) }
+        openSession(record)
     }
 
     /// Any conversation started, stopped, began waiting, or came into or out of view.
@@ -440,6 +462,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func shutdown() {
+        editor.scratch.flush()
         editor.groups.saveNow()
         keepFoldsForQuit()
         chat.terminateAll()
@@ -473,6 +496,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         reader.onChange = { [weak self] in
             self?.editor.update()
             self?.main.update()
+            self?.followFile()
             self?.syncOpenPath()
             self?.syncSessionTreeSelection()
         }
@@ -488,7 +512,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         reader.onAsk = { [weak self] prefix in
             guard let self else { return }
-            if self.store.selected == nil, let repo = self.store.activeRepo { self.store.selectedID = repo.id }
             self.main.reveal(.conversation)
             self.attachFromReader(prefix)
             self.chat.focusComposer()
@@ -500,7 +523,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self?.main.reveal(.conversation)
             self?.chat.focusComposer()
         }
-        reader.gitLetter = { [weak self] path in self?.files.status(of: path)?.status }
+        reader.gitLetter = { [weak self] path in
+            guard let self, let repo = self.files.repo, let relative = ReaderPaths.relative(path, to: repo.id),
+                  self.store.owner(of: path)?.id == repo.id else { return nil }
+            return self.files.status(of: relative)?.status
+        }
         reader.onLocalLink = { [weak self] url in self?.openInSideBrowser(url) }
         wirePullRequestTabs() // MainWindowController+PullRequests.swift
         wireObservedSessions() // MainWindowController+SessionTree.swift
@@ -510,35 +537,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         wireRename() // Refactor ▸ Rename: MainWindowController+Rename.swift
     }
 
-    /// Opens a file or diff in the repo that holds it, selecting that repo first (a file opened from a pin may
-    /// live in another one). A file in no repo opens among the active repo's tabs.
+    /// Tabs are keyed by absolute path inside one folder session.
     func openInReader(_ kind: ReaderTab.Kind, path: String, keep: Bool, line: Int? = nil, anchor: String? = nil, column: Int? = nil) {
-        let path = ReaderPaths.normal(path)
-        // A file in the session's own worktree opens there; the repo it belongs to is already the one showing.
-        if let own = store.sessionWorkingCopy, ReaderPaths.relative(path, to: ReaderPaths.normal(own.url.path)) != nil {
-            main.reveal(.reader)
-            reader.open(kind, path: path, in: own, keep: keep, line: line, anchor: anchor, column: column)
-            return
-        }
-        let roots = store.repos.map { (root: ReaderPaths.normal($0.url.path), repo: $0) }
-        let owner = ReaderPaths.owner(of: path, among: roots.map(\.root)).flatMap { root in roots.first { $0.root == root }?.repo }
-        guard let repo = owner ?? store.activeWorkingCopy else { return }
-        if store.selectedID != repo.id, store.repos.contains(where: { $0.id == repo.id }) { store.selectedID = repo.id }
+        guard let folder = store.editorFolder else { return }
         main.reveal(.reader)
-        reader.open(kind, path: path, in: repo, keep: keep, line: line, anchor: anchor, column: column)
+        reader.open(kind, path: ReaderPaths.normal(path), in: folder, keep: keep, line: line, anchor: anchor, column: column)
     }
 
-    /// The tree and the changes list highlight what the reader has in front.
+    /// The tree uses the folder-relative path. Commit uses the worktree-relative path.
     private func syncOpenPath() {
-        // A pull request's version of a file is not the file in the tree.
-        guard let tab = reader.active, tab.kind != .compare, let repo = reader.repo, repo.id == store.activeWorkingCopy?.id, let root = reader.rootPath,
-              let inside = ReaderPaths.relative(tab.path, to: root)
-        else {
-            if files.openPath != nil { files.openPath = nil }
-            return
+        let tab = reader.active
+        func path(in root: Repo?) -> String? {
+            guard let tab, tab.followsDisk, let root, let path = ReaderPaths.relative(tab.path, to: root.id) else { return nil }
+            return tab.kind == .diff ? "diff:" + path : path
         }
-        let path = tab.kind == .diff ? "diff:" + inside : inside
-        if files.openPath != path { files.openPath = path }
+        let tree = path(in: store.editorFolder), git = path(in: store.activeWorkingCopy)
+        if files.treeOpenPath != tree { files.treeOpenPath = tree }
+        if files.openPath != git { files.openPath = git }
     }
 
     /// The conversation in front or its visibility changed: that may be the user reading a result, and the reader's
@@ -698,11 +713,12 @@ final class StripActions {
 
 /// The window's panes as islands: the dividers are the frame showing through a gap, not lines.
 final class FlatSplitView: NSSplitView {
-    override var dividerColor: NSColor { .clear }
-    override var dividerThickness: CGFloat { Metric.islandGap }
-
-    /// Nothing: the frosted frame behind shows through the gap, and there is no grip dot.
-    override func drawDivider(in rect: NSRect) {}
+    override var dividerColor: NSColor { Theme.border }
+    override var dividerThickness: CGFloat { Stroke.hairline }
+    override func drawDivider(in rect: NSRect) {
+        dividerColor.setFill()
+        rect.fill()
+    }
 }
 
 /// Hides the gap beside a collapsed pane, so a closed sidebar or right pane leaves no double frame at the edge.
@@ -711,17 +727,5 @@ final class IslandSplitViewController: NSSplitViewController {
         let items = splitViewItems
         guard items.indices.contains(dividerIndex), items.indices.contains(dividerIndex + 1) else { return false }
         return items[dividerIndex].isCollapsed || items[dividerIndex + 1].isCollapsed
-    }
-}
-
-extension NSView {
-    /// Rounds a pane into an island on the frame (`Radius.island`).
-    func makeIsland() {
-        wantsLayer = true
-        layer?.cornerRadius = Radius.island
-        // Circular, as the glass edge's path is, so the mask never shaves the edge at the corners.
-        layer?.cornerCurve = .circular
-        layer?.masksToBounds = true
-        addGlassEdge(radius: Radius.island)
     }
 }

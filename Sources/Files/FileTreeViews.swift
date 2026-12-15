@@ -100,7 +100,7 @@ final class FileOutlineView: NSOutlineView {
             return
         }
         let url = cell.state.url
-        let repo = tree?.repoURL
+        let repo = tree?.repoForPath(url.path)?.url
         let path = repo.map { url.path.hasPrefix($0.path + "/") ? String(url.path.dropFirst($0.path.count + 1)) : url.lastPathComponent }
             ?? url.lastPathComponent
         if let letter = cell.state.status?.letter {

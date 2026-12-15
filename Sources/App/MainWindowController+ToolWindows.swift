@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// The JetBrains-style frame around the editor: tool windows and their strips, the main toolbar's widgets, ⇧⇧ for
 /// search everywhere, and the run widget. The rules for which tool window shows are `ToolWindowLayout` (Core).
 ///
-///   -open tool:<name>          show a tool window (files, changes, branches, pullRequests, editor, pins, browser, run, problems)
+///   -open tool:<name>          show a tool window (files, changes, branches, pullRequests, chat, pins, browser, run, problems)
 ///   -open hidetool:<side>      hide a side (left, right, bottom)
 ///   -open toolsizes:<l>,<s>,<b> drag the dividers: left width, right share of the window, bottom height
 ///   -open toolkey:<digit>      ⌘ and a digit through the main menu (⌘1 Project, ⌘0 Commit, …)
@@ -21,11 +21,10 @@ extension MainWindowController {
         }
         stripActions.toggle = { [weak self] tool in self?.toggleTool(tool) }
 
-        // The conversation is the centre; code opens in the editor tool window on the right.
-        main.editorShown = { [weak self] in self?.tools.layout.isShown(.editor) ?? false }
-        main.showEditor = { [weak self] show in
+        main.chatShown = { [weak self] in self?.tools.layout.isShown(.chat) ?? false }
+        main.showChat = { [weak self] show in
             guard let self else { return }
-            if show { self.tools.layout.show(.editor) } else if self.tools.layout.isShown(.editor) { self.tools.layout.hide(.right) }
+            if show { self.tools.layout.show(.chat) } else if self.tools.layout.isShown(.chat) { self.tools.layout.hide(.right) }
         }
         // Code that picks a left tab by `store.mode` (Go ▸ Files, Reveal in Files) shows that tool window.
         // Not the value it holds now: that is the store's default, and the restored layout decides the left side.
@@ -115,7 +114,7 @@ extension MainWindowController {
     @objc func toggleCommitTool(_ sender: Any?) { toggleTool(.changes) }
     @objc func toggleBranchesTool(_ sender: Any?) { toggleTool(.branches) }
     @objc func togglePullRequestsTool(_ sender: Any?) { toggleTool(.pullRequests) }
-    @objc func toggleEditorTool(_ sender: Any?) { toggleTool(.editor) }
+    @objc func toggleChatTool(_ sender: Any?) { toggleTool(.chat) }
     @objc func togglePinsTool(_ sender: Any?) { toggleTool(.pins) }
     @objc func toggleBrowserTool(_ sender: Any?) { toggleTool(.browser) }
     @objc func toggleRunTool(_ sender: Any?) { toggleTool(.run) }
@@ -132,7 +131,7 @@ extension MainWindowController {
         case .changes: return #selector(toggleCommitTool(_:))
         case .branches: return #selector(toggleBranchesTool(_:))
         case .pullRequests: return #selector(togglePullRequestsTool(_:))
-        case .editor: return #selector(toggleEditorTool(_:))
+        case .chat: return #selector(toggleChatTool(_:))
         case .pins: return #selector(togglePinsTool(_:))
         case .browser: return #selector(toggleBrowserTool(_:))
         case .run: return #selector(toggleRunTool(_:))
@@ -175,6 +174,7 @@ extension MainWindowController {
     /// Puts a layout on screen: each side's panel shows its tool, or folds away when it has none.
     private func applyToolWindows(_ layout: ToolWindowLayout, animate: Bool) {
         if let left = layout[.left], let mode = Self.mode(for: left), store.mode != mode { store.mode = mode }
+        if layout.isShown(.chat) { RequirementsModel.shared.checkOnce() }
         rightPanel.show(layout[.right])
         bottomPanel.show(layout[.bottom])
         // Each side gets its size the first time it shows in a launch: the saved one, or the usual one. After that
@@ -210,7 +210,7 @@ extension MainWindowController {
         split.setPosition(width.rounded(), ofDividerAt: 0)
     }
 
-    /// The editor opens at its share of the window (the usual one leaves the conversation its reading column).
+    /// The optional right panel starts narrower than the editor.
     private func sizeRightPanel(_ sizes: ToolWindowSizes) {
         guard let split = outerSplit else { return }
         window?.layoutIfNeeded()
@@ -251,8 +251,14 @@ extension MainWindowController {
     func syncToolbar() {
         let model = toolbarModel
         let repo = store.activeRepo
-        runs.repoPath = repo?.url.path // its own run configurations
-        if model.repo != repo?.name { model.repo = repo?.name }
+        runs.repoPath = store.activeWorkingCopy?.id ?? store.editorFolder?.id
+        let label: String?
+        if let repo, let root = store.root, store.repos.contains(where: { $0.name == repo.name && $0.id != repo.id }) {
+            label = ReaderPaths.relative(repo.id, to: root.path) ?? repo.name
+        } else {
+            label = repo?.name ?? store.folder?.name
+        }
+        if model.repo != label { model.repo = label }
         if model.repoURL != store.activeWorkingCopy?.url { model.repoURL = store.activeWorkingCopy?.url }
         let others = activity.states.contains { $0.key != repo?.id && $0.value.state.needsYou }
         if model.otherRepoNeedsYou != others { model.otherRepoNeedsYou = others }
@@ -303,7 +309,7 @@ extension MainWindowController {
 
     /// The file in front, when it is something that runs.
     private func currentRunnable() -> (Runnable, Repo)? {
-        guard main.overlay == nil, let tab = reader.active, tab.kind == .file, let repo = store.activeWorkingCopy,
+        guard main.overlay == nil, let tab = reader.active, tab.kind == .file, let repo = reader.gitRepo ?? store.editorFolder,
               Runnable.mightRun((tab.path as NSString).lastPathComponent), let runnable = Runnable(file: URL(fileURLWithPath: tab.path))
         else { return nil }
         return (runnable, repo)

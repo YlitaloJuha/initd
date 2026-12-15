@@ -14,7 +14,7 @@ extension MainWindowController {
     /// The agentic editor's part of `validateMenuItem`; nil for items that are not its.
     func validateInlineEditMenuItem(_ item: NSMenuItem) -> Bool? {
         guard item.action == #selector(editWithClaude(_:)) else { return nil }
-        return main.overlay == nil && store.selected != nil && main.visible.reader && reader.canInlineEdit
+        return main.overlay == nil && store.editorFolder != nil && main.visible.reader && reader.canInlineEdit
     }
 
     // MARK: Launch actions

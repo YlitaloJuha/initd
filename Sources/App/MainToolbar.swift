@@ -76,11 +76,11 @@ struct ToolbarLeading: View {
 
     var body: some View {
         HStack(spacing: Space.xxs) {
-            ToolbarDropdown(symbol: "folder", title: model.repo ?? "Choose a repo", strong: true,
-                            dot: model.otherRepoNeedsYou, label: "Repo: " + (model.repo ?? "none") + (model.otherRepoNeedsYou ? ", another repo needs you" : ""),
+            ToolbarDropdown(symbol: "folder", title: model.repo ?? "Open Folder", strong: true,
+                            dot: model.otherRepoNeedsYou, label: "Folder: " + (model.repo ?? "none") + (model.otherRepoNeedsYou ? ", another repo needs you" : ""),
                             help: TipDetail(model.repo ?? "No repo", lines: [model.repoURL.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "",
                                                                         model.otherRepoNeedsYou ? "A session in another repo needs you" : ""],
-                                            note: "Click to switch repo")) { model.onRepo?($0) }
+                                            note: "Choose a Git repository or open another folder")) { model.onRepo?($0) }
             if let branch = model.branch {
                 ToolbarDropdown(symbol: model.branchIsReadOnly ? "lock" : "arrow.triangle.branch",
                                 title: model.branchIsReadOnly ? "\(branch) · read-only" : branch, mono: true,

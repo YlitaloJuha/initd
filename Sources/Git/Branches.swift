@@ -95,10 +95,6 @@ final class BranchController: NSObject, NSMenuDelegate {
             self.mine = mine
             self.theirs = theirs
             self.rebuild()
-            let summaries = await Self.summarise(theirs, in: repo)
-            guard repo.id == self.repo?.id else { return }
-            self.summaries = summaries
-            self.rebuild()
         }
     }
 

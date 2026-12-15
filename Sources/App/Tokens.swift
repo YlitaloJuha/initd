@@ -137,8 +137,8 @@ enum Metric {
     static let bottomPanelMin: CGFloat = 120
     /// The size each side's tool window opens at the first time, before the user has dragged it. The right one (the
     /// editor) takes a share of the window, since code wants room beside the conversation.
-    static let leftPanelWidth: CGFloat = 240
-    static let editorShare: CGFloat = 0.42
+    static let leftPanelWidth: CGFloat = 264
+    static let editorShare: CGFloat = 0.32
     static let bottomPanelHeight: CGFloat = 200
     /// The main toolbar's widgets (repo, branch, run configuration, search everywhere): their height, the widest a
     /// widget's name runs before it truncates, and the search field's width.

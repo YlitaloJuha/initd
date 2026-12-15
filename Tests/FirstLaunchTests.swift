@@ -6,7 +6,7 @@ final class FirstLaunchTests: XCTestCase {
     private let fm = FileManager.default
 
     override func setUpWithError() throws {
-        root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("initd-first-\(UUID().uuidString)")
+        root = fm.temporaryDirectory.appendingPathComponent("initd-first-\(UUID().uuidString)").standardizedFileURL
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
@@ -31,11 +31,11 @@ final class FirstLaunchTests: XCTestCase {
 
     // MARK: Scan
 
-    func testFindsReposOneAndTwoFoldersDown() throws {
+    func testFindsReposBeyondTwoFolders() throws {
         try repo("a")
         try repo("work/b")
-        try repo("work/deeper/c") // three down: too deep
-        XCTAssertEqual(names(RepoScan.scan(root)), ["a", "work/b"])
+        try repo("work/deeper/c")
+        XCTAssertEqual(names(RepoScan.scan(root)), ["a", "work/b", "work/deeper/c"])
     }
 
     func testSkipsDependencyAndHiddenFolders() throws {
@@ -46,10 +46,14 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertEqual(names(RepoScan.scan(root)), [])
     }
 
-    func testDoesNotDescendIntoRepos() throws {
+    func testNestedReposHaveTheirOwnGitTarget() throws {
         try repo("outer")
-        try repo("outer/vendor") // a nested repo inside a repo is the outer repo's business
-        XCTAssertEqual(names(RepoScan.scan(root)), ["outer"])
+        try repo("outer/vendor")
+        let found = RepoScan.scan(root)
+        XCTAssertEqual(names(found), ["outer", "outer/vendor"])
+        let path = root.appendingPathComponent("outer/vendor/README.md").path
+        XCTAssertEqual(ReaderPaths.owner(of: path, among: found.map { $0.url.path }), root.appendingPathComponent("outer/vendor").path)
+        XCTAssertNil(ReaderPaths.owner(of: root.appendingPathComponent("notes.md").path, among: found.map { $0.url.path }))
     }
 
     func testTheRootCanBeARepoAndStillHoldOthers() throws {
@@ -66,10 +70,34 @@ final class FirstLaunchTests: XCTestCase {
 
     func testEmptyFolderHasNoRepos() {
         XCTAssertEqual(RepoScan.scan(root), [])
-        XCTAssertEqual(WorkspaceState.of(root: root, scanned: true, repoCount: 0), .noRepos(folder: root.lastPathComponent))
+        XCTAssertEqual(WorkspaceState.of(root: root, scanned: true, repoCount: 0), .ready)
         XCTAssertEqual(WorkspaceState.of(root: root, scanned: false, repoCount: 0), .scanning)
         XCTAssertEqual(WorkspaceState.of(root: nil, scanned: true, repoCount: 3), .noWorkspace)
         XCTAssertEqual(WorkspaceState.of(root: root, scanned: true, repoCount: 2), .ready)
+    }
+
+    func testOpeningADeepFolderContinuesDiscoveryWithoutFollowingLinks() throws {
+        try repo("services/data/src/api")
+        let folder = root.appendingPathComponent("services/data/src/api")
+        let link = root.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: link, withDestinationURL: folder)
+        XCTAssertTrue(RepoScan.scan(root, entryBudget: 1).isEmpty)
+        XCTAssertEqual(names(RepoScan.along(folder, under: root)), ["services/data/src/api"])
+        XCTAssertTrue(RepoScan.along(link, under: root).isEmpty)
+        XCTAssertTrue(RepoScan.along(root.deletingLastPathComponent(), under: root).isEmpty)
+    }
+
+    func testLinkedWorktreeAndIdenticalNames() throws {
+        try repo("one/api")
+        let worktree = root.appendingPathComponent("two/api")
+        try fm.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let git = root.appendingPathComponent(".metadata")
+        try fm.createDirectory(at: git, withIntermediateDirectories: true)
+        try "gitdir: ../../.metadata\n".write(to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        try "ref: refs/heads/linked\n".write(to: git.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        let found = RepoScan.scan(root)
+        XCTAssertEqual(names(found), ["one/api", "two/api"])
+        XCTAssertEqual(found.map(\.branch), ["main", "linked"])
     }
 
     // MARK: Requirements

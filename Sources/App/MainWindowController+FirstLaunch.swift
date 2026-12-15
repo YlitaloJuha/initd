@@ -8,10 +8,6 @@ import AppKit
 ///   -claudeStatus missing|signedOut  fake Claude Code's answer (or -claudeExecutable /no/such/path)
 ///   -open recheck                    run the requirement checks again
 extension MainWindowController {
-    func wireFirstLaunch() {
-        RequirementsModel.shared.checkOnce()
-    }
-
     func firstLaunchAction(_ name: String, _ argument: String) -> Bool {
         switch name {
         case "recheck": RequirementsModel.shared.check()

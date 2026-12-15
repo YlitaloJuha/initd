@@ -2,9 +2,8 @@ import Foundation
 
 /// Finds the git repos under a workspace folder. Pure file reads, no processes: it never runs git.
 ///
-/// Repos are found up to two folders below the root (the root itself counts too). Hidden folders, dependency and
-/// build folders, and folders that are themselves repos are not descended into, and at most `entryLimit` directory
-/// entries are read, so a huge folder costs a bounded amount of time.
+/// Breadth-first discovery is bounded on large roots. Expanding a folder or opening
+/// a file can discover repositories beyond that first pass.
 enum RepoScan {
     struct Found: Equatable {
         let url: URL
@@ -12,31 +11,45 @@ enum RepoScan {
         let branch: String?
     }
 
-    static let maxDepth = 2
     static let entryLimit = 2_000
     /// Folders that hold dependencies or build output, never a repo worth listing.
     static let skipped: Set<String> = ["node_modules", ".venv", "venv", "build", "DerivedData", "Pods", "target", "dist"]
 
-    static func scan(_ root: URL, fileManager fm: FileManager = .default) -> [Found] {
+    static func scan(_ root: URL, entryBudget: Int = entryLimit, fileManager fm: FileManager = .default) -> [Found] {
         var found: [URL] = []
-        var budget = entryLimit
+        var budget = entryBudget
         if isRepo(root, fm) { found.append(root) }
         // Breadth first, so the entry cap spends itself on the shallow folders people mean.
         var level: [URL] = [root]
-        for _ in 1...maxDepth {
+        while !level.isEmpty, budget > 0, !Task.isCancelled {
             var next: [URL] = []
             for folder in level where budget > 0 {
-                // The root is a repo, but its subfolders may hold more (a workspace that is also a repo).
-                if folder != root, isRepo(folder, fm) { continue }
                 for child in children(of: folder, fm, budget: &budget) {
-                    if isRepo(child, fm) { found.append(child) } else { next.append(child) }
+                    if isRepo(child, fm) { found.append(child) }
+                    next.append(child)
                 }
             }
             level = next
         }
         return found
-            .map { Found(url: $0, branch: branch(of: $0)) }
-            .sorted { $0.url.lastPathComponent.localizedCaseInsensitiveCompare($1.url.lastPathComponent) == .orderedAscending }
+            .map { Found(url: $0.standardizedFileURL, branch: branch(of: $0)) }
+            .sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+    }
+
+    /// Only probe the path being visited. Refuse to follow a link outside the tree.
+    static func along(_ directory: URL, under root: URL, fileManager fm: FileManager = .default) -> [Found] {
+        let path = directory.standardizedFileURL.path
+        let base = root.standardizedFileURL.path
+        guard ReaderPaths.contains(base, path) else { return [] }
+        var current = root.standardizedFileURL
+        var result: [Found] = []
+        if isRepo(current, fm) { result.append(Found(url: current, branch: branch(of: current))) }
+        for part in (ReaderPaths.relative(path, to: base) ?? "").split(separator: "/") {
+            current.appendPathComponent(String(part), isDirectory: true)
+            guard (try? current.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { break }
+            if isRepo(current, fm) { result.append(Found(url: current, branch: branch(of: current))) }
+        }
+        return result
     }
 
     static func isRepo(_ folder: URL, _ fm: FileManager = .default) -> Bool {

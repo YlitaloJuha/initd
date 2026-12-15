@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// The left tool window: Agent Sessions (every session, by project), Project (the repo's scripts and tree), Commit
-/// (its changes), Branches or Pull Requests. Which one shows is `store.mode`; the repo is picked in the toolbar, and
-/// its open sessions are tabs above the conversation (`SessionTabStrip`).
+/// Files follows the session folder. Git panels follow the selected working copy.
 struct SidebarView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var files: FilesModel
@@ -13,7 +11,7 @@ struct SidebarView: View {
         Group {
             if store.root == nil {
                 // The main area says what to do; the sidebar only says where the repos will appear.
-                Text("Your repos appear here.")
+                Text("Open a folder to browse its files.")
                     .textStyle(TextStyle.callout)
                     .foregroundStyle(Color.themeFaint)
                     .padding(.horizontal, Metric.sidebarInset)
@@ -22,7 +20,7 @@ struct SidebarView: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     // Agent Sessions and Find in Files have buttons in their headers, so they draw their own.
-                    if store.mode != .sessions, store.mode != .findInFiles { ToolHeader(Self.title(store.mode)) }
+                    if store.mode != .sessions, store.mode != .findInFiles, store.mode != .files { ToolHeader(Self.title(store.mode)) }
                     switch store.mode {
                     case .sessions:
                         SessionsPanel(store: store)
@@ -32,18 +30,18 @@ struct SidebarView: View {
                         BranchesPanel(store: store)
                     case .pullRequests:
                         PullRequestsPanel(store: store)
-                    case .files, .changes:
-                        // The session's own worktree when it has one, else the repo's folder.
-                        if let repo = store.activeWorkingCopy {
-                            if store.mode == .changes {
-                                ChangesList(files: files) // scrolls its file list itself; the message stays at the foot
-                            } else {
-                                ScriptsList(runs: runs)
-                                FilesPane(repo: repo, files: files, run: run)
-                            }
+                    case .files:
+                        if let folder = store.editorFolder {
+                            ScriptsList(runs: runs)
+                            FilesPane(repo: folder, files: files, run: run)
+                        }
+                    case .changes:
+                        if let repo = store.activeWorkingCopy, files.repo?.id == repo.id {
+                            ChangesList(files: files)
                         } else {
-                            Text("Choose a repo first")
+                            Text("Open a file in a Git repository to see changes.")
                                 .foregroundStyle(Color.themeMuted)
+                                .padding(.horizontal, Metric.sidebarInset)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }

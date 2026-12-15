@@ -18,7 +18,7 @@ extension MainWindowController {
     /// latest turn, read in the folder the session works in.
     func openSessionDiff(_ file: TurnFile, of record: SessionRecord) {
         guard let subject = SessionTree.diff(file, of: record),
-              let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
+              let repo = store.sessionLocations.first(where: { $0.id == record.repo }) else { return }
         let place = record.hasOwnWorkingCopy
             ? Repo(url: URL(fileURLWithPath: record.workingCopy), branch: record.branch, nameOverride: repo.name)
             : repo
@@ -28,14 +28,14 @@ extension MainWindowController {
 
     // MARK: Other apps' sessions
 
-    /// Starts watching for other apps' sessions in the workspace's repos, and lets the editor draw their transcripts.
+    /// Existing transcript tabs can still be read without starting a background monitor.
     func wireObservedSessions() {
         let observed = ObservedSessionsModel.of(store)
         observed.source = { [weak self] in
             guard let self else { return ([], []) }
             return (self.store.repos.map { ($0.id, $0.name) }, Set(self.chat.sessions.records.compactMap(\.cliSessionID)))
         }
-        observed.start(lookingAgainOn: store.$repos.map(\.count).removeDuplicates())
+        // External session monitoring is parked. Existing transcript tabs remain readable.
         reader.document.transcriptView = { [weak self] path in
             guard let self, FileManager.default.fileExists(atPath: path) else { return nil }
             let root = observed.session(forTranscript: path).map { URL(fileURLWithPath: $0.folder) } ?? self.store.activeWorkingCopy?.url
@@ -64,7 +64,7 @@ extension MainWindowController {
     /// Other apps' sessions as the panel lists them: by project, then by app.
     private func observedTreeRows() -> [ObservedSession] {
         let model = SessionTreeModel.of(store)
-        return SessionTree.projects(chat.sessions.records, repos: store.repos.map { ($0.id, $0.name) }, selected: store.activeRepo?.id,
+        return SessionTree.projects(chat.sessions.records, repos: store.sessionLocations.map { ($0.id, $0.name) }, selected: chat.current?.target.repo.id,
                                     current: chat.sessions.currentID, filter: model.searching ? model.filter : "",
                                     observed: ObservedSessionsModel.of(store).sessions)
             .flatMap { ObservedSessions.groups($0.observed).flatMap(\.sessions) }
@@ -73,7 +73,7 @@ extension MainWindowController {
     /// The tree's sessions as the panel lists them: by project, open ones then those put aside (when shown).
     private func sessionTreeRows() -> [SessionRecord] {
         let model = SessionTreeModel.of(store)
-        return SessionTree.projects(chat.sessions.records, repos: store.repos.map { ($0.id, $0.name) }, selected: store.activeRepo?.id,
+        return SessionTree.projects(chat.sessions.records, repos: store.sessionLocations.map { ($0.id, $0.name) }, selected: chat.current?.target.repo.id,
                                     current: chat.sessions.currentID, filter: model.searching ? model.filter : "")
             .flatMap { $0.sessions + (model.showsPutAside ? $0.putAside : []) }
     }
@@ -137,7 +137,7 @@ extension MainWindowController {
         case "sessiontree":
             let states = Dictionary(activity.conversations.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
             var lines: [String] = []
-            for project in SessionTree.projects(chat.sessions.records, repos: store.repos.map { ($0.id, $0.name) }, selected: store.activeRepo?.id,
+            for project in SessionTree.projects(chat.sessions.records, repos: store.sessionLocations.map { ($0.id, $0.name) }, selected: chat.current?.target.repo.id,
                                                 current: chat.sessions.currentID, observed: ObservedSessionsModel.of(store).sessions) {
                 defer {
                     for group in ObservedSessions.groups(project.observed) {

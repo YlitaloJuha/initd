@@ -1,5 +1,26 @@
 import Foundation
 
+/// The compact status needed by the file tree. NUL-delimited records preserve
+/// spaces, newlines and non-ASCII names. A rename has a second, old path.
+struct TreeGitStatus: Equatable {
+    private(set) var files: [String: String] = [:]
+    private(set) var folders = Set<String>()
+
+    init(_ porcelain: String) {
+        var entries = porcelain.split(separator: "\0").makeIterator()
+        while let record = entries.next() {
+            guard record.count > 3 else { continue }
+            let index = record[record.startIndex], tree = record[record.index(after: record.startIndex)]
+            let path = String(record.dropFirst(3))
+            if index == "R" || index == "C" || tree == "R" || tree == "C" { _ = entries.next() }
+            let conflict = ConflictedFile.kind(index: index, tree: tree) != nil
+            let status = index == "?" ? "U" : String(index != " " ? index : tree)
+            files[path] = conflict ? "!" : status
+            folders.formUnion(TreeReload.ancestors(of: path))
+        }
+    }
+}
+
 /// One folder's entries as the file tree shows them: skipped folders left out (unless everything is shown), folders
 /// first, names in natural order, and at most `FileListing.cap` entries. Built off the main thread.
 struct FileListing: Equatable {

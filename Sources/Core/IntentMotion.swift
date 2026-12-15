@@ -41,7 +41,7 @@ enum Intent: String, CaseIterable {
     static let navigation: Set<String> = [
         "showPalette:", "showFiles:", "showProblems:", "showPullRequests:", "showSettings:", "showAbout:",
         "toggleRunTool:", "toggleProblemsTool:", "toggleBrowser:", "toggleBranchesTool:", "toggleCommitTool:",
-        "toggleEditorTool:", "togglePinsTool:", "toggleProjectTool:", "togglePullRequestsTool:", "toggleSidebarPane:",
+        "toggleChatTool:", "togglePinsTool:", "toggleProjectTool:", "togglePullRequestsTool:", "toggleSidebarPane:",
         "showNextReaderTab:", "showPreviousReaderTab:", "goBackInReader:", "goForwardInReader:", "collapseAllFolders:",
         "nextChange:", "previousChange:", "revealOpenFile:", "showModelMenu:", "showEffortMenu:", "focusComposer:",
         "showFullTranscript:", "showDecisions:", "showNextNeedingYou:", "quickLookSelectedFile:", "toggleStatusBar:",

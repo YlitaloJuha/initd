@@ -46,6 +46,7 @@ struct Change: Identifiable, Hashable {
 final class FilesModel: ObservableObject {
     @Published private(set) var changes: [Change] = []
     @Published var openPath: String?
+    @Published var treeOpenPath: String?
     /// Commits on this branch that are not on the remote yet.
     @Published private(set) var unpushed = 0
     /// False when the branch has never been pushed.
@@ -99,7 +100,12 @@ final class FilesModel: ObservableObject {
             return
         }
         if repo.id != self.repo?.id {
-            openPath = nil
+            changes = []
+            byPath = [:]
+            changedFolders = []
+            conflicts = []
+            commits = []
+            operation = nil
             ticked = []
             known = []
             amend = false
@@ -110,7 +116,7 @@ final class FilesModel: ObservableObject {
             message = drafts[repo.id] ?? ""
         }
         self.repo = repo
-        let result = await Shell.run("git", ["status", "--porcelain", "--untracked-files=all"], in: repo.url)
+        let result = await Shell.run("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], in: repo.url)
         guard repo.id == self.repo?.id else { return }
         var unmerged: [ConflictedFile] = []
         let found: [Change] = result.output.split(separator: "\n").compactMap { line in
@@ -144,6 +150,7 @@ final class FilesModel: ObservableObject {
         known.formUnion(plan.map(\.path))
 
         let ahead = await Shell.run("git", ["rev-list", "--count", "@{upstream}..HEAD"], in: repo.url)
+        guard repo.id == self.repo?.id else { return }
         if ahead.ok {
             hasUpstream = true
             unpushed = Int(ahead.output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0

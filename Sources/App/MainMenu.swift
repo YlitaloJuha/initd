@@ -50,7 +50,7 @@ enum MainMenu {
     }
 
     private static func file(_ m: NSMenu) {
-        add(m, "Open Workspace…", #selector(AppDelegate.openWorkspace(_:)), "o")
+        add(m, "Open…", #selector(AppDelegate.openWorkspace(_:)), "o")
         m.addItem(.separator())
         // The file selected in the explorer: ⌃⇧R, JetBrains' run-what-is-selected (⇧⌘R is Replace in Files).
         add(m, "Run", #selector(MainWindowController.runSelectedFile(_:)), "r", [.control, .shift])
@@ -142,7 +142,7 @@ enum MainMenu {
                 add(tools, tool.title, MainWindowController.toggleAction(for: tool), tool.shortcut)
             }
         })
-        add(m, "Reader Only", #selector(MainWindowController.toggleReaderOnly(_:)), "r", [.command, .option])
+        add(m, "Editor Only", #selector(MainWindowController.toggleReaderOnly(_:)), "r", [.command, .option])
         add(m, "Show Status Bar", #selector(MainWindowController.toggleStatusBar(_:)))
         add(m, "Show or Hide Skipped Folders", #selector(MainWindowController.toggleIgnoredFiles(_:)))
         add(m, "Collapse All Folders", #selector(MainWindowController.collapseAllFolders(_:)))

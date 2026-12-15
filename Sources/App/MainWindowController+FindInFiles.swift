@@ -31,7 +31,7 @@ extension MainWindowController {
 
     /// The text selected in the file in front, when the editor shows and something is selected.
     private func selectedEditorText() -> String? {
-        guard tools.layout.isShown(.editor), reader.active?.kind == .file else { return nil }
+        guard main.visible.reader, reader.active?.kind == .file else { return nil }
         let view = reader.document.textView
         let range = view.selectedRange()
         guard range.length > 0, range.length < 500 else { return nil }

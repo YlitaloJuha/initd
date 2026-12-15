@@ -126,7 +126,7 @@ struct SettingsView: View {
     private var workspaceSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             section("Workspace") {
-                row("Repos folder") {
+                row("Session folder") {
                     HStack(spacing: Space.s) {
                         Text(abbreviated(store.root))
                             .textStyle(TextStyle.mono)

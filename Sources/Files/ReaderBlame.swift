@@ -57,8 +57,8 @@ final class ReaderBlame {
         token += 1
         guard let reader, let ruler else { return }
         wire(ruler)
-        guard isOn, let tab = reader.active, tab.kind == .file, reader.document.isCode, let repo = reader.repo,
-              let root = reader.rootPath, let relative = ReaderPaths.relative(tab.path, to: root) else {
+        guard isOn, let tab = reader.active, tab.kind == .file, reader.document.isCode, let repo = reader.gitRepo,
+              let root = reader.gitRootPath, let relative = ReaderPaths.relative(tab.path, to: root) else {
             ruler.blame = nil
             shownFor = nil
             return
@@ -88,7 +88,7 @@ final class ReaderBlame {
     /// A block's commit and what it did to this file, in the editor (read-only); an uncommitted block, the file's
     /// changes since the last commit. The file's own tab is kept, so it is there to come back to.
     func open(_ block: FileBlame.Block) {
-        guard let reader, let tab = reader.active, let repo = reader.repo, let root = reader.rootPath,
+        guard let reader, let tab = reader.active, let repo = reader.gitRepo, let root = reader.gitRootPath,
               let relative = ReaderPaths.relative(tab.path, to: root) else { return }
         if reader.activeIsPreview { reader.keepActive() }
         guard let commit = block.commit else {

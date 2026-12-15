@@ -25,8 +25,7 @@ extension MainWindowController {
     }
 
     func openReview(_ record: TurnRecord?, scope: ReviewScope) {
-        guard let repo = chat.current?.target.repo ?? store.activeRepo else { return }
-        if store.selectedID != repo.id { store.selectedID = repo.id }
+        guard let repo = store.activeWorkingCopy else { return }
         main.reveal(.reader)
         reader.openReview(record, scope: scope, in: repo)
     }

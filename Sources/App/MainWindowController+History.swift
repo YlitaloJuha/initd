@@ -38,7 +38,7 @@ extension MainWindowController {
 
     /// The file in front, when it is one of the repo's files (a diff of a file counts as the file).
     private var historyCandidate: String? {
-        guard let tab = reader.state.active, [.file, .diff, .compare].contains(tab.kind), reader.rootPath != nil else { return nil }
+        guard let tab = reader.state.active, [.file, .diff, .compare].contains(tab.kind), reader.gitRepo != nil else { return nil }
         return tab.path
     }
 
@@ -51,8 +51,7 @@ extension MainWindowController {
     /// Shows a file's history: the repo it belongs to, its path inside it, the tool window brought forward.
     func showHistory(of url: URL) {
         let full = ReaderPaths.normal(url.path)
-        let repo = (store.activeWorkingCopy.map { [$0] } ?? []) + store.repos
-        guard let owner = repo.first(where: { ReaderPaths.relative(full, to: ReaderPaths.normal($0.url.path)) != nil }),
+        guard let owner = store.owner(of: full),
               let path = ReaderPaths.relative(full, to: ReaderPaths.normal(owner.url.path)) else { return }
         historyRepo = owner
         showTool(.history)

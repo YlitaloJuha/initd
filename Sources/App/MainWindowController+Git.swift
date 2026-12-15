@@ -8,14 +8,10 @@ extension MainWindowController {
     /// Session ▸ Push and the sidebar's Push button. Pushing is fully decided by the repo's state, so git runs here,
     /// in code: no Claude turn, no permission prompt. The outcome is a note in the repo's conversation.
     @objc func pushBranch(_ sender: Any?) {
-        guard let repo = store.activeRepo else { return }
-        // Bring the repo's conversation forward, as the other git actions do, so the note is seen where it lands.
-        files.openPath = nil
-        if store.selectedID != repo.id { store.selectedID = repo.id }
+        guard let place = store.activeWorkingCopy, let target = chat.current?.target else { return }
+        main.reveal(.conversation)
         DispatchQueue.main.async {
-            self.showSelection()
-            // The session's own branch when it has one: its worktree is where that branch is checked out.
-            guard let target = self.chat.current?.target, let place = self.store.activeWorkingCopy else { return }
+            guard self.store.activeWorkingCopy?.id == place.id else { return }
             guard !self.isClaudeWorking(in: place) else {
                 self.note("Not pushed: Claude is working here. Push when it has finished.", in: target)
                 return
@@ -34,7 +30,7 @@ extension MainWindowController {
     /// True while a session working in this folder (a repo's own, or a session's worktree) has a turn running, or is
     /// waiting for an answer.
     func isClaudeWorking(in repo: Repo) -> Bool {
-        chat.conversations.values.contains { $0.target.workingCopy.path == repo.url.path && $0.isRunning }
+        chat.conversations.values.contains { $0.isRunning && ReaderPaths.contains($0.target.workingCopy.path, repo.id) }
     }
 
     /// A note in the repo's own conversation, even if another one has come to the front in the meantime.
@@ -190,6 +186,10 @@ extension MainWindowController: NSMenuItemValidation {
         }
         if item.action == #selector(finishSessionInFront(_:)) { return main.overlay == nil && chat.current?.record.hasOwnWorkingCopy == true }
         if item.action == #selector(reviewLastTurn(_:)) || item.action == #selector(showDecisions(_:)) { return main.overlay == nil && chat.current != nil }
+        if item.action == #selector(commitChanges(_:)) || item.action == #selector(openPullRequest(_:)) {
+            guard let repo = store.activeWorkingCopy, let workingCopy = chat.current?.target.workingCopy else { return false }
+            return ReaderPaths.contains(workingCopy.path, repo.id)
+        }
         guard item.action == #selector(pushBranch(_:)) else { return true }
         guard let repo = store.activeWorkingCopy else { return false }
         return !isClaudeWorking(in: repo) && !PushState.shared.pushing.contains(repo.id)

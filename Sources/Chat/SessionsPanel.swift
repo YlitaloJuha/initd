@@ -60,7 +60,7 @@ private struct SessionsTree: View {
     let controller: MainWindowController
 
     var body: some View {
-        let projects = SessionTree.projects(sessions.records, repos: store.repos.map { ($0.id, $0.name) }, selected: store.activeRepo?.id,
+        let projects = SessionTree.projects(sessions.records, repos: store.sessionLocations.map { ($0.id, $0.name) }, selected: controller.chat.current?.target.repo.id,
                                             current: sessions.currentID, filter: model.searching ? model.filter : "",
                                             observed: observed.sessions)
         let states = Dictionary(activity.conversations.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })

@@ -63,7 +63,7 @@ final class FileTreeController: NSObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.refreshVisibleCells() }
             .store(in: &bag)
-        files.$openPath
+        files.$treeOpenPath
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] path in self?.openPathChanged(path) }
@@ -125,14 +125,68 @@ final class FileTreeController: NSObject {
 
     // MARK: Showing a repo
 
-    /// The repo shown, for the git letters' popovers.
-    var repoURL: URL? { model?.repo.url }
+    private var repositories: [String: Repo] = [:]
+    private var statusByRepo: [String: TreeGitStatus] = [:]
+    private var pendingStatus = Set<String>()
+    private var invalidated = Set<String>()
+    private var pendingProbes = Set<String>()
+    private var statusTask: Task<Void, Never>?
 
-    /// Shows a repo's tree. Cheap when nothing changed, so SwiftUI can call it on every update.
+    func updateRepositories(_ repos: [Repo]) {
+        let next = Dictionary(uniqueKeysWithValues: repos.map { ($0.id, $0) })
+        statusByRepo = statusByRepo.filter { next[$0.key] != nil && next[$0.key] == repositories[$0.key] }
+        repositories = next
+        pendingStatus = pendingStatus.intersection(next.keys)
+        refreshVisibleCells()
+    }
+
+    /// The nearest repository wins, even when the parent is itself a repository.
+    func repoForPath(_ path: String) -> Repo? {
+        var ancestor = path
+        while !ancestor.isEmpty {
+            if let repo = repositories[ancestor] { return repo }
+            if ancestor == "/" { break }
+            ancestor = (ancestor as NSString).deletingLastPathComponent
+        }
+        if let repo = files.repo, repo.id == model?.repo.id, ReaderPaths.contains(repo.id, path) { return repo }
+        return nil
+    }
+
+    /// Only visible repositories need badges. Query at most one at a time and
+    /// let the regular Files model supply the active repository's status.
+    private func requestStatus(_ repo: Repo) {
+        guard statusByRepo[repo.id] == nil else { return }
+        pendingStatus.insert(repo.id)
+        guard statusTask == nil else { return }
+        statusTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.statusTask = nil }
+            while let id = self.pendingStatus.first {
+                guard let repo = self.repositories[id], self.files.repo?.id != id else {
+                    self.pendingStatus.remove(id)
+                    continue
+                }
+                let result = await Shell.run("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], in: repo.url, timeout: 8)
+                guard self.pendingStatus.remove(id) != nil, self.repositories[id] == repo else { continue }
+                self.statusByRepo[id] = TreeGitStatus(result.ok ? result.output : "")
+                self.refreshVisibleCells()
+            }
+        }
+    }
+
+    private func status(of item: FileItem) -> String? {
+        guard let repo = repoForPath(item.path), let path = ReaderPaths.relative(item.path, to: repo.id) else { return nil }
+        return repo.id == files.repo?.id ? files.status(of: path)?.status : statusByRepo[repo.id]?.files[path]
+    }
+
+    /// Shows a folder's tree. Cheap when nothing changed, so SwiftUI can call it on every update.
     func show(_ repo: Repo, showAll: Bool) {
         if let model, model.repo.id == repo.id, model.showAll == showAll { return }
         let start = CACurrentMediaTime()
         watcher = nil
+        gitRefresh?.cancel()
+        pendingProbes.removeAll()
+        invalidated.removeAll()
         popover?.close()
         hovered = nil
         typeSelect.reset()
@@ -150,7 +204,7 @@ final class FileTreeController: NSObject {
             self.updateSticky()
             self.restoreExpansion(model.root, in: model)
             self.startWatching(model)
-            self.openPathChanged(self.files.openPath)
+            self.openPathChanged(self.files.treeOpenPath)
         }
     }
 
@@ -184,9 +238,15 @@ final class FileTreeController: NSObject {
                 self?.applyChanges(removed: removed, inserted: inserted, in: folder, model: model)
             }
         }
-        if events.contains(where: { TreeReload.touchesWorkTree($0.path, eventRoot: watcher.realPath, root: root) }) {
-            scheduleGitRefresh()
+        for event in events {
+            guard let path = TreeReload.treePath(event.path, eventRoot: watcher.realPath, root: root) else { continue }
+            let metadata = (path as NSString).lastPathComponent == ".git"
+            guard metadata || TreeReload.touchesWorkTree(event.path, eventRoot: watcher.realPath, root: root) else { continue }
+            let directory = metadata ? (path as NSString).deletingLastPathComponent : path
+            if metadata || model.loaded[directory] != nil { pendingProbes.insert(directory) }
+            if let repo = repoForPath(directory) { invalidated.insert(repo.id) }
         }
+        if !pendingProbes.isEmpty || !invalidated.isEmpty { scheduleGitRefresh() }
     }
 
     /// Tells the outline which rows of a re-listed folder went and came. Rows that stayed keep their selection and
@@ -224,8 +284,14 @@ final class FileTreeController: NSObject {
     private func scheduleGitRefresh() {
         gitRefresh?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            MainWindowController.owning(self.files)?.refreshChanges()
+            guard let self, let controller = MainWindowController.owning(self.files) else { return }
+            let changed = self.invalidated
+            self.invalidated.removeAll()
+            controller.store.recheck(self.pendingProbes)
+            self.pendingProbes.removeAll()
+            for id in changed { self.statusByRepo[id] = nil }
+            if let active = self.files.repo, changed.contains(active.id) { controller.refreshChanges() }
+            self.refreshVisibleCells()
         }
         gitRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.gitRefreshDelay, execute: work)
@@ -314,7 +380,7 @@ final class FileTreeController: NSObject {
 
     /// A click or Return: folders open or close, files show in the reader.
     func activate(_ item: FileItem) {
-        if item.isFolder { toggle(item) } else if !item.isNote { open(item, keep: false) }
+        if item.isFolder { toggle(item) } else if !item.isNote { open(item, keep: true) }
     }
 
     /// Shows a file in the reader. `keep` (double-click, Return) asks the reader to keep it rather than preview it.
@@ -494,13 +560,17 @@ final class FileTreeController: NSObject {
         state.isExpanded = item.isFolder && outline.isItemExpanded(item)
         var runnable: Runnable?
         if let model, !item.isNote {
-            let relative = model.relativePath(item)
-            // Just after a repo switch the git status may still be the last repo's.
-            let sameRepo = files.repo?.id == model.repo.id
-            if sameRepo, item.isFolder {
-                state.folderChanged = files.folderHasChanges(relative)
-            } else if sameRepo, let change = files.status(of: relative) {
-                state.status = (change.status, Self.color(forStatus: change.status))
+            if let repo = repoForPath(item.path) {
+                let active = repo.id == files.repo?.id
+                if !active { requestStatus(repo) }
+                if repo.id == item.path {
+                    state.name += "  ·  " + (repo.branch ?? "Git")
+                    state.folderChanged = active ? !files.changes.isEmpty || !files.conflicts.isEmpty : statusByRepo[repo.id]?.files.isEmpty == false
+                } else if item.isFolder, let path = ReaderPaths.relative(item.path, to: repo.id) {
+                    state.folderChanged = active ? files.folderHasChanges(path) : statusByRepo[repo.id]?.folders.contains(path) == true
+                } else if let letter = status(of: item) {
+                    state.status = (letter, Self.color(forStatus: letter))
+                }
             }
             runnable = model.runnable(for: item) { [weak self, weak item] in
                 if let item { self?.refreshCell(for: item) }
@@ -741,6 +811,7 @@ final class FileTreeController: NSObject {
         if item.isFolder {
             add(outline.isItemExpanded(item) ? "Collapse" : "Expand", #selector(menuToggle(_:)))
             add("Collapse All", #selector(menuCollapseAll(_:)))
+            add("Open as Session Folder", #selector(menuSetRoot(_:)))
             add("Reveal in Finder", #selector(menuReveal(_:)))
             menu.addItem(.separator())
             add("Copy Path", #selector(menuCopyPath(_:)))
@@ -749,10 +820,10 @@ final class FileTreeController: NSObject {
             add("Ask Claude About This Folder", #selector(menuAsk(_:)))
         } else {
             add("Open", #selector(menuOpen(_:)))
-            if files.status(of: model.relativePath(item)) != nil { add("Show Changes", #selector(menuShowChanges(_:))) }
+            if status(of: item) != nil { add("Show Changes", #selector(menuShowChanges(_:))) }
             add("Quick Look", #selector(menuQuickLook(_:)))
             add("Reveal in Finder", #selector(menuReveal(_:)))
-            add("Show History", #selector(menuShowHistory(_:)))
+            if repoForPath(item.path) != nil { add("Show History", #selector(menuShowHistory(_:))) }
             menu.addItem(.separator())
             add("Copy Path", #selector(menuCopyPath(_:)))
             add("Copy Relative Path", #selector(menuCopyRelativePath(_:)))
@@ -782,6 +853,11 @@ final class FileTreeController: NSObject {
     private func menuItem(_ sender: Any?) -> FileItem? { (sender as? NSMenuItem)?.representedObject as? FileItem }
 
     @objc private func menuToggle(_ sender: Any?) { if let item = menuItem(sender) { toggle(item) } }
+    @objc private func menuSetRoot(_ sender: Any?) {
+        guard let item = menuItem(sender), item.isFolder else { return }
+        MainWindowController.owning(files)?.store.setRoot(item.url)
+    }
+
     @objc private func menuCollapseAll(_ sender: Any?) { collapseAll() }
     @objc private func menuOpen(_ sender: Any?) { if let item = menuItem(sender) { open(item, keep: true) } }
     @objc private func menuShowHistory(_ sender: Any?) {
@@ -798,8 +874,8 @@ final class FileTreeController: NSObject {
     }
 
     @objc private func menuShowChanges(_ sender: Any?) {
-        guard let item = menuItem(sender), let model else { return }
-        NotificationCenter.default.post(name: .openDiff, object: model.relativePath(item))
+        guard let item = menuItem(sender), status(of: item) != nil else { return }
+        MainWindowController.owning(files)?.openInReader(.diff, path: item.path, keep: true)
     }
 
     @objc private func menuQuickLook(_ sender: Any?) {
@@ -946,7 +1022,10 @@ extension FileTreeController: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     private func expansionChanged(_ notification: Notification, expanded isExpanded: Bool) {
         guard let item = notification.userInfo?["NSObject"] as? FileItem else { return }
-        if isExpanded { expanded.insert(item.path) } else { expanded.remove(item.path) }
+        if isExpanded {
+            expanded.insert(item.path)
+            MainWindowController.owning(files)?.store.discover(item.url)
+        } else { expanded.remove(item.path) }
         saveExpansion()
         let row = outline.row(forItem: item)
         if row >= 0, let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileTreeCell {

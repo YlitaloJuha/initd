@@ -3,12 +3,12 @@ import XCTest
 final class ToolWindowsTests: XCTestCase {
     // MARK: Layout
 
-    func testOpensWithTheProjectAndNoEditor() {
+    func testOpensWithFilesAndChatHidden() {
         let layout = ToolWindowLayout()
         XCTAssertEqual(layout[.left], .files)
         XCTAssertEqual(layout.remembered(.left), .files)
-        XCTAssertNil(layout[.right], "the editor opens with the first file")
-        XCTAssertEqual(layout.remembered(.right), .editor)
+        XCTAssertNil(layout[.right], "chat opens on request")
+        XCTAssertEqual(layout.remembered(.right), .chat)
         XCTAssertNil(layout[.bottom])
     }
 
@@ -29,11 +29,11 @@ final class ToolWindowsTests: XCTestCase {
 
     func testShowingAToolReplacesTheOneOnItsSide() {
         var layout = ToolWindowLayout()
-        layout.show(.editor)
+        layout.show(.chat)
         layout.show(.changes)
         XCTAssertEqual(layout[.left], .changes)
         XCTAssertFalse(layout.isShown(.files))
-        XCTAssertEqual(layout[.right], .editor, "other sides stay as they were")
+        XCTAssertEqual(layout[.right], .chat, "other sides stay as they were")
     }
 
     func testPressingTheShownToolHidesItsSide() {
@@ -165,7 +165,7 @@ final class ToolWindowsTests: XCTestCase {
         XCTAssertEqual(restored.layout[.left], .files, "a removed tool falls back to the side's default")
         XCTAssertEqual(restored.layout.remembered(.left), .files)
         XCTAssertNil(restored.layout[.right], "a tool saved on the wrong side is not shown there")
-        XCTAssertEqual(restored.layout.remembered(.right), .editor)
+        XCTAssertEqual(restored.layout.remembered(.right), .chat)
         XCTAssertEqual(restored.layout[.bottom], .problems)
         XCTAssertEqual(restored.sizes, ToolWindowSizes(leftWidth: 260))
     }
@@ -176,8 +176,16 @@ final class ToolWindowsTests: XCTestCase {
         XCTAssertEqual(SavedToolWindows.decode(Data(#"{"layout": 3, "sizes": "big"}"#.utf8)), SavedToolWindows())
     }
 
-    func testTheEditorAndBrowserOpenOnlyWithSomethingToShow() {
-        for tool in [ToolWindow.editor, .browser] {
+    func testOldEditorPanelDoesNotOpenChatAfterUpgrade() {
+        let data = Data(#"{"layout":{"shown":{"left":"files","right":"editor"},"last":{"right":"editor"}}}"#.utf8)
+        let layout = SavedToolWindows.decode(data).layout.forLaunch()
+        XCTAssertNil(layout[.right])
+        XCTAssertEqual(layout.remembered(.right), .chat)
+        XCTAssertEqual(ToolWindow.chat.shortcut, "3")
+    }
+
+    func testChatAndBrowserOpenOnlyOnRequest() {
+        for tool in [ToolWindow.chat, .browser] {
             var layout = ToolWindowLayout()
             layout.show(tool)
             let launched = layout.forLaunch()

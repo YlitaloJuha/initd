@@ -10,8 +10,8 @@ extension Notification.Name {
 /// offers Mark resolved instead.
 extension ReaderViewController {
     func updateConflictBar() {
-        guard let tab = state.active, tab.kind == .file, let root = rootPath,
-              let relative = ReaderPaths.relative(tab.path, to: root), gitLetter?(relative) == "!" else {
+        guard let tab = state.active, tab.kind == .file, let root = gitRootPath,
+              let relative = ReaderPaths.relative(tab.path, to: root), gitLetter?(tab.path) == "!" else {
             conflictBar.isHidden = true
             conflictBarHeight?.constant = 0
             return

@@ -34,97 +34,88 @@ struct Hex: Hashable {
 /// The values live here, with no AppKit, so `Tests/TokenContrastTests.swift` can check their contrast.
 /// Changing a text or fill value? Add the old value to `SavedColour` so saved transcripts keep re-theming.
 ///
-/// Dark values follow JetBrains' Islands dark theme (frame, panels, editor, text) with nudges where a value missed
-/// a contrast target: the frame is darker than Islands' #191A1C so the editor island stands out from it, the side
-/// panels a touch darker than #2B2D30 so the accent reads on them, and muted, faint and the row selection are set
-/// so secondary text passes 4.5:1 on selected rows. Light values are still VS Code's Light Modern.
-/// Variants are derived, so a change to a base colour carries through: the accent's hover, pressed, wash and
-/// border, and the control's hover. The rules are in `Derived`, and `TokenContrastTests` checks the results.
+/// Dark follows T3 Code's desktop palette. Distinct fill values keep saved transcripts
+/// reversible when the window switches between light and dark.
 enum Swatch {
     // MARK: Surfaces
 
-    /// The centre island (the conversation, overview screens) and the editor.
-    static let background = Hex(dark: 0x1E1F22, light: 0xFFFFFF)
-    /// Tool-window islands: the panels left, right and below. In dark the same grey as the centre, as JetBrains Air
-    /// draws its session list and its conversation; the frame around them is what sets them apart.
-    static let side = Hex(dark: 0x1E1F22, light: 0xF8F8F8)
-    /// The frame behind the islands: the toolbar, the tool-window strips, the status bar and the gaps between the
-    /// islands. A step lighter than the islands, as Air's toolbar is (not a near-black), and at least 1.2:1 from
-    /// both island fills, so each island reads as its own shape.
-    static let frame = Hex(dark: 0x2D2F33, light: 0xE0E0E0)
+    /// Editor, conversation and file tree share a black canvas.
+    static let background = Hex(dark: 0x000000, light: 0xFFFFFF)
+    static let side = Hex(dark: 0x000000, light: 0xF8F8F8)
+    /// Hairline dividers separate panes on a continuous frame.
+    static let frame = Hex(dark: 0x000000, light: 0xE0E0E0)
     /// Composer, palette, popovers, flat fields, cards.
-    static let raised = Hex(dark: 0x2E3034, light: 0xF3F3F3)
+    static let raised = Hex(dark: 0x111111, light: 0xF3F3F3)
     /// Fill of secondary buttons and tags.
-    static let control = Hex(dark: 0x393B40, light: 0xE5E5E5)
+    static let control = Hex(dark: 0x171717, light: 0xE5E5E5)
     /// A secondary button under the pointer: the control fill a step towards the text.
     static let controlHover = control.mixed(with: text, Derived.controlHover)
     /// A row or ghost button under the pointer.
-    static let hover = Hex(dark: 0x313337, light: 0xEEEEEE)
-    /// The selected row, and a pressed row or ghost button: Islands' blue selection, darkened so muted text on it
-    /// still passes 4.5:1.
-    static let selection = Hex(dark: 0x28395E, light: 0xE2E2E2)
+    static let hover = Hex(dark: 0x131313, light: 0xEEEEEE)
+    /// Selection is a step brighter than hover.
+    static let selection = Hex(dark: 0x242424, light: 0xE2E2E2)
     /// The user's message block in a conversation.
-    static let promptFill = Hex(dark: 0x2D2F33, light: 0xF5F5F5)
+    static let promptFill = Hex(dark: 0x1E1E1E, light: 0xF5F5F5)
     /// Code blocks and inline code.
-    static let codeBackground = Hex(dark: 0x26282B, light: 0xEFEFEF)
+    static let codeBackground = Hex(dark: 0x101010, light: 0xEFEFEF)
     /// A wash of the accent behind something that needs you (the permission card): a little accent over the background.
     static let accentWash = background.mixed(with: accent, dark: Derived.washDark, light: Derived.washLight)
     /// Selected text in any text view. Never the system accent.
-    static let textSelection = Hex(dark: 0x214283, light: 0xADD6FF)
+    static let textSelection = Hex(dark: 0x343A47, light: 0xADD6FF)
 
     // MARK: Lines
 
     /// The one-point line at a pane edge, under a header, between rows.
-    static let border = Hex(dark: 0x393B40, light: 0xE5E5E5)
+    static let border = Hex(dark: 0x202020, light: 0xE5E5E5)
     /// The outline of fields, keycaps and floating panels.
-    static let inputBorder = Hex(dark: 0x4E5157, light: 0xCECECE)
+    static let inputBorder = Hex(dark: 0x303030, light: 0xCECECE)
     /// The outline of a field while you type in it.
-    static let inputBorderFocused = Hex(dark: 0x6F737A, light: 0x8A8A8A)
+    static let inputBorderFocused = Hex(dark: 0x346BF1, light: 0x8A8A8A)
     /// The frame's one colour detail: a soft mint glow from its top-left corner, behind the toolbar and the left strip,
     /// as JetBrains tints its toolbar with a project colour. Green-cyan, far from the blue accent; only ever a glow.
     static let mint = Hex(dark: 0x3FD9AE, light: 0x2FBF95)
     /// The glass edge round each island, as JetBrains' islands have: a hairline lit from above, lighter at the top and
     /// fading towards the frame at the bottom. Solid colours, no translucency.
-    static let edgeTop = Hex(dark: 0x45484E, light: 0xFFFFFF)
-    static let edgeBottom = Hex(dark: 0x27292C, light: 0xD2D2D2)
+    static let edgeTop = Hex(dark: 0x202020, light: 0xFFFFFF)
+    static let edgeBottom = Hex(dark: 0x202020, light: 0xD2D2D2)
     /// The same edge on floating panels (the palette, popovers), which sit on `raised` and need a step more light.
-    static let raisedEdgeTop = Hex(dark: 0x5A5D64, light: 0xFFFFFF)
-    static let raisedEdgeBottom = Hex(dark: 0x3A3C41, light: 0xC4C4C4)
+    static let raisedEdgeTop = Hex(dark: 0x333333, light: 0xFFFFFF)
+    static let raisedEdgeBottom = Hex(dark: 0x292929, light: 0xC4C4C4)
     /// The outline of an accent-washed card: more accent over the background than the wash.
     static let accentBorder = background.mixed(with: accent, Derived.border)
     /// The one-point keyboard-focus outline on rows and buttons.
-    static let focusRing = Hex(dark: 0x9D9D9D, light: 0x6E6E6E)
+    static let focusRing = Hex(dark: 0x346BF1, light: 0x6E6E6E)
     /// Tree indent guides (the active subtree; others at 40 % alpha).
-    static let indentGuide = Hex(dark: 0x4E5157, light: 0xC4C4C4)
+    static let indentGuide = Hex(dark: 0x393939, light: 0xC4C4C4)
     /// The bar beside a block quote.
-    static let quoteBar = Hex(dark: 0x5A5D63, light: 0xD0D0D0)
+    static let quoteBar = Hex(dark: 0x484848, light: 0xD0D0D0)
 
     // MARK: Text
 
     /// Primary text.
-    static let text = Hex(dark: 0xBCBEC4, light: 0x3B3B3B)
+    static let text = Hex(dark: 0xF5F5F5, light: 0x3B3B3B)
     /// Titles, headings, the user's prompt.
-    static let strong = Hex(dark: 0xDFE1E5, light: 0x1F1F1F)
+    static let strong = Hex(dark: 0xFFFFFF, light: 0x1F1F1F)
     /// Secondary text: details, metadata, inactive tabs, icons. Passes 4.5:1 even on `selection`.
-    static let muted = Hex(dark: 0xA1A4AA, light: 0x616161)
+    static let muted = Hex(dark: 0xA3A3A3, light: 0x616161)
     /// Timestamps, placeholders, line numbers, decoration. Never the only copy of something you need.
-    static let faint = Hex(dark: 0x909399, light: 0x707070)
+    static let faint = Hex(dark: 0x818181, light: 0x707070)
     /// The composer's empty-field hint: quieter than `faint`, since the field says what it is by where it sits.
     /// Kept at 3:1 on `raised`, and `faint` with Increase Contrast.
-    static let hint = Hex(dark: 0x77797F, light: 0x8C8C8C)
+    static let hint = Hex(dark: 0x777777, light: 0x8C8C8C)
     /// Links. Replaces `NSColor.linkColor`, which follows the system accent. A cyan-blue, so a link never reads as the
     /// blue accent (`testNothingElseLooksLikeTheAccent`).
     static let link = Hex(dark: 0x4CB5D9, light: 0x0E7490)
     /// Text and glyphs drawn on an `accent` fill.
-    static let onAccent = Hex(dark: 0x1E1F22, light: 0xFFFFFF)
+    static let onAccent = Hex(dark: 0xFFFFFF, light: 0xFFFFFF)
 
     // MARK: Accent: Claude and things that need you, nothing else
 
     /// Blue, as JetBrains' own accent is. Every other colourful token stays at least 15° of hue away from it, which is
     /// why links are a cyan-blue rather than this blue.
-    static let accent = Hex(dark: 0x5A96F7, light: 0x2F6BD8)
-    /// Under the pointer: away from the background (lighter in dark, darker in light).
-    static let accentHover = accent.mixed(with: Hex(dark: Hex.white.dark, light: Hex.black.light), Derived.hover)
+    static let accent = Hex(dark: 0x346BF1, light: 0x2F6BD8)
+    /// Darker hover and pressed fills preserve the contrast of white labels.
+    static let accentHover = accent.mixed(with: .black, dark: 0.10, light: Derived.hover)
     /// Pressed: darker in both appearances, and in light darker than the hover.
     static let accentPressed = accent.mixed(with: Hex.black, dark: Derived.pressedDark, light: Derived.pressedLight)
 
@@ -136,7 +127,7 @@ enum Swatch {
         static let washLight = 0.08
         static let border = 0.40
         static let hover = 0.08
-        static let pressedDark = 0.07
+        static let pressedDark = 0.20
         static let pressedLight = 0.15
     }
 
@@ -186,6 +177,11 @@ enum SavedColour {
 
     /// Text colours that earlier builds wrote, and the token that now stands for each.
     static let legacyInks: [UInt32: Hex] = [
+        0xBCBEC4: Swatch.text,
+        0xDFE1E5: Swatch.strong,
+        0xA1A4AA: Swatch.muted,
+        0x909399: Swatch.faint,
+        0x5A96F7: Swatch.accent,
         0x8C8C8C: Swatch.muted, 0x5C5C5C: Swatch.faint, 0xF08F7A: Swatch.removed, // dark, before Nov 2026
         0x6E6E6E: Swatch.muted, 0xA0A0A0: Swatch.faint, 0xC2603D: Swatch.accent, 0xC2391B: Swatch.removed, // light
         // dark, VS Code Dark Modern, before the Islands palette (Nov 2026)
@@ -196,6 +192,14 @@ enum SavedColour {
     ]
     /// Fill colours that earlier builds wrote.
     static let legacyFills: [UInt32: Hex] = [
+        0x1E1F22: Swatch.background,
+        0x2E3034: Swatch.raised,
+        0x26282B: Swatch.codeBackground,
+        0x28395E: Swatch.selection,
+        0x393B40: Swatch.border,
+        0x4E5157: Swatch.inputBorder,
+        0x2D2F33: Swatch.promptFill,
+        0x252D3C: Swatch.accentWash,
         0x2F3133: Swatch.selection, 0xE8E8E8: Swatch.selection,
         0xFAF2EF: Swatch.accentWash, // light, before the wash was derived (Nov 2026)
         // dark, VS Code Dark Modern, before the Islands palette (Nov 2026)

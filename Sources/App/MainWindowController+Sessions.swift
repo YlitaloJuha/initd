@@ -26,11 +26,11 @@ extension MainWindowController {
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.syncSessionTabs() }
             .store(in: &bag)
-        // Each repo's secrets are scanned once when it is first seen; `syncNeedsYou` scans again when a turn ends.
-        store.$repos
-            .receive(on: RunLoop.main)
-            .sink { repos in repos.forEach { HealthStore.shared.scanSecrets($0) } }
-            .store(in: &bag)
+        // Scope repository checks to the Git target instead of launching work for the whole tree.
+        store.$selectedID.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                if let repo = self?.store.activeRepo { HealthStore.shared.scanSecrets(repo) }
+            }.store(in: &bag)
     }
 
     // MARK: The tabs
@@ -38,7 +38,7 @@ extension MainWindowController {
     /// Puts the repo's open sessions on the strip, each with its state; the one in front is the active tab unless a
     /// screen (pull requests) covers the conversation. No tabs on the welcome, or before there is a repo.
     func syncSessionTabs() {
-        let repo = main.overlay == .welcome ? nil : store.activeRepo
+        let repo = main.overlay == .welcome ? nil : chat.current?.target.repo
         let states = Dictionary(activity.conversations.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         let tabs = repo.map { SessionTabs.tabs(chat.sessions.records, repo: $0.id, current: chat.sessions.currentID, states: states) } ?? []
         sessionTabs.update(tabs, active: main.overlay == nil ? chat.sessions.currentID : nil)
@@ -77,7 +77,7 @@ extension MainWindowController {
     func sessionsMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        guard let repo = store.activeRepo else { return menu }
+        guard let repo = chat.current?.target.repo else { return menu }
         let states = Dictionary(activity.conversations.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         menu.addItem(.sectionHeader(title: "Open"))
         for record in SessionTabs.open(chat.sessions.records, repo: repo.id, current: chat.sessions.currentID) {
@@ -116,18 +116,12 @@ extension MainWindowController {
         try? (([shown] + lines).joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    /// Brings a session forward, picking its repo first when another one is showing.
+    /// A legacy repo thread can be selected explicitly without switching folder tabs.
     func openSession(_ record: SessionRecord) {
-        guard let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
+        guard let repo = store.sessionLocations.first(where: { $0.id == record.repo }) else { return }
         main.reveal(.conversation)
-        store.pendingSessionID = record.id
-        if store.selectedID == record.repo {
-            showSelection()
-        } else {
-            // In front at once, so a message can follow; showSelection comes after and finds it there.
-            chat.show(session: record, repo: repo)
-            store.selectedID = record.repo
-        }
+        chat.show(session: record, repo: repo)
+        followWorkingCopy()
     }
 
     // MARK: New session
@@ -137,7 +131,14 @@ extension MainWindowController {
     /// conversation.
     func presentNewSession(parent: SessionRecord? = nil) {
         guard let window, window.attachedSheet == nil,
-              let repo = parent.flatMap({ parent in store.repos.first { $0.id == parent.repo } }) ?? store.activeRepo else { return }
+              let repo = parent.flatMap({ parent in store.sessionLocations.first { $0.id == parent.repo } }) ?? store.folder else { return }
+        if !store.repos.contains(where: { $0.id == repo.id }) {
+            main.reveal(.conversation)
+            chat.showRepo(repo)
+            chat.newSession()
+            chat.focusComposer()
+            return
+        }
         Task { @MainActor in
             let (mine, theirs) = await BranchController.load(repo)
             let local = mine.filter { !$0.isRemote }.map(\.name)
@@ -270,10 +271,10 @@ extension MainWindowController {
     }
 
     func reopenSession(_ record: SessionRecord) {
-        guard let repo = store.repos.first(where: { $0.id == record.repo }) else { return }
+        guard let repo = store.sessionLocations.first(where: { $0.id == record.repo }) else { return }
         main.reveal(.conversation)
-        if store.selectedID != repo.id { store.selectedID = repo.id }
-        DispatchQueue.main.async { self.chat.reopen(record) }
+        chat.showRepo(repo)
+        chat.reopen(record)
     }
 
     /// Asks for a new name in a sheet; an empty name gives the session back its first message as title.
@@ -324,7 +325,8 @@ extension MainWindowController {
         menu.autoenablesItems = false
         for repo in store.repos.sorted(by: { $0.name.lowercased() < $1.name.lowercased() }) {
             let state = activity.states[repo.id]?.state ?? .idle
-            let item = addAction(to: menu, repo.name) { [weak self] in self?.pickRepo(repo) }
+            let title = store.root.flatMap { ReaderPaths.relative(repo.id, to: $0.path) } ?? repo.name
+            let item = addAction(to: menu, title) { [weak self] in self?.pickRepo(repo) }
             item.state = repo.id == store.activeRepo?.id ? .on : .off
             var notes: [String] = []
             if let line = Self.menuLine(state) { notes.append(line) }
@@ -337,13 +339,16 @@ extension MainWindowController {
         if let repo = store.activeRepo {
             addAction(to: menu, "\(repo.name) Problems") { [weak self] in self?.showProblems(of: repo) }
         }
-        addAction(to: menu, "Repos Folder…") { NSApp.sendAction(#selector(AppDelegate.openWorkspace(_:)), to: nil, from: nil) }
+        addAction(to: menu, "Open File or Folder…") { NSApp.sendAction(#selector(AppDelegate.openWorkspace(_:)), to: nil, from: nil) }
         return menu
     }
 
     private func pickRepo(_ repo: Repo) {
-        main.reveal(.conversation)
         store.selectedID = repo.id
+        showTool(.files)
+        if let root = store.editorFolder, let path = ReaderPaths.relative(repo.id, to: root.id) {
+            fileTree.reveal(path)
+        }
     }
 
     /// One line on what a repo's sessions are doing, for the menu; quiet repos show their branch instead.

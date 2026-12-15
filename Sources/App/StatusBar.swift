@@ -113,10 +113,11 @@ struct StatusBarView: View {
                 StatusItem(symbol: "circle.dashed", text: text, tip: model.contextTip ?? TipDetail(text: model.contextHelp ?? "Context window in use"), label: "Context \(text) used",
                            tint: model.contextNeedsYou ? .themeAccent : nil, action: model.onContext)
             }
-            // Always there, so usage can be followed: the account's two windows, "Usage" until the CLI first reports.
-            StatusItem(symbol: "gauge.with.dots.needle.33percent", text: model.usageText,
-                       tip: model.usageTip ?? TipDetail("Plan usage", lines: [model.usageHelp ?? "Shown once Claude has replied in any session"]),
-                       label: "Plan usage \(model.usageText)", tint: model.usageNeedsYou ? .themeAccent : nil, action: model.onUsage)
+            if model.usageText != "Usage" {
+                StatusItem(symbol: "gauge.with.dots.needle.33percent", text: model.usageText,
+                           tip: model.usageTip ?? TipDetail("Plan usage", lines: [model.usageHelp ?? "Shown once Claude has replied in any session"]),
+                           label: "Plan usage \(model.usageText)", tint: model.usageNeedsYou ? .themeAccent : nil, action: model.onUsage)
+            }
             if let mode = model.permissionMode {
                 StatusItem(text: mode, tip: TipText.permissionMode(mode), label: "Permission mode \(mode)", action: model.onPermissionMode)
             }
@@ -199,18 +200,16 @@ struct StatusBarView: View {
     @ViewBuilder private var claude: some View {
         switch model.claude {
         case .waiting:
-            StatusItem(glim: .needsYou, text: "Waiting for you", tip: TipDetail("Claude is waiting for you", lines: ["A question, a plan or a permission needs your answer"], note: "Click to go to it"), label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
+            StatusItem(symbol: "questionmark.circle", text: "Waiting for you", tip: TipDetail("Claude is waiting for you", lines: ["A question, a plan or a permission needs your answer"], note: "Click to go to it"), label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
         case .waitingInView:
-            StatusItem(glim: .needsYou, text: "", tip: TipDetail("Claude is waiting for you", lines: ["The answer it needs is in the conversation in front"]), label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
+            StatusItem(symbol: "questionmark.circle", text: "", tip: TipDetail("Claude is waiting for you", lines: ["The answer it needs is in the conversation in front"]), label: "Claude is waiting for you", tint: .themeAccent, action: model.onClaude)
         case .working:
-            StatusItem(glim: .working, text: "Working", tip: TipDetail("Claude is working", lines: ["The working line above the composer says on what, and for how long"], note: "Click to go to the conversation"), label: "Claude is working", action: model.onClaude)
+            StatusItem(symbol: "ellipsis.circle", text: "Working", tip: TipDetail("Claude is working", lines: ["The working line above the composer says on what, and for how long"], note: "Click to go to the conversation"), label: "Claude is working", action: model.onClaude)
         case .review:
-            StatusItem(glim: .ready, text: "Ready for review", tip: TipDetail("Ready for review", lines: ["Claude finished; you have not read the result yet"], note: "Click to go to it"), label: "Claude finished, ready for review", action: model.onClaude)
+            StatusItem(symbol: "checkmark.circle", text: "Ready for review", tip: TipDetail("Ready for review", lines: ["Claude finished; you have not read the result yet"], note: "Click to go to it"), label: "Claude finished, ready for review", action: model.onClaude)
         case .failed:
-            StatusItem(glim: .failed, text: "Stopped", tip: TipDetail("Stopped", lines: ["The last turn ended with an error"], note: "Click to read it"), label: "Claude stopped with an error", action: model.onClaude)
-        case .ready:
-            StatusItem(glim: .quiet, text: "", tip: TipDetail("Claude is quiet", lines: ["Nothing runs in the conversation in front"]), label: "Claude is quiet", action: model.onClaude)
-        case nil:
+            StatusItem(symbol: "exclamationmark.triangle", text: "Stopped", tip: TipDetail("Stopped", lines: ["The last turn ended with an error"], note: "Click to read it"), label: "Claude stopped with an error", action: model.onClaude)
+        case .ready, nil:
             EmptyView()
         }
     }

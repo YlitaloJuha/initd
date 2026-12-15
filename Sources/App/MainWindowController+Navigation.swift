@@ -439,7 +439,7 @@ extension MainWindowController {
     func validateNavigationMenuItem(_ item: NSMenuItem) -> Bool? {
         switch item.action {
         case #selector(goToDeclaration(_:)), #selector(findUsages(_:)), #selector(showUsagesPopup(_:)):
-            return main.overlay == nil && store.selected != nil && main.visible.reader && reader.document.nameAtCaret != nil
+            return main.overlay == nil && store.editorFolder != nil && main.visible.reader && reader.document.nameAtCaret != nil
         case #selector(nextUsage(_:)), #selector(previousUsage(_:)):
             return usages.canStep
         case #selector(goToSymbol(_:)), #selector(showRecentFiles(_:)), #selector(showRecentLocations(_:)):

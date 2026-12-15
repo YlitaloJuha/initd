@@ -405,6 +405,8 @@ private final class TabItemView: NSView {
         } else if isActive {
             Theme.background.setFill()
             bounds.fill()
+            Theme.accent.setFill()
+            NSRect(x: 0, y: isFlipped ? 0 : bounds.maxY - Stroke.indicator, width: bounds.width, height: Stroke.indicator).fill()
         }
         Theme.border.setFill()
         NSRect(x: bounds.maxX - Stroke.hairline, y: 0, width: Stroke.hairline, height: bounds.height).fill()

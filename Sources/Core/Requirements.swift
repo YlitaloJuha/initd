@@ -136,13 +136,11 @@ enum WorkspaceState: Equatable {
     case noWorkspace
     /// A folder is chosen and still being scanned.
     case scanning
-    /// A folder with no git repos in it.
-    case noRepos(folder: String)
     case ready
 
     static func of(root: URL?, scanned: Bool, repoCount: Int) -> WorkspaceState {
-        guard let root else { return .noWorkspace }
+        guard root != nil else { return .noWorkspace }
         guard scanned else { return .scanning }
-        return repoCount == 0 ? .noRepos(folder: root.lastPathComponent) : .ready
+        return .ready
     }
 }

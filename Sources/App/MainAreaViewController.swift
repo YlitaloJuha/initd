@@ -1,104 +1,74 @@
 import AppKit
 import SwiftUI
 
-/// The centre island, JetBrains Air style: the repo's sessions as tabs along the top (`SessionTabStrip`), and below
-/// them the conversation, or the welcome over it before there are repos. Code is not here: the reader lives in the
-/// editor tool window on the right (`EditorViewController`), which opens when a file or diff opens and folds away
-/// when its last tab closes. Pull requests are a tool window of their own.
-///
-/// This keeps the reader-and-conversation vocabulary the rest of the window speaks (`reveal(.reader)`, `visible`,
-/// Reader Only) and passes the editor's part to the window through `editorShown` and `showEditor`.
+/// The editor owns the centre, including when there are no open documents. The right
+/// column contains the conversation and its tabs, independent of the active file.
 final class MainAreaViewController: NSViewController {
     enum Overlay: Hashable { case welcome }
-
-    let reader: ReaderViewController
-    let sessionTabs: SessionTabStrip
-    private let conversation: NSViewController
-    private let overlays: [Overlay: NSViewController]
+    let editor: EditorViewController
+    let conversation: NSViewController
+    private let welcome: NSViewController
     private let column = TabbedColumnView(fill: Theme.background)
-
-    /// Whether the session tabs show: not on the welcome, and not while there is no session to show.
     var showsSessionTabs = false {
         didSet { column.showsTop = showsSessionTabs }
     }
 
-    /// The overview screen in front, if any.
     private(set) var overlay: Overlay?
-    private(set) var visible = ReaderLayout.Visible(reader: false, conversation: true)
-    /// Called when the reader or the conversation appears or goes.
+    private(set) var visible = ReaderLayout.Visible(reader: false, conversation: false)
     var onVisibilityChange: (() -> Void)?
-    /// Whether the editor tool window shows, and a way to show or hide it. Set by the window controller.
-    var editorShown: () -> Bool = { false }
-    var showEditor: (Bool) -> Void = { _ in }
-    /// Whether the reader had tabs at the last update, so closing the last one can fold the editor away.
-    private var hadTabs = false
+    var chatShown: () -> Bool = { false }
+    var showChat: (Bool) -> Void = { _ in }
 
-    init(reader: ReaderViewController, sessionTabs: SessionTabStrip, conversation: NSViewController, overlays: [Overlay: NSViewController]) {
-        self.reader = reader
-        self.sessionTabs = sessionTabs
-        self.conversation = conversation
-        self.overlays = overlays
+    init(editor: EditorViewController, sessionTabs: SessionTabStrip, chat: NSViewController, welcome: NSViewController) {
+        self.editor = editor
+        self.welcome = welcome
+        let host = NSViewController()
+        self.conversation = host
         super.init(nibName: nil, bundle: nil)
+        host.addChild(chat)
+        let body = FrameHostView(fill: Theme.background)
+        body.host(chat.view)
+        column.top = sessionTabs
+        column.body = body
+        column.showsTop = false
+        host.view = column
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func loadView() {
-        // The conversation is held by frame, not by constraints: the composer's preferred width must not widen the
-        // island or the window (see `FrameHostView`).
-        let body = FrameHostView(fill: Theme.background)
-        addChild(conversation)
-        body.host(conversation.view)
-        for child in overlays.values {
+        let root = FrameHostView(fill: Theme.background)
+        for child in [editor, welcome] {
             addChild(child)
-            child.view.isHidden = true
-            body.host(child.view)
+            root.host(child.view)
         }
-        column.top = sessionTabs
-        column.body = body
-        column.showsTop = showsSessionTabs
-        view = column
+        welcome.view.isHidden = true
+        view = root
     }
 
-    // MARK: What shows
-
-    /// An overview screen over the conversation, or nil for the conversation.
     func show(_ overlay: Overlay?) {
         loadViewIfNeeded()
         self.overlay = overlay
-        for (kind, controller) in overlays { controller.view.isHidden = kind != overlay }
-        conversation.view.isHidden = overlay != nil
+        welcome.view.isHidden = overlay == nil
+        editor.view.isHidden = overlay != nil
         update()
     }
 
-    /// Brings the reader or the conversation into view: the reader opens the editor tool window; the conversation is
-    /// always the centre.
     func reveal(_ pane: ReaderLayout.Focus) {
-        if pane == .reader, !editorShown() { showEditor(true) }
+        if pane == .conversation, !chatShown() { showChat(true) }
         update()
     }
 
-    /// View ▸ Reader Only, now "editor beside the conversation or not": hide or show the editor tool window.
-    func toggleReaderOnly() {
-        showEditor(!editorShown())
-        update()
-    }
+    func toggleReaderOnly() { showChat(!chatShown()) }
+    var conversationHidden: Bool { !chatShown() }
 
-    /// The conversation is the centre, so it is never hidden behind the reader.
-    var conversationHidden: Bool { false }
-
-    /// Works out what shows: the reader while the editor shows and has tabs; the conversation unless a screen
-    /// covers it. Closing the last tab folds the editor away.
     func update() {
         guard isViewLoaded else { return }
-        let hasTabs = reader.hasTabs
-        if hadTabs, !hasTabs, editorShown() { showEditor(false) }
-        hadTabs = hasTabs
-        let next = ReaderLayout.Visible(reader: hasTabs && editorShown(), conversation: overlay == nil)
-        let changed = next != visible
+        let next = ReaderLayout.Visible(reader: editor.reader.hasTabs && overlay == nil, conversation: chatShown())
+        guard next != visible else { return }
         visible = next
-        if changed { onVisibilityChange?() }
+        onVisibilityChange?()
     }
 }
 
@@ -155,12 +125,12 @@ final class TabbedColumnView: NSView {
     }
 }
 
-/// The editor tool window: the reader (tabs, breadcrumb, document) and, after Split Right, a second group beside it
+/// The central editor: the reader (tabs, breadcrumb, document) and, after Split Right, a second group beside it
 /// (`EditorGroupsController`); or the ways in while no file is open.
 final class EditorViewController: NSViewController {
     let reader: ReaderViewController
     let groups: EditorGroupsController
-    private let empty = PaneHost(rootView: EditorEmptyState())
+    let scratch = EditorScratch()
 
     init(reader: ReaderViewController) {
         self.reader = reader
@@ -173,7 +143,7 @@ final class EditorViewController: NSViewController {
 
     override func loadView() {
         let root = FrameHostView(fill: Theme.background)
-        for child in [groups, empty] {
+        for child in [groups, scratch] {
             addChild(child)
             root.host(child.view)
         }
@@ -185,12 +155,15 @@ final class EditorViewController: NSViewController {
     func update() {
         guard isViewLoaded else { return }
         groups.view.isHidden = !reader.hasTabs
-        empty.view.isHidden = reader.hasTabs
+        if !reader.hasTabs, let root = reader.rootPath {
+            scratch.show(root)
+        } else {
+            scratch.view.isHidden = true
+        }
     }
 }
 
-/// The window's content, JetBrains style: a tool-window strip on each edge, the islands between them (the tool
-/// windows around the editor), and the status bar along the foot. All of it sits on the frame.
+/// A strip on each edge, the central editor and a status bar along the foot.
 final class WindowRootViewController: NSViewController {
     private let split: NSSplitViewController
     private let leftStrip: NSView
@@ -218,7 +191,7 @@ final class WindowRootViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func loadView() {
-        let root = FrostedFrame()
+        let root = FlatView(Theme.frame)
         addChild(split)
         for v in [split.view, leftStrip, rightStrip, statusBar] {
             v.translatesAutoresizingMaskIntoConstraints = false

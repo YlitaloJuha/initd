@@ -71,14 +71,15 @@ final class TokenContrastTests: XCTestCase {
         }
     }
 
-    /// Each island (the sidebar, the main area) reads as its own shape on the frame, in both appearances.
-    func testIslandsStandOutFromTheFrame() {
-        for isDark in [true, false] {
-            let frame = S.frame.value(dark: isDark)
-            for (name, island) in [("side", S.side), ("background", S.background)] {
-                XCTAssertGreaterThanOrEqual(Contrast.ratio(island.value(dark: isDark), frame), 1.2, "\(name) vs frame (\(isDark ? "dark" : "light"))")
-            }
-        }
+    func testBlackCanvasAndDividers() {
+        XCTAssertEqual(S.background.dark, 0)
+        XCTAssertEqual(S.side.dark, S.background.dark)
+        XCTAssertEqual(S.frame.dark, S.background.dark)
+        XCTAssertEqual(S.text.dark, 0xF5F5F5)
+        XCTAssertEqual(S.raised.dark, 0x111111)
+        XCTAssertEqual(S.focusRing.dark, 0x346BF1)
+        XCTAssertGreaterThanOrEqual(Contrast.ratio(S.border.dark, S.background.dark), 1.2)
+        XCTAssertGreaterThanOrEqual(Contrast.ratio(S.side.light, S.frame.light), 1.2)
     }
 
     /// The text tiers stay ordered: each step is lighter than the one above it.
@@ -120,8 +121,8 @@ final class TokenContrastTests: XCTestCase {
     /// compare them with. `testAccentVariantsKeepTheirRoles` checks what they are for instead.
     func testDerivedVariantsStayCloseToTheValuesTheyReplaced() {
         let replaced: [(Hex, Hex, String)] = [
-            // Dark: the Islands control (#393B40) a step towards the text; the hand-picked dark value went with VS Code's grey.
-            (S.controlHover, Hex(dark: 0x414348, light: 0xDADADA), "control hover"),
+            // A subtle step above the near-black control.
+            (S.controlHover, Hex(dark: 0x242424, light: 0xDADADA), "control hover"),
         ]
         for (derived, old, name) in replaced {
             for isDark in [true, false] {
@@ -138,7 +139,7 @@ final class TokenContrastTests: XCTestCase {
         for isDark in [true, false] {
             let bg = S.background.value(dark: isDark)
             func lum(_ hex: Hex) -> Double { Contrast.luminance(hex.value(dark: isDark)) }
-            XCTAssertGreaterThan(Contrast.ratio(S.accentHover.value(dark: isDark), bg), Contrast.ratio(S.accent.value(dark: isDark), bg))
+            XCTAssertLessThan(lum(S.accentHover), lum(S.accent))
             XCTAssertLessThan(lum(S.accentPressed), lum(S.accent))
             XCTAssertGreaterThan(Contrast.ratio(S.accentBorder.value(dark: isDark), bg), Contrast.ratio(S.accentWash.value(dark: isDark), bg))
             XCTAssertGreaterThan(Contrast.ratio(S.controlHover.value(dark: isDark), bg), Contrast.ratio(S.control.value(dark: isDark), bg))
@@ -166,7 +167,7 @@ final class TokenContrastTests: XCTestCase {
             let hover = S.accentHover.value(dark: isDark), pressed = S.accentPressed.value(dark: isDark)
             let side = isDark ? "dark" : "light"
             XCTAssertNotEqual(hover, accent, "hover (\(side))")
-            XCTAssertGreaterThan(Contrast.ratio(hover, background), Contrast.ratio(accent, background) * (isDark ? 1 : 0.9), "hover (\(side))")
+            XCTAssertLessThan(luminance(pressed), luminance(hover), "hover (\(side))")
             XCTAssertLessThan(luminance(pressed), luminance(accent), "pressed (\(side))")
             XCTAssertLessThan(Contrast.ratio(S.accentWash.value(dark: isDark), background), 1.25, "wash (\(side))")
             XCTAssertGreaterThan(Contrast.ratio(S.accentBorder.value(dark: isDark), background), Contrast.ratio(S.accentWash.value(dark: isDark), background), "border (\(side))")
@@ -176,6 +177,19 @@ final class TokenContrastTests: XCTestCase {
 
     func testEveryLegacyColourMapsToItsNewToken() {
         let expected: [(UInt32, Hex, Bool)] = [
+            (0xBCBEC4, S.text, false),
+            (0xDFE1E5, S.strong, false),
+            (0xA1A4AA, S.muted, false),
+            (0x909399, S.faint, false),
+            (0x5A96F7, S.accent, false),
+            (0x1E1F22, S.background, true),
+            (0x2E3034, S.raised, true),
+            (0x26282B, S.codeBackground, true),
+            (0x28395E, S.selection, true),
+            (0x393B40, S.border, true),
+            (0x4E5157, S.inputBorder, true),
+            (0x2D2F33, S.promptFill, true),
+            (0x252D3C, S.accentWash, true),
             (0x8C8C8C, S.muted, false), (0x5C5C5C, S.faint, false), (0xF08F7A, S.removed, false),
             (0x6E6E6E, S.muted, false), (0xA0A0A0, S.faint, false), (0xC2603D, S.accent, false), (0xC2391B, S.removed, false),
             (0x2F3133, S.selection, true), (0xE8E8E8, S.selection, true), (0xFAF2EF, S.accentWash, true),

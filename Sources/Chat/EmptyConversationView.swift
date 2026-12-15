@@ -113,8 +113,6 @@ struct EmptyConversationView: View {
     private var panel: some View {
         VStack(spacing: Space.m) {
             // Glim dozes until there is something to do: calm, still, no accent.
-            GlimView(state: .quiet, cell: GlimCell.empty)
-                .padding(.bottom, Space.m)
             Text(model.title)
                 .textStyle(TextStyle.title1)
                 .foregroundStyle(Color.themeStrong)
@@ -163,7 +161,7 @@ struct EmptyConversationView: View {
                 Kbd("⌘K")
                 Text("Search or ask").padding(.trailing, Space.m)
                 Kbd("⌘1")
-                Text("Project")
+                Text("Files")
             }
             .textStyle(TextStyle.caption)
             .foregroundStyle(Color.themeFaint)
