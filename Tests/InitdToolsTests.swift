@@ -76,7 +76,7 @@ final class InitdToolsTests: XCTestCase {
         XCTAssertEqual(InitdToolText.openFiles(snapshot), """
         In front: /r/src/cart.ts, cursor at line 12, column 4
         Tabs:
-        - /r/src/cart.ts (unsaved edits: read_open_file has them)
+        - /r/src/cart.ts (unsaved edits)
         - /r/README.md (preview)
         - /r/src/tax.ts (diff)
         Selected, lines 12-13:

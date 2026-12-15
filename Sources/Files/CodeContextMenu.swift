@@ -2,12 +2,11 @@ import AppKit
 
 /// The editor's right-click menu, in JetBrains' order: Claude first (Edit with Claude, Ask Claude about the lines),
 /// then going to the code (declaration, usages, rename), the clipboard, the line commands, and the file's git views.
-/// Every item is the main menu's own command, copied with its title and its keys as the keymap has them now, so the
-/// menu never disagrees with the menu bar; enabling is the main menu's too (`validateMenuItem`).
+/// Ask Claude attaches context explicitly. The other actions inherit the main menu's shortcuts.
 enum CodeContextMenu {
     /// The commands, by group; a group's missing commands (a menu bar without them) are left out.
     static let groups: [[Selector]] = [
-        [#selector(MainWindowController.editWithClaude(_:)), #selector(MainWindowController.focusComposer(_:))],
+        [#selector(MainWindowController.editWithClaude(_:)), #selector(MainWindowController.askAboutReader(_:))],
         [#selector(MainWindowController.goToDeclaration(_:)), #selector(MainWindowController.findUsages(_:)),
          #selector(MainWindowController.renameSymbol(_:))],
         [#selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:))],
@@ -15,11 +14,6 @@ enum CodeContextMenu {
          #selector(MainWindowController.selectAllOccurrences(_:))],
         [#selector(MainWindowController.toggleBlame(_:)), #selector(MainWindowController.showFileHistory(_:)),
          #selector(MainWindowController.splitEditorRight(_:))],
-    ]
-
-    /// Titles that read better here than the menu bar's, where the item sits among others that explain it.
-    private static let titles: [Selector: String] = [
-        #selector(MainWindowController.focusComposer(_:)): "Ask Claude",
     ]
 
     static func menu() -> NSMenu {
@@ -35,8 +29,11 @@ enum CodeContextMenu {
 
     /// A copy of the main menu's item for `action`: its title, keys and tag, sent up the responder chain.
     private static func item(_ action: Selector) -> NSMenuItem? {
+        if action == #selector(MainWindowController.askAboutReader(_:)) {
+            return NSMenuItem(title: "Ask Claude About Selection or File", action: action, keyEquivalent: "")
+        }
         guard let source = find(action, in: NSApp.mainMenu) else { return nil }
-        let item = NSMenuItem(title: titles[action] ?? source.title, action: action, keyEquivalent: source.keyEquivalent)
+        let item = NSMenuItem(title: source.title, action: action, keyEquivalent: source.keyEquivalent)
         item.keyEquivalentModifierMask = source.keyEquivalentModifierMask
         item.tag = source.tag
         // Line commands only hold their keys while the editor has the keyboard (`MainMenu.editorKeys`); a menu

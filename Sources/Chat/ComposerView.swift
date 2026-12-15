@@ -7,6 +7,29 @@ import AppKit
 /// first). The owner keeps every value per conversation and sets it here; the `on…` closures report the user's choices.
 final class ComposerView: NSView, NSTextViewDelegate {
     var onSend: ((String) -> Void)?
+    var onRules: (() -> Void)?
+    var onCouncil: (() -> Void)?
+    var onShareEditor: (() -> Void)?
+    private let guidanceRow = NSStackView()
+    private lazy var rulesChip = ControlChip(title: "Folder rules", symbol: "text.badge.checkmark", menu: false, target: self, action: #selector(editRules))
+    private lazy var councilChip = ControlChip(title: "Ask Codex", symbol: "bubble.left.and.bubble.right", menu: false, target: self, action: #selector(askCouncil))
+
+    @objc private func editRules() { onRules?() }
+    @objc private func askCouncil() { onCouncil?() }
+
+    func updateGuidance(rules: FolderRules?, council: String?, approved: Bool) {
+        guidanceRow.isHidden = rules == nil
+        let enabled = rules?.active.isEmpty == false
+        rulesChip.title = enabled ? "Rules on" : rules?.text.isEmpty == false ? "Rules paused" : "Folder rules"
+        rulesChip.isOn = enabled
+        rulesChip.toolTip = enabled ? rules?.text : "Repeat instructions on every chat message in this folder"
+        rulesChip.setAccessibilityLabel(rulesChip.title)
+        councilChip.isHidden = council == nil
+        councilChip.title = council ?? "Ask Codex"
+        councilChip.accentOverride = approved ? Theme.added : nil
+        councilChip.setAccessibilityLabel(councilChip.title)
+        councilChip.toolTip = "Review the last answer with Codex in a separate session"
+    }
 
     var placeholder: String {
         get { textView.placeholder }
@@ -151,7 +174,12 @@ final class ComposerView: NSView, NSTextViewDelegate {
         // Narrow panes truncate the model's name before anything is pushed out of the row.
         modelChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let stack = NSStackView(views: [queueView, commandList, chipRow, scrollView, controlRow])
+        guidanceRow.orientation = .horizontal
+        guidanceRow.edgeInsets = NSEdgeInsets(top: Space.xs, left: Space.s, bottom: 0, right: Space.s)
+        guidanceRow.setViews([rulesChip], in: .leading)
+        guidanceRow.setViews([councilChip], in: .trailing)
+        guidanceRow.isHidden = true
+        let stack = NSStackView(views: [queueView, guidanceRow, commandList, chipRow, scrollView, controlRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 0
@@ -172,6 +200,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
             commandList.widthAnchor.constraint(equalTo: stack.widthAnchor),
             queueView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             chipRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            guidanceRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             controlRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             textHeight,
         ])
@@ -400,6 +429,8 @@ final class ComposerView: NSView, NSTextViewDelegate {
     func plusMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        MenuChoice.add(to: menu, title: "Share editor snapshot") { [weak self] in self?.onShareEditor?() }
+            .subtitle = "Open tabs and active selection for one message"
         MenuChoice.add(to: menu, title: "Attach files or pictures…") { [weak self] in self?.chooseFiles(pin: false) }
             .subtitle = "Sent with the next message"
         MenuChoice.add(to: menu, title: "Pin a file or folder…") { [weak self] in self?.chooseFiles(pin: true) }
@@ -577,6 +608,7 @@ private final class MenuChoice: NSObject {
 final class ControlChip: NSButton {
     var isOn = false { didSet { setAccessibilityValue(isOn ? "On" : "Off"); needsDisplay = true } }
     var isChosen = false { didSet { needsDisplay = true } }
+    var accentOverride: NSColor? { didSet { needsDisplay = true } }
     override var title: String { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
     private let symbol: NSImage?
     private let showsChevron: Bool
@@ -628,7 +660,7 @@ final class ControlChip: NSButton {
             Theme.hover.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: Radius.s, yRadius: Radius.s).fill()
         }
-        let colour = isOn ? Theme.strong : (hovering || isChosen) ? Theme.text : Theme.muted
+        let colour = accentOverride ?? (isOn ? Theme.strong : (hovering || isChosen) ? Theme.text : Theme.muted)
         var x = Space.s
         if let symbol {
             tinted(symbol, colour).draw(in: pixelAligned(NSRect(x: x, y: (bounds.height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height)))

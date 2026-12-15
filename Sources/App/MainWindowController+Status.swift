@@ -115,15 +115,23 @@ extension MainWindowController {
 
     // MARK: The reader's file
 
-    /// "Ask Claude" and ⌘L from the reader: the file (and the selected lines) go with the next message as a chip,
-    /// by path, instead of being pasted into the text. Any other prefix is put in the text as before.
+    /// Only the editor's explicit Ask Claude actions attach the file or a frozen selection.
+    @objc func askAboutReader(_ sender: Any?) {
+        reader.askAboutActive()
+    }
+
     func attachFromReader(_ prefix: String) {
         guard let reference = TurnContext.readerReference(prefix), let root = reader.rootPath ?? store.activeRepo?.url.path else {
             chat.previewComposer(prefix)
             return
         }
         let path = reference.path.hasPrefix("/") ? reference.path : (root as NSString).appendingPathComponent(reference.path)
-        chat.attach(ContextItem(kind: .file, value: path, title: (path as NSString).lastPathComponent, lines: reference.lines))
+        var item = ContextItem(kind: .file, value: path, title: (path as NSString).lastPathComponent, lines: reference.lines)
+        if let lines = reference.lines, reader.active?.path == path, let repo = reader.repo,
+           let selection = reader.toolSnapshot(of: repo).selection, selection.lines == lines {
+            item.excerpt = selection.text
+        }
+        chat.attach(item)
     }
 }
 

@@ -288,11 +288,13 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     /// Lets go of a conversation whose process has ended (ChatViewController+History.swift); the next `show` of its
     /// target makes a new one.
     func drop(_ conversation: Conversation) {
+        conversation.council?.cancel()
         conversations[conversation.target.id] = nil
         if current === conversation { current = nil }
     }
 
     func terminateAll() {
+        for conversation in conversations.values { conversation.council?.cancel() }
         conversations.values.forEach(save)
         ClaudeSession.terminateAll(conversations.values.map(\.session))
     }
@@ -375,6 +377,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     }
 
     func refresh() {
+        refreshGuidance()
         let running = current?.isRunning ?? false
         sendButton.isStop = running
         composer.isEnabled = current != nil

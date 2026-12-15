@@ -182,6 +182,7 @@ extension ChatViewController {
 
     private func finish(_ conversation: Conversation, error: String?, footer: TurnFooter?) {
         conversation.remoteGranted = false
+        conversation.sentExtras = TurnExtras()
         conversation.isRunning = false
         conversation.pendingAnswer = nil
         conversation.stopRequested = false

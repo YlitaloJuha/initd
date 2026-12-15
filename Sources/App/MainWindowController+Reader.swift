@@ -110,6 +110,8 @@ extension MainWindowController {
     /// The reader's part of `validateMenuItem`; nil for items that are not the reader's.
     func validateReaderMenuItem(_ item: NSMenuItem) -> Bool? {
         switch item.action {
+        case #selector(askAboutReader(_:)):
+            return readerInView && reader.active != nil
         case #selector(closeReaderTab(_:)):
             if let key = NSApp.keyWindow, key !== window { return true }
             return readerInView

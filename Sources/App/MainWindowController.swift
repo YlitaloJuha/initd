@@ -510,6 +510,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self?.readerLanguage = language
             self?.updateFileStatus()
         }
+        chat.composer.onShareEditor = { [weak self] in
+            guard let self, let conversation = self.chat.current, let folder = self.store.editorFolder,
+                  self.reader.repo?.id == folder.id, conversation.target.workingCopy.path == folder.id else { return }
+            let panes = self.editor.groups.groups.enumerated().map { index, group in
+                var snapshot = group.toolSnapshot(of: folder).relative(to: folder.id)
+                if group !== self.reader { snapshot.selection = nil; snapshot.cursor = nil }
+                let heading = "Pane \(index + 1)" + (group === self.reader ? " (focused)" : "")
+                return heading + "\n" + InitdToolText.openFiles(snapshot)
+            }
+            var item = ContextItem(kind: .quote, value: panes.joined(separator: "\n\n"), title: "Editor snapshot")
+            item.editorSnapshot = true
+            conversation.attachments.removeAll(where: \.editorSnapshot)
+            self.chat.attach(item)
+        }
         reader.onAsk = { [weak self] prefix in
             guard let self else { return }
             self.main.reveal(.conversation)
@@ -631,12 +645,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         browser.reload()
     }
 
-    /// Session ▸ Message Claude (⌘L). With lines of code selected in the reader, the message starts by pointing
-    /// at them ("About `src/cart.ts:4-7`: "), so Claude gets the exact place rather than pasted text.
+    /// Moving focus never shares a file or selection.
     @objc func focusComposer(_ sender: Any?) {
-        let prefix = reader.messagePrefix()
         main.reveal(.conversation)
-        if let prefix { attachFromReader(prefix) }
         chat.focusComposer()
     }
 

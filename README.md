@@ -33,11 +33,40 @@ Open Chat with ⌘3 or the embedded browser with ⌘5. Both use the right panel.
   `file:line` in output and in the conversation is a link. Errors from a run show in the editor and in Problems (F2).
   A run's localhost server opens in the side browser.
 - **Git.** The branch menu and Commit panel operate on one working copy at a time.
-- **Claude knows initd.** Every session gets initd's own tools over MCP. With them Claude can:
-  - see what you have open (unsaved edits, the cursor and the selection);
+- **Claude and MCP.** With initd’s tools, Claude can
+  - read an editor snapshot you attach or an unsaved file you explicitly share or pin;
   - run scripts in the Run window and read their output;
   - open files for you;
   - read the repo checks.
+
+## Chat in a folder session
+
+**Keep a standing instruction.** Open Chat (⌘3), click **Folder rules**, then **Use example** or write your own.
+Choose **Save and enable**. For example, a folder with two services might use this rule.
+
+> Follow AGENTS.md and the agreed architecture. Keep persistence in the existing repository layer.
+> If the plan needs to change, explain the blocker and ask first. Run the relevant tests before claiming success.
+
+**Rules on** means initd adds the text once to each ordinary outgoing chat message, including follow-ups
+and messages steered into a running turn. Queued messages keep the rules in effect when submitted. The
+rule is stored locally for this folder across launches and chats. Use **Save paused** to keep it without
+sending it, or clear the text and choose **Clear rules**. Leave out secrets. The text uses context on
+each turn and guides the model without enforcing compliance. Disabling it cannot retract earlier messages.
+Slash commands, approval responses and the model’s own output stay unchanged.
+
+**Choose the subject.** ⌘L focuses Chat. To ask about specific code, select it and click **Ask Claude**
+in the editor. The removable chip holds the exact text at attachment time, including unsaved edits.
+With no selection, this action shares the file by path. **+ → Share editor snapshot** captures both panes’
+tabs, the active cursor and the focused selection for that message’s MCP request. Ordinary prompts omit
+that snapshot. The CLI keeps its usual access to the folder on disk.
+
+**Get a second opinion.** Click **Ask Codex** after a completed Claude answer. Edit the brief, which
+starts with the latest question, final answer and currently enabled rules. Include any evidence you want
+checked. Confirm **Ask Codex** to start a separate read-only review using your signed-in Codex CLI and its
+allowance. You can continue working or stop the review. Open the result to see the reasoning behind
+**Codex agrees**, **Codex has concerns** or **Needs context**. **Draft feedback** adds an editable follow-up
+to the composer. You decide whether to send it. An earlier review stays tied to the original question.
+Dismiss it to review a newer answer.
 
 ## initd, VS Code and JetBrains IDEs
 
@@ -56,7 +85,7 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Inline edit on a selection, shown as a diff | ✅ ⌘I | ✅ ⌘I | ✅ |
 | Accept or revert each change Claude made | ✅ | ✅ | ✅ |
 | Rewind a turn's file changes | ✅ | ✅ | 🟡 |
-| Agent sees open files, unsaved edits and selection | ✅ | ✅ | ✅ |
+| Agent sees open files, unsaved edits and selection | ✅ Explicit sharing | ✅ | ✅ |
 | Agent runs scripts in a visible Run window | ✅ | 🟡 terminal | 🟡 |
 | Git rules enforced in code, not prompt | ✅ | ❌ | ❌ |
 | Inline completions as you type | — Claude writes | ✅ | ✅ |

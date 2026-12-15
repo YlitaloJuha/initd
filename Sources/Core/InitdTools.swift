@@ -41,10 +41,9 @@ enum InitdTool: String, CaseIterable {
     var summary: String {
         switch self {
         case .openFiles:
-            return "The files the user has open in initd's editor: every tab, the one in front, the cursor and the selected "
-                + "text, and which tabs have unsaved edits. Use it when the user says \"this file\", \"here\" or \"what I have open\"."
+            return "Read the editor snapshot explicitly attached to this message. Never guess the subject from editor focus."
         case .readOpenFile:
-            return "A file's text as it is open in initd's editor, unsaved edits included (Read gives what is on disk). "
+            return "Text from an explicitly shared buffer or the saved file on disk. "
                 + "Lines are numbered; give from_line and to_line for part of a long file."
         case .openFile:
             return "Opens a file in initd's editor, behind the tab the user is reading, marked so they see it is new. "
@@ -192,7 +191,7 @@ enum InitdToolText {
             var notes: [String] = []
             if tab.kind != "file" { notes.append(tab.kind) }
             if tab.preview { notes.append("preview") }
-            if tab.unsaved { notes.append("unsaved edits: read_open_file has them") }
+            if tab.unsaved { notes.append("unsaved edits") }
             if tab.changedOnDisk { notes.append("changed or opened since the user last looked at it") }
             lines.append("- \(tab.path)" + (notes.isEmpty ? "" : " (\(notes.joined(separator: "; ")))"))
         }

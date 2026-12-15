@@ -22,9 +22,9 @@ extension ChatViewController {
         }
     }
 
-    func enqueue(_ text: String, remote: Bool, in conversation: Conversation) {
-        conversation.queue.enqueue(text, remote: remote)
-        refreshQueue()
+    func enqueue(_ text: String, remote: Bool, in conversation: Conversation, extras: TurnExtras? = nil) {
+        conversation.queue.enqueue(text, remote: remote, extras: extras ?? captureExtras(text, in: conversation))
+        refreshComposerControls()
     }
 
     /// Puts the conversation in front's queue into the composer's rows.
@@ -42,7 +42,10 @@ extension ChatViewController {
             case .waiting where conversation.isRunning: action = canSteer && MessageQueue.canSteer(item) ? .steer : .none
             case .waiting: action = .send
             }
-            return QueueView.Row(id: item.id, label: MessageQueue.label(for: item, held: queue.held), action: action)
+            var label = MessageQueue.label(for: item, held: queue.held)
+            if !item.extras.rules.isEmpty { label += " · Rules" }
+            if !item.extras.attachments.isEmpty { label += " · Attached" }
+            return QueueView.Row(id: item.id, label: label, action: action)
         }
     }
 
@@ -56,9 +59,9 @@ extension ChatViewController {
 
     private func steerQueued(_ id: String) {
         guard let conversation = current, conversation.isRunning, let item = conversation.queue.steer(id) else { return }
-        // Written raw: pins and attachments wait for the next message the app sends as a turn.
-        if conversation.session.send(item.text, uuid: item.id) != nil {
-            conversation.prompts.append(SentPrompt(uuid: item.id, text: item.text))
+        let message = item.extras.applyingRules(to: item.text)
+        if conversation.session.send(message, uuid: item.id) != nil {
+            conversation.prompts.append(SentPrompt(uuid: item.id, text: message))
         } else {
             conversation.queue.dropped(id)
         }
@@ -68,7 +71,7 @@ extension ChatViewController {
     private func sendQueued(_ id: String) {
         guard let conversation = current, !conversation.isRunning, let item = conversation.queue.remove(id) else { return }
         refreshQueue()
-        send(item.text, remote: item.remote)
+        send(item.text, remote: item.remote, extras: item.extras)
     }
 
     private func removeQueued(_ id: String) {
@@ -89,6 +92,7 @@ extension ChatViewController {
     private func editQueued(_ id: String) {
         guard let conversation = current, let item = conversation.queue.remove(id) else { return }
         composer.text = composer.text.isEmpty ? item.text : composer.text + "\n" + item.text
+        for attachment in item.extras.attachments { attach(attachment) }
         refreshQueue()
         focusComposer()
     }
@@ -96,6 +100,7 @@ extension ChatViewController {
     private func takeBackQueued() -> Bool {
         guard let conversation = current, let item = conversation.queue.takeBack() else { return false }
         composer.text = item.text
+        for attachment in item.extras.attachments { attach(attachment) }
         refreshQueue()
         return true
     }
@@ -119,7 +124,7 @@ extension ChatViewController {
             // After the result's other handlers (usage, review) have seen the turn end.
             DispatchQueue.main.async { [weak self, weak conversation] in
                 guard let self, let conversation else { return }
-                self.send(item.text, remote: item.remote, in: conversation)
+                self.send(item.text, remote: item.remote, in: conversation, extras: item.extras)
             }
             return true
         }
@@ -139,7 +144,7 @@ extension ChatViewController {
         if next === current { refreshQueue() }
         DispatchQueue.main.async { [weak self, weak next] in
             guard let self, let next else { return }
-            self.send(item.text, remote: item.remote, in: next)
+            self.send(item.text, remote: item.remote, in: next, extras: item.extras)
         }
     }
 

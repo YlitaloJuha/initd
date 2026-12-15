@@ -19,7 +19,7 @@ extension ChatViewController {
     /// `remote` marks a turn the user started with the Push or Pull Request button. While Claude works the message
     /// is queued instead (ChatViewController+Queue.swift). `conversation` is the one in front unless given: a queued
     /// message goes out in its own conversation, which may be in the background by then.
-    func send(_ text: String, remote: Bool = false, in target: Conversation? = nil) {
+    func send(_ text: String, remote: Bool = false, in target: Conversation? = nil, extras queued: TurnExtras? = nil) {
         guard let conversation = target ?? current else { return }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
@@ -34,8 +34,9 @@ extension ChatViewController {
             perform(.ownWords(prompt), in: conversation)
             return
         }
+        let extras = queued ?? captureExtras(prompt, in: conversation)
         guard !conversation.isRunning else {
-            enqueue(prompt, remote: remote, in: conversation)
+            enqueue(prompt, remote: remote, in: conversation, extras: extras)
             return
         }
         // Sessions in the repo's own folder take turns: this one waits while another works there.
@@ -43,13 +44,13 @@ extension ChatViewController {
         if let blocker = SessionOrder.blocking(conversation.target.id, workingCopy: conversation.target.workingCopy.path,
                                                readOnly: conversation.target.isReadOnly, running: running),
            let other = conversations[blocker] {
-            enqueue(prompt, remote: remote, in: conversation)
+            enqueue(prompt, remote: remote, in: conversation, extras: extras)
             add(.note(kind: .info, text: "Waits for “\(other.record.displayTitle)” to finish: sessions in the repo's own folder take turns. "
                 + "A session on its own branch runs beside them."), to: conversation, forceScroll: conversation === current)
             return
         }
         // A slash command goes out alone; what was pinned waits for the next real message.
-        let outgoing = prompt.hasPrefix("/") ? nil : outgoingContext(for: conversation)
+        let outgoing = prompt.hasPrefix("/") ? nil : outgoingContext(for: conversation, extras: extras)
         append(prompt + "\n", ChatStyle.prompt, to: conversation, forceScroll: true)
         // The first real message names the session and makes it more than a draft; saved at once, so the session
         // is on disk even if the app quits mid-turn.
@@ -72,10 +73,11 @@ extension ChatViewController {
             message = undone + "\n\n" + message
             conversation.undoContext = nil
         }
+        message = extras.applyingRules(to: message)
+        conversation.sentExtras = extras
         if let outgoing {
             conversation.announced = outgoing.announced
             links.setAnnounced?(outgoing.announced, conversation.target.id)
-            conversation.attachments = []
         }
         stateChanged(conversation)
         refreshComposerControls()
@@ -146,21 +148,21 @@ extension ChatViewController {
 
     /// The `<context>` block for the next message, the words for the transcript, and what counts as announced once it
     /// is sent. Nil block when nothing changed.
-    private func outgoingContext(for conversation: Conversation) -> (block: String?, summary: [String], announced: Set<String>) {
-        let sources = chipSources(for: conversation)
-        var added: [ContextItem] = []
-        var removed: [String] = []
-        for source in sources {
-            switch source {
-            case .pin(let pin): added.append(pin.contextItem)
-            case .attachment(let index): added.append(conversation.attachments[index])
-            case .unpinned(let key): removed.append(key)
-            }
-        }
-        let pinKeys = Set(pins(of: conversation).map(\.contextItem.key))
-        let block = TurnContext.render(added: added, removed: removed, repoRoot: conversation.target.workingCopy.path)
-        let summary = sources.map { describe($0, in: conversation) }
-        return (block, summary, pinKeys)
+    private func outgoingContext(for conversation: Conversation, extras: TurnExtras) -> (block: String?, summary: [String], announced: Set<String>) {
+        let pins = pins(of: conversation).map(\.contextItem)
+        let delta = TurnContext.delta(announced: announced(in: conversation), pins: pins)
+        let added = delta.added + extras.attachments
+        let block = TurnContext.render(added: added, removed: delta.removed, repoRoot: conversation.target.workingCopy.path)
+        var summary = added.map(\.chipText) + delta.removed.map { "unpinned " + Self.unpinnedName($0) }
+        if !extras.rules.isEmpty { summary.append("Folder rules") }
+        return (block, summary, Set(pins.map(\.key)))
+    }
+
+    func captureExtras(_ prompt: String, in conversation: Conversation) -> TurnExtras {
+        guard !prompt.hasPrefix("/") else { return TurnExtras() }
+        let extras = TurnExtras(rules: conversation.rules.active, attachments: conversation.attachments)
+        conversation.attachments = []
+        return extras
     }
 
     /// The pins of a conversation, or none when the window has not said how to find them.
@@ -188,14 +190,6 @@ extension ChatViewController {
         return newPins + attachments + delta.removed.map(ChipSource.unpinned)
     }
 
-    private func describe(_ source: ChipSource, in conversation: Conversation) -> String {
-        switch source {
-        case .pin(let pin): return pin.contextItem.chipText
-        case .attachment(let index): return conversation.attachments[index].chipText
-        case .unpinned(let key): return "unpinned " + Self.unpinnedName(key)
-        }
-    }
-
     private static func unpinnedName(_ key: String) -> String {
         let value = key.split(separator: ":", maxSplits: 1).last.map(String.init) ?? key
         if key.hasPrefix("file:") { return (value.split(separator: "#").first.map(String.init).map { ($0 as NSString).lastPathComponent }) ?? value }
@@ -214,6 +208,8 @@ extension ChatViewController {
 
     /// Hooks the composer's controls up; called once by the window.
     func wireComposer() {
+        composer.onRules = { [weak self] in self?.showFolderRules() }
+        composer.onCouncil = { [weak self] in self?.showCouncil() }
         composer.onModelChange = { [weak self] id in self?.chooseModel(id) }
         composer.onEffortChange = { [weak self] level in self?.chooseEffort(level) }
         composer.onRemoveChip = { [weak self] index in self?.removeChip(index) }
@@ -231,6 +227,7 @@ extension ChatViewController {
 
     /// Puts the conversation in front's model, effort, chips and commands into the composer.
     func refreshComposerControls() {
+        refreshGuidance()
         guard let conversation = current else {
             composer.chips = []
             return
@@ -256,6 +253,10 @@ extension ChatViewController {
         case .attachment(let index):
             let item = conversation.attachments[index]
             let kind: ComposerView.Chip.Kind = item.kind == .file ? .file : item.kind == .page ? .page : .quote
+            if item.editorSnapshot { return ComposerView.Chip(kind: .quote, title: item.chipText, help: "Open tabs and active selection captured for this message only") }
+            if let excerpt = item.excerpt {
+                return ComposerView.Chip(kind: .file, title: item.chipText, help: "Frozen selection\n" + String(excerpt.prefix(500)))
+            }
             let what = item.lines.map { "Lines \(TurnContext.lines($0)) of \(TurnContext.path(item.value, root: conversation.target.workingCopy.path))" }
                 ?? TurnContext.path(item.value, root: conversation.target.workingCopy.path)
             return ComposerView.Chip(kind: kind, title: item.chipText, help: what + ", sent with the next message by path")

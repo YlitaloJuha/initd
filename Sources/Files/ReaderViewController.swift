@@ -376,9 +376,9 @@ final class ReaderViewController: NSViewController {
 
     var activeIsPreview: Bool { state.active?.isPreview ?? false }
 
-    /// "About `src/cart.ts:4-7`: " when lines of code are selected in the reader and it has focus; else nil.
+    /// "About `src/cart.ts:4-7`: " for the explicit Ask Claude action, even after focus moves to the button.
     func messagePrefix() -> String? {
-        guard document.hasFocus, let tab = state.active, tab.kind == .file, let lines = document.selectedLines else { return nil }
+        guard let tab = state.active, loaded?.id == tab.id, tab.kind == .file, let lines = document.selectedLines else { return nil }
         let where_ = lines.count == 1 ? "\(lines.lowerBound)" : "\(lines.lowerBound)-\(lines.upperBound)"
         return "About `\(relativePath(tab.path)):\(where_)`: "
     }
@@ -797,7 +797,7 @@ final class ReaderViewController: NSViewController {
         return menu
     }
 
-    private func askAboutActive() {
+    func askAboutActive() {
         guard let tab = state.active else { return }
         onAsk?(messagePrefix() ?? "About `\(relativePath(tab.path))`: ")
     }

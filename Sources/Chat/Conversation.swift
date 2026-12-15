@@ -136,6 +136,9 @@ final class Conversation {
     var taskSummary: String?
     /// One-off attachments for the next message (a file and lines from the reader); shown as chips, removable.
     var attachments: [ContextItem] = []
+    var sentExtras = TurnExtras()
+    var council: CouncilReview?
+    var rules: FolderRules { FolderRules.load(target.repo.id) }
     /// The pins this Claude session has been told about (`ContextItem.key`); nil until first needed.
     var announced: Set<String>?
 

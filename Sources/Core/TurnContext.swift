@@ -14,6 +14,9 @@ struct ContextItem: Equatable, Hashable {
     var lines: ClosedRange<Int>?
     /// For a quote: stable per quote, so the same quote keeps its id when sent again.
     var quoteID: String?
+    /// Explicit, removable context. A selection freezes at attachment time.
+    var excerpt: String?
+    var editorSnapshot = false
 
     init(kind: Kind, value: String, title: String, lines: ClosedRange<Int>? = nil, quoteID: String? = nil) {
         self.kind = kind
@@ -35,6 +38,7 @@ struct ContextItem: Equatable, Hashable {
 
     /// "cart.ts:12-14", "CI run 88213", "“Tests never sleep…”": the chip's text.
     var chipText: String {
+        if editorSnapshot { return "Editor snapshot" }
         switch kind {
         case .file: return (value as NSString).lastPathComponent + (lines.map { ":" + TurnContext.lines($0) } ?? "")
         case .page: return title
@@ -46,8 +50,8 @@ struct ContextItem: Equatable, Hashable {
 }
 
 /// The `<context>` block that comes first in a user message when what Claude should know about has changed: new
-/// pins, removed pins, and one-off attachments. Files go by path, never their contents, so Claude reads them when it
-/// needs to; quotes go inline, wrapped so their text cannot pass for the app's own words. The request comes last.
+/// pins, removed pins and one-off attachments. Full files go by path. Explicit selections include the captured
+/// excerpt. Editor snapshots are retrieved on request through MCP. The request comes last.
 enum TurnContext {
     /// Quotes longer than this are cut, as pinning already does.
     static let quoteLimit = 1200
@@ -65,7 +69,7 @@ enum TurnContext {
     static func render(added: [ContextItem], removed: [String] = [], repoRoot: String?) -> String? {
         guard !added.isEmpty || !removed.isEmpty else { return nil }
         var lines: [String] = ["<context>"]
-        for item in added where item.kind != .quote {
+        for item in added where item.kind != .quote && item.excerpt == nil {
             switch item.kind {
             case .file:
                 let range = item.lines.map { " lines=\"\(self.lines($0))\"" } ?? ""
@@ -77,7 +81,20 @@ enum TurnContext {
                 break
             }
         }
+        for item in added where item.excerpt != nil {
+            let code = item.excerpt ?? ""
+            let revision = String(OneShot.digest([code]).prefix(10))
+            let file = escape(path(item.value, root: repoRoot))
+            let label = item.lines.map(Self.lines) ?? ""
+            lines.append("<selection path=\"\(file)\" lines=\"\(label)\" revision=\"\(revision)\">")
+            lines.append(JSONValue.string(code).json.replacingOccurrences(of: "<", with: "\\u003c"))
+            lines.append("</selection>")
+        }
         for item in added where item.kind == .quote {
+            if item.editorSnapshot {
+                lines.append("<editor_snapshot tool=\"open_files\"/>")
+                continue
+            }
             let id = item.quoteID ?? shortID(item.value)
             let from = item.title.isEmpty ? "" : " from=\"\(escape(item.title))\""
             let text = String(item.value.prefix(quoteLimit)).replacingOccurrences(of: "</pasted", with: "<\\/pasted")

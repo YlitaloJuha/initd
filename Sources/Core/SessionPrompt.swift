@@ -54,8 +54,9 @@ enum SessionAssembler {
         if tools {
             let text = "# initd\n"
                 + "The user reads this session in initd. Its tools (mcp__initd__*) show what they have open in its editor, "
-                + "unsaved edits included, and run the repo's scripts in its Run window, where they watch. When the user "
-                + "says \"this file\", \"here\" or \"what I have open\", look with open_files first. Start servers and "
+                + "when explicitly shared. Resolve ambiguous references from the conversation. If a function or file is unclear, "
+                + "ask which one. Never infer the subject from the active tab. Use open_files only for an attached editor snapshot. "
+                + "A selection is frozen at attachment time. Prefer it over a later disk version. Start servers and "
                 + "other long-running commands with run, not Bash in the background: the user sees each in its own tab, "
                 + "can stop it, and its localhost address opens in initd's browser. Open a file for them only when it "
                 + "helps them follow along."

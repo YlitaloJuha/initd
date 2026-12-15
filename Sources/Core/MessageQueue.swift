@@ -16,6 +16,7 @@ struct MessageQueue: Equatable {
         /// A turn started by the Push or Pull Request button: its grant applies only to the turn this message starts.
         let remote: Bool
         var state: State = .waiting
+        var extras = TurnExtras()
     }
 
     enum State: Equatable {
@@ -50,10 +51,10 @@ struct MessageQueue: Equatable {
 
     /// Adds a message to the end of the list. Nil for an empty message.
     @discardableResult
-    mutating func enqueue(_ text: String, remote: Bool = false, id: String = UUID().uuidString.lowercased()) -> Item? {
+    mutating func enqueue(_ text: String, remote: Bool = false, extras: TurnExtras = TurnExtras(), id: String = UUID().uuidString.lowercased()) -> Item? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let item = Item(id: id, text: trimmed, remote: remote)
+        let item = Item(id: id, text: trimmed, remote: remote, extras: extras)
         items.append(item)
         return item
     }
@@ -74,7 +75,7 @@ struct MessageQueue: Equatable {
     /// Whether a message may be steered into a running turn. Slash commands run alone, and a Push or Pull Request
     /// message carries a grant meant for a turn of its own.
     static func canSteer(_ item: Item) -> Bool {
-        item.state == .waiting && !item.remote && !item.text.hasPrefix("/")
+        item.state == .waiting && !item.remote && item.extras.attachments.isEmpty && !item.text.hasPrefix("/")
     }
 
     /// Marks a waiting message as written to the CLI. Returns it, to be written under its id.

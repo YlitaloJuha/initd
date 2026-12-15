@@ -26,13 +26,19 @@ extension MainWindowController {
 
         switch tool {
         case .openFiles:
-            let snapshot = reader.toolSnapshot(of: repo).relative(to: ReaderPaths.normal(folder.path))
-            return MCPToolResult(text: InitdToolText.openFiles(snapshot))
+            guard let snapshot = conversation.sentExtras.editorSnapshot else {
+                return .error("No editor snapshot was shared. Use the conversation or ask which file the user means.")
+            }
+            return MCPToolResult(text: snapshot)
 
         case .readOpenFile:
             guard let path = resolve("path") else { return .error("Give path.") }
             let from = arguments["from_line"]?.int, to = arguments["to_line"]?.int
             if let open = reader.openText(path) {
+                let pins = chat.links.pins?(conversation.target.id).map(\.contextItem) ?? []
+                if open.unsaved && !conversation.sentExtras.sharesBuffer(path, pins: pins) {
+                    return .error("Unsaved text was not shared. Ask the user to attach the file or a selection.")
+                }
                 return MCPToolResult(text: InitdToolText.numbered(open.text, path: path, unsaved: open.unsaved, from: from, to: to))
             }
             let text = await Task.detached(priority: .userInitiated) { () -> String? in
