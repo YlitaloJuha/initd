@@ -69,7 +69,12 @@ final class SlashCommandsTests: XCTestCase {
 
     func testAnotherAgentBringsItsOwnList() {
         XCTAssertEqual(AgentCommands.forAgent("claude").agent, "claude")
-        let unknown = AgentCommands.forAgent("codex")
+        let codex = AgentCommands.forAgent("codex")
+        XCTAssertEqual(codex.action(for: "/model"), .modelMenu)
+        XCTAssertEqual(codex.action(for: "/plan"), .planFirst)
+        XCTAssertEqual(codex.action(for: "/new"), .newSession)
+        XCTAssertFalse(codex.appCommands.contains("rewind"))
+        let unknown = AgentCommands.forAgent("unregistered")
         XCTAssertEqual(unknown.action(for: "/model"), .pass, "an agent initd doesn't know: everything goes to it")
         XCTAssertEqual(unknown.action(for: "/permissions"), .pass)
         XCTAssertTrue(unknown.appCommands.isEmpty)

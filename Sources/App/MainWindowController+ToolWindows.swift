@@ -174,7 +174,7 @@ extension MainWindowController {
     /// Puts a layout on screen: each side's panel shows its tool, or folds away when it has none.
     private func applyToolWindows(_ layout: ToolWindowLayout, animate: Bool) {
         if let left = layout[.left], let mode = Self.mode(for: left), store.mode != mode { store.mode = mode }
-        if layout.isShown(.chat) { RequirementsModel.shared.checkOnce() }
+        if layout.isShown(.chat) { ProviderAccounts.shared.checkOnce() }
         rightPanel.show(layout[.right])
         bottomPanel.show(layout[.bottom])
         // Each side gets its size the first time it shows in a launch: the saved one, or the usual one. After that

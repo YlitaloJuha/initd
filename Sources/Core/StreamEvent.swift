@@ -232,6 +232,8 @@ struct TurnResult: Equatable {
     var terminalReason: String?
     var stopReason: String?
     var sessionID: String?
+    /// Distinguish successive Codex results with identical text and duration.
+    var clientTurnID: String?
 
     struct ModelUsage: Equatable {
         var inputTokens: Int?

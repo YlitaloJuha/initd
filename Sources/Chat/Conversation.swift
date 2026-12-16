@@ -49,7 +49,9 @@ final class Conversation {
     let rows = TranscriptRowCache()
     /// The running turn's tool calls by id, so a result can be matched to the file its call read or wrote.
     var turnToolCalls: [String: ToolCall] = [:]
-    let session: ClaudeSession
+    let session: ChatSession
+    var provider: ChatProvider { record.provider }
+    var unsentText = ""
     var isRunning = false
     /// What waits for the user right now: a tool to allow, a question to answer or a plan to approve. The one place
     /// to read the needs-you state of a conversation (sidebar, dock, notifications).
@@ -159,7 +161,12 @@ final class Conversation {
         launch = SessionAssembler.launch(inputs)
         let inputs = inputs
         var launchOptions: (String) -> LaunchOptions = { _ in LaunchOptions() }
-        session = ClaudeSession(directory: target.workingCopy) { mode in SessionAssembler.launch(inputs, launchOptions(mode)) }
+        switch record.provider {
+        case .claude:
+            session = ClaudeSession(directory: target.workingCopy) { mode in SessionAssembler.launch(inputs, launchOptions(mode)) }
+        case .codex:
+            session = CodexSession(folder: target.workingCopy, inputs: inputs) { launchOptions("") }
+        }
         launchOptions = { [weak self] mode in self?.launchOptions(permissionMode: mode) ?? LaunchOptions(permissionMode: mode) }
     }
 
@@ -167,8 +174,8 @@ final class Conversation {
     /// for Claude Code's own default.
     /// A `-model` or `-effort` launch argument wins over everything, so a test run asked for Haiku never runs on a
     /// bigger model a conversation chose earlier.
-    var chosenModel: String? { Self.launchArgument(Settings.model) ?? meta.model ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.model)) }
-    var chosenEffort: String? { Self.launchArgument(Settings.effort) ?? meta.effort ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.effort)) }
+    var chosenModel: String? { provider == .codex ? meta.model : Self.launchArgument(Settings.model) ?? meta.model ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.model)) }
+    var chosenEffort: String? { provider == .codex ? meta.effort : Self.launchArgument(Settings.effort) ?? meta.effort ?? Self.nonEmpty(UserDefaults.standard.string(forKey: Settings.effort)) }
 
     private static func launchArgument(_ key: String) -> String? {
         nonEmpty(UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[key] as? String)
@@ -196,8 +203,9 @@ final class Conversation {
             contextPercent: contextUsage?.percentage,
             costUSD: lastResult?.totalCostUSD,
             // Plan usage is the account's: the newest any session reported, not only this one's.
-            fiveHour: PlanUsageStore.shared.current.windows.fiveHour,
-            sevenDay: PlanUsageStore.shared.current.windows.sevenDay
+            fiveHour: provider == .codex ? rateLimit?.fiveHour : PlanUsageStore.shared.current.windows.fiveHour,
+            sevenDay: provider == .codex ? rateLimit?.sevenDay : PlanUsageStore.shared.current.windows.sevenDay,
+            provider: provider
         )
     }
 

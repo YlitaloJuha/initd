@@ -91,7 +91,7 @@ extension ChatViewController {
         var record = item
         record.archived = false
         record.lastUsed = Date()
-        let resumable = record.cliSessionID.map {
+        let resumable = record.provider == .codex ? record.cliSessionID != nil : record.cliSessionID.map {
             ClaudeSessionFile.exists(sessionID: $0, directory: record.workingCopy, home: FileManager.default.homeDirectoryForCurrentUser)
         } ?? false
         if !resumable { record.cliSessionID = nil }
@@ -99,8 +99,8 @@ extension ChatViewController {
         show(session: record, repo: front.target.repo)
         if let conversation = current, conversation.record.id == record.id {
             let note = resumable
-                ? "Reopened. Your next message continues the same Claude session."
-                : "Reopened for reading: Claude Code no longer has this session (it keeps them for 30 days). "
+                ? "Reopened. Your next message resumes the \(record.provider.name) thread."
+                : "Reopened for reading. No resumable thread was found. "
                     + "Your next message starts a new one; the transcript above stays for reference."
             add(.note(kind: .info, text: note), to: conversation, forceScroll: true)
         }

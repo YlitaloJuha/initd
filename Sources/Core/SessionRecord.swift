@@ -24,7 +24,7 @@ struct SessionRecord: Codable, Equatable, Identifiable {
     let created: Date
     /// When a message was last sent; put-aside sessions are listed by it, and a repo opens on its latest.
     var lastUsed: Date
-    /// Which agent CLI runs it. Only "claude" for now.
+    /// The lead CLI. Saved session and fork IDs belong to this provider.
     var agent: String
     var model: String?
     var effort: String?

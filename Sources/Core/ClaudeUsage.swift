@@ -43,6 +43,7 @@ struct ClaudeStatus: Equatable {
     var costUSD: Double?
     var fiveHour: RateLimit.Window?
     var sevenDay: RateLimit.Window?
+    var provider = ChatProvider.claude
 
     /// From this share up, context and usage earn the accent: they need the user soon.
     static let attention = 0.8
@@ -62,7 +63,7 @@ struct ClaudeStatus: Equatable {
     var contextNeedsYou: Bool { (context ?? 0) >= Self.attention }
     var usageNeedsYou: Bool { (usage ?? 0) >= Self.attention }
 
-    var modelName: String? { model.map(ModelCatalog.name(for:)) }
+    var modelName: String? { provider == .codex ? model : model.map(ModelCatalog.name(for:)) }
 
     /// "38 %".
     var contextText: String? { context.map(StatusText.context) }
@@ -88,7 +89,7 @@ struct ClaudeStatus: Equatable {
     /// `/status`: what the status bar's three slots say, in one line. "Opus 5.5, effort high · 182,000 of 1,000,000
     /// tokens · … · Five-hour window 45 %, resets in 2 h". Parts nobody has said yet are left out.
     func summary(now: Date = Date()) -> String {
-        var parts = [(modelName ?? "Claude Code's default model") + (effort.map { ", effort " + $0 } ?? "")]
+        var parts = [(modelName ?? provider.product + "'s default model") + (effort.map { ", effort " + $0 } ?? "")]
         let context = contextHelp
         if context != "Context window in use" {
             parts.append(model.map { context.replacingOccurrences(of: " · " + $0, with: "") } ?? context)

@@ -34,6 +34,16 @@ extension ChatViewController {
             perform(.ownWords(prompt), in: conversation)
             return
         }
+        if queued == nil, !conversation.isRunning, !ProviderAccounts.shared.state(conversation.provider).ready {
+            let existing = conversation === current ? composer.text : conversation.unsentText
+            let draft = existing.isEmpty || existing == prompt ? prompt : existing + "\n" + prompt
+            conversation.unsentText = draft
+            if conversation === current {
+                composer.text = draft
+                showProviders()
+            }
+            return
+        }
         let extras = queued ?? captureExtras(prompt, in: conversation)
         guard !conversation.isRunning else {
             enqueue(prompt, remote: remote, in: conversation, extras: extras)
@@ -208,6 +218,7 @@ extension ChatViewController {
 
     /// Hooks the composer's controls up; called once by the window.
     func wireComposer() {
+        composer.onProviders = { [weak self] in self?.showProviders() }
         composer.onRules = { [weak self] in self?.showFolderRules() }
         composer.onCouncil = { [weak self] in self?.showCouncil() }
         composer.onModelChange = { [weak self] id in self?.chooseModel(id) }
@@ -233,13 +244,16 @@ extension ChatViewController {
             return
         }
         let status = conversation.claudeStatus
+        composer.provider = conversation.provider
         composer.model = conversation.chosenModel
-        composer.modelTitle = status.modelName ?? "Default model"
+        composer.modelTitle = conversation.provider == .codex
+            ? (conversation.chosenModel ?? conversation.sessionInfo?.model ?? "Default model")
+            : (status.modelName ?? "Default model")
         composer.effort = conversation.chosenEffort
         let commands = AgentCommands.forAgent(conversation.record.agent)
         composer.agentCommands = commands
         composer.skills = conversation.sessionInfo?.skills ?? []
-        composer.slashCommands = commands.offered(agentCommands: conversation.sessionInfo?.slashCommands ?? links.lastCommands)
+        composer.slashCommands = commands.offered(agentCommands: conversation.provider == .codex ? [] : conversation.sessionInfo?.slashCommands ?? links.lastCommands)
         let sources = chipSources(for: conversation)
         composer.chips = sources.map { chip(for: $0, in: conversation) }
         refreshQueue()
@@ -286,7 +300,7 @@ extension ChatViewController {
     func chooseModel(_ id: String?) {
         guard let conversation = current else { return }
         conversation.meta.model = id
-        if conversation.session.isLaunched {
+        if conversation.provider == .claude && conversation.session.isLaunched {
             if let id {
                 if (conversation.contextTokens ?? 0) > 0 {
                     append("Switching model re-reads the whole conversation without the cache.\n", ChatStyle.note, to: conversation)
@@ -311,7 +325,7 @@ extension ChatViewController {
     func chooseEffort(_ level: String?) {
         guard let conversation = current else { return }
         conversation.meta.effort = level
-        if conversation.session.isLaunched {
+        if conversation.provider == .claude && conversation.session.isLaunched {
             if let level {
                 conversation.session.sendControlIfRunning(ComposerRequest.setEffort(level)) { [weak self, weak conversation] reply in
                     guard let self, let conversation, !reply.ok else { return }

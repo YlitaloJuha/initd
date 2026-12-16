@@ -12,6 +12,7 @@ final class NewSessionModel: ObservableObject {
         let effort: String?
         /// The branch to make, and what it starts from; nil works in the repo's own folder.
         let branch: (name: String, base: String)?
+        var provider = ChatProvider.preferred
     }
 
     static let onBranchKey = "newSessionOnBranch"
@@ -20,6 +21,9 @@ final class NewSessionModel: ObservableObject {
     /// The session this one is split off from: it starts knowing that conversation.
     let parent: SessionRecord?
     @Published var message = "" { didSet { if !branchEdited { branch = SessionWorktree.suggestedBranch(from: message, taken: taken) } } }
+    @Published var provider = ChatProvider.preferred.rawValue {
+        didSet { if oldValue != provider { model = ""; effort = "" } }
+    }
     @Published var model = ""
     @Published var effort = ""
     @Published var onBranch: Bool { didSet { UserDefaults.standard.set(onBranch, forKey: Self.onBranchKey) } }
@@ -45,8 +49,9 @@ final class NewSessionModel: ObservableObject {
         self.base = base
         self.taken = taken
         let stored = UserDefaults.standard.object(forKey: Self.onBranchKey) as? Bool
-        onBranch = stored ?? true
+        onBranch = stored ?? false
         branch = SessionWorktree.suggestedBranch(from: "", taken: taken)
+        provider = parent?.agent ?? ChatProvider.preferred.rawValue
         model = parent?.model ?? ""
         effort = parent?.effort ?? ""
     }
@@ -65,7 +70,7 @@ final class NewSessionModel: ObservableObject {
         problem = nil
         start?(Request(repo: repo, parent: parent, message: message.trimmingCharacters(in: .whitespacesAndNewlines),
                        model: model.isEmpty ? nil : model, effort: effort.isEmpty ? nil : effort,
-                       branch: onBranch ? (branch, base) : nil))
+                       branch: onBranch ? (branch, base) : nil, provider: ChatProvider(rawValue: provider) ?? .claude))
     }
 }
 
@@ -74,11 +79,11 @@ struct NewSessionSheet: View {
     @FocusState private var messageFocused: Bool
 
     private var modelOptions: [(String, String)] {
-        [("", "Default model")] + ModelCatalog.choices.map { ($0.id, $0.name) }
+        [("", "Default model")] + (model.provider == "codex" ? CodexModels.available : ModelCatalog.choices).map { ($0.id, $0.name) }
     }
 
     private var effortOptions: [(String, String)] {
-        [("", "Default effort")] + EffortLevel.allCases.map { ($0.rawValue, $0.title) }
+        [("", "Default effort")] + (model.provider == "codex" ? CodexModels.efforts.map { ($0, $0) } : EffortLevel.allCases.map { ($0.rawValue, $0.title) })
     }
 
     var body: some View {
@@ -91,7 +96,7 @@ struct NewSessionSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            TextField("What should Claude do? You can leave it for later.", text: $model.message, axis: .vertical)
+            TextField("What should the agent do? You can leave it for later.", text: $model.message, axis: .vertical)
                 .textFieldStyle(.plain)
                 .textStyle(TextStyle.body)
                 .lineLimit(3...8)
@@ -104,8 +109,8 @@ struct NewSessionSheet: View {
 
             HStack(spacing: Space.l) {
                 labelled("Agent") {
-                    Text("Claude Code").textStyle(TextStyle.callout.weight(.medium)).foregroundStyle(Color.themeText)
-                        .frame(height: Metric.buttonCompact) // level with the menus beside it
+                    SettingsMenu(selection: $model.provider, options: ChatProvider.allCases.map { ($0.rawValue, $0.name) })
+                        .accessibilityLabel("Lead provider").disabled(model.parent != nil)
                 }
                 labelled("Model") { SettingsMenu(selection: $model.model, options: modelOptions).accessibilityLabel("Model") }
                 labelled("Effort") { SettingsMenu(selection: $model.effort, options: effortOptions).accessibilityLabel("Effort") }

@@ -9,7 +9,7 @@ enum Shell {
         var ok: Bool { status == 0 }
     }
 
-    static func run(_ tool: String, _ arguments: [String], in directory: URL? = nil, input: String? = nil, timeout: TimeInterval? = nil) async -> Result {
+    static func run(_ tool: String, _ arguments: [String], in directory: URL? = nil, input: String? = nil, timeout: TimeInterval? = nil, environment: [String: String]? = nil) async -> Result {
         ClaudeSession.ignoreBrokenPipes()
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -18,7 +18,7 @@ enum Shell {
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
                 process.arguments = [tool] + arguments
                 process.currentDirectoryURL = directory
-                process.environment = ClaudeSession.environment
+                process.environment = environment ?? ClaudeSession.environment
                 process.standardOutput = stdout
                 process.standardError = stderr
                 process.standardInput = input == nil ? FileHandle.nullDevice : stdin

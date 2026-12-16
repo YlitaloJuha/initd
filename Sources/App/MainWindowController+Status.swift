@@ -64,7 +64,7 @@ extension MainWindowController {
         status.usageNeedsYou = claude.usageNeedsYou
         status.modelTip = TipText.model(claude)
         status.contextTip = TipText.context(claude)
-        status.usageTip = plan.isEmpty ? nil : TipText.usage(claude)
+        status.usageTip = claude.usage == nil ? nil : TipText.usage(claude)
     }
 
     // MARK: Menus from the status bar
@@ -72,13 +72,14 @@ extension MainWindowController {
     private func popModelMenu(above anchor: NSView) {
         guard let conversation = chat.current else { return }
         let menu = NSMenu()
-        for choice in ModelCatalog.choices {
+        let choices = conversation.provider == .codex ? CodexModels.available : ModelCatalog.choices
+        for choice in choices {
             let item = addAction(to: menu, choice.name) { [weak self] in self?.chat.chooseModel(choice.id) }
             item.subtitle = choice.id
             item.state = conversation.chosenModel == choice.id ? .on : .off
         }
         menu.addItem(.separator())
-        addAction(to: menu, "Claude Code's default") { [weak self] in self?.chat.chooseModel(nil) }.state = conversation.chosenModel == nil ? .on : .off
+        addAction(to: menu, conversation.provider.product + " default") { [weak self] in self?.chat.chooseModel(nil) }.state = conversation.chosenModel == nil ? .on : .off
         menu.popUp(above: anchor)
     }
 
@@ -87,7 +88,9 @@ extension MainWindowController {
         let menu = NSMenu()
         for part in conversation.claudeStatus.contextHelp.components(separatedBy: " · ") { addInfo(to: menu, part) }
         menu.addItem(.separator())
-        addAction(to: menu, "Compact now") { [weak self] in self?.chat.send("/compact") }.isEnabled = !conversation.isRunning
+        if conversation.provider == .claude {
+            addAction(to: menu, "Compact now") { [weak self] in self?.chat.send("/compact") }.isEnabled = !conversation.isRunning
+        }
         addAction(to: menu, "New session") { [weak self] in self?.newSession(nil) }
         menu.popUp(above: anchor)
     }

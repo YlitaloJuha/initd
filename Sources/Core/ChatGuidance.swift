@@ -116,9 +116,19 @@ struct CouncilVerdict: Codable, Equatable {
         return value
     }
 
-    func draft(for exchange: CouncilExchange) -> String {
+    static func parseReview(_ data: Data, from reviewer: ChatProvider) -> Self? {
+        guard reviewer == .claude else { return parse(data) }
+        guard let object = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        let message = JSONValue(object)
+        guard message["is_error"]?.bool != true, message["subtype"]?.string == "success" else { return nil }
+        if let result = message["structured_output"], result.object != nil { return parse(Data(result.json.utf8)) }
+        guard let text = message["result"]?.string else { return nil }
+        return parse(Data(text.utf8))
+    }
+
+    func draft(for exchange: CouncilExchange, reviewer: ChatProvider = .codex) -> String {
         let subject = String(exchange.question.prefix(280)) + (exchange.question.count > 280 ? "…" : "")
-        return "Please reassess your answer to “\(subject)” in light of this second opinion from Codex. Check the evidence before changing your recommendation.\n\n"
+        return "Please reassess your answer to “\(subject)” in light of this second opinion from \(reviewer.name). Check the evidence before changing your recommendation.\n\n"
         + explanation + (feedback.isEmpty ? "" : "\n\n" + feedback)
     }
 }

@@ -74,6 +74,22 @@ struct AgentCommands {
     static func forAgent(_ agent: String) -> AgentCommands {
         switch agent {
         case Self.claude.agent: return .claude
+        case "codex":
+            return AgentCommands(agent: agent, descriptions: [:],
+                                 appCommands: ["model", "effort", "plan", "new", "status", "sessions", "rename", "close", "settings"]) { name, argument in
+                switch name {
+                case "model": return argument.isEmpty ? .modelMenu : .setModel(argument)
+                case "effort": return argument.isEmpty ? .effortMenu : .setEffort(argument)
+                case "plan": return .planFirst
+                case "new": return .newSession
+                case "status": return .status
+                case "sessions": return .sessions
+                case "rename": return .rename(argument.isEmpty ? nil : argument)
+                case "close": return .closeSession
+                case "settings": return .settings("agents")
+                default: return .explain("This command is unavailable in Codex chat.")
+                }
+            }
         default: return AgentCommands(agent: agent, descriptions: [:], appCommands: [], rule: { _, _ in nil })
         }
     }

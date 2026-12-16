@@ -7,6 +7,16 @@ import AppKit
 /// first). The owner keeps every value per conversation and sets it here; the `on…` closures report the user's choices.
 final class ComposerView: NSView, NSTextViewDelegate {
     var onSend: ((String) -> Void)?
+    var onProviders: (() -> Void)?
+    var provider = ChatProvider.claude {
+        didSet {
+            providerChip.title = provider.name
+            providerChip.setAccessibilityLabel("Chat providers · " + provider.name)
+            providerChip.toolTip = "Set up subscriptions or choose a lead provider"
+        }
+    }
+    private lazy var providerChip = ControlChip(title: "Claude", menu: true, target: self, action: #selector(openProviders))
+    @objc private func openProviders() { onProviders?() }
     var onRules: (() -> Void)?
     var onCouncil: (() -> Void)?
     var onShareEditor: (() -> Void)?
@@ -25,10 +35,10 @@ final class ComposerView: NSView, NSTextViewDelegate {
         rulesChip.toolTip = enabled ? rules?.text : "Repeat instructions on every chat message in this folder"
         rulesChip.setAccessibilityLabel(rulesChip.title)
         councilChip.isHidden = council == nil
-        councilChip.title = council ?? "Ask Codex"
+        councilChip.title = council ?? "Ask " + provider.other.name
         councilChip.accentOverride = approved ? Theme.added : nil
         councilChip.setAccessibilityLabel(councilChip.title)
-        councilChip.toolTip = "Review the last answer with Codex in a separate session"
+        councilChip.toolTip = "Review the last answer with \(provider.other.name) in a separate session"
     }
 
     var placeholder: String {
@@ -159,7 +169,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
         modelChip.addTip(TipDetail("Model", lines: ["The model for this conversation"], note: "Click to choose another"))
         modelChip.setAccessibilityLabel("Model")
-        effortChip.addTip(TipDetail("Effort", lines: ["How hard Claude thinks", "Higher is slower and costs more"], note: "Click to choose"))
+        effortChip.addTip(TipDetail("Effort", lines: ["How much reasoning to use", "Higher is slower and costs more"], note: "Click to choose"))
         effortChip.setAccessibilityLabel("Effort")
         planChip.addTip(TipDetail("Plan first", lines: ["Claude plans first and asks before changing anything"], note: "Shift-Tab turns it on or off"))
         planChip.setAccessibilityLabel("Plan first")
@@ -176,7 +186,7 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
         guidanceRow.orientation = .horizontal
         guidanceRow.edgeInsets = NSEdgeInsets(top: Space.xs, left: Space.s, bottom: 0, right: Space.s)
-        guidanceRow.setViews([rulesChip], in: .leading)
+        guidanceRow.setViews([providerChip, rulesChip], in: .leading)
         guidanceRow.setViews([councilChip], in: .trailing)
         guidanceRow.isHidden = true
         let stack = NSStackView(views: [queueView, guidanceRow, commandList, chipRow, scrollView, controlRow])
@@ -324,26 +334,32 @@ final class ComposerView: NSView, NSTextViewDelegate {
 
     @objc func showModelMenu(_ sender: Any?) {
         let menu = NSMenu()
-        for choice in ModelCatalog.choices {
+        let choices = provider == .codex ? CodexModels.available : ModelCatalog.choices
+        if provider == .codex && choices.isEmpty {
+            let item = NSMenuItem(title: "Using the CLI default until the model list loads", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        for choice in choices {
             let item = MenuChoice.add(to: menu, title: choice.name) { [weak self] in self?.onModelChange?(choice.id) }
             item.subtitle = choice.id
             item.state = model == choice.id ? .on : .off
         }
         menu.addItem(.separator())
-        let standard = MenuChoice.add(to: menu, title: "Claude Code's default") { [weak self] in self?.onModelChange?(nil) }
+        let standard = MenuChoice.add(to: menu, title: provider.product + " default") { [weak self] in self?.onModelChange?(nil) }
         standard.state = model == nil ? .on : .off
         menu.popUp(above: modelChip)
     }
 
     @objc func showEffortMenu(_ sender: Any?) {
         let menu = NSMenu()
-        for level in EffortLevel.allCases {
+        for level in EffortLevel.allCases where provider == .claude || CodexModels.efforts.contains(level.rawValue) {
             let item = MenuChoice.add(to: menu, title: level.rawValue) { [weak self] in self?.onEffortChange?(level.rawValue) }
             item.subtitle = level.blurb
             item.state = effort == level.rawValue ? .on : .off
         }
         menu.addItem(.separator())
-        let standard = MenuChoice.add(to: menu, title: "Claude Code's default") { [weak self] in self?.onEffortChange?(nil) }
+        let standard = MenuChoice.add(to: menu, title: provider.product + " default") { [weak self] in self?.onEffortChange?(nil) }
         standard.state = effort == nil ? .on : .off
         menu.popUp(above: effortChip)
     }

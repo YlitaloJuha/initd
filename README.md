@@ -33,11 +33,21 @@ Open Chat with ⌘3 or the embedded browser with ⌘5. Both use the right panel.
   `file:line` in output and in the conversation is a link. Errors from a run show in the editor and in Problems (F2).
   A run's localhost server opens in the side browser.
 - **Git.** The branch menu and Commit panel operate on one working copy at a time.
-- **Claude and MCP.** With initd’s tools, Claude can
-  - read an editor snapshot you attach or an unsaved file you explicitly share or pin;
-  - run scripts in the Run window and read their output;
-  - open files for you;
-  - read the repo checks.
+- **Chat and MCP.** Both providers can use initd’s read tools when the local server is available.
+  Share a snapshot or explicitly attach or pin an unsaved file. Both can open files and read checks and run output.
+  Claude can also request permission to start or stop scripts in Run.
+
+## Connect Claude Code and Codex
+
+Open **Chat** (⌘3) and click the provider name above the message box, or open **Settings → Agents**.
+Editing works before setup. Each CLI has its own status, so you can use one while connecting the other.
+
+1. For a missing CLI, choose **Install…**. Review the official command and choose **Run installer**.
+2. Choose **Sign in** for Claude or ChatGPT and complete the CLI’s browser flow. The CLI keeps the account credentials. If you already signed in from Terminal, choose **Check again**.
+3. Choose **Use Codex** or **Use Claude** in a blank chat. The draft stays in place. In a conversation with history, **New chat** opens the other provider in its own tab. Return to the original tab to pick up that thread.
+4. Choose the model and effort below the message box. The default comes from each CLI. Codex models come from the installed CLI’s catalogue. **Plan first** uses a read-only Codex turn. Turn it off to allow implementation.
+
+Each conversation keeps its provider and thread ID. Codex runs through the local app-server and resumes the thread for each follow-up. Its normal turns use the workspace-write sandbox and request command approvals under the untrusted policy. ⌘I remains Claude-specific. Switching providers does not copy the transcript.
 
 ## Chat in a folder session
 
@@ -54,19 +64,18 @@ sending it, or clear the text and choose **Clear rules**. Leave out secrets. The
 each turn and guides the model without enforcing compliance. Disabling it cannot retract earlier messages.
 Slash commands, approval responses and the model’s own output stay unchanged.
 
-**Choose the subject.** ⌘L focuses Chat. To ask about specific code, select it and click **Ask Claude**
+**Choose the subject.** ⌘L focuses Chat. To ask about specific code, select it and click **Ask in Chat**
 in the editor. The removable chip holds the exact text at attachment time, including unsaved edits.
 With no selection, this action shares the file by path. **+ → Share editor snapshot** captures both panes’
 tabs, the active cursor and the focused selection for that message’s MCP request. Ordinary prompts omit
 that snapshot. The CLI keeps its usual access to the folder on disk.
 
-**Get a second opinion.** Click **Ask Codex** after a completed Claude answer. Edit the brief, which
-starts with the latest question, final answer and currently enabled rules. Include any evidence you want
-checked. Confirm **Ask Codex** to start a separate read-only review using your signed-in Codex CLI and its
-allowance. You can continue working or stop the review. Open the result to see the reasoning behind
-**Codex agrees**, **Codex has concerns** or **Needs context**. **Draft feedback** adds an editable follow-up
-to the composer. You decide whether to send it. An earlier review stays tied to the original question.
-Dismiss it to review a newer answer.
+**Get a second opinion.** Click **Ask Codex** after a Claude answer or **Ask Claude** after a Codex answer.
+Check the editable brief before confirming. It starts with the latest question, final answer and active folder rules.
+Add any evidence you want checked. The reviewer runs separately and uses its own subscription allowance.
+Continue editing, stop the review or open the verdict to see agreement, concerns or a request for more context.
+**Draft feedback** writes an editable follow-up to the original chat. You decide whether to send it.
+An earlier review stays tied to the original question. Dismiss it to review a newer answer.
 
 ## initd, VS Code and JetBrains IDEs
 

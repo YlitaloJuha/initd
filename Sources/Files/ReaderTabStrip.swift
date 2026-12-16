@@ -92,7 +92,7 @@ final class TabStripView: NSView {
         scroll.verticalScrollElasticity = .none
         scroll.contentView.drawsBackground = false
 
-        let ask = FlatButton(title: "Ask Claude", claude: true, kind: .ghost, size: .compact, target: self, action: #selector(askPressed))
+        let ask = FlatButton(title: "Ask in Chat", claude: false, kind: .ghost, size: .compact, target: self, action: #selector(askPressed))
         ask.toolTip = "Start a message about this file"
         let pin = FlatButton(title: "Pin this file beside the conversation", symbol: "pin", kind: .ghost, size: .icon, target: self, action: #selector(pinPressed))
         chipButton.target = self

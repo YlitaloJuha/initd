@@ -1,7 +1,7 @@
 import Foundation
 
 /// A one-off second opinion. Its only input is the brief the user inspected.
-/// The Claude session, the editor and the project directory stay disconnected.
+/// The lead session, the editor and the project directory stay disconnected.
 final class CouncilReview {
     enum State {
         case working
@@ -9,6 +9,7 @@ final class CouncilReview {
         case failed(String)
     }
 
+    let reviewer: ChatProvider
     let exchange: CouncilExchange
     let brief: String
     private(set) var state: State = .working
@@ -16,17 +17,10 @@ final class CouncilReview {
     private var timeout: DispatchWorkItem?
     private var expired = false
 
-    init(exchange: CouncilExchange, brief: String) {
+    init(exchange: CouncilExchange, brief: String, reviewer: ChatProvider = .codex) {
+        self.reviewer = reviewer
         self.exchange = exchange
         self.brief = brief
-    }
-
-    static func locate() -> URL? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = ["\(home)/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
-                          "/Applications/Codex.app/Contents/Resources/codex",
-                          "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
     }
 
     func cancel() {
@@ -35,9 +29,14 @@ final class CouncilReview {
     }
 
     /// The caller can supply a fixture executable for an offline integration test.
-    func start(executable: URL? = CouncilReview.locate(), completed: @escaping () -> Void) {
+    func start(completed: @escaping () -> Void) {
+        start(executable: reviewer.executable, completed: completed)
+    }
+
+    func start(executable: URL?, completed: @escaping () -> Void) {
+        let reviewer = reviewer
         guard let executable else {
-            state = .failed("Codex CLI was not found. Install it and sign in to use Council.")
+            state = .failed("\(reviewer.product) CLI was not found. Install it and sign in to use Council.")
             completed()
             return
         }
@@ -49,20 +48,30 @@ final class CouncilReview {
             try Data(CouncilVerdict.schema.utf8).write(to: schema)
             process.currentDirectoryURL = directory
             process.executableURL = executable
-            process.arguments = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+            if reviewer == .codex {
+                process.arguments = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                                  "--sandbox", "read-only", "-c", "web_search=\"disabled\"",
                                  "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps",
                                  "--disable", "plugins", "--disable", "hooks", "--disable", "multi_agent",
                                  "--output-schema", schema.path, "--output-last-message", output.path, "-"]
-            var environment = ClaudeSession.environment
-            for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"] { environment[key] = nil }
-            process.environment = environment
+            } else {
+                process.arguments = ["-p", "--output-format", "json", "--json-schema", CouncilVerdict.schema,
+                                     "--no-session-persistence", "--tools", "", "--strict-mcp-config",
+                                     "--disable-slash-commands", "--setting-sources", "",
+                                     "--settings", #"{"disableAllHooks":true}"#]
+            }
+            process.environment = ChatProvider.subscriptionEnvironment(ClaudeSession.environment)
             let input = Pipe()
             process.standardInput = input
-            process.standardOutput = FileHandle.nullDevice
+            if reviewer == .claude {
+                FileManager.default.createFile(atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                process.standardOutput = try FileHandle(forWritingTo: output)
+            } else {
+                process.standardOutput = FileHandle.nullDevice
+            }
             process.standardError = FileHandle.nullDevice
             process.terminationHandler = { [weak self] process in
-                let verdict = (try? Data(contentsOf: output)).flatMap(CouncilVerdict.parse)
+                let verdict = (try? Data(contentsOf: output)).flatMap { CouncilVerdict.parseReview($0, from: reviewer) }
                 try? FileManager.default.removeItem(at: directory)
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -70,11 +79,11 @@ final class CouncilReview {
                     if self.expired {
                         self.state = .failed("The review timed out. Try again with a shorter brief.")
                     } else if process.terminationStatus != 0 {
-                        self.state = .failed("Codex exited with status \(process.terminationStatus). Check that the CLI is current and signed in.")
+                        self.state = .failed("\(reviewer.name) exited with status \(process.terminationStatus). Check that the CLI is current and signed in.")
                     } else if let verdict {
                         self.state = .finished(verdict)
                     } else {
-                        self.state = .failed("Codex returned no valid verdict. Review the brief and try again.")
+                        self.state = .failed("\(reviewer.name) returned no valid verdict. Review the brief and try again.")
                     }
                     completed()
                 }
@@ -95,7 +104,7 @@ final class CouncilReview {
             DispatchQueue.main.asyncAfter(deadline: .now() + 180, execute: timer)
         } catch {
             try? FileManager.default.removeItem(at: directory)
-            state = .failed("Could not start Codex. " + error.localizedDescription)
+            state = .failed("Could not start \(reviewer.name). " + error.localizedDescription)
             completed()
         }
     }

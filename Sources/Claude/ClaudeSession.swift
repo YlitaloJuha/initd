@@ -207,7 +207,7 @@ final class ClaudeSession {
     private func launchIfNeeded() -> Bool {
         if let process, process.isRunning { return true }
         Self.ignoreBrokenPipes()
-        guard let executable = Self.locate() else {
+        guard let executable = ChatProvider.claude.executable else {
             emit(.exited("Could not find the claude CLI. Install Claude Code, then try again."))
             return false
         }
@@ -223,7 +223,7 @@ final class ClaudeSession {
         process.executableURL = executable
         process.arguments = arguments
         process.currentDirectoryURL = directory
-        var environment = Self.environment
+        var environment = ChatProvider.subscriptionEnvironment(Self.environment)
         // File checkpoints: the CLI keeps each edited file's state before every user message, so Undo turn can
         // put it back with `rewind_files` (verified with CLI 2.1.330). Only Claude's edit tools are covered.
         environment["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "true"

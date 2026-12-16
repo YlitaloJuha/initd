@@ -193,6 +193,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     /// Nothing to show: no repo is picked.
     func showNothing() {
         loadViewIfNeeded()
+        current?.unsentText = composer.text
+        composer.text = ""
         current = nil
         selector.reset()
         table.reloadData()
@@ -207,7 +209,9 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
             return
         }
         let conversation = conversations[record.id] ?? makeConversation(ChatTarget(repo: repo, session: record), record: record)
+        current?.unsentText = composer.text
         current = conversation
+        composer.text = conversation.unsentText
         conversation.lastShown = Date()
         selector.reset()
         table.reloadData()
@@ -251,7 +255,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         if let waiting = sessions.records.first(where: { $0.repo == repo.id && $0.isEmpty && !$0.archived && $0.readOnlyRef == readOnly?.ref }) {
             return waiting
         }
-        let record = SessionRecord(repo: repo.id, readOnlyRef: readOnly?.ref, author: readOnly?.author)
+        let record = SessionRecord(repo: repo.id, agent: ChatProvider.preferred.rawValue, readOnlyRef: readOnly?.ref, author: readOnly?.author)
         sessions.update(record)
         return record
     }
@@ -296,7 +300,8 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     func terminateAll() {
         for conversation in conversations.values { conversation.council?.cancel() }
         conversations.values.forEach(save)
-        ClaudeSession.terminateAll(conversations.values.map(\.session))
+        for conversation in conversations.values where conversation.provider == .codex { conversation.session.terminate() }
+        ClaudeSession.terminateAll(conversations.values.compactMap { $0.session as? ClaudeSession })
     }
 
     // MARK: Text
@@ -371,6 +376,7 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         let empty = current.transcript.entries.isEmpty
         emptyView.isHidden = !empty
         guard empty else { return }
+        emptyModel.onProviders = { [weak self] in self?.showProviders() }
         emptyModel.show(current, notes: introNotes(current))
         let earlier = earlierConversations
         if emptyModel.earlier != earlier { emptyModel.earlier = earlier }
@@ -394,17 +400,17 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
         updateWorkingLine()
         if let current {
             let idle = current.target.isReadOnly ? "Ask about this branch…"
-                : current.planFirst ? "Describe what Claude should plan…" : "Message Claude…"
+                : current.planFirst ? "Describe what \(current.provider.name) should plan…" : "Message \(current.provider.name)…"
             let answer: String? = switch query?.kind {
             case .plan: "Say what should change to keep planning…"
             case .question: "Pick above, or answer in your own words…"
             default: nil
             }
-            composer.placeholder = answer ?? (running ? "Queue a message for Claude…" : idle)
-            let working = current.stopRequested ? "Stopping…" : (current.activity ?? "Claude is working…")
+            composer.placeholder = answer ?? (running ? "Queue a message for \(current.provider.name)…" : idle)
+            let working = current.stopRequested ? "Stopping…" : (current.activity ?? "\(current.provider.name) is working…")
             onStatus?(current.pendingAnswer?.waitingText ?? (running ? working : (current.target.readOnlyRef.map { "\($0) · read-only" } ?? "")))
         } else {
-            composer.placeholder = "Message Claude…"
+            composer.placeholder = "Message…"
             onStatus?("")
         }
     }

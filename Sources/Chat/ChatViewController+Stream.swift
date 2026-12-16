@@ -27,6 +27,7 @@ extension ChatViewController {
         switch event {
         case .initialized(let info):
             conversation.sessionInfo = info
+            if conversation.provider == .codex { save(conversation) }
             if let mode = info.permissionMode { conversation.session.observePermissionMode(mode) }
 
         case .conversationReset:
@@ -124,7 +125,7 @@ extension ChatViewController {
 
         case .rateLimit(let limit):
             conversation.rateLimit = limit
-            PlanUsageStore.shared.record(limit) // the account's, for the status bar whichever conversation is in front
+            if conversation.provider == .claude { PlanUsageStore.shared.record(limit) }
 
         case .userEcho(let uuid, let text):
             conversation.confirmPrompt(uuid: uuid, text: text)
@@ -143,6 +144,9 @@ extension ChatViewController {
 
     private func turnDone(_ result: TurnResult, in conversation: Conversation) {
         // The CLI's cost is a running total for its process; this turn's share is the difference.
+        if result.isError && !result.isInterrupted && !conversation.stopRequested {
+            ProviderAccounts.shared.check(conversation.provider)
+        }
         let cost = conversation.processCost.turn(reported: result.totalCostUSD)
         // The session's cost is the sum of the shares. One saved before costs were kept starts from its footers
         // (counted before this turn's footer is added).

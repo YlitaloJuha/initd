@@ -99,15 +99,20 @@ struct SettingsView: View {
                     SettingsMenu(selection: $codeFont, options: [("", "System Mono")] + monospaced.map { ($0, $0) })
                 }
                 rule
-                row("Claude's replies", note: "Font changes apply to new messages and newly opened files.") {
+                row("Chat replies", note: "Font changes apply to new messages and newly opened files.") {
                     SettingsMenu(selection: $serifReplies, options: [(false, "Sans-serif"), (true, "Serif")])
                 }
             }
         }
     }
 
+    @AppStorage("chatLead") private var chatLead = "claude"
+
     private var agentsSection: some View {
         VStack(alignment: .leading, spacing: 0) {
+            section("Subscriptions") {
+                ProviderSetup(lead: ChatProvider(rawValue: chatLead) ?? .claude)
+            }
             section("Claude Code") {
                 row("Default model", note: "For new sessions; each session can choose its own when it starts or under the message box. Summaries always use a small model.") {
                     SettingsMenu(selection: $model, options: modelOptions)

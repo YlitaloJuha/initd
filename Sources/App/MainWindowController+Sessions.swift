@@ -179,7 +179,7 @@ extension MainWindowController {
     /// Makes the session: its worktree and branch first when it has one, then the record, then the first message.
     /// Returns what went wrong, in git's words, or nil.
     func startSession(_ request: NewSessionModel.Request) async -> String? {
-        var record = SessionRecord(repo: request.repo.id, parentID: request.parent?.id, model: request.model, effort: request.effort)
+        var record = SessionRecord(repo: request.repo.id, parentID: request.parent?.id, agent: request.parent?.agent ?? request.provider.rawValue, model: request.model, effort: request.effort)
         record.forkFrom = request.parent?.cliSessionID
         if let branch = request.branch {
             let path = SessionWorktree.path(repo: request.repo.id, branch: branch.name)

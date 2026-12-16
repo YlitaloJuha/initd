@@ -32,13 +32,16 @@ final class EmptyConversationModel: ObservableObject {
     /// How many earlier conversations the panel lists; the rest are in Session ▸ Earlier Conversations.
     static let earlierShown = 5
 
+    @Published var provider = ChatProvider.claude
+    var onProviders: (() -> Void)?
     private var shownID: String?
     private var factsRepo: String?
 
     func show(_ conversation: Conversation, notes: [TranscriptEntry]) {
         state = .repo
         let target = conversation.target
-        guard shownID != target.id else { return }
+        guard shownID != target.id || provider != conversation.provider else { return }
+        provider = conversation.provider
         shownID = target.id
         title = target.title
         branch = target.readOnlyRef ?? target.repo.branch
@@ -47,7 +50,7 @@ final class EmptyConversationModel: ObservableObject {
             return ("lock", text)
         }
         // The repo's own instruction files, which Claude Code reads by itself.
-        sources = SessionSources.instructionFiles(repo: target.repo.url).map { Source(label: $0.label, path: $0.path) }
+        sources = provider == .codex ? [] : SessionSources.instructionFiles(repo: target.repo.url).map { Source(label: $0.label, path: $0.path) }
         suggestions = target.isReadOnly
             ? ["Summarise what this branch changes", "What could go wrong with this branch?", "Which files should I read first?"]
             : ["Summarise what changed on this branch", "Review the uncommitted changes", "What should I look at next here?"]
@@ -84,8 +87,7 @@ final class EmptyConversationModel: ObservableObject {
 /// the conversation has nothing in it, so it never covers text that could be selected.
 struct EmptyConversationView: View {
     @ObservedObject var model: EmptyConversationModel
-    /// Whether Claude Code is installed and signed in: said here, before the first message fails.
-    @ObservedObject private var requirements = RequirementsModel.shared
+    @ObservedObject private var accounts = ProviderAccounts.shared
 
     /// Where the panel's top sits, as a share of the pane's height.
     private static let topShare: CGFloat = 0.3
@@ -119,12 +121,22 @@ struct EmptyConversationView: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             factsLine
-            let claude = requirements.state(.claude)
-            if claude == .missing || claude == .signedOut {
-                RequirementRow(tool: .claude, state: claude) { requirements.check() }
-                    .frame(maxWidth: Metric.emptyStateWidth)
-                    .padding(.top, Space.m)
-            }
+            VStack(spacing: Space.s) {
+                ForEach(ChatProvider.allCases, id: \.rawValue) { provider in
+                    let state = accounts.state(provider)
+                    Button { model.onProviders?() } label: {
+                        HStack(spacing: Space.s) {
+                            Image(systemName: state.ready ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(state.ready ? Color.themeAdded : Color.themeMuted)
+                            Text(provider.product).textStyle(TextStyle.callout).foregroundStyle(Color.themeText)
+                            Spacer()
+                            Text(state.ready ? (provider == model.provider ? "Lead" : "Ready") : state.busy ? state.title : "Set up")
+                                .textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted)
+                            Image(systemName: "chevron.right").foregroundStyle(Color.themeMuted)
+                        }.padding(Space.m).background(RoundedRectangle(cornerRadius: Radius.m).fill(Color.themeRaised))
+                    }.buttonStyle(.plain)
+                }
+            }.frame(maxWidth: Metric.emptyStateWidth)
             ForEach(Array(model.notes.enumerated()), id: \.offset) { _, note in
                 Label {
                     Text(note.text).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted)

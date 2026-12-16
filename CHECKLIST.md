@@ -1,11 +1,11 @@
 # initd · Implementation checklist
 
-Updated 16 December 2026 against build `e2ecfb4`. Checked items are implemented in source. Open items describe remaining work or verification. The feature tree uses checkboxes for scope.
+Updated 16 December 2026 for provider parity. Checked items are implemented in source. Open items describe remaining work or verification. The feature tree uses checkboxes for scope.
 
 ## Council · F8
 
 - [x] **Claude answers → Ask Codex.** Edit the brief before sharing. Run the review in the background, allow Stop and keep the result tied to that answer. Tested with local CLI stand-ins.
-- [ ] **Codex answers → Ask Claude.** Enable Codex as a chat lead first. Give Claude the same editable brief, background review, Stop control and unsent feedback draft.
+- [x] **Codex answers → Ask Claude.** Review the editable brief in a separate Claude process with tools disabled. Support Stop, a verdict and a feedback draft addressed to Codex. Tested with local CLI stand-ins.
 - [ ] Verify both directions with signed-in CLIs. Confirm that agreement, concerns and insufficient context are distinct. A failed or cancelled review must never show a green light.
 
 In either direction the user starts the review. The brief begins with the latest question, final answer and enabled folder rules. The reviewer gets only the material the user approves. Drafting feedback leaves the decision to send with the user.
@@ -48,10 +48,12 @@ In either direction the user starts the review. The brief begins with the latest
 
 ## E · CLI setup and subscriptions
 
-- [ ] E1 · Show independent installation and sign-in status for Claude Code and Codex. Council currently looks for a local Codex executable.
-- [ ] E2 · Guide installation, sign-in and readiness checks for whichever CLI needs setup.
-- [ ] E3 · Select either signed-in provider for chat and show its model, effort and account limits when available.
-- [ ] E4 · Recover from an expired login without losing drafts or blocking the other provider.
+- [x] E1 · Check Claude Code and Codex independently when Chat opens. Show which subscriptions are ready and offer a recheck.
+- [x] E2 · Preview the official installer, require a click to run it and let the CLI handle browser sign-in. Recheck status after each step.
+- [ ] E2 · Verify clean installation and real browser sign-in on a Mac with both accounts available.
+- [x] E3 · Select either signed-in provider for chat and show its model, effort and account limits when available.
+- [x] E4 · Reopen setup from Chat and Settings. Preserve unsent text and keep the other provider available.
+- [ ] E4 · Exercise real subscription expiry and renewal during a running turn.
 
 ## F · Chat, context and handoffs
 
@@ -60,7 +62,8 @@ In either direction the user starts the review. The brief begins with the latest
 - [ ] F2 · Link findings to file revisions and flag edits made after sharing.
 - [ ] F3 · Add repository-aware diff and diagnostic tools and explicitly shared terminal excerpts.
 - [ ] F4 · Extend Claude’s inline selection edits to the chosen provider, with preview and undo.
-- [ ] F5 · Start and resume Codex-led conversations with their own history and the same folder rules.
+- [x] F5 · Start and resume Codex-led conversations with their own thread IDs and the same folder rules. Stream replies, handle approvals, queue follow-ups and interrupt turns.
+- [x] F5 · Choose a default provider, keep the draft in a blank chat and open a separate tab when choosing the other provider in an established chat.
 - [ ] F5 · Switch the lead with an inspectable handoff while preserving each CLI’s resume state.
 - [ ] F6 · Support explicit delegation in both directions with scoped files, linked findings and cancellation.
 - [x] F7 · Save rules per folder. Apply them to each normal chat message, queued follow-up and steer. Offer pause and clear.
@@ -79,7 +82,17 @@ See [Council](#council--f8) for F8. Asking for an opinion leaves the original pr
 
 Parked for now are H1 pull requests, H3 external session monitoring, H4 worktrees per conversation, H5 AI summaries, H6 AI-assisted rename and H7 decorative effects. Keep their source available.
 
-## Verification · 15 December 2026
+## Provider parity verification · 16 December 2026
+
+- [x] Built and locally signed the Apple Silicon Debug app. Verified the signature and executable again after extracting the ZIP.
+- [x] Passed 41 offscreen checks with local CLI stand-ins, including a simulated login and recheck, draft preservation, independent thread IDs, resumption, stream assembly, approval denial, Stop, planning and reviews in both directions.
+- [x] Connected the simulated Codex client to the app’s actual loopback MCP listener. Initialization and tool listing succeeded. The server declined a request for an editor snapshot that had not been shared.
+- [x] Passed 317 checks in the local Swift runner. Coverage includes login methods, CLI argument mapping, Codex stream assembly, approval IDs, usage, repeated replies, interrupt handling and reviewer-specific verdicts.
+- [x] Exercised the installed Codex app-server with an isolated home through initialization, account and model discovery and an ephemeral thread start. No user prompt was sent.
+- [x] Checked the local CLI status commands. Codex recognised ChatGPT sign-in. Claude Code reported signed out in the test environment.
+- [ ] Confirm real model turns, provider allowances, permission prompts and both review directions on signed-in CLIs. No subscription prompts were sent in these checks.
+
+## Editor and guidance verification · 15 December 2026
 
 - [x] Built the Apple Silicon Debug app with Swift 5 language mode and the macOS 26.5 SDK. Verified its local signature.
 - [x] Passed 295 test methods from 21 suites plus a workspace integration check using a local Swift assertion runner. This includes MCP request handling, folder rule persistence and queue capture, explicit attachments, brief scope and verdict parsing. Xcode, XcodeGen and XCTest were unavailable.
@@ -87,6 +100,6 @@ Parked for now are H1 pull requests, H3 external session monitoring, H4 worktree
 - [x] Passed 20 additional offscreen checks with local Claude and Codex stand-ins. Invoked the MCP handler directly to check opt-in sharing, the frozen excerpt and expiry. Verified that the first and queued requests each included the rule once, the third omitted it after clearing, and a review sent no follow-up.
 - [x] Inspected the offscreen window with both repositories modified, with Chat visible and with a plain folder containing no Git repository.
 - [ ] Run the standard Xcode test target and confirm a normal desktop launch. The sandbox blocked application registration. The offscreen harness deferred window creation, isolated app data and disabled menu bar notifications.
-- [ ] Validate a live MCP connection. The sandbox blocked the local MCP listener. The direct handler checks passed.
+- [x] Tested MCP handlers directly. The loopback check passed in the provider parity run on 16 December.
 
 To repeat the folder check, open a directory with `demo/src/user.ts`, `notes.md` and `services/accounts/src/user.ts`. Initialise separate repositories inside `demo` and `services/accounts`. Change both files and check both badges. Switch between the files, split the editor and open Chat. The branch follows focus, the note clears Git state, and the folder conversation and unsaved buffers stay in place.

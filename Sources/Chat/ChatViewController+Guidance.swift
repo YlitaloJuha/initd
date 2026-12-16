@@ -16,15 +16,15 @@ extension ChatViewController {
             case .failed: title = "Review failed"
             case .finished(let result):
                 approved = result.decision == .agree && !old
-                title = old ? "Earlier review" : result.label
+                title = old ? "Earlier review" : result.label(review.reviewer)
             }
         } else {
-            title = !current.isRunning && CouncilExchange.latest(current.transcript.entries) != nil ? "Ask Codex" : nil
+            title = !current.isRunning && CouncilExchange.latest(current.transcript.entries) != nil ? "Ask \(current.provider.other.name)" : nil
         }
         composer.updateGuidance(rules: current.rules, council: title, approved: approved)
     }
 
-    private func sheet<Content: View>(_ build: (@escaping () -> Void) -> Content) {
+    func sheet<Content: View>(_ build: (@escaping () -> Void) -> Content) {
         guard let window = view.window, window.attachedSheet == nil else { return }
         let host = NSHostingController(rootView: build { [weak window] in
             if let sheet = window?.attachedSheet { window?.endSheet(sheet) }
@@ -70,14 +70,20 @@ extension ChatViewController {
             return
         }
         guard !conversation.isRunning, let exchange = CouncilExchange.latest(conversation.transcript.entries) else { return }
+        let reviewer = conversation.provider.other
+        guard ProviderAccounts.shared.state(reviewer).ready else {
+            showProviders()
+            return
+        }
         sheet { close in
-            CouncilBriefSheet(brief: exchange.brief(rules: conversation.rules.active), close: close) { [weak self, weak conversation] brief in
+            CouncilBriefSheet(reviewer: reviewer, brief: exchange.brief(rules: conversation.rules.active), close: close) { [weak self, weak conversation] brief in
                 guard let self, let conversation, self.current === conversation else { return }
-                let review = CouncilReview(exchange: exchange, brief: brief)
+                let review = CouncilReview(exchange: exchange, brief: brief, reviewer: reviewer)
                 conversation.council = review
                 self.refreshGuidance()
                 review.start { [weak self, weak conversation, weak review] in
                     guard let self, self.current === conversation, conversation?.council === review else { return }
+                    if case .failed = review?.state { ProviderAccounts.shared.check(reviewer) }
                     self.refreshGuidance()
                 }
             }
@@ -146,22 +152,23 @@ struct FolderRulesSheet: View {
 }
 
 struct CouncilBriefSheet: View {
+    var reviewer = ChatProvider.codex
     @State var brief: String
     let close: () -> Void
     let submit: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
-            Text("Ask Codex for a second opinion").textStyle(TextStyle.title3).foregroundStyle(Color.themeStrong)
-            Text("Edit what Codex will see. The brief starts with the latest question, answer and enabled rules. Open files and earlier messages stay out.")
+            Text("Ask \(reviewer.name) for a second opinion").textStyle(TextStyle.title3).foregroundStyle(Color.themeStrong)
+            Text("Edit what \(reviewer.name) will see. The brief starts with the latest question, answer and enabled rules. Open files and earlier messages stay out.")
                 .textStyle(TextStyle.body).foregroundStyle(Color.themeText).fixedSize(horizontal: false, vertical: true)
             GuidanceEditor(text: $brief, label: "Review brief")
-            Text("Uses your signed-in Codex CLI in a separate read-only session. This uses your Codex allowance. You decide whether to share feedback with Claude.")
+            Text("This independent review uses your \(reviewer.subscription) allowance. You decide whether to share feedback with \(reviewer.other.name).")
                 .textStyle(TextStyle.caption).foregroundStyle(Color.themeMuted).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: close).buttonStyle(.flat(.secondary)).keyboardShortcut(.cancelAction)
-                Button("Ask Codex") { close(); submit(brief) }.buttonStyle(.flat(.primary))
+                Button("Ask \(reviewer.name)") { close(); submit(brief) }.buttonStyle(.flat(.primary))
                     .disabled(brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(Space.xl).frame(width: Metric.sheetWidth).background(Color.themeRaised)
@@ -169,10 +176,10 @@ struct CouncilBriefSheet: View {
 }
 
 private extension CouncilVerdict {
-    var label: String {
+    func label(_ reviewer: ChatProvider) -> String {
         switch decision {
-        case .agree: return "Codex agrees"
-        case .concerns: return "Codex has concerns"
+        case .agree: return "\(reviewer.name) agrees"
+        case .concerns: return "\(reviewer.name) has concerns"
         case .insufficient: return "Needs context"
         }
     }
@@ -186,13 +193,13 @@ struct CouncilResultSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
-            Text("Council · Codex").textStyle(TextStyle.title3).foregroundStyle(Color.themeStrong)
+            Text("Council · \(review.reviewer.name)").textStyle(TextStyle.title3).foregroundStyle(Color.themeStrong)
             Text(review.exchange.question).lineLimit(2).textStyle(TextStyle.callout).foregroundStyle(Color.themeMuted)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.m) {
                     switch review.state {
                     case .finished(let verdict):
-                        Text(verdict.label).textStyle(TextStyle.label)
+                        Text(verdict.label(review.reviewer)).textStyle(TextStyle.label)
                             .foregroundStyle(verdict.decision == .agree ? Color.themeAdded : Color.themeStrong)
                         Text(verdict.explanation).textStyle(TextStyle.body)
                         if !verdict.feedback.isEmpty {
@@ -210,7 +217,7 @@ struct CouncilResultSheet: View {
                 Spacer()
                 Button("Close", action: close).keyboardShortcut(.cancelAction).buttonStyle(.flat(.secondary))
                 if case .finished(let verdict) = review.state {
-                    Button("Draft feedback") { close(); draft(verdict.draft(for: review.exchange)) }.buttonStyle(.flat(.primary))
+                    Button("Draft feedback") { close(); draft(verdict.draft(for: review.exchange, reviewer: review.reviewer)) }.buttonStyle(.flat(.primary))
                 }
             }
         }.padding(Space.xl).frame(width: Metric.sheetWidth).background(Color.themeRaised)

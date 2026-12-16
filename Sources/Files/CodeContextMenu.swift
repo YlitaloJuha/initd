@@ -30,7 +30,7 @@ enum CodeContextMenu {
     /// A copy of the main menu's item for `action`: its title, keys and tag, sent up the responder chain.
     private static func item(_ action: Selector) -> NSMenuItem? {
         if action == #selector(MainWindowController.askAboutReader(_:)) {
-            return NSMenuItem(title: "Ask Claude About Selection or File", action: action, keyEquivalent: "")
+            return NSMenuItem(title: "Ask in Chat About Selection or File", action: action, keyEquivalent: "")
         }
         guard let source = find(action, in: NSApp.mainMenu) else { return nil }
         let item = NSMenuItem(title: source.title, action: action, keyEquivalent: source.keyEquivalent)

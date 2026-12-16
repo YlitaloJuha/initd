@@ -51,7 +51,7 @@ extension ChatViewController {
         let name = conversation.target.repo.name
         switch pending.kind {
         case .permission:
-            onAttention?("\(name) needs you", "Claude wants to use \(pending.request.label): \(StreamText.detail(pending.request))", conversation.target.id, true)
+            onAttention?("\(name) needs you", "\(conversation.provider.name) wants to use \(pending.request.label): \(StreamText.detail(pending.request))", conversation.target.id, true)
         case .question(let questions):
             onAttention?("\(name): Claude asks", questions.first?.question ?? "", conversation.target.id, false)
         case .plan:
