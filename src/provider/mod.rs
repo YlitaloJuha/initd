@@ -1,10 +1,15 @@
 pub mod claude;
 pub mod codex;
+pub mod interaction;
+#[cfg(test)]
+mod recordings;
+mod transcript;
 use crate::{
     model::{Draft, Model, Profile, Provider, Usage},
     process::{self, Pipe},
 };
 use anyhow::{Context, Result, bail, ensure};
+use interaction::{Question, Reply, Requests};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -13,17 +18,27 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
+use transcript::Transcript;
 
 #[derive(Default, Clone)]
 pub struct Installation {
     pub exe: PathBuf,
-    pub fingerprint: Option<(u64, SystemTime)>,
+    pub fingerprint: Option<process::Fingerprint>,
     pub version: String,
     pub models: Vec<Model>,
     pub signed_in: bool,
     pub notice: String,
+}
+impl Installation {
+    pub fn bundled(&self) -> bool {
+        self.exe.to_string_lossy().contains(".app/Contents/")
+            || self
+                .fingerprint
+                .as_ref()
+                .is_some_and(|stamp| stamp.target.to_string_lossy().contains(".app/Contents/"))
+    }
 }
 pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
     let fingerprint = process::fingerprint(&exe);
@@ -49,6 +64,11 @@ pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
         notice = format!("Model list unavailable · {e}");
         vec![]
     });
+    ensure!(
+        fingerprint.is_some() && fingerprint == process::fingerprint(&exe),
+        "{} CLI changed during the check. Check again in Providers.",
+        p.name()
+    );
     Ok(Installation {
         exe,
         fingerprint,
@@ -94,6 +114,10 @@ fn discover(p: Provider, exe: &Path) -> Result<Vec<Model>> {
             loop {
                 let v = pipe.next(deadline, || false)?;
                 if v["response"]["request_id"] == "catalog" {
+                    ensure!(
+                        v["response"]["subtype"] == "success",
+                        "Claude declined model discovery"
+                    );
                     models = claude::models(&v["response"]["response"]);
                     break;
                 }
@@ -101,6 +125,7 @@ fn discover(p: Provider, exe: &Path) -> Result<Vec<Model>> {
         }
         Provider::Codex => {
             let mut pipe = Pipe::spawn(cmd.args(codex::SERVER))?;
+            let mut cursors = std::collections::HashSet::new();
             pipe.send(&codex::init())?;
             loop {
                 let v = pipe.next(deadline, || false)?;
@@ -114,7 +139,11 @@ fn discover(p: Provider, exe: &Path) -> Result<Vec<Model>> {
                 if v["id"] == 2 {
                     let result = &v["result"];
                     models.extend(codex::models(result));
-                    if let Some(cursor) = result["nextCursor"].as_str() {
+                    if let Some(cursor) = result["nextCursor"].as_str().filter(|s| !s.is_empty()) {
+                        ensure!(
+                            cursors.len() < 100 && cursors.insert(cursor.to_owned()),
+                            "Invalid model list pagination"
+                        );
                         pipe.send(&codex::request(
                             2,
                             "model/list",
@@ -144,7 +173,7 @@ fn run_update(installation: &Installation, located: Option<&Path>) -> Result<Str
         "CLI has changed. Check again."
     );
     ensure!(
-        !exe.to_string_lossy().contains(".app/Contents/"),
+        !installation.bundled(),
         "Update the app that supplied this bundled CLI"
     );
     let bytes = process::output(cli(exe).arg("update"), 240, 128 * 1024)?;
@@ -175,12 +204,14 @@ impl Turn {
         );
         let mut cmd = cli(&self.exe);
         cmd.current_dir(cwd);
-        let events = Events { send, cancel };
+        let events = Events::new(send, cancel);
         ensure!(!events.stopped(), "Stopped");
-        match self.provider {
+        let result = match self.provider {
             Provider::Claude => claude::run(self, cmd, &events),
             Provider::Codex => codex::run(self, cmd, &events),
-        }
+        };
+        events.flush();
+        result
     }
 }
 
@@ -189,54 +220,109 @@ pub enum Signal {
     Thread(String),
     Usage(Usage),
     Model(String),
-    ClaudeUsage(Vec<crate::usage::Charge>),
+    ClaudeUsage(crate::usage::ClaudeReport),
     CodexUsage {
         total: Option<crate::usage::Tokens>,
         last: Option<crate::usage::Tokens>,
     },
     Limits(Vec<crate::usage::Window>),
     Delta(String),
+    Replace(String),
+    FollowUp(crate::model::FollowUp),
     Activity(String),
+    Notice(String),
+    BackgroundResult,
     File(PathBuf),
     Locations(Vec<crate::locations::Location>),
+    AgentMoved(String, String),
     Agent {
         id: String,
         description: String,
         status: String,
     },
-    Ask {
-        detail: String,
-        reply: Sender<bool>,
-    },
+    Ask(interaction::Request),
+    Withdraw(u64),
 }
 struct Events<'a> {
     send: &'a dyn Fn(Signal),
     cancel: &'a AtomicBool,
+    text: std::cell::RefCell<String>,
+    last: std::cell::Cell<Option<Instant>>,
 }
-impl Events<'_> {
+impl<'a> Events<'a> {
+    fn new(send: &'a dyn Fn(Signal), cancel: &'a AtomicBool) -> Self {
+        Self {
+            send,
+            cancel,
+            text: Default::default(),
+            last: Default::default(),
+        }
+    }
     fn stopped(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
-    fn emit(&self, v: Signal) {
-        (self.send)(v)
+    fn flush(&self) {
+        let text = self.text.take();
+        if !text.is_empty() {
+            self.last.set(Some(Instant::now()));
+            (self.send)(Signal::Delta(text));
+        }
     }
-    fn ask(&self, detail: String) -> bool {
-        let (reply, rx) = mpsc::channel();
-        self.emit(Signal::Ask { detail, reply });
-        while !self.stopped() {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(answer) => return answer,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                _ => {}
+    fn emit(&self, v: Signal) {
+        // Paint the first token immediately, then batch small fragments for
+        // one UI frame. Preserve ordering across permissions and completion.
+        match v {
+            Signal::Delta(text) => {
+                self.text.borrow_mut().push_str(&text);
+                if self
+                    .last
+                    .get()
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(25))
+                    || self.text.borrow().len() >= 8192
+                {
+                    self.flush();
+                }
+            }
+            Signal::Replace(_) | Signal::BackgroundResult => {
+                self.text.borrow_mut().clear();
+                (self.send)(v);
+            }
+            _ => {
+                self.flush();
+                (self.send)(v);
             }
         }
-        false
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn burst_text_is_coalesced_without_reordering_or_losing_the_tail() {
+        let received = std::cell::RefCell::new(Vec::new());
+        let sink = |s| received.borrow_mut().push(s);
+        let stop = AtomicBool::new(false);
+        let events = Events::new(&sink, &stop);
+        let now = Instant::now();
+        for _ in 0..5000 {
+            events.emit(Signal::Delta("a".into()));
+        }
+        events.emit(Signal::Activity("Done".into()));
+        let messages = received.into_inner();
+        let count = messages.len() - 1;
+        let mut text = String::new();
+        for m in &messages[..count] {
+            let Signal::Delta(t) = m else {
+                panic!("Expected text before state")
+            };
+            text.push_str(t);
+        }
+        println!("5,000 fragments · {count} UI updates · {:?}", now.elapsed());
+        assert_eq!(text, "a".repeat(5000));
+        assert!(count < 5000);
+        assert!(matches!(messages.last(), Some(Signal::Activity(_))));
+    }
     #[cfg(unix)]
     #[test]
     fn both_cli_probes_pagination_and_updater_checks() -> Result<()> {
@@ -263,7 +349,7 @@ mod tests {
             assert!(run_update(&installation, Some(&fixture.root)).is_err());
             assert_eq!(run_update(&installation, Some(exe))?, "Updated fixture");
             let mut changed = installation.clone();
-            changed.fingerprint.as_mut().unwrap().0 += 1;
+            changed.fingerprint.as_mut().unwrap().len += 1;
             assert!(run_update(&changed, Some(exe)).is_err());
         }
         Ok(())

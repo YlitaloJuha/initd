@@ -339,7 +339,12 @@ impl App {
                 ui.label("Cannot locate the history folder.");
                 continue;
             };
-            ui.label(label(root.display().to_string()));
+            for path in history::roots(p, &root) {
+                ui.label(label(path.display().to_string()));
+            }
+            if p == Provider::Codex {
+                ui.label(label("Includes compressed rollouts and archived sessions."));
+            }
             if let Some(data) = &src.imported {
                 ui.label(format!(
                     "{} files scanned · {} usage records · {} skipped",

@@ -36,6 +36,10 @@ impl Tokens {
                     .unwrap_or(0)
                     .min(input);
                 t.input -= t.read;
+                t.write = number(v, "cacheWriteInputTokens", "cache_write_input_tokens")
+                    .unwrap_or(0)
+                    .min(t.input);
+                t.input -= t.write;
                 t.reasoning = number(v, "reasoningOutputTokens", "reasoning_output_tokens")
                     .unwrap_or(0)
                     .min(output);
@@ -44,6 +48,10 @@ impl Tokens {
                 t.read = number(v, "cacheReadInputTokens", "cache_read_input_tokens").unwrap_or(0);
                 t.write = number(v, "cacheCreationInputTokens", "cache_creation_input_tokens")
                     .unwrap_or(0);
+                t.reasoning = v["output_tokens_details"]["thinking_tokens"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .min(output);
             }
         }
         Some(t)
@@ -164,32 +172,134 @@ pub struct Ledger {
     #[serde(skip)]
     pub records: Vec<Record>,
     pub codex_total: Option<Tokens>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_totals: Vec<Charge>,
     pub limits: [Vec<Window>; 2],
+}
+
+#[derive(Debug)]
+pub struct ClaudeReport {
+    pub restored: bool,
+    pub totals: Vec<Charge>,
+    pub turn: Option<Tokens>,
+    pub usd: Option<f64>,
+}
+
+impl ClaudeReport {
+    fn charges(mut self, ledger: &mut Ledger, model: &str, duet: bool) -> Vec<Charge> {
+        if self.totals.len() == 1 && self.totals[0].usd.is_none() {
+            self.totals[0].usd = self.usd;
+        }
+        let fallback = || {
+            vec![Charge {
+                model: if model.is_empty() && self.totals.len() == 1 {
+                    self.totals[0].model.clone()
+                } else {
+                    model.to_owned()
+                },
+                tokens: self.turn,
+                usd: if self.restored { None } else { self.usd },
+            }]
+        };
+        // Recent CLIs restore modelUsage and cost across --resume, while
+        // usage covers this turn. Never charge the whole history on upgrade.
+        let previous = if duet {
+            vec![]
+        } else {
+            std::mem::replace(&mut ledger.claude_totals, self.totals.clone())
+        };
+        if self.totals.is_empty() || self.totals.iter().any(|c| c.tokens.is_none()) {
+            return fallback();
+        }
+        if !self.restored || duet {
+            return self.totals;
+        }
+        if previous.is_empty()
+            || previous
+                .iter()
+                .any(|old| !self.totals.iter().any(|new| new.model == old.model))
+        {
+            return fallback();
+        }
+        let mut charges = vec![];
+        let mut sum = Tokens::default();
+        for current in &self.totals {
+            let mut charge = current.clone();
+            if let Some(old) = previous.iter().find(|c| c.model == current.model) {
+                let Some(delta) = old.tokens.and_then(|before| current.tokens?.delta(before))
+                else {
+                    return fallback();
+                };
+                charge.tokens = Some(delta);
+                charge.usd = current
+                    .usd
+                    .zip(old.usd)
+                    .map(|(a, b)| a - b)
+                    .filter(|n| *n >= 0.);
+            }
+            let tokens = charge.tokens.unwrap();
+            if tokens.total() > 0 || charge.usd.is_some_and(|n| n > 0.) {
+                sum.add(tokens);
+                charges.push(charge);
+            }
+        }
+        if charges.is_empty()
+            || self
+                .turn
+                .is_some_and(|t| t.all_input() > sum.all_input() || t.output > sum.output)
+        {
+            return fallback();
+        }
+        charges
+    }
 }
 
 #[derive(Default)]
 pub struct Meter {
     pub model: String,
     pub fast: bool,
-    pub claude: Vec<Charge>,
-    pub total: Option<Tokens>,
-    pub last: Option<Tokens>,
+    pub claude: Option<ClaudeReport>,
+    total: Option<Tokens>,
+    last: Option<Tokens>,
     pub resumed: bool,
+    accumulated: Option<Tokens>,
 }
 impl Meter {
-    pub fn finish(&mut self, p: Provider, ledger: &mut Ledger, duet: bool, ms: u64, failed: bool) {
-        let charges = if p == Provider::Claude && !self.claude.is_empty() {
-            std::mem::take(&mut self.claude)
-        } else {
-            // Codex totals are thread-wide. Emit exactly one delta per turn
-            // even if the same snapshot arrives more than once.
-            let tokens = match (self.total, ledger.codex_total) {
-                (Some(t), Some(last)) if !duet && self.resumed => t.delta(last).or(self.last),
-                (Some(_), None) if !duet && self.resumed => self.last,
-                (total, _) => total.or(self.last),
+    pub fn codex_usage(&mut self, ledger: &Ledger, total: Option<Tokens>, last: Option<Tokens>) {
+        if let Some(now) = total {
+            let previous = self
+                .total
+                .or_else(|| self.resumed.then_some(ledger.codex_total).flatten());
+            let delta = match previous {
+                _ if last.is_some_and(|t| t.total() == 0) => last,
+                Some(before) => now.delta(before).or(last),
+                None if self.resumed => last,
+                None => Some(now),
             };
-            if p == Provider::Codex && !duet && self.total.is_some() {
+            if let Some(t) = delta {
+                self.accumulated.get_or_insert_default().add(t);
+            }
+            self.total = Some(now);
+        }
+        if last.is_some() {
+            self.last = last;
+        }
+    }
+
+    pub fn finish(&mut self, p: Provider, ledger: &mut Ledger, duet: bool, ms: u64, failed: bool) {
+        let charges = if let Some(report) = self.claude.take() {
+            report.charges(ledger, &self.model, duet)
+        } else {
+            let tokens = self.accumulated.take().or(self.last);
+            if p == Provider::Codex
+                && !duet
+                && (failed || self.total.is_some() || self.last.is_some())
+            {
                 ledger.codex_total = self.total;
+            }
+            if p == Provider::Claude && !duet && failed {
+                // An interrupted process may have recorded unseen usage.
+                ledger.claude_totals.clear();
             }
             vec![Charge {
                 model: self.model.clone(),
@@ -220,20 +330,97 @@ mod tests {
         let c=Tokens::from_usage(Provider::Claude,&json!({"input_tokens":70,"cache_read_input_tokens":20,"cache_creation_input_tokens":10,"output_tokens":40})).unwrap();
         assert_eq!((c.input, c.total()), (70, 140));
         let mut l = Ledger::default();
-        let mut meter = Meter {
-            total: Some(t),
-            ..Default::default()
-        };
+        let mut meter = Meter::default();
+        meter.codex_usage(&l, Some(t), None);
         meter.finish(Provider::Codex, &mut l, false, 1000, false);
-        meter.total = Some(c);
+        let mut meter = Meter::default();
+        meter.codex_usage(&l, Some(c), None);
         meter.finish(Provider::Codex, &mut l, true, 1200, false);
         assert_eq!(l.codex_total, Some(t));
-        meter.total = Some(Tokens { output: 80, ..t });
-        meter.resumed = true;
+        let mut meter = Meter {
+            resumed: true,
+            ..Default::default()
+        };
+        let next = Tokens { output: 80, ..t };
+        meter.codex_usage(&l, Some(next), Some(t));
+        meter.codex_usage(&l, Some(next), Some(t));
         meter.finish(Provider::Codex, &mut l, false, 2000, false);
         assert_eq!(l.records[2].charges[0].tokens.unwrap().total(), 40);
+        meter.codex_usage(&l, Some(next), Some(t));
         meter.finish(Provider::Codex, &mut l, false, 100, false);
         assert_eq!(l.records[3].charges[0].tokens.unwrap().total(), 0);
+    }
+    #[test]
+    fn reset_keeps_earlier_codex_work_and_cache_writes_are_part_of_input() {
+        let t = Tokens::from_usage(Provider::Codex, &json!({
+            "inputTokens":100,"outputTokens":10,"cachedInputTokens":30,"cacheWriteInputTokens":20
+        })).unwrap();
+        assert_eq!((t.input, t.write, t.total()), (50, 20, 110));
+        let mut meter = Meter::default();
+        let mut ledger = Ledger::default();
+        meter.codex_usage(&ledger, Some(t), Some(t));
+        let smaller = Tokens {
+            input: 5,
+            ..Default::default()
+        };
+        meter.codex_usage(&ledger, Some(smaller), Some(smaller));
+        meter.finish(Provider::Codex, &mut ledger, false, 1, false);
+        assert_eq!(ledger.records[0].charges[0].tokens.unwrap().total(), 115);
+    }
+    #[test]
+    fn a_context_marker_and_an_unseen_interruption_do_not_bill_the_next_turn() {
+        let count = |input| Tokens {
+            input,
+            ..Default::default()
+        };
+        let mut ledger = Ledger::default();
+        let mut meter = Meter::default();
+        meter.codex_usage(&ledger, Some(count(40)), Some(count(40)));
+        meter.codex_usage(&ledger, Some(count(400)), Some(count(0)));
+        meter.finish(Provider::Codex, &mut ledger, false, 1, false);
+        assert_eq!(ledger.records[0].charges[0].tokens, Some(count(40)));
+        assert_eq!(ledger.codex_total, Some(count(400)));
+        Meter::default().finish(Provider::Codex, &mut ledger, false, 1, true);
+        let mut resumed = Meter {
+            resumed: true,
+            ..Default::default()
+        };
+        resumed.codex_usage(&ledger, Some(count(600)), Some(count(50)));
+        resumed.finish(Provider::Codex, &mut ledger, false, 1, false);
+        assert_eq!(ledger.records[2].charges[0].tokens, Some(count(50)));
+    }
+
+    #[test]
+    fn restored_claude_ledger_does_not_charge_old_work_or_duet() {
+        let mut ledger = Ledger::default();
+        let report = |n, cost, restored| ClaudeReport {
+            restored,
+            totals: vec![Charge {
+                model: "main".into(),
+                tokens: Some(Tokens {
+                    input: n,
+                    ..Default::default()
+                }),
+                usd: Some(cost),
+            }],
+            turn: Some(Tokens {
+                input: 4,
+                ..Default::default()
+            }),
+            usd: Some(cost),
+        };
+        let missing = report(100, 1., true).charges(&mut ledger, "main", false);
+        assert_eq!(missing[0].tokens.unwrap().input, 4);
+        assert_eq!(missing[0].usd, None);
+        let side = report(300, 3., false).charges(&mut ledger, "main", true);
+        assert_eq!(side[0].tokens.unwrap().input, 300);
+        let resumed = report(110, 1.5, true).charges(&mut ledger, "main", false);
+        assert_eq!(resumed[0].tokens.unwrap().input, 10);
+        assert_eq!(resumed[0].usd, Some(0.5));
+        let reset = report(10, 0.1, true).charges(&mut ledger, "main", false);
+        assert_eq!(reset[0].tokens.unwrap().input, 4);
+        let old = report(300, 3., false).charges(&mut ledger, "main", false);
+        assert_eq!(old[0].tokens.unwrap().input, 300);
     }
     #[test]
     fn rate_limit_units_and_stale_snapshots() {

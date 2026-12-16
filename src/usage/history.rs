@@ -2,16 +2,22 @@
 //! sign-in files, send transcript data or store message text in the report.
 use super::{Charge, Provider, Record, Tokens};
 use anyhow::{Context, Result, ensure};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_RECORDS: usize = 250_000;
+
+fn identifier(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.is_empty() && s.len() <= 256)
+}
 pub const RETENTION: i64 = 90 * 86_400;
 #[derive(Default)]
 pub struct Imported {
@@ -39,19 +45,46 @@ pub fn directory(p: Provider) -> Option<PathBuf> {
     base.is_absolute().then(|| base.join(subdir))
 }
 
+pub fn roots(p: Provider, root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_owned()];
+    if p == Provider::Codex && root.ends_with("sessions") {
+        roots.push(root.with_file_name("archived_sessions"));
+    }
+    roots
+}
+
 pub fn scan(p: Provider, root: &Path, ours: &HashSet<String>, now: i64) -> Result<Imported> {
-    ensure!(root.is_dir(), "No local transcript directory");
+    let roots = roots(p, root);
+    ensure!(
+        roots.iter().any(|d| d.is_dir()),
+        "No local transcript directory"
+    );
     let mut result = Imported::default();
     let mut files = vec![];
-    for e in walkdir::WalkDir::new(root)
-        .max_depth(12)
-        .follow_root_links(false)
-    {
+    for (root, e) in roots.iter().filter(|d| d.is_dir()).flat_map(|root| {
+        walkdir::WalkDir::new(root)
+            .max_depth(12)
+            .follow_root_links(false)
+            .into_iter()
+            .map(move |e| (root, e))
+    }) {
         let Ok(e) = e else {
             result.skipped += 1;
             continue;
         };
-        if !e.file_type().is_file() || e.path().extension().is_none_or(|s| s != "jsonl") {
+        if !e.file_type().is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy();
+        let plain = if p == Provider::Codex {
+            name.strip_suffix(".zst").unwrap_or(&name)
+        } else {
+            &name
+        };
+        let Some(stem) = plain.strip_suffix(".jsonl") else {
+            continue;
+        };
+        if ours.contains(stem) || (p == Provider::Codex && !stem.starts_with("rollout")) {
             continue;
         }
         if e.path()
@@ -59,14 +92,6 @@ pub fn scan(p: Provider, root: &Path, ours: &HashSet<String>, now: i64) -> Resul
             .components()
             .any(|c| c.as_os_str().to_str().is_some_and(|s| ours.contains(s)))
         {
-            continue;
-        }
-        let stem = e
-            .path()
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if ours.contains(stem) || (p == Provider::Codex && !stem.starts_with("rollout-")) {
             continue;
         }
         let Ok(md) = e.metadata() else {
@@ -91,33 +116,238 @@ pub fn scan(p: Provider, root: &Path, ours: &HashSet<String>, now: i64) -> Resul
     let mut remaining = MAX_BYTES;
     let mut seen = HashMap::new();
     for (_, size, path) in files {
-        if size > remaining || result.rows.len() >= 250_000 {
+        if size > remaining || remaining == 0 || result.rows.len() >= MAX_RECORDS {
             result.limited = true;
             break;
         }
-        remaining -= size;
-        if read_file(p, &path, ours, now, &mut result, &mut seen).is_err() {
+        let Ok(file) = File::open(&path) else {
+            result.skipped += 1;
+            continue;
+        };
+        let source: Box<dyn Read> = if path.extension().is_some_and(|s| s == "zst") {
+            Box::new(Frames::new(file))
+        } else {
+            Box::new(file)
+        };
+        let mut reader = BufReader::new(source.take(remaining));
+        if read_file(p, &mut reader, ours, now, &mut result, &mut seen).is_err() {
             result.skipped += 1;
         }
+        // Bound both the original files and the expanded bytes across all
+        // transcripts, including malformed and partially read archives.
+        let left = reader.into_inner().limit();
+        if left == 0 && path.extension().is_some_and(|s| s == "zst") {
+            result.limited = true;
+        }
+        remaining = left.min(remaining - size);
     }
     Ok(result)
 }
+
+// Rollouts can contain multiple concatenated Zstandard frames. Stream them
+// without expanding the transcript into memory or writing a temporary file.
+struct Frames {
+    source: BufReader<File>,
+    decoder: FrameDecoder,
+    active: bool,
+}
+impl Frames {
+    fn new(file: File) -> Self {
+        let mut decoder = FrameDecoder::new();
+        decoder.set_max_window_size(32 * 1024 * 1024);
+        Self {
+            source: BufReader::new(file),
+            decoder,
+            active: false,
+        }
+    }
+}
+impl Read for Frames {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if !self.active {
+                if self.source.fill_buf()?.is_empty() {
+                    return Ok(0);
+                }
+                self.decoder
+                    .init(&mut self.source)
+                    .map_err(io::Error::other)?;
+                self.active = true;
+            }
+            let n = self.decoder.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            if self.decoder.is_finished() {
+                if self
+                    .decoder
+                    .get_checksum_from_data()
+                    .is_some_and(|sum| Some(sum) != self.decoder.get_calculated_checksum())
+                {
+                    return Err(io::Error::other("Invalid compressed history checksum"));
+                }
+                self.active = false;
+            } else {
+                self.decoder
+                    .decode_blocks(&mut self.source, BlockDecodingStrategy::UptoBlocks(1))
+                    .map_err(io::Error::other)?;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Rollout {
+    session: String,
+    previous: Option<Tokens>,
+    snapshot_at: Option<i64>,
+    last: Option<Tokens>,
+    per_request: bool,
+    copied_at: Option<i64>,
+    responses: HashSet<String>,
+}
+
+impl Rollout {
+    fn identify(&mut self, payload: &Value, at: Option<i64>) -> Result<()> {
+        if self.session.is_empty() {
+            self.session = identifier(&payload["id"])
+                .or_else(|| identifier(&payload["session_id"]))
+                .context("Missing session ID")?
+                .into();
+            if payload["forked_from_id"].is_string()
+                || payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"].is_string()
+            {
+                self.copied_at = at;
+            }
+        }
+        Ok(())
+    }
+
+    fn usage(&mut self, kind: &str, payload: &Value, at: i64) -> Option<(Tokens, String)> {
+        if self.session.is_empty()
+            || !(kind == "token_usage_record"
+                || kind == "event_msg" && payload["type"] == "token_count")
+        {
+            return None;
+        }
+        // Codex can copy an ancestor's transcript into a fork in a burst
+        // at creation. Use it only to establish the counter baseline.
+        let copied = self
+            .copied_at
+            .is_some_and(|stamp| at.saturating_sub(stamp) < 1000);
+        self.copied_at = copied.then_some(at);
+        if kind == "token_usage_record" {
+            let t = Tokens::from_usage(Provider::Codex, &payload["usage"])?;
+            let response = identifier(&payload["response_id"])?;
+            if copied || !self.responses.insert(response.to_owned()) {
+                return None;
+            }
+            self.per_request = true;
+            self.previous.get_or_insert_default().add(t);
+            return Some((t, format!("{}:request:{response}", self.session)));
+        }
+        let info = &payload["info"];
+        if self.snapshot_at.is_some_and(|stamp| at < stamp) {
+            return None;
+        }
+        let last = Tokens::from_usage(Provider::Codex, &info["last_token_usage"]);
+        let current = Tokens::from_usage(Provider::Codex, &info["total_token_usage"]);
+        let before = self.previous;
+        if let Some(t) = current {
+            if self.snapshot_at == Some(at)
+                && t.total() != 0
+                && before.is_some_and(|used| t.total() < used.total())
+            {
+                return None;
+            }
+            self.previous = Some(t);
+            self.snapshot_at = Some(at);
+        }
+        if copied {
+            if current.is_none()
+                && self.last != last
+                && let Some(t) = last
+            {
+                self.previous.get_or_insert_default().add(t);
+            }
+            self.last = last;
+            return None;
+        }
+        // A post-compaction marker can report a context size in total_tokens
+        // while all billable components are zero. Keep the new baseline.
+        if self.per_request
+            || last.is_some_and(|t| {
+                t.total() == 0
+                    || info["last_token_usage"]["total_tokens"]
+                        .as_u64()
+                        .is_some_and(|n| n != t.total())
+            })
+            || (!info["total_token_usage"].is_null() && current.is_none())
+        {
+            return None;
+        }
+        let delta = if let Some(total) = current {
+            if Some(total) == before {
+                return None;
+            }
+            // A fresh process can inherit an unseen prefix of the previous
+            // conversation. Attribute only the request reported for this model.
+            if let Some(last) = last {
+                total.delta(last)?;
+                last
+            } else {
+                match before {
+                    Some(used) => total.delta(used)?,
+                    None => total,
+                }
+            }
+        } else {
+            let t = last?;
+            if self.last == Some(t) {
+                return None;
+            }
+            self.previous.get_or_insert_default().add(t);
+            self.snapshot_at = Some(at);
+            t
+        };
+        self.last = last;
+        if delta.total() == 0 {
+            return None;
+        }
+        let count = self.previous.unwrap_or_default();
+        Some((
+            delta,
+            format!(
+                "{}:snapshot:{at}:{}:{}",
+                self.session,
+                count.all_input(),
+                count.output
+            ),
+        ))
+    }
+}
+
 fn read_file(
     p: Provider,
-    path: &Path,
+    reader: &mut impl BufRead,
     ours: &HashSet<String>,
     now: i64,
     result: &mut Imported,
     seen: &mut HashMap<String, usize>,
 ) -> Result<()> {
-    let mut reader = BufReader::new(File::open(path)?.take(MAX_BYTES));
     let mut bytes = vec![];
     let mut model = String::new();
     let mut fast = false;
-    let mut previous = Tokens::default();
-    let mut session = String::new();
+    let mut rollout = Rollout::default();
     result.scanned += 1;
     loop {
+        if rollout.responses.len() >= MAX_RECORDS {
+            result.limited = true;
+            break;
+        }
         bytes.clear();
         let n = reader
             .by_ref()
@@ -139,10 +369,11 @@ fn read_file(
         };
         let kind = v["type"].as_str().unwrap_or_default();
         let payload = &v["payload"];
-        let at = v["timestamp"]
+        let timestamp = v["timestamp"]
             .as_str()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp());
+            .map(|d| d.timestamp_millis());
+        let at = timestamp.map(|t| t.div_euclid(1000));
         let (tokens, id) = match p {
             Provider::Claude => {
                 if kind != "assistant" {
@@ -155,54 +386,54 @@ fn read_file(
                 let Some(t) = Tokens::from_usage(p, &msg["usage"]) else {
                     continue;
                 };
-                let Some(id) = msg["id"].as_str().or_else(|| v["requestId"].as_str()) else {
+                let request = identifier(&v["requestId"]);
+                let Some(id) = identifier(&msg["id"]).or(request) else {
                     continue;
                 };
-                model = msg["model"].as_str().unwrap_or_default().into();
+                model = identifier(&msg["model"]).unwrap_or_default().into();
                 if model == "<synthetic>" {
                     continue;
                 }
                 fast = msg["usage"]["speed"] == "fast";
-                (t, id.to_owned())
+                (t, format!("{}:{}", id, request.unwrap_or_default()))
             }
             Provider::Codex => {
                 if kind == "session_meta" {
-                    session = payload["id"].as_str().context("Missing session ID")?.into();
-                    if ours.contains(&session) {
+                    rollout.identify(payload, timestamp)?;
+                    if ours.contains(&rollout.session) {
                         return Ok(());
                     }
                     continue;
                 }
                 if kind == "turn_context" {
-                    model = payload["model"].as_str().unwrap_or_default().into();
-                    fast = matches!(payload["service_tier"].as_str(), Some("fast" | "priority"));
+                    rollout.per_request = false;
+                    if let Some(value) = identifier(&payload["model"]) {
+                        model = value.into();
+                    }
+                    if payload.get("service_tier").is_some() {
+                        fast =
+                            matches!(payload["service_tier"].as_str(), Some("fast" | "priority"));
+                    }
                     continue;
                 }
-                if session.is_empty() || kind != "event_msg" || payload["type"] != "token_count" {
+                if payload["type"] == "thread_settings_applied" {
+                    fast = matches!(
+                        payload["thread_settings"]["service_tier"].as_str(),
+                        Some("fast" | "priority")
+                    );
                     continue;
                 }
-                let info = &payload["info"];
-                let Some(t) = Tokens::from_usage(p, &info["total_token_usage"]) else {
+                let Some(stamp) = timestamp else { continue };
+                let Some(row) = rollout.usage(kind, payload, stamp) else {
                     continue;
                 };
-                let delta = t
-                    .delta(previous)
-                    .or_else(|| Tokens::from_usage(p, &info["last_token_usage"]));
-                previous = t;
-                let Some(delta) = delta else { continue };
-                if delta.total() == 0 {
-                    continue;
-                }
-                (
-                    delta,
-                    format!("{}-{}-{}", session, t.total(), at.unwrap_or_default()),
-                )
+                row
             }
         };
         let Some(at) = at.filter(|t| *t <= now && *t >= now - RETENTION) else {
             continue;
         };
-        let row = Record {
+        let mut row = Record {
             at,
             provider: p,
             fast,
@@ -215,6 +446,25 @@ fn read_file(
                 usd: None,
             }],
         };
+        if p == Provider::Claude {
+            row.charges[0].usd = v["costUSD"].as_f64().filter(|n| *n >= 0.);
+            for other in v["message"]["usage"]["iterations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if other["type"] == "advisor_message"
+                    && let Some(name) = identifier(&other["model"]).filter(|s| *s != "<synthetic>")
+                    && let Some(usage) = Tokens::from_usage(p, other)
+                {
+                    row.charges.push(Charge {
+                        model: name.into(),
+                        tokens: Some(usage),
+                        usd: None,
+                    });
+                }
+            }
+        }
         if let Some(&i) = seen.get(&id) {
             // A split assistant message can contain the final counters only
             // on its last block. Never add duplicate token snapshots.
@@ -227,7 +477,7 @@ fn read_file(
             seen.insert(id, result.rows.len());
             result.rows.push(row);
         }
-        if result.rows.len() >= 250_000 {
+        if result.rows.len() >= MAX_RECORDS {
             result.limited = true;
             break;
         }
@@ -239,6 +489,136 @@ fn read_file(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn archived_rollouts_read_concatenated_frames_and_deduplicate_live_copies() -> Result<()> {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let d = tempfile::tempdir()?;
+        let live = d.path().join("sessions");
+        let archive = d.path().join("archived_sessions");
+        std::fs::create_dir(&live)?;
+        std::fs::create_dir(&archive)?;
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:01:00Z")?.timestamp();
+        let header = [
+            json!({"type":"session_meta","payload":{"id":"a"}}),
+            json!({"type":"turn_context","payload":{"model":"demo"}}),
+            json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}),
+        ].map(|v| v.to_string()).join("\n");
+        let token = |second, n| {
+            json!({"type":"event_msg","timestamp":format!("2026-12-16T12:00:{second:02}Z"),"payload":{
+            "type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":n,
+                "cached_input_tokens":40,"cache_write_input_tokens":10}}
+        }}).to_string()
+        };
+        let first = format!("{header}\n{}\n", token(1, 7));
+        let next = format!("{}\n{}\n", token(2, 7), token(3, 8));
+        std::fs::write(live.join("rollout-a.jsonl"), &first)?;
+        let mut frames = compress_to_vec(first.as_bytes(), CompressionLevel::Fastest);
+        frames.extend(compress_to_vec(next.as_bytes(), CompressionLevel::Fastest));
+        std::fs::write(archive.join("rollout-a.jsonl.zst"), frames)?;
+        std::fs::write(archive.join("rollout-damaged.jsonl.zst"), b"invalid")?;
+        let result = scan(Provider::Codex, &live, &HashSet::new(), now)?;
+        assert_eq!(
+            (result.rows.len(), result.scanned, result.skipped),
+            (2, 3, 1)
+        );
+        assert!(result.rows.iter().all(|r| r.fast));
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|r| r.charges[0].tokens.unwrap().total())
+                .sum::<u64>(),
+            215
+        );
+        assert!(
+            scan(
+                Provider::Codex,
+                &live,
+                &HashSet::from(["a".to_owned()]),
+                now
+            )?
+            .rows
+            .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fork_baseline_and_identified_records_are_not_counted_twice() -> Result<()> {
+        let mut r = Rollout::default();
+        let count = |n| json!({"type":"token_count","info":{"total_token_usage":{"input_tokens":n,"output_tokens":0}}});
+        r.identify(&json!({"forked_from_id":"parent","id":"child"}), Some(1000))?;
+        r.identify(&json!({"id":"parent"}), Some(1001))?;
+        assert_eq!(r.session, "child");
+        assert!(r.usage("event_msg", &count(800), 1002).is_none());
+        assert_eq!(r.usage("event_msg", &count(850), 3000).unwrap().0.input, 50);
+        let request = json!({"response_id":"reply","usage":{"input_tokens":7,"output_tokens":2}});
+        assert_eq!(
+            r.usage("token_usage_record", &request, 4000)
+                .unwrap()
+                .0
+                .total(),
+            9
+        );
+        assert!(r.usage("token_usage_record", &request, 4001).is_none());
+        assert!(r.usage("event_msg", &count(900), 4002).is_none());
+        r.per_request = false;
+        assert_eq!(r.usage("event_msg", &count(910), 5000).unwrap().0.input, 10);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_snapshots_context_markers_and_inherited_tokens_are_not_requests() {
+        let mut rollout = Rollout {
+            session: "demo".into(),
+            ..Default::default()
+        };
+        let mut count = |at, total, last, stated| {
+            rollout.usage("event_msg", &json!({
+            "type":"token_count", "info":{
+                "total_token_usage":{"input_tokens":total, "output_tokens":0},
+                "last_token_usage":{"input_tokens":last,"output_tokens":0,"total_tokens":stated}
+            }
+        }), at).map(|row| row.0.input)
+        };
+        assert_eq!(count(2000, 100, 5, 5), Some(5));
+        assert_eq!(count(1000, 80, 5, 5), None);
+        assert_eq!(count(2000, 90, 5, 5), None);
+        assert_eq!(count(3000, 100, 5, 5), None);
+        assert_eq!(count(4000, 200, 0, 300), None);
+        assert_eq!(count(5000, 207, 7, 7), Some(7));
+        assert_eq!(count(6000, 240, 2, 2), Some(2));
+        assert_eq!(count(7000, 245, 5, 42), None);
+        assert_eq!(count(8000, 3, 3, 3), Some(3));
+    }
+
+    #[test]
+    fn advisor_and_thinking_counts_are_separate_from_primary_output() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let ts = "2026-12-16T12:00:00Z";
+        let now = chrono::DateTime::parse_from_rfc3339(ts)?.timestamp();
+        let entry=json!({"type":"assistant","timestamp":ts,"costUSD":0.002,"requestId":"req","message":{
+            "model":"abc","id":"m","usage":{"input_tokens":6,"output_tokens":4,
+                "output_tokens_details":{"thinking_tokens":3},
+                "iterations":[{"type":"advisor_message","model":"advisor","input_tokens":9,"output_tokens":1}]}
+        }}).to_string();
+        std::fs::write(d.path().join("main.jsonl"), format!("{entry}\n{entry}"))?;
+        let result = scan(Provider::Claude, d.path(), &HashSet::new(), now)?;
+        assert_eq!(result.rows.len(), 1);
+        let charges = &result.rows[0].charges;
+        assert_eq!(charges.len(), 2);
+        assert_eq!(charges[0].usd, Some(0.002));
+        assert_eq!(charges[0].tokens.unwrap().reasoning, 3);
+        assert_eq!(charges[1].model, "advisor");
+        assert_eq!(
+            charges
+                .iter()
+                .map(|c| c.tokens.unwrap().total())
+                .sum::<u64>(),
+            20
+        );
+        Ok(())
+    }
     #[test]
     fn imports_deduplicate_and_ignore_initd_history_and_message_content() -> Result<()> {
         let d = tempfile::tempdir()?;

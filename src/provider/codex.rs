@@ -1,4 +1,5 @@
 use super::*;
+mod requests;
 use std::collections::{HashMap, HashSet};
 pub(super) const SERVER: &[&str] = &["app-server", "--listen", "stdio://"];
 
@@ -32,6 +33,14 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
             Some(Model {
                 id: id.into(),
                 name: m["displayName"].as_str().unwrap_or(id).into(),
+                default_effort: m["defaultReasoningEffort"]
+                    .as_str()
+                    .filter(|s| {
+                        m["supportedReasoningEfforts"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|e| e["reasoningEffort"] == *s))
+                    })
+                    .map(str::to_owned),
                 efforts: m["supportedReasoningEfforts"]
                     .as_array()
                     .into_iter()
@@ -54,7 +63,16 @@ pub(super) fn init() -> Value {
     request(
         1,
         "initialize",
-        json!({"clientInfo":{"name":"initd","version":env!("CARGO_PKG_VERSION"),"title":"initd"}}),
+        json!({
+            "clientInfo":{"name":"initd","version":env!("CARGO_PKG_VERSION"),"title":"initd"},
+            "capabilities":{
+                "experimentalApi":true,
+                "optOutNotificationMethods":[
+                    "turn/diff/updated", "item/commandExecution/outputDelta",
+                    "item/fileChange/outputDelta"
+                ]
+            }
+        }),
     )
 }
 pub fn limits(exe: &Path) -> Result<Vec<crate::usage::Window>> {
@@ -115,6 +133,9 @@ fn thread(t: &Turn, config: &Value) -> Value {
         params["model"] = json!(t.profile.model);
     }
     params["serviceTier"] = json!(t.fast);
+    if !t.profile.effort.is_empty() {
+        params["config"]["model_reasoning_effort"] = json!(t.profile.effort);
+    }
     if let Some(tokens) = t.profile.compact {
         params["config"]["model_auto_compact_token_limit"] = json!(tokens);
     }
@@ -203,46 +224,201 @@ fn verify_duet(t: &Turn, result: &Value) -> Result<()> {
     );
     Ok(())
 }
-fn respond(t: &Turn, v: &Value, id: &str, events: &Events) -> Value {
-    let params = &v["params"];
-    let method = v["method"].as_str().unwrap_or("");
-    let allowed = !t.duet && params["threadId"] == id && policy(t).1 != "never";
-    let result = match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            let description = json!({"command":params["command"],"folder":params["cwd"],"reason":params["reason"],"root":params["grantRoot"],"permissions":params["additionalPermissions"]});
-            let yes = allowed
-                && events.ask(format!(
-                    "{method}\n{}",
-                    serde_json::to_string_pretty(&description).unwrap_or_default()
-                ));
-            json!({"decision":if yes {"accept"} else {"decline"}})
-        }
-        "item/permissions/requestApproval" => {
-            let yes = allowed
-                && events.ask(format!(
-                    "Extra permissions for this turn\n{}",
-                    params["permissions"]
-                ));
-            json!({"permissions":if yes {params["permissions"].clone()}else{json!({})},"scope":"turn"})
-        }
-        _ => return json!({"id":v["id"],"error":{"code":-32601,"message":"Unsupported request"}}),
-    };
-    json!({"id":v["id"],"result":result})
+#[derive(Default)]
+struct Agent {
+    name: String,
+    turn: Option<String>,
+    previous: Option<String>,
+    settled: bool,
 }
 
 #[derive(Default)]
-struct Stream {
-    text: HashMap<String, String>,
-    done: HashSet<String>,
+pub(super) struct Stream {
+    pub(super) root: String,
+    transcript: Transcript,
+    children: HashMap<String, Agent>,
+    changes: HashMap<String, HashMap<String, Vec<String>>>,
+    done: HashSet<(String, String)>,
+    running: HashSet<(String, String)>,
     turn: Option<String>,
+    started: bool,
+    failure: Option<String>,
 }
 impl Stream {
-    fn receive(&mut self, method: &str, p: &Value, events: &Events) -> Result<bool> {
-        if let Some(turn) = &self.turn
-            && (p["turnId"].as_str().is_some_and(|id| id != turn)
-                || p["turn"]["id"].as_str().is_some_and(|id| id != turn))
-        {
+    fn interrupt(&self, pipe: &mut Pipe) {
+        if self.root.is_empty() {
+            return;
+        }
+        // A start reply can be an acknowledgement of a queued turn.
+        // Interrupt only a native start. If the CLI never starts it, Drop
+        // still reaps this turn's private process tree promptly.
+        let mut turn = self
+            .turn
+            .as_deref()
+            .filter(|_| self.started)
+            .map(str::to_owned);
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while turn.is_none() && Instant::now() < deadline {
+            let Ok(v) = pipe.next(Some(deadline), || false) else {
+                return;
+            };
+            if v["params"]["threadId"] != self.root {
+                continue;
+            }
+            if v["method"] == "turn/completed" {
+                return;
+            }
+            if v["method"] == "turn/started"
+                && let Some(id) = v["params"]["turn"]["id"].as_str().filter(|s| !s.is_empty())
+                && self.turn.as_deref().is_none_or(|t| t == id)
+            {
+                turn = Some(id.to_owned());
+            }
+        }
+        if let Some(tid) = turn {
+            pipe.interrupt(
+                request(
+                    5,
+                    "turn/interrupt",
+                    json!({"threadId":self.root, "turnId":tid}),
+                ),
+                |v| {
+                    v["method"] == "turn/completed"
+                        && v["params"]["threadId"] == self.root
+                        && v["params"]["turn"]["id"] == tid
+                },
+            );
+        }
+    }
+
+    fn agent(&mut self, events: &Events, queue: &mut Requests, id: &str, name: &str, status: &str) {
+        if id.is_empty() || id == self.root {
+            return;
+        }
+        let agent = self.children.entry(id.to_owned()).or_default();
+        if agent.settled {
+            // listAgents snapshots and thread/closed can trail the last
+            // result. Only a new native child turn can reopen it.
+            return;
+        }
+        if !name.is_empty() {
+            agent.name = name.chars().take(120).collect();
+        }
+        if matches!(
+            status,
+            "failed"
+                | "completed"
+                | "stopped"
+                | "shutdown"
+                | "errored"
+                | "interrupted"
+                | "notFound"
+        ) {
+            agent.settled = true;
+            agent.previous = agent.turn.take();
+            queue.withdraw(events, id, None);
+            self.running.retain(|(owner, _)| owner != id);
+            self.changes.remove(id);
+            queue.waiting_for_model(self.running.is_empty());
+        }
+        events.emit(Signal::Agent {
+            id: id.into(),
+            description: agent.name.clone(),
+            status: match status {
+                "shutdown" | "interrupted" => "stopped",
+                "notFound" | "errored" => "failed",
+                "pendingInit" => "starting",
+                other => other,
+            }
+            .into(),
+        });
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        method: &str,
+        p: &Value,
+        events: &Events,
+        queue: &mut Requests,
+    ) -> Result<bool> {
+        if self.root.is_empty() {
             return Ok(false);
+        }
+        if method == "thread/started" {
+            let child = &p["thread"];
+            let spawn = &child["source"]["subAgent"]["thread_spawn"];
+            let parent = child["parentThreadId"]
+                .as_str()
+                .or_else(|| spawn["parent_thread_id"].as_str());
+            if parent
+                .is_some_and(|parent| parent == self.root || self.children.contains_key(parent))
+                && let Some(sub) = child["id"].as_str()
+            {
+                self.agent(
+                    events,
+                    queue,
+                    sub,
+                    child["agentNickname"]
+                        .as_str()
+                        .or_else(|| spawn["agent_nickname"].as_str())
+                        .unwrap_or(""),
+                    "started",
+                );
+            }
+            return Ok(false);
+        }
+        let Some(thread) = p["threadId"].as_str() else {
+            return Ok(false);
+        };
+        let root = self.root == thread;
+        if !root && !self.children.contains_key(thread) {
+            return Ok(false);
+        }
+        if method == "serverRequest/resolved" {
+            queue.withdraw(events, thread, Some(&p["requestId"]));
+            return Ok(false);
+        }
+        if method == "thread/closed" {
+            ensure!(!root, "Codex closed the conversation before finishing");
+            self.agent(events, queue, thread, "", "stopped");
+            return Ok(false);
+        }
+        let turn_id = p["turnId"].as_str().or_else(|| p["turn"]["id"].as_str());
+        if method == "turn/started"
+            && let Some(tid) = turn_id.filter(|s| !s.is_empty())
+        {
+            if root {
+                if self.turn.as_deref().is_none_or(|t| t == tid) {
+                    self.turn = Some(tid.into());
+                    self.started = true;
+                }
+            } else if let Some(child) = self.children.get_mut(thread) {
+                if child.previous.as_deref() == Some(tid) {
+                    return Ok(false);
+                }
+                if child.turn.as_deref() != Some(tid) {
+                    queue.withdraw(events, thread, None);
+                    child.settled = false;
+                    child.turn = Some(tid.into());
+                    self.agent(events, queue, thread, "", "running");
+                }
+            }
+        }
+        let active = if root {
+            self.turn.as_deref()
+        } else {
+            self.children[thread].turn.as_deref()
+        };
+        if active.is_none() || turn_id.is_some_and(|tid| Some(tid) != active) {
+            return Ok(false);
+        }
+        if root
+            && matches!(
+                method,
+                "turn/started" | "item/agentMessage/delta" | "item/plan/delta" | "error"
+            )
+        {
+            queue.waiting_for_model(self.running.is_empty());
         }
         let item = &p["item"];
         let id = p["itemId"]
@@ -250,19 +426,64 @@ impl Stream {
             .or_else(|| item["id"].as_str())
             .unwrap_or_default();
         match method {
-            "turn/started" => self.turn = p["turn"]["id"].as_str().map(str::to_owned),
-            "turn/completed" => {
+            "turn/completed" if !root => {
+                self.agent(
+                    events,
+                    queue,
+                    thread,
+                    "",
+                    p["turn"]["status"].as_str().unwrap_or("completed"),
+                );
+            }
+            "turn/completed" if turn_id.is_some() => {
+                events.flush();
                 let t = &p["turn"];
                 ensure!(
                     t["status"] == "completed",
                     "{}",
-                    t["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Codex stopped before completing the turn")
+                    process::failure_detail(
+                        t["error"]["message"]
+                            .as_str()
+                            .or(self.failure.as_deref())
+                            .unwrap_or("Codex stopped before completing the turn")
+                    )
                 );
+                // Some servers only include the final message in turn.items.
+                for item in t["items"].as_array().into_iter().flatten() {
+                    if item["id"]
+                        .as_str()
+                        .is_some_and(|id| self.done.contains(&(thread.to_owned(), id.to_owned())))
+                    {
+                        continue;
+                    }
+                    self.receive(
+                        "item/completed",
+                        &json!({"threadId":thread,"turnId":turn_id,"item":item}),
+                        events,
+                        queue,
+                    )?;
+                }
+                events.flush();
                 return Ok(true);
             }
-            "thread/tokenUsage/updated" => {
+            "error" if root => {
+                if p["willRetry"] == true {
+                    self.transcript.retry(events);
+                    events.emit(Signal::Activity("Codex is reconnecting".into()));
+                    self.failure = None;
+                } else {
+                    self.failure = p["error"]["message"].as_str().map(process::failure_detail);
+                }
+            }
+            "model/rerouted" if root => {
+                if let Some(model) = p["toModel"].as_str() {
+                    events.emit(Signal::Model(model.into()));
+                    events.emit(Signal::Notice(format!(
+                        "Codex switched to {model} for this turn."
+                    )));
+                }
+            }
+            "thread/tokenUsage/updated" if root => {
                 let u = &p["tokenUsage"];
                 events.emit(Signal::CodexUsage {
                     total: crate::usage::Tokens::from_usage(Provider::Codex, &u["total"]),
@@ -273,36 +494,64 @@ impl Stream {
                     limit: u["modelContextWindow"].as_u64(),
                 }));
             }
-            "thread/compacted" => events.emit(Signal::Delta("Context compacted.".into())),
-            "item/agentMessage/delta" | "item/plan/delta" if !self.done.contains(id) => {
+            "thread/compacted" if root => {
+                self.transcript
+                    .complete("compact", "Context compacted.", events)
+            }
+            "item/agentMessage/delta" | "item/plan/delta" if root => {
                 if let Some(text) = p["delta"].as_str() {
-                    self.text.entry(id.into()).or_default().push_str(text);
-                    events.emit(Signal::Delta(text.into()));
+                    self.transcript.delta(id, text, events);
                 }
             }
-            "item/started" | "item/completed" if !self.done.contains(id) => {
+            "item/started" | "item/completed" => {
+                let key = (thread.to_owned(), id.to_owned());
+                if self.done.contains(&key) {
+                    return Ok(false);
+                }
                 let completed = method == "item/completed";
                 if completed {
-                    self.done.insert(id.into());
+                    self.running.remove(&key);
+                    self.done.insert(key);
+                    if let Some(changes) = self.changes.get_mut(thread) {
+                        changes.remove(id);
+                    }
+                } else if matches!(
+                    item["type"].as_str(),
+                    Some(
+                        "commandExecution"
+                            | "mcpToolCall"
+                            | "collabAgentToolCall"
+                            | "dynamicToolCall"
+                    )
+                ) {
+                    self.running.insert(key);
                 }
+                queue.waiting_for_model(self.running.is_empty());
                 match item["type"].as_str().unwrap_or("") {
-                    "agentMessage" | "plan" if completed => {
-                        let previous = self.text.remove(id).unwrap_or_default();
-                        if let Some(s) = item["text"]
-                            .as_str()
-                            .and_then(|s| s.strip_prefix(&previous))
-                            && !s.is_empty()
-                        {
-                            events.emit(Signal::Delta(s.into()));
+                    "agentMessage" | "plan" if root && completed => {
+                        self.transcript
+                            .complete(id, item["text"].as_str().unwrap_or(""), events);
+                        if item["delivery"] == "async" {
+                            for q in item["questions"].as_array().into_iter().flatten().take(16) {
+                                if let Ok(q) =
+                                    serde_json::from_value::<crate::model::FollowUp>(q.clone())
+                                    && !q.title.trim().is_empty()
+                                {
+                                    events.emit(Signal::FollowUp(q));
+                                }
+                            }
                         }
                     }
                     "subAgentActivity" => {
                         if let Some(sub) = item["agentThreadId"].as_str() {
-                            events.emit(Signal::Agent {
-                                id: sub.to_owned(),
-                                description: item["agentPath"].as_str().unwrap_or_default().into(),
-                                status: item["kind"].as_str().unwrap_or("running").into(),
-                            });
+                            let status = item["kind"].as_str().unwrap_or("running");
+                            self.agent(
+                                events,
+                                queue,
+                                sub,
+                                item["agentPath"].as_str().unwrap_or_default(),
+                                status,
+                            );
                         }
                     }
                     "collabAgentToolCall" => {
@@ -312,28 +561,32 @@ impl Stream {
                             .flatten()
                             .filter_map(Value::as_str)
                         {
-                            events.emit(Signal::Agent {
-                                id: sub.into(),
-                                description: item["prompt"]
+                            let status = item["agentsStates"][sub]["status"]
+                                .as_str()
+                                .unwrap_or("running");
+                            self.agent(
+                                events,
+                                queue,
+                                sub,
+                                item["prompt"]
                                     .as_str()
                                     .or_else(|| item["model"].as_str())
-                                    .unwrap_or_default()
-                                    .chars()
-                                    .take(120)
-                                    .collect(),
-                                status: item["agentsStates"][sub]["status"]
-                                    .as_str()
-                                    .unwrap_or("running")
-                                    .into(),
-                            });
+                                    .unwrap_or_default(),
+                                status,
+                            );
                         }
                     }
                     "fileChange" if completed && item["status"] == "completed" => {
-                        for file in item["changes"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|f| f["path"].as_str())
+                        for file in
+                            item["changes"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|f| {
+                                    f["kind"]["movePath"]
+                                        .as_str()
+                                        .or_else(|| f["path"].as_str())
+                                })
                         {
                             events.emit(Signal::File(file.into()));
                         }
@@ -355,15 +608,21 @@ impl Stream {
                     "commandExecution" | "webSearch" | "mcpToolCall" | "fileChange"
                         if !completed =>
                     {
-                        events.emit(Signal::Activity(
-                            item["command"]
-                                .as_str()
-                                .or_else(|| item["type"].as_str())
-                                .unwrap_or("Working")
-                                .chars()
-                                .take(160)
-                                .collect(),
-                        ))
+                        if item["type"] == "fileChange" {
+                            self.changes
+                                .entry(thread.into())
+                                .or_default()
+                                .insert(id.into(), requests::files(item));
+                        }
+                        let description = match item["type"].as_str() {
+                            Some("fileChange") => "Editing files",
+                            Some("webSearch") => "Searching the web",
+                            Some("mcpToolCall") => {
+                                item["tool"].as_str().unwrap_or("Running a tool")
+                            }
+                            _ => item["command"].as_str().unwrap_or("Running a command"),
+                        };
+                        events.emit(Signal::Activity(description.chars().take(160).collect()))
                     }
                     _ => {}
                 }
@@ -386,50 +645,89 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events) -> Result<()> {
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
     let mut stream = Stream::default();
-    let mut id = String::new();
+    let mut queue = Requests::default();
+    let mut closing = false;
+    let mut retried_resume = false;
+    let mut acknowledged = false;
+    let mut early_completion = None;
     pipe.send(&init())?;
-    let mut deadline = Some(Instant::now() + Duration::from_secs(60));
     loop {
-        let v = pipe.next(deadline, || events.stopped())?;
+        let v = match queue.next(&mut pipe, events) {
+            Err(_) if events.stopped() => {
+                stream.interrupt(&mut pipe);
+                bail!("Stopped");
+            }
+            Err(_) if stream.failure.is_some() => bail!("Codex · {}", stream.failure.unwrap()),
+            other => other?,
+        };
         if let Some(method) = v["method"].as_str() {
+            if !v["id"].is_null() {
+                if let Some(response) = stream.respond(t, &v, &stream.root, events, &mut queue)? {
+                    pipe.send_owned(response)?;
+                }
+                continue;
+            }
             if method == "account/rateLimits/updated" {
                 events.emit(Signal::Limits(crate::usage::codex_windows(
                     &v["params"]["rateLimits"],
                     chrono::Utc::now().timestamp(),
                 )));
-            }
-            if method == "thread/started" && !id.is_empty() {
-                let child = &v["params"]["thread"];
-                let spawn = &child["source"]["subAgent"]["thread_spawn"];
-                if (child["parentThreadId"] == id || spawn["parent_thread_id"] == id)
-                    && let Some(sub) = child["id"].as_str()
-                {
-                    events.emit(Signal::Agent {
-                        id: sub.into(),
-                        description: child["agentNickname"]
-                            .as_str()
-                            .or_else(|| spawn["agent_nickname"].as_str())
-                            .unwrap_or_default()
-                            .into(),
-                        status: "started".into(),
-                    });
-                }
-            }
-            if !v["id"].is_null() {
-                pipe.send(&respond(t, &v, &id, events))?;
                 continue;
             }
-            if !id.is_empty()
-                && v["params"]["threadId"] == id
-                && stream.receive(method, &v["params"], events)?
+            if closing
+                && method == "thread/closed"
+                && v["params"]["threadId"].as_str() == t.resume.as_deref()
             {
+                closing = false;
+                pipe.send_owned(thread(t, &Value::Null))?;
+                continue;
+            }
+            if !acknowledged
+                && method == "turn/completed"
+                && !stream.root.is_empty()
+                && v["params"]["threadId"] == stream.root
+                && stream.turn.as_deref() == v["params"]["turn"]["id"].as_str()
+                && stream.started
+            {
+                // A notification can beat the RPC response. Don't release
+                // the queue until Codex confirms which turn it accepted.
+                early_completion = Some(v);
+                continue;
+            }
+            if stream.receive(method, &v["params"], events, &mut queue)? {
                 pipe.close();
                 return Ok(());
             }
             continue;
         }
         if let Some(msg) = v["error"]["message"].as_str() {
-            bail!("Codex · {msg}")
+            if v["id"] == 3
+                && let Some(id) = &t.resume
+            {
+                if !retried_resume && msg.contains(&format!("thread {id} is closing")) {
+                    // Only retry the load, once, before the prompt was offered.
+                    retried_resume = true;
+                    closing = true;
+                    events.emit(Signal::Activity(
+                        "Waiting for Codex to close the previous turn".into(),
+                    ));
+                    continue;
+                }
+                if msg.contains("already has an active writer") {
+                    bail!(
+                        "Another Codex client has this conversation open. Close it before trying again."
+                    );
+                }
+                if msg.contains("not found")
+                    || msg.contains("no rollout found")
+                    || msg.contains("archived")
+                {
+                    bail!(
+                        "Codex could not reopen this conversation. Check the CLI account or start a new session with the same folders."
+                    );
+                }
+            }
+            bail!("Codex · {}", process::failure_detail(msg))
         }
         let r = &v["result"];
         match v["id"].as_u64() {
@@ -438,32 +736,52 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events) -> Result<()> {
                 if t.duet {
                     pipe.send(&request(2, "config/read", json!({})))?;
                 } else {
-                    pipe.send(&thread(t, &Value::Null))?;
+                    pipe.send_owned(thread(t, &Value::Null))?;
                 }
             }
             Some(2) => {
                 ensure!(r["config"].is_object(), "Cannot inspect Codex settings");
-                pipe.send(&thread(t, &r["config"]))?;
+                pipe.send_owned(thread(t, &r["config"]))?;
             }
-            Some(3) => {
+            Some(3) if stream.root.is_empty() && !closing => {
                 if t.duet {
                     verify_duet(t, r)?;
                 }
-                id = r["thread"]["id"]
+                let id = r["thread"]["id"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .context("Missing thread ID")?
-                    .into();
-                events.emit(Signal::Thread(id.clone()));
+                    .context("Missing thread ID")?;
+                ensure!(
+                    t.resume.as_ref().is_none_or(|old| old == id),
+                    "Codex returned a different conversation"
+                );
+                stream.root = id.into();
                 if let Some(model) = r["model"].as_str() {
                     events.emit(Signal::Model(model.into()));
                 }
-                pipe.send(&start(t, &id))?;
+                ensure!(!events.stopped(), "Stopped");
+                pipe.send_owned(start(t, id))?;
             }
-            Some(4) => {
-                deadline = None;
-                if let Some(tid) = r["turn"]["id"].as_str() {
+            Some(4) if !acknowledged && !stream.root.is_empty() => {
+                acknowledged = true;
+                // Compact normally replies with {} and announces the turn
+                // separately. Accept a turn id in either order.
+                if let Some(tid) = r["turn"]["id"].as_str().filter(|s| !s.is_empty()) {
+                    ensure!(
+                        stream.turn.as_deref().is_none_or(|t| t == tid),
+                        "Codex started an unexpected turn"
+                    );
                     stream.turn = Some(tid.into());
+                } else {
+                    ensure!(t.compact, "Codex did not confirm the turn");
+                }
+                events.emit(Signal::Thread(stream.root.clone()));
+                queue.waiting_for_model(stream.running.is_empty());
+                if let Some(early) = early_completion.take()
+                    && stream.receive("turn/completed", &early["params"], events, &mut queue)?
+                {
+                    pipe.close();
+                    return Ok(());
                 }
             }
             _ => {}

@@ -21,6 +21,7 @@ impl Fixture {
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
         let providers = BOTH.map(|_| Installation {
             exe: exe.clone(),
+            fingerprint: crate::process::fingerprint(&exe),
             signed_in: true,
             ..Default::default()
         });
@@ -103,6 +104,19 @@ fn duet_preflight_needs_both_providers_before_starting_either() -> Result<()> {
     Ok(())
 }
 #[test]
+fn cli_update_after_inspection_prevents_both_duet_launches() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.providers[1].fingerprint.as_mut().unwrap().len += 1;
+    let ctx = egui::Context::default();
+    let mut s = Session::new(vec![f.root.clone()], Route::Duet);
+    let mut job = f.launch(&mut s, Route::Duet, "Review", &ctx)?;
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert!(s.paused && s.ledger.records.is_empty());
+    assert!(s.history.last().unwrap().body.contains("Codex CLI changed"));
+    assert!(job.sides.iter().all(|side| side.activity.is_empty()));
+    Ok(())
+}
+#[test]
 fn actual_pipes_resume_deny_image_and_compact() -> Result<()> {
     let f = Fixture::new()?;
     let ctx = egui::Context::default();
@@ -112,15 +126,15 @@ fn actual_pipes_resume_deny_image_and_compact() -> Result<()> {
             let i = p as usize;
             let mut j = f.launch(&mut s, Route::Single(p), text, &ctx)?;
             if text == "permission" {
-                assert!(!wait_for(&mut j, &mut s, &ctx, |j| j.sides[i]
-                    .ask
-                    .is_some())?);
-                let (_, tx) = j.sides[i].ask.take().unwrap();
-                tx.send(false)?;
+                assert!(!wait_for(&mut j, &mut s, &ctx, |j| !j.sides[i]
+                    .requests
+                    .is_empty())?);
+                let request = j.sides[i].requests.pop_front().unwrap();
+                request.respond(crate::provider::interaction::Reply::Decline);
             }
             assert!(wait_for(&mut j, &mut s, &ctx, |_| false)?);
             let line = s.history.last().unwrap();
-            assert!(!line.failed, "{}", line.body);
+            assert!(!line.failed, "{p:?} · {text:?} · {}", line.body);
             assert_eq!(line.body, text);
             assert_eq!(s.threads[i].usage.used, Some(42));
             assert_eq!(s.threads[i].usage.limit, Some(100000));
@@ -138,6 +152,23 @@ fn actual_pipes_resume_deny_image_and_compact() -> Result<()> {
     let x = &s.ledger.records[1].charges[0];
     assert_eq!(x.model, "fixture-codex");
     assert_eq!(x.tokens.unwrap().total(), 42);
+    Ok(())
+}
+#[test]
+fn duet_refuses_callbacks_without_changing_permissions_or_waiting_for_input() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let mut s = Session::new(vec![f.root.clone()], Route::Duet);
+    let mut job = f.launch(&mut s, Route::Duet, "duet-permission", &ctx)?;
+    assert!(!wait_for(&mut job, &mut s, &ctx, |j| j.review.is_some()
+        || j.sides.iter().any(|side| !side.requests.is_empty()))?);
+    let review = job
+        .review
+        .as_ref()
+        .expect("Duet must not ask for more access");
+    assert_eq!(review.errors, [None, None]);
+    assert!(review.changes.iter().all(Vec::is_empty));
+    assert!(s.threads.iter().all(|t| t.id.is_none()));
     Ok(())
 }
 #[test]
@@ -207,6 +238,203 @@ fn stop_interrupts_both_kinds_of_child_and_pauses_queue() -> Result<()> {
         j.stop();
         assert!(wait_for(&mut j, &mut s, &ctx, |_| false)?);
         assert!(s.paused && s.history.last().unwrap().failed);
+    }
+    Ok(())
+}
+
+#[test]
+fn questions_use_native_keys_and_cancelled_requests_disappear() -> Result<()> {
+    use crate::provider::interaction::Reply;
+    let ctx = egui::Context::default();
+    let f = Fixture::new()?;
+    for p in BOTH {
+        let i = p as usize;
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        for text in ["question", "cancel"] {
+            let mut j = f.launch(&mut s, Route::Single(p), text, &ctx)?;
+            assert!(!wait_for(&mut j, &mut s, &ctx, |j| {
+                j.sides[i]
+                    .requests
+                    .front()
+                    .is_some_and(|r| !r.questions.is_empty())
+            })?);
+            assert_eq!(j.sides[i].requests.len(), 1);
+            let mut request = j.sides[i].requests.pop_front().unwrap();
+            assert!(request.answer().is_none());
+            let mut reply = Reply::Decline;
+            if text == "question" {
+                request.questions[0].select(0);
+                request.questions[0].select(1);
+                reply = request.answer().unwrap();
+            }
+            request.respond(reply);
+            assert!(wait_for(&mut j, &mut s, &ctx, |_| false)?);
+            let line = s.history.last().unwrap();
+            assert!(!line.failed, "{p:?} · {text} · {}", line.body);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_codex_approvals_use_matching_paths_even_when_answered_out_of_order() -> Result<()> {
+    use crate::provider::interaction::Reply;
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let route = Route::Single(Provider::Codex);
+    let mut s = Session::new(vec![f.root.clone()], route);
+    let mut job = f.launch(&mut s, route, "approvals", &ctx)?;
+    assert!(!wait_for(&mut job, &mut s, &ctx, |j| j.sides[1]
+        .requests
+        .len()
+        == 2)?);
+    let requests = &mut job.sides[1].requests;
+    for (name, other, reply) in [
+        ("first", "second", Reply::Approve),
+        ("second", "first", Reply::Decline),
+    ] {
+        let request = requests.pop_back().unwrap();
+        assert!(request.detail.contains("/root/grandchild"));
+        assert!(
+            request
+                .detail
+                .contains(&format!("update {name}.txt → {name}.md"))
+        );
+        assert!(!request.detail.contains(other));
+        request.respond(reply);
+    }
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert_eq!(s.history.last().unwrap().body, "approvals");
+    assert_eq!(job.sides[1].agents["grandchild"].1, "completed");
+    Ok(())
+}
+
+#[test]
+fn native_stop_reaches_the_provider_even_in_a_quiet_turn() -> Result<()> {
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let i = p as usize;
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        let mut job = f.launch(&mut s, Route::Single(p), "native-stop", &ctx)?;
+        let start = Instant::now();
+        while s.threads[i].id.is_none() {
+            assert!(!job.drain(&mut s, &ctx));
+            ensure!(start.elapsed() < Duration::from_secs(5), "No thread");
+            thread::sleep(Duration::from_millis(5));
+        }
+        job.stop();
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(s.paused && s.history.last().unwrap().failed);
+        assert_eq!(fs::read_to_string(f.root.join("stopped"))?, p.name());
+    }
+    Ok(())
+}
+
+#[test]
+fn only_a_successful_foreground_result_releases_the_next_turn() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    for (p, prompt, ok, expected) in [
+        (Provider::Claude, "api-failure", false, "busy"),
+        (Provider::Claude, "queued-error", false, "usage limit"),
+        (Provider::Claude, "aborted", false, "interrupted"),
+        (
+            Provider::Claude,
+            "peer-only",
+            false,
+            "closed before finishing",
+        ),
+        (Provider::Claude, "never-started", false, "did not start"),
+        (Provider::Claude, "foreign", true, "foreign"),
+        (Provider::Claude, "retry", true, "retry"),
+        (Provider::Claude, "tools", true, "tools"),
+        (Provider::Codex, "api-failure", false, "Usage limit reached"),
+        (Provider::Codex, "private-error", false, "details hidden"),
+        (Provider::Codex, "late-status", true, "late-status"),
+        (Provider::Codex, "early", true, "early"),
+        (Provider::Codex, "retry", true, "Checking\n\nretry"),
+        (Provider::Codex, "async", true, "Pick a folder"),
+    ] {
+        let route = Route::Single(p);
+        let mut s = Session::new(vec![f.root.clone()], route);
+        let mut job = f.launch(&mut s, route, prompt, &ctx)?;
+        s.push(Pending {
+            order: Order::new(route),
+            draft: Draft {
+                text: "waiting".into(),
+                ..Default::default()
+            },
+        })?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        let line = s.history.last().unwrap();
+        assert_eq!(!line.failed, ok, "{p:?} · {prompt} · {}", line.body);
+        if ok {
+            assert_eq!(line.body, expected, "{p:?} · {prompt}");
+        } else {
+            assert!(line.body.contains(expected), "{}", line.body);
+        }
+        match (p, prompt) {
+            (Provider::Claude, "peer-only") => assert!(!line.body.contains("unrelated response")),
+            (Provider::Claude, "tools") => {
+                assert_eq!(line.files, [PathBuf::from("app.txt")]);
+                assert_eq!(s.subsessions.len(), 1);
+                assert_eq!(s.subsessions[0].status, "completed");
+            }
+            (Provider::Codex, "async") => assert_eq!(line.questions[0].options, ["Src", "Tests"]),
+            (Provider::Codex, "private-error") => assert!(!line.body.contains("private")),
+            (Provider::Codex, "late-status") => assert_eq!(s.subsessions[0].status, "completed"),
+            (Provider::Codex, "early") => {
+                assert_eq!(s.threads[1].id.as_deref(), Some("codex-thread"))
+            }
+            (Provider::Codex, "retry") => {
+                assert_eq!(s.ledger.records[0].charges[0].model, "rerouted-model")
+            }
+            _ => {}
+        }
+        assert_eq!(s.take_turn().is_some(), ok);
+    }
+    Ok(())
+}
+
+#[test]
+fn mismatched_claude_resume_keeps_the_original_session_and_pauses() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let route = Route::Single(Provider::Claude);
+    let mut s = Session::new(vec![f.root.clone()], route);
+    s.threads[0].id = Some("original".into());
+    let mut job = f.launch(&mut s, route, "wrong-session", &ctx)?;
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert!(s.paused && s.history.last().unwrap().failed);
+    assert!(
+        s.history
+            .last()
+            .unwrap()
+            .body
+            .contains("different conversation")
+    );
+    assert_eq!(s.threads[0].id.as_deref(), Some("original"));
+    Ok(())
+}
+
+#[test]
+fn codex_waits_for_close_once_and_never_steals_an_active_thread() -> Result<()> {
+    let ctx = egui::Context::default();
+    let f = Fixture::new()?;
+    let route = Route::Single(Provider::Codex);
+    for id in ["closing", "busy"] {
+        let mut s = Session::new(vec![f.root.clone()], route);
+        s.threads[1].id = Some(id.into());
+        let mut job = f.launch(&mut s, route, "hello", &ctx)?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(s.threads[1].id.as_deref(), Some(id));
+        let line = s.history.last().unwrap();
+        if id == "busy" {
+            assert!(s.paused && line.failed && line.body.contains("Another Codex client"));
+        } else {
+            assert_eq!(line.body, "hello");
+        }
     }
     Ok(())
 }

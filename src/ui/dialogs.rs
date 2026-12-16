@@ -270,7 +270,7 @@ impl App {
                 let info = &self.setup.info[i];
                 let checking = self.setup.checking[i] || self.setup.updating[i];
                 let installed = !info.version.is_empty();
-                let bundled = info.exe.to_string_lossy().contains(".app/Contents/");
+                let bundled = info.bundled();
                 let running = self.jobs.values().any(|j| j.route.providers().contains(&p));
                 ui.horizontal_wrapped(|ui| {
                     ui.label(title(p.name()));

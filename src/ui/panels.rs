@@ -179,7 +179,7 @@ impl App {
                         let status = if let Some(job) = self.jobs.get(&i) {
                             if job.review.is_some() {
                                 "Review"
-                            } else if job.sides.iter().any(|side| side.ask.is_some()) {
+                            } else if job.sides.iter().any(|side| !side.requests.is_empty()) {
                                 "Needs you"
                             } else {
                                 "Working"
@@ -348,11 +348,15 @@ impl App {
                         for p in j.route.providers() {
                             let side = &j.sides[*p as usize];
                             ui.colored_label(
-                                if side.ask.is_some() { WARN } else { BLUE },
+                                if !side.requests.is_empty() {
+                                    WARN
+                                } else {
+                                    BLUE
+                                },
                                 p.name(),
                             );
-                            ui.label(label(if side.ask.is_some() {
-                                "Waiting for approval"
+                            ui.label(label(if !side.requests.is_empty() {
+                                "Waiting for you"
                             } else {
                                 &side.activity
                             }));

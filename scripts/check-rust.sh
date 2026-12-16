@@ -4,12 +4,13 @@ set -eu
 cd "$(dirname "$0")/.."
 
 usage() {
-    echo 'Usage: sh scripts/check-rust.sh [--windows] [--previews] [--benchmark] [--providers] [--feeds]'
+    echo 'Usage: sh scripts/check-rust.sh [--windows] [--previews] [--benchmark] [--providers] [--feeds] [--t3]'
 }
 
 for feature in "$@"; do
     case "$feature" in
         --windows|--previews|--benchmark|--providers|--feeds) ;;
+        --t3) : "${INITD_T3_SOURCE:?Set INITD_T3_SOURCE to a local T3 source checkout}" ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -26,6 +27,9 @@ for feature in "$@"; do
             ;;
         --previews)
             cargo test --locked --lib previews -- --ignored --nocapture
+            ;;
+        --t3)
+            cargo test --locked --lib provider::recordings -- --ignored --nocapture
             ;;
         --benchmark)
             cargo test --release --locked --lib long_session -- --ignored --nocapture

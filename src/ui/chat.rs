@@ -1,6 +1,108 @@
 use super::*;
 use egui::{FontId, Response, vec2};
 
+fn provider_request(
+    ui: &mut Ui,
+    provider: Provider,
+    request: &mut provider::interaction::Request,
+    count: usize,
+) -> Option<provider::interaction::Reply> {
+    use provider::interaction::Reply;
+    let question = !request.questions.is_empty();
+    let title = if question {
+        "needs your answer"
+    } else {
+        "requests permission"
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(WARN, format!("{} {title}", provider.name()));
+        if count > 1 {
+            ui.label(label(format!("1 of {count}")));
+        }
+    });
+    ScrollArea::vertical()
+        .max_height(if question { 184. } else { 124. })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !request.detail.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&request.detail).monospace()).wrap());
+            }
+            for (i, q) in request.questions.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    if i != 0 {
+                        ui.separator();
+                    }
+                    ui.add(egui::Label::new(RichText::new(&q.text).strong()).wrap());
+                    let mut selected = None;
+                    for (n, o) in q.options.iter().enumerate() {
+                        let r = if q.multiple {
+                            let mut checked = o.selected;
+                            ui.checkbox(&mut checked, &o.label)
+                        } else {
+                            ui.radio(o.selected, &o.label)
+                        };
+                        if r.clicked() {
+                            selected = Some(n);
+                        }
+                        if !o.description.is_empty() && o.description != o.label {
+                            ui.indent(n, |ui| {
+                                ui.add(egui::Label::new(label(&o.description)).wrap());
+                            });
+                        }
+                    }
+                    if let Some(n) = selected {
+                        q.select(n);
+                    }
+                    if q.freeform {
+                        let hint = if q.options.is_empty() {
+                            "Your answer"
+                        } else {
+                            "Other answer"
+                        };
+                        if Frame::new()
+                            .inner_margin(5)
+                            .fill(BAR)
+                            .corner_radius(5)
+                            .stroke(Stroke::new(1_f32, EDGE))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    TextEdit::singleline(&mut q.other)
+                                        .frame(false)
+                                        .hint_text(hint)
+                                        .desired_width(f32::INFINITY),
+                                )
+                            })
+                            .inner
+                            .changed()
+                            && !q.multiple
+                            && !q.other.is_empty()
+                        {
+                            for o in &mut q.options {
+                                o.selected = false;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(if question { "Skip" } else { "Deny" }).clicked() {
+            return Some(Reply::Decline);
+        }
+        let response = request.answer();
+        let button = if question {
+            primary(request.action)
+        } else {
+            Button::new(request.action)
+        };
+        if ui.add_enabled(response.is_some(), button).clicked() {
+            return response;
+        }
+        None
+    })
+    .inner
+}
+
 fn picker(ui: &mut Ui, name: &str, color: Color32) -> Response {
     chrome::control(ui, None, name, color, true, FontId::proportional(12.5))
 }
@@ -388,11 +490,15 @@ impl App {
                         if j.applying {
                             ui.colored_label(BLUE, "Applying…");
                         } else if j.review.is_none() {
-                            ui.label(label(if j.route == Route::Duet {
-                                "Duet running"
-                            } else {
-                                "Working"
-                            }));
+                            ui.label(label(
+                                if j.sides.iter().any(|side| !side.requests.is_empty()) {
+                                    "Waiting for you"
+                                } else if j.route == Route::Duet {
+                                    "Duet running"
+                                } else {
+                                    "Working"
+                                },
+                            ));
                             if ui.button("Stop").clicked() {
                                 j.stop();
                             }
@@ -405,7 +511,7 @@ impl App {
                 if !review || self.duet_composer {
                     let size_id = egui::Id::new(("composer height", index));
                     let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(120.);
-                    let height = desired.min((ui.available_height() - 90.).max(170.));
+                    let height = desired.min((ui.available_height() - 72.).max(170.));
                     egui::TopBottomPanel::bottom("compose")
                         .exact_height(height)
                         .resizable(false)
@@ -597,21 +703,17 @@ impl App {
         let mut changed = false;
         if let Some(job) = self.jobs.get_mut(&idx) {
             for &p in job.route.providers() {
-                let ask = &mut job.sides[p as usize].ask;
-                if let Some((detail, _)) = ask {
-                    ui.colored_label(WARN, format!("{} requests permission", p.name()));
-                    ScrollArea::vertical().max_height(140.).show(ui, |ui| {
-                        ui.add(egui::Label::new(RichText::new(detail.as_str()).monospace()).wrap())
-                    });
-                    ui.horizontal(|ui| {
-                        let deny = ui.button("Deny").clicked();
-                        let allow = ui.button("Allow once").clicked();
-                        if (deny || allow)
-                            && let Some((_, tx)) = ask.take()
-                        {
-                            let _ = tx.send(allow);
-                        }
-                    });
+                let requests = &mut job.sides[p as usize].requests;
+                let count = requests.len();
+                if let Some(request) = requests.front_mut() {
+                    let reply = ui
+                        .push_id(("request", idx, p, request.id), |ui| {
+                            provider_request(ui, p, request, count)
+                        })
+                        .inner;
+                    if let Some(answer) = reply {
+                        requests.pop_front().unwrap().respond(answer);
+                    }
                     ui.separator();
                 }
             }

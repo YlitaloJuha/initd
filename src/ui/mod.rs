@@ -248,7 +248,7 @@ impl App {
         }
         let last = &self.setup.info[i];
         let previous_path = last.exe.clone();
-        let previous_stamp = last.fingerprint;
+        let previous_stamp = last.fingerprint.clone();
         self.setup.checking[i] = true;
         self.background(ctx, move || {
             // PATH can contain slow network shares in a VM. Do all metadata
@@ -802,6 +802,7 @@ impl App {
                 body: text,
                 files: pending.draft.inputs(),
                 macros: pending.macros(),
+                questions: vec![],
                 locations: vec![],
                 input: true,
                 failed: false,

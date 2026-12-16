@@ -8,12 +8,12 @@ use eframe::egui;
 #[cfg(all(test, unix))]
 pub(crate) mod tests;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender, SyncSender},
+        mpsc::{self, Receiver, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -25,9 +25,10 @@ pub struct Live {
     pub activity: String,
     pub agents: BTreeMap<String, (String, String)>,
     pub answer: String,
+    pub questions: Vec<model::FollowUp>,
     pub files: Vec<PathBuf>,
     pub locations: Vec<crate::locations::Location>,
-    pub ask: Option<(String, Sender<bool>)>,
+    pub requests: VecDeque<crate::provider::interaction::Request>,
     pub usage: Usage,
     pub finished: bool,
 }
@@ -65,6 +66,7 @@ impl Bus {
 
 pub struct Prepared {
     turns: Vec<Turn>,
+    installations: [Option<crate::process::Fingerprint>; 2],
     route: Route,
 }
 impl Prepared {
@@ -90,6 +92,18 @@ impl Prepared {
                 profile.mode = p.modes()[0].0.into();
             }
             let fast = profile.check(p, &installation.models, !pending.draft.images.is_empty())?;
+            // A resumed Codex thread can inherit the previous model’s effort.
+            // Honour Default for the explicitly selected model at both stages.
+            if p == Provider::Codex
+                && profile.effort.is_empty()
+                && let Some(effort) = installation
+                    .models
+                    .iter()
+                    .find(|m| m.id == profile.model)
+                    .and_then(|m| m.default_effort.as_ref())
+            {
+                profile.effort.clone_from(effort);
+            }
             if pending.order.compact {
                 ensure!(
                     !duet && s.threads[i].id.is_some(),
@@ -109,7 +123,11 @@ impl Prepared {
                 duet,
             });
         }
-        Ok(Self { turns, route })
+        Ok(Self {
+            turns,
+            installations: std::array::from_fn(|i| providers[i].fingerprint.clone()),
+            route,
+        })
     }
 
     fn execute(mut self, bus: &Bus, cancel: &AtomicBool) -> Result<()> {
@@ -126,6 +144,16 @@ impl Prepared {
         } else {
             None
         };
+        // The CLI can update while a prompt waits or Duet copies a large
+        // workspace. Check both installations before either sees the prompt.
+        for turn in &self.turns {
+            let expected = &self.installations[turn.provider as usize];
+            ensure!(
+                expected.is_some() && *expected == crate::process::fingerprint(&turn.exe),
+                "{} CLI changed. Check again in Providers before retrying.",
+                turn.provider.name()
+            );
+        }
         let run = |mut turn: Turn| {
             let p = turn.provider;
             if let Some(c) = &copies {
@@ -242,21 +270,9 @@ impl Job {
                     match signal {
                         Signal::Model(name) => live.meter.model = name,
                         Signal::CodexUsage { total, last } => {
-                            if total.is_some() {
-                                live.meter.total = total;
-                            }
-                            if last.is_some() {
-                                live.meter.last = last;
-                            }
+                            live.meter.codex_usage(&s.ledger, total, last);
                         }
-                        Signal::ClaudeUsage(mut charges) => {
-                            for c in &mut charges {
-                                if c.model.is_empty() {
-                                    c.model = live.meter.model.clone();
-                                }
-                            }
-                            live.meter.claude = charges;
-                        }
+                        Signal::ClaudeUsage(report) => live.meter.claude = Some(report),
                         Signal::Limits(windows) => {
                             crate::usage::merge_windows(&mut s.ledger.limits[i], windows)
                         }
@@ -272,11 +288,33 @@ impl Job {
                             live.usage = u;
                         }
                         Signal::Activity(a) => live.activity = a,
+                        Signal::BackgroundResult => {
+                            live.activity = "Waiting for your turn".into();
+                            live.answer.clear();
+                            live.files.clear();
+                            live.locations.clear();
+                            live.agents.clear();
+                            live.questions.clear();
+                        }
+                        Signal::Notice(text) => {
+                            if self.route == Route::Duet {
+                                live.activity = text;
+                            } else {
+                                s.note(text, false);
+                            }
+                        }
                         Signal::Delta(text) => {
                             live.activity = "Responding".into();
                             live.answer.push_str(&text);
                         }
-                        Signal::Ask { detail, reply } => live.ask = Some((detail, reply)),
+                        Signal::Replace(text) => live.answer = text,
+                        Signal::FollowUp(question) => {
+                            if live.questions.len() < 16 {
+                                live.questions.push(question);
+                            }
+                        }
+                        Signal::Ask(request) => live.requests.push_back(request),
+                        Signal::Withdraw(id) => live.requests.retain(|q| q.id != id),
                         Signal::Locations(locations) => {
                             for location in locations {
                                 if live.locations.len() < 24 && !live.locations.contains(&location)
@@ -288,6 +326,11 @@ impl Job {
                         Signal::File(path) => {
                             if !live.files.contains(&path) && live.files.len() < 500 {
                                 live.files.push(path)
+                            }
+                        }
+                        Signal::AgentMoved(old, id) => {
+                            if let Some(details) = live.agents.remove(&old) {
+                                live.agents.entry(id).or_insert(details);
                             }
                         }
                         Signal::Agent {
@@ -313,7 +356,7 @@ impl Job {
                         err.is_some() || self.cancel.load(Ordering::Acquire),
                     );
                     live.finished = true;
-                    live.ask = None;
+                    live.requests.clear();
                     live.activity = err.clone().unwrap_or_else(|| "Complete".into());
                     if self.route == Route::Duet {
                         continue;
@@ -329,6 +372,7 @@ impl Job {
                     }
                     s.subsessions.truncate(50);
                     let mut line = Entry::output(p.name(), std::mem::take(&mut live.answer));
+                    line.questions = std::mem::take(&mut live.questions);
                     line.files = std::mem::take(&mut live.files);
                     for location in live.locations.drain(..) {
                         if !line.locations.contains(&location) {

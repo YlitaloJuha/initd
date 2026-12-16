@@ -1,0 +1,365 @@
+//! A request can be withdrawn while the user is reading it. Keep reading
+//! provider events and match every reply to the request that created it.
+use super::*;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+#[derive(Debug)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+#[derive(Debug)]
+pub struct Question {
+    pub key: String,
+    pub text: String,
+    pub options: Vec<Choice>,
+    pub multiple: bool,
+    pub freeform: bool,
+    pub other: String,
+}
+
+pub type Answers = BTreeMap<String, Vec<String>>;
+
+impl Question {
+    pub fn parse(p: Provider, value: &Value) -> Option<Vec<Self>> {
+        let questions = value.as_array()?;
+        if questions.is_empty() || questions.len() > 16 {
+            return None;
+        }
+        let mut keys = HashSet::new();
+        questions
+            .iter()
+            .map(|question| {
+                let text = question["question"].as_str()?;
+                let key = match p {
+                    Provider::Claude => text,
+                    Provider::Codex => question["id"].as_str()?,
+                };
+                // Keys must round-trip exactly, including whitespace. There
+                // is no secret-input field in the ordinary chat composer.
+                if key.trim().is_empty()
+                    || text.trim().is_empty()
+                    || !keys.insert(key)
+                    || question["isSecret"] == true
+                {
+                    return None;
+                }
+                let choices = &question["options"];
+                let choices = if choices.is_null() {
+                    &[][..]
+                } else {
+                    choices.as_array()?.as_slice()
+                };
+                if choices.len() > 64 {
+                    return None;
+                }
+                let mut labels = HashSet::new();
+                let options = choices
+                    .iter()
+                    .map(|o| {
+                        let label = o["label"].as_str()?;
+                        if label.trim().is_empty() || !labels.insert(label) {
+                            return None;
+                        }
+                        Some(Choice {
+                            label: label.to_owned(),
+                            description: o["description"].as_str().unwrap_or("").into(),
+                            selected: false,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Question {
+                    key: key.to_owned(),
+                    text: text.to_owned(),
+                    multiple: p == Provider::Claude && question["multiSelect"] == true,
+                    freeform: options.is_empty()
+                        || p == Provider::Claude
+                        || question["isOther"] == true,
+                    options,
+                    other: String::new(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if !self.multiple {
+            self.other.clear();
+            for o in &mut self.options {
+                o.selected = false;
+            }
+        }
+        self.options[index].selected = !self.options[index].selected;
+    }
+
+    pub fn answers(&self) -> Option<Vec<String>> {
+        let mut answers = vec![];
+        if self.freeform && !self.other.trim().is_empty() {
+            answers.push(self.other.trim().to_owned());
+            if !self.multiple {
+                return Some(answers);
+            }
+        }
+        for choice in &self.options {
+            if choice.selected {
+                answers.push(choice.label.clone());
+            }
+        }
+        (!answers.is_empty()).then_some(answers)
+    }
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    Approve,
+    Decline,
+    Answers(Answers),
+}
+
+#[derive(Debug)]
+pub struct Request {
+    pub id: u64,
+    pub detail: String,
+    pub action: &'static str,
+    pub questions: Vec<Question>,
+    reply: Sender<Reply>,
+}
+
+impl Request {
+    pub fn answer(&self) -> Option<Reply> {
+        if self.questions.is_empty() {
+            return Some(Reply::Approve);
+        }
+        let answers = self
+            .questions
+            .iter()
+            .map(|q| Some((q.key.clone(), q.answers()?)))
+            .collect::<Option<Answers>>()?;
+        Some(Reply::Answers(answers))
+    }
+
+    pub fn respond(self, reply: Reply) {
+        let _ = self.reply.send(reply);
+    }
+}
+
+struct Waiting {
+    id: u64,
+    native: Value,
+    thread: String,
+    reply: Receiver<Reply>,
+    encode: Box<dyn FnOnce(Reply) -> Value>,
+}
+
+pub(super) struct Requests {
+    sequence: u64,
+    pending: Vec<Waiting>,
+    since: Instant,
+    timeout: Option<Duration>,
+}
+
+impl Default for Requests {
+    fn default() -> Self {
+        Self {
+            sequence: 0,
+            pending: vec![],
+            since: Instant::now(),
+            timeout: Some(Duration::from_secs(60)),
+        }
+    }
+}
+
+impl Requests {
+    // The limit is silence while waiting for the model. A long shell
+    // command or a person reading an approval has no such deadline.
+    pub fn waiting_for_model(&mut self, waiting: bool) {
+        self.since = Instant::now();
+        self.timeout = waiting.then_some(Duration::from_secs(600));
+    }
+
+    pub fn ask(
+        &mut self,
+        events: &Events,
+        key: (&str, &Value),
+        detail: String,
+        action: &'static str,
+        questions: Vec<Question>,
+        encode: impl FnOnce(Reply) -> Value + 'static,
+    ) -> Result<()> {
+        let (thread, native) = key;
+        ensure!(
+            native.as_str().is_some_and(|id| !id.trim().is_empty())
+                || native.is_i64()
+                || native.is_u64(),
+            "Missing request ID"
+        );
+        if self
+            .pending
+            .iter()
+            .any(|q| q.native == *native && q.thread == thread)
+        {
+            return Ok(());
+        }
+        ensure!(
+            self.pending.len() < 32,
+            "Too many pending provider requests"
+        );
+        let (tx, rx) = mpsc::channel();
+        self.sequence += 1;
+        self.pending.push(Waiting {
+            id: self.sequence,
+            native: native.clone(),
+            thread: thread.to_owned(),
+            reply: rx,
+            encode: Box::new(encode),
+        });
+        events.emit(Signal::Ask(Request {
+            id: self.sequence,
+            detail,
+            action,
+            questions,
+            reply: tx,
+        }));
+        Ok(())
+    }
+
+    pub fn withdraw(&mut self, events: &Events, thread: &str, native: Option<&Value>) {
+        self.pending.retain(|q| {
+            if q.thread == thread && native.is_none_or(|id| *id == q.native) {
+                events.emit(Signal::Withdraw(q.id));
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub fn next(&mut self, pipe: &mut Pipe, events: &Events) -> Result<Value> {
+        loop {
+            ensure!(!events.stopped(), "Stopped");
+            if !self.pending.is_empty() {
+                self.since = Instant::now();
+            }
+            if let Some(timeout) = self.timeout {
+                ensure!(
+                    self.since.elapsed() < timeout,
+                    "No response from the CLI for {} seconds. Check the provider before retrying.",
+                    timeout.as_secs()
+                );
+            }
+            let mut i = 0;
+            while i < self.pending.len() {
+                let reply = match self.pending[i].reply.try_recv() {
+                    Ok(reply) => reply,
+                    Err(TryRecvError::Disconnected) => Reply::Decline,
+                    Err(TryRecvError::Empty) => {
+                        i += 1;
+                        continue;
+                    }
+                };
+                let pending = self.pending.remove(i);
+                pipe.send_owned((pending.encode)(reply))?;
+            }
+            if let Some(v) = pipe.poll(Duration::from_millis(50))? {
+                return Ok(v);
+            }
+            events.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ambiguous_and_secret_questions_never_get_a_chat_field() {
+        let q = json!({"question":"Where?", "id":" pick "});
+        for p in [Provider::Claude, Provider::Codex] {
+            for invalid in [
+                json!([q, q]),
+                json!([{"id":"q","question":"Private","isSecret":true}]),
+                json!([{"id":"q","question":"Which?", "options":[{"label":"A"},{"label":"A"}]}]),
+                json!([]),
+            ] {
+                assert!(Question::parse(p, &invalid).is_none());
+            }
+        }
+        let mut free = Question::parse(Provider::Codex, &json!([q]))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(free.key, " pick ");
+        assert!(free.answers().is_none());
+        free.other = " somewhere ".into();
+        assert_eq!(free.answers().unwrap(), ["somewhere"]);
+    }
+
+    #[test]
+    fn withdrawals_and_duplicate_ids_are_scoped_to_the_requesting_thread() -> Result<()> {
+        let seen = std::cell::RefCell::new(vec![]);
+        let collect = |s| seen.borrow_mut().push(s);
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&collect, &cancel);
+        let mut requests = Requests::default();
+        for thread in ["a", "a", "b"] {
+            requests.ask(
+                &events,
+                (thread, &json!(0)),
+                "Approval".into(),
+                "Allow once",
+                vec![],
+                |_| Value::Null,
+            )?;
+        }
+        requests.withdraw(&events, "a", Some(&json!("0")));
+        assert_eq!(requests.pending.len(), 2);
+        requests.withdraw(&events, "a", Some(&json!(0)));
+        assert_eq!(requests.pending.len(), 1);
+        assert_eq!(requests.pending[0].thread, "b");
+        assert!(matches!(
+            seen.borrow().as_slice(),
+            [Signal::Ask(_), Signal::Ask(_), Signal::Withdraw(1)]
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_model_times_out_but_tools_and_approvals_do_not() -> Result<()> {
+        let mut pipe = Pipe::spawn(&mut process::command(Path::new("/bin/cat")))?;
+        let cancel = AtomicBool::new(false);
+        let answer = |s| {
+            if let Signal::Ask(request) = s {
+                request.respond(Reply::Decline);
+            }
+        };
+        let events = Events::new(&answer, &cancel);
+        let mut requests = Requests::default();
+        requests.waiting_for_model(false);
+        assert!(requests.timeout.is_none());
+        requests.waiting_for_model(true);
+        assert_eq!(requests.timeout, Some(Duration::from_secs(600)));
+        requests.timeout = Some(Duration::from_secs(2));
+        requests.since = Instant::now() - Duration::from_secs(3);
+        assert!(
+            requests
+                .next(&mut pipe, &events)
+                .unwrap_err()
+                .to_string()
+                .contains("No response")
+        );
+        requests.ask(
+            &events,
+            ("root", &json!("a")),
+            "Approval".into(),
+            "Allow once",
+            vec![],
+            |r| json!({"declined": matches!(r, Reply::Decline)}),
+        )?;
+        assert_eq!(requests.next(&mut pipe, &events)?["declined"], true);
+        Ok(())
+    }
+}

@@ -6,8 +6,8 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
     thread,
     time::{Duration, Instant},
 };
@@ -40,7 +40,7 @@ pub fn locate(name: &str) -> Option<PathBuf> {
         let file = d.join(format!("{name}.exe"));
         #[cfg(not(windows))]
         let file = d.join(name);
-        if file.is_file() {
+        if executable(&file) {
             return Some(file);
         }
         // Prefer the native binaries installed by npm. Never interpolate workspace
@@ -53,6 +53,20 @@ pub fn locate(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn executable(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    meta.is_file()
+}
+
 #[cfg(any(windows, test))]
 fn windows_package(dir: &Path, name: &str) -> Option<PathBuf> {
     let (scope, package) = match name {
@@ -60,6 +74,19 @@ fn windows_package(dir: &Path, name: &str) -> Option<PathBuf> {
         "claude" => ("@anthropic-ai", "claude-code"),
         _ => return None,
     };
+    // WinGet can install just a .cmd shim in Links. Run the package's
+    // native executable without going through a command interpreter.
+    if name == "claude"
+        && dir.file_name()?.eq_ignore_ascii_case("Links")
+        && dir.join("claude.cmd").is_file()
+    {
+        let package = dir
+            .parent()?
+            .join("Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe");
+        if package.is_file() {
+            return Some(package);
+        }
+    }
     let modules = dir.join("node_modules").join(scope);
     let root = modules.join(package);
     if !modules.is_dir() {
@@ -88,8 +115,9 @@ fn windows_package(dir: &Path, name: &str) -> Option<PathBuf> {
             }
         }
     }
-    let direct = root.join(binary);
-    direct.is_file().then_some(direct)
+    [root.join("bin").join(&binary), root.join(binary)]
+        .into_iter()
+        .find(|path| path.is_file())
 }
 
 pub fn command(exe: &Path) -> Command {
@@ -243,10 +271,43 @@ pub fn output(cmd: &mut Command, seconds: u64, limit: usize) -> Result<Vec<u8>> 
     }
 }
 
+// A provider failure can be saved with the conversation. Discard terminal
+// controls, stack traces and payloads that might contain private headers.
+pub(crate) fn failure_detail(raw: &str) -> String {
+    let first = raw.trim().lines().next().unwrap_or_default();
+    let lower = first.to_ascii_lowercase();
+    if first.chars().any(|c| c.is_control() && c != '\t')
+        || [
+            "authorization",
+            "bearer ",
+            "api_key",
+            "api-key",
+            "apikey",
+            "sk-",
+            "cookie",
+            "secret",
+            "password",
+            "token=",
+            "token\"",
+            "token'",
+            "token:",
+            "token ",
+            "://",
+            "-----begin",
+            "[ede_diagnostic]",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        return "Provider details hidden. Check sign-in and settings in Providers.".into();
+    }
+    first.chars().take(500).collect()
+}
+
 pub struct Pipe {
     group: Group,
-    input: Option<BufWriter<ChildStdin>>,
-    lines: Receiver<Result<Value>>,
+    input: Option<SyncSender<Value>>,
+    lines: Receiver<Result<Option<Value>>>,
     errors: Receiver<Vec<u8>>,
 }
 impl Pipe {
@@ -254,21 +315,36 @@ impl Pipe {
         let mut group = Group::start(cmd.stdin(Stdio::piped()))?;
         let mut stdout = BufReader::new(group.child.stdout.take().unwrap());
         let errors = capture(group.child.stderr.take().unwrap(), 2048);
-        // JSON serialisation produces many small writes. Flush once per
-        // message while still streaming larger image payloads.
-        let input = group
-            .child
-            .stdin
-            .take()
-            .map(|stdin| BufWriter::with_capacity(16 * 1024, stdin));
         let (tx, lines) = mpsc::sync_channel(32);
+        // A CLI waiting on stdout can stop reading mid-image. Keep the
+        // reader, cancellation and handshake clock independent of writes.
+        let mut stdin = BufWriter::with_capacity(16 * 1024, group.child.stdin.take().unwrap());
+        let (input, writes) = mpsc::sync_channel::<Value>(32);
+        let failures = tx.clone();
+        thread::spawn(move || {
+            for value in writes {
+                let result = (|| -> Result<()> {
+                    serde_json::to_writer(&mut stdin, &value)?;
+                    stdin.write_all(b"\n")?;
+                    stdin.flush()?;
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    let _ = failures.send(Err(e.context("Writing to provider")));
+                    break;
+                }
+            }
+        });
         thread::spawn(move || {
             let mut line = vec![];
             const MAX: u64 = 16 * 1024 * 1024;
             loop {
                 line.clear();
                 match stdout.by_ref().take(MAX).read_until(b'\n', &mut line) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        let _ = tx.send(Ok(None));
+                        break;
+                    }
                     Ok(len) if len as u64 == MAX => {
                         let _ = tx.send(Err(anyhow::anyhow!("Provider event exceeds 16 MiB")));
                         break;
@@ -278,10 +354,25 @@ impl Pipe {
                         break;
                     }
                     _ => {
-                        if let Ok(v) = serde_json::from_slice(&line)
-                            && tx.send(Ok(v)).is_err()
-                        {
-                            break;
+                        // Some launchers print a banner. Once a JSON object
+                        // begins, dropping it can lose a request or result.
+                        let bytes = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
+                        if !bytes.trim_ascii_start().starts_with(b"{") {
+                            continue;
+                        }
+                        match serde_json::from_slice(bytes) {
+                            Ok(v) => {
+                                if tx.send(Ok(Some(v))).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Err(anyhow::anyhow!(
+                                    "Invalid JSON from the CLI at column {}",
+                                    e.column()
+                                )));
+                                break;
+                            }
                         }
                     }
                 }
@@ -289,17 +380,38 @@ impl Pipe {
         });
         Ok(Self {
             group,
-            input,
+            input: Some(input),
             lines,
             errors,
         })
     }
     pub fn send(&mut self, value: &Value) -> Result<()> {
-        let input = self.input.as_mut().context("Closed provider")?;
-        serde_json::to_writer(&mut *input, value)?;
-        input.write_all(b"\n")?;
-        input.flush()?;
-        Ok(())
+        self.send_owned(value.clone())
+    }
+    pub fn send_owned(&mut self, value: Value) -> Result<()> {
+        let input = self.input.as_ref().context("Closed provider")?;
+        match input.try_send(value) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => bail!("Provider stopped reading requests"),
+            Err(TrySendError::Disconnected(_)) => bail!("Provider closed its input"),
+        }
+    }
+    pub fn poll(&self, wait: Duration) -> Result<Option<Value>> {
+        match self.lines.recv_timeout(wait) {
+            Ok(Ok(Some(v))) => Ok(Some(v)),
+            Ok(Err(e)) => Err(e),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Ok(Ok(None)) | Err(RecvTimeoutError::Disconnected) => {
+                let e = self
+                    .errors
+                    .recv_timeout(Duration::from_millis(100))
+                    .unwrap_or_default();
+                bail!(
+                    "Provider closed before finishing. {}",
+                    failure_detail(&String::from_utf8_lossy(&e))
+                )
+            }
+        }
     }
     pub fn next(&self, deadline: Option<Instant>, cancelled: impl Fn() -> bool) -> Result<Value> {
         loop {
@@ -308,18 +420,22 @@ impl Pipe {
                 deadline.is_none_or(|t| Instant::now() < t),
                 "Timed out waiting for the CLI"
             );
-            match self.lines.recv_timeout(Duration::from_millis(100)) {
-                Ok(v) => return v,
-                Err(RecvTimeoutError::Disconnected) => {
-                    let e = self
-                        .errors
-                        .recv_timeout(Duration::from_millis(100))
-                        .unwrap_or_default();
-                    bail!(
-                        "Provider closed before finishing. {}",
-                        String::from_utf8_lossy(&e).trim()
-                    )
-                }
+            if let Some(v) = self.poll(Duration::from_millis(100))? {
+                return Ok(v);
+            }
+        }
+    }
+    // Let the CLI record a native interruption before Group reaps all of
+    // its children. A stalled CLI must never hold Stop indefinitely.
+    pub fn interrupt(&mut self, request: Value, acknowledged: impl Fn(&Value) -> bool) {
+        if self.send_owned(request).is_err() {
+            return;
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            match self.poll(Duration::from_millis(30)) {
+                Ok(Some(v)) if acknowledged(&v) => break,
+                Err(_) => break,
                 _ => {}
             }
         }
@@ -334,14 +450,115 @@ impl Pipe {
         }
     }
 }
-pub fn fingerprint(exe: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = fs::metadata(exe).ok()?;
-    Some((meta.len(), meta.modified().ok()?))
+#[derive(Clone, PartialEq, Eq)]
+pub struct Fingerprint {
+    pub target: PathBuf,
+    pub len: u64,
+    modified: std::time::SystemTime,
+    package: Option<(u64, std::time::SystemTime)>,
+}
+
+pub fn fingerprint(exe: &Path) -> Option<Fingerprint> {
+    let target = fs::canonicalize(exe).ok()?;
+    let meta = fs::metadata(&target).ok()?;
+    // Some releases leave the npm launcher untouched. Observe its package
+    // as well, without parsing a manifest on every watcher tick.
+    let package = target
+        .ancestors()
+        .take(5)
+        .find(|p| p.ends_with("@openai/codex") || p.ends_with("@anthropic-ai/claude-code"))
+        .and_then(|p| fs::metadata(p.join("package.json")).ok())
+        .and_then(|m| Some((m.len(), m.modified().ok()?)));
+    Some(Fingerprint {
+        target,
+        len: meta.len(),
+        modified: meta.modified().ok()?,
+        package,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_in_chat_are_short_and_leave_out_private_details() {
+        assert_eq!(
+            failure_detail(" Check your account\n    at cli.read()\n"),
+            "Check your account"
+        );
+        assert_eq!(failure_detail(&"é".repeat(900)).chars().count(), 500);
+        for line in [
+            "request failed {\"token\":\"private\"}",
+            "Authorization: Bearer private",
+            "failed at https://private.test",
+            "\u{1b}[3mprivate",
+            "[ede_diagnostic] private",
+        ] {
+            assert!(!failure_detail(line).contains("private"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocked_writer_does_not_block_the_deadline_or_shutdown() -> Result<()> {
+        let mut pipe = Pipe::spawn(command(Path::new("/bin/sleep")).arg("30"))?;
+        let start = Instant::now();
+        pipe.send_owned(Value::String("x".repeat(4 * 1024 * 1024)))?;
+        let e = pipe
+            .next(Some(start + Duration::from_millis(75)), || false)
+            .unwrap_err();
+        assert!(e.to_string().contains("Timed out"));
+        drop(pipe);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provider_banners_are_skipped_and_broken_frames_stop_immediately() -> Result<()> {
+        let pipe = Pipe::spawn(
+            command(Path::new("/usr/bin/printf"))
+                .arg("%s")
+                .arg("CLI banner\r\n\u{feff}{\"id\": 9}\r\n  {private\n"),
+        )?;
+        assert_eq!(pipe.next(None, || false)?["id"], 9);
+        let e = pipe.next(None, || false).unwrap_err().to_string();
+        assert!(e.contains("Invalid JSON") && !e.contains("private"));
+        Ok(())
+    }
+    #[test]
+    fn windows_claude_package_launchers_need_no_shell() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let npm = temp.path().join("npm");
+        let exe = npm.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        fs::create_dir_all(exe.parent().unwrap())?;
+        fs::write(&exe, "")?;
+        assert_eq!(windows_package(&npm, "claude"), Some(exe));
+        let links = temp.path().join("Links");
+        let exe = temp
+            .path()
+            .join("Packages/Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe/claude.exe");
+        fs::create_dir_all(exe.parent().unwrap())?;
+        fs::create_dir(&links)?;
+        fs::write(&exe, "")?;
+        fs::write(links.join("claude.cmd"), "unused")?;
+        assert_eq!(windows_package(&links, "claude"), Some(exe));
+        Ok(())
+    }
+    #[test]
+    fn unchanged_launcher_with_replaced_package_triggers_recheck() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("node_modules/@openai/codex");
+        fs::create_dir_all(root.join("bin"))?;
+        let launcher = root.join("bin/codex.js");
+        fs::write(&launcher, "launcher")?;
+        fs::write(root.join("package.json"), "v1")?;
+        let first = fingerprint(&launcher).unwrap();
+        fs::write(root.join("package.json"), "v2.1")?;
+        assert!(first != fingerprint(&launcher).unwrap());
+        Ok(())
+    }
     #[test]
     fn windows_npm_prefers_arm64_and_ignores_shell_wrappers() -> Result<()> {
         let temp = tempfile::tempdir()?;

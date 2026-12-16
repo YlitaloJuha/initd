@@ -96,9 +96,9 @@ impl App {
         if self
             .jobs
             .values()
-            .any(|j| j.sides.iter().any(|s| s.ask.is_some()))
+            .any(|j| j.sides.iter().any(|s| !s.requests.is_empty()))
         {
-            (Glim::Waiting, "Needs permission")
+            (Glim::Waiting, "Waiting for you")
         } else if self
             .jobs
             .values()

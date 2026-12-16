@@ -368,6 +368,66 @@ fn commands_do_not_spend_a_turn() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn narrow_questions_are_actionable_and_leave_the_next_prompt_alone() -> Result<()> {
+    use crate::engine::tests::{Fixture, wait_for};
+    let f = Fixture::new()?;
+    for p in BOTH {
+        let (_dir, mut app, ctx) = app()?;
+        let size = [790, 570];
+        let route = Route::Single(p);
+        let session = app.desk.session_mut();
+        session.folders = vec![f.root.clone()];
+        session.order.route = route;
+        session.draft.text = "Follow up later".into();
+        session
+            .history
+            .push(Entry::output("You", "Review the changes."));
+        let mut job = f.launch(session, route, "question", &ctx)?;
+        assert!(!wait_for(&mut job, session, &ctx, |j| !j.sides
+            [p as usize]
+            .requests
+            .is_empty())?);
+        app.jobs.insert(0, job);
+        render(&mut app, &ctx, size, 0.);
+        let mut out = render(&mut app, &ctx, size, 0.2);
+        if p == Provider::Claude {
+            out = click(&mut app, &ctx, size, label_pos(&out, "Src"));
+        }
+        out = click(&mut app, &ctx, size, label_pos(&out, "Tests"));
+        click(&mut app, &ctx, size, label_pos(&out, "Send answers"));
+        let mut job = app.jobs.remove(&0).unwrap();
+        let s = app.desk.session_mut();
+        assert!(wait_for(&mut job, s, &ctx, |_| false)?);
+        assert_eq!(s.history.last().unwrap().body, "question");
+        assert_eq!(s.draft.text, "Follow up later");
+        assert!(s.queue.is_empty());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn async_choices_survive_the_turn_and_only_draft_the_reply() -> Result<()> {
+    use crate::engine::tests::{Fixture, wait_for};
+    let f = Fixture::new()?;
+    let (_dir, mut app, ctx) = app()?;
+    let session = app.desk.session_mut();
+    session.folders = vec![f.root.clone()];
+    let mut job = f.launch(session, Route::Single(Provider::Codex), "async", &ctx)?;
+    assert!(wait_for(&mut job, session, &ctx, |_| false)?);
+    let size = [790, 570];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    click(&mut app, &ctx, size, label_pos(&out, "Tests"));
+    let s = app.desk.session();
+    assert_eq!(s.draft.text, "Which folder?\nTests");
+    assert_eq!(s.order.route, Route::Single(Provider::Codex));
+    assert!(s.queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
 #[test]
 fn macro_is_an_explicit_provider_model_snapshot_and_commands_skip_it() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
@@ -750,6 +810,7 @@ fn previews() -> Result<()> {
         input: true,
         locations: vec![],
         macros: vec![],
+        questions: vec![],
     });
     s.history.push(Entry::output("Codex","The cart stores prices in cents. Two tins of Earl Grey at €4.90 and one tin of Sencha at €8.50 come to €18.30."));
     s.order.profiles[1].model = "gpt-6.3-astra".into();
@@ -766,6 +827,46 @@ fn previews() -> Result<()> {
     draw(&mut app, "git", [1160, 730])?;
     app.tab = Tab::Files;
     draw(&mut app, "narrow", [800, 580])?;
+    #[cfg(unix)]
+    {
+        use crate::engine::tests::{Fixture, wait_for};
+        use crate::provider::interaction::Reply;
+        let f = Fixture::new()?;
+        for (p, prompt, name, size) in [
+            (Provider::Claude, "question", "questions", [790, 570]),
+            (Provider::Codex, "approvals", "approval", [1220, 760]),
+        ] {
+            let i = p as usize;
+            let s = app.desk.session_mut();
+            let previous = s.order.route;
+            s.order.route = Route::Single(p);
+            let mut j = f.launch(s, s.order.route, prompt, &ctx)?;
+            let count = if p == Provider::Claude { 1 } else { 2 };
+            assert!(!wait_for(&mut j, s, &ctx, |j| j.sides[i].requests.len() == count)?);
+            if p == Provider::Claude {
+                j.sides[i].requests[0].questions[0].select(0);
+                j.sides[i].requests[0].questions[0].select(1);
+            }
+            app.jobs.insert(0, j);
+            draw(&mut app, name, size)?;
+            let mut j = app.jobs.remove(&0).unwrap();
+            for q in j.sides[i].requests.drain(..) {
+                let response = if q.detail.contains("second.txt") {
+                    Reply::Decline
+                } else {
+                    q.answer().unwrap()
+                };
+                q.respond(response);
+            }
+            let s = app.desk.session_mut();
+            assert!(wait_for(&mut j, s, &ctx, |_| false)?);
+            assert!(!s.history.pop().unwrap().failed);
+            s.threads[i] = Default::default();
+            s.order.route = previous;
+            s.ledger = Default::default();
+            s.subsessions.clear();
+        }
+    }
     app.desk.session_mut().draft.text = "Simplify the folder picker.".into();
     app.dialog = Dialog::Schedule;
     draw(&mut app, "automations", [860, 630])?;
@@ -892,6 +993,7 @@ fn previews() -> Result<()> {
             input: true,
             locations: vec![],
             macros: vec![],
+            questions: vec![],
         });
         let mut job = fixtures.launch(session, Route::Duet, "Implement the change.\n", &ctx)?;
         assert!(!wait_for(&mut job, session, &ctx, |j| j.review.is_some())?);

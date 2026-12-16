@@ -305,21 +305,23 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let (mut store, mut desk) = Store::open(dir.path().into())?;
         let ledger = &mut desk.session_mut().ledger;
-        let mut meter = Meter {
-            total: Some(Tokens {
-                input: 800,
-                output: 12,
-                ..Default::default()
-            }),
-            model: "example".into(),
-            ..Default::default()
+        let record = |ledger: &mut crate::usage::Ledger, input, output, resumed, duet| {
+            let mut meter = Meter::default();
+            meter.model = "example".into();
+            meter.resumed = resumed;
+            meter.codex_usage(
+                ledger,
+                Some(Tokens {
+                    input,
+                    output,
+                    ..Default::default()
+                }),
+                None,
+            );
+            meter.finish(Provider::Codex, ledger, duet, 1000, false);
         };
-        meter.finish(Provider::Codex, ledger, false, 1000, false);
-        meter.total = Some(Tokens {
-            input: 5000,
-            ..Default::default()
-        });
-        meter.finish(Provider::Codex, ledger, true, 1000, false);
+        record(ledger, 800, 12, false, false);
+        record(ledger, 5000, 0, false, true);
         Meter::default().finish(Provider::Claude, ledger, true, 900, true);
         desk.session_mut().note("Both results discarded.", false);
         store.save(&desk)?;
@@ -329,13 +331,7 @@ mod tests {
         let ledger = &mut desk.session_mut().ledger;
         assert_eq!(ledger.records.len(), 3);
         assert_eq!(ledger.records.iter().filter(|r| r.duet).count(), 2);
-        meter.resumed = true;
-        meter.total = Some(Tokens {
-            input: 910,
-            output: 22,
-            ..Default::default()
-        });
-        meter.finish(Provider::Codex, ledger, false, 400, false);
+        record(ledger, 910, 22, true, false);
         assert_eq!(ledger.records[3].charges[0].tokens.unwrap().total(), 120);
         Ok(())
     }

@@ -144,7 +144,11 @@ fn history(ui: &mut Ui, s: &Session, show: &mut usize, action: &mut Option<Actio
                     if !entry.body.is_empty() && ui.small_button("Copy").clicked() {
                         ui.ctx().copy_text(entry.body.clone());
                     }
-                    if !entry.failed && !entry.input && s.draft.text.is_empty() {
+                    if !entry.failed
+                        && !entry.input
+                        && s.draft.text.is_empty()
+                        && s.draft.images.is_empty()
+                    {
                         let other = match entry.author.as_str() {
                             "Claude" => Some(Provider::Codex),
                             "Codex" => Some(Provider::Claude),
@@ -169,6 +173,30 @@ fn history(ui: &mut Ui, s: &Session, show: &mut usize, action: &mut Option<Actio
                     } else {
                         answer(ui, &entry.body);
                     }
+                }
+                for question in &entry.questions {
+                    if !entry.body.contains(&question.title) {
+                        ui.add(egui::Label::new(RichText::new(&question.title).strong()).wrap());
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for option in &question.options {
+                            if ui
+                                .add_enabled(
+                                    !entry.failed
+                                        && s.draft.text.is_empty()
+                                        && s.draft.images.is_empty(),
+                                    Button::new(option),
+                                )
+                                .on_hover_text("Draft this answer for Codex")
+                                .clicked()
+                            {
+                                *action = Some(Action::Share(
+                                    Provider::Codex,
+                                    format!("{}\n{}", question.title, option),
+                                ));
+                            }
+                        }
+                    });
                 }
                 if !entry.locations.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -321,6 +349,9 @@ fn file_picker(ui: &mut Ui, review: &crate::duet::Review, selected: &mut usize) 
 fn side(ui: &mut Ui, p: Provider, job: &Job, action: &mut Option<Action>) {
     let i = p as usize;
     let live = &job.sides[i];
+    if !live.requests.is_empty() && live.answer.is_empty() {
+        return;
+    }
     ui.push_id(p, |ui| {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -391,7 +422,7 @@ fn side(ui: &mut Ui, p: Provider, job: &Job, action: &mut Option<Action>) {
                         ui.label(label("No changes to this file."));
                     }
                 }
-            } else {
+            } else if live.requests.is_empty() {
                 ui.label(label(if live.activity.is_empty() {
                     "Preparing…"
                 } else {

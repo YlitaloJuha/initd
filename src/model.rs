@@ -52,6 +52,8 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
     pub fast: Option<String>,
     pub auto: bool,
     pub images: bool,
@@ -311,6 +313,17 @@ pub struct Thread {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FollowUp {
+    pub title: String,
+    #[serde(default, deserialize_with = "follow_up_options")]
+    pub options: Vec<String>,
+}
+
+fn follow_up_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub author: String,
     pub body: String,
@@ -321,6 +334,8 @@ pub struct Entry {
     pub locations: Vec<crate::locations::Location>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<(Provider, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<FollowUp>,
 }
 impl Entry {
     pub fn output(author: impl Into<String>, body: impl Into<String>) -> Self {
@@ -333,6 +348,7 @@ impl Entry {
             input: false,
             failed: false,
             macros: vec![],
+            questions: vec![],
         }
     }
 }
