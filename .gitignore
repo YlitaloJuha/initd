@@ -6,3 +6,4 @@ xcuserdata/
 design-board/node_modules/
 design-board/dist/
 .claude/worktrees/
+/target/

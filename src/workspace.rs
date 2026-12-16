@@ -1,0 +1,679 @@
+use crate::{model::normalise, process};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Default)]
+pub struct Workspace {
+    pub roots: Vec<PathBuf>,
+    pub repos: Vec<Repo>,
+    pub truncated: bool,
+    pub children: BTreeMap<PathBuf, Vec<Node>>,
+    pub files: Vec<PathBuf>,
+}
+pub struct Repo {
+    pub root: PathBuf,
+    pub branch: String,
+    pub tracking: Tracking,
+    pub changes: ChangeTree,
+    pub error: Option<String>,
+}
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Tracking {
+    pub ahead: usize,
+    pub behind: usize,
+}
+impl Tracking {
+    fn parse(header: &str) -> Self {
+        let mut result = Self::default();
+        if let Some((_, summary)) = header.rsplit_once(" [") {
+            for item in summary.trim_end_matches(']').split(", ") {
+                if let Some(n) = item.strip_prefix("ahead ") {
+                    result.ahead = n.parse().unwrap_or_default();
+                } else if let Some(n) = item.strip_prefix("behind ") {
+                    result.behind = n.parse().unwrap_or_default();
+                }
+            }
+        }
+        result
+    }
+}
+impl Workspace {
+    pub fn tabs(&self) -> Vec<PathBuf> {
+        let mut roots = self.roots.clone();
+        for r in &self.repos {
+            if !roots.contains(&r.root) {
+                roots.push(r.root.clone());
+            }
+        }
+        roots
+    }
+    pub fn repo_for(&self, path: &Path) -> Option<&Repo> {
+        self.repos
+            .iter()
+            .filter(|r| path.starts_with(&r.root))
+            .max_by_key(|r| r.root.as_os_str().len())
+    }
+}
+#[derive(Default)]
+pub struct ChangeTree {
+    pub count: usize,
+    pub dirs: BTreeMap<PathBuf, ChangeTree>,
+    pub files: BTreeMap<PathBuf, String>,
+}
+
+impl ChangeTree {
+    pub fn status(&self, path: &Path) -> Option<&str> {
+        let mut current = self;
+        for component in path.parent()?.components() {
+            current = current.dirs.get(Path::new(component.as_os_str()))?;
+        }
+        if current.dirs.contains_key(Path::new(path.file_name()?)) {
+            return Some("•");
+        }
+        current.files.get(path).map(String::as_str)
+    }
+
+    fn add(&mut self, status: String, path: PathBuf) {
+        let Some(parent) = path.parent() else { return };
+        let mut current = self;
+        current.count += 1;
+        for component in parent.components().take(40) {
+            current = current
+                .dirs
+                .entry(component.as_os_str().into())
+                .or_default();
+            current.count += 1;
+        }
+        current.files.insert(path, status);
+    }
+}
+pub struct Node {
+    pub path: PathBuf,
+    pub folder: bool,
+}
+
+fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
+    let git = process::locate("git").context("Git is missing")?;
+    let bytes = process::output(
+        process::command(&git)
+            .current_dir(dir)
+            .env("LC_ALL", "C")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain=v1",
+                "--branch",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ]),
+        12,
+        2 * 1024 * 1024,
+    )?;
+    let mut tree = ChangeTree::default();
+    let mut branch = String::new();
+    let mut tracking = Tracking::default();
+    for row in bytes.split(|c| *c == 0).filter(|s| s.len() > 3) {
+        if let Some(name) = row.strip_prefix(b"## ") {
+            let header = String::from_utf8_lossy(name);
+            tracking = Tracking::parse(&header);
+            branch = header
+                .trim_start_matches("No commits yet on ")
+                .trim_start_matches("Initial commit on ")
+                .split("...")
+                .next()
+                .unwrap_or_default()
+                .into();
+            continue;
+        }
+        let state = String::from_utf8_lossy(&row[..2]).trim().to_owned();
+        let path = PathBuf::from(String::from_utf8_lossy(&row[3..]).as_ref());
+        tree.add(state, path);
+    }
+    Ok((branch, tracking, tree))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    Added,
+    Modified,
+    Removed,
+}
+
+#[derive(Default)]
+pub struct LineChanges {
+    pub added: usize,
+    pub removed: usize,
+    bands: Vec<(std::ops::Range<usize>, Mark)>,
+}
+
+impl LineChanges {
+    fn parse(patch: &[u8]) -> Self {
+        // Only hunk headers matter. Avoid decoding the file or retaining
+        // its contents and store a single range per contiguous change.
+        let mut changes = Self::default();
+        for line in patch.split(|b| *b == b'\n') {
+            let Some(line) = line.strip_prefix(b"@@ -") else {
+                continue;
+            };
+            let Ok(header) = std::str::from_utf8(line.split(|b| *b == b'@').next().unwrap()) else {
+                continue;
+            };
+            let Some((old, new)) = header.trim_end().split_once(" +") else {
+                continue;
+            };
+            let span = |s: &str| -> Option<(usize, usize)> {
+                let (start, len) = s.split_once(',').unwrap_or((s, "1"));
+                Some((start.parse().ok()?, len.parse().ok()?))
+            };
+            let (Some((_, removed)), Some((first, added))) = (span(old), span(new)) else {
+                continue;
+            };
+            changes.added = changes.added.saturating_add(added);
+            changes.removed = changes.removed.saturating_add(removed);
+            let (start, mark) = if added == 0 {
+                (first.saturating_add(1), Mark::Removed)
+            } else if removed > 0 {
+                (first, Mark::Modified)
+            } else {
+                (first, Mark::Added)
+            };
+            changes
+                .bands
+                .push((start..start.saturating_add(added.max(1)), mark));
+        }
+        changes
+    }
+    pub fn at(&self, line: usize) -> Option<Mark> {
+        let n = self.bands.partition_point(|(range, _)| range.start <= line);
+        let (range, mark) = self.bands.get(n.checked_sub(1)?)?;
+        range.contains(&line).then_some(*mark)
+    }
+}
+
+pub fn line_changes(root: &Path, path: &Path) -> Result<LineChanges> {
+    let git = process::locate("git").context("Git is missing")?;
+    let bytes = process::output(
+        process::command(&git)
+            .current_dir(root)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--unified=0",
+                "HEAD",
+                "--",
+            ])
+            .arg(path.strip_prefix(root)?),
+        8,
+        2 * 1024 * 1024,
+    )?;
+    Ok(LineChanges::parse(&bytes))
+}
+
+pub fn scan(roots: Vec<PathBuf>) -> Workspace {
+    let mut ws = Workspace {
+        roots,
+        ..Default::default()
+    };
+    let mut dirs = BTreeSet::new();
+    for root in &ws.roots {
+        // Prune dependency folders. Discover nested repositories including
+        // linked worktrees, for which .git is a plain file.
+        let mut count = 0;
+        for e in walkdir::WalkDir::new(root)
+            .max_depth(15)
+            .into_iter()
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || !matches!(
+                        e.file_name().to_str(),
+                        Some(
+                            ".git"
+                                | "target"
+                                | "node_modules"
+                                | ".cache"
+                                | ".venv"
+                                | "DerivedData"
+                                | "vendor"
+                                | ".build"
+                        )
+                    )
+            })
+            .flatten()
+        {
+            count += 1;
+            if count > 50_000 || dirs.len() >= 64 {
+                ws.truncated = true;
+                break;
+            }
+            if e.file_type().is_dir() && e.path().join(".git").exists() {
+                dirs.insert(e.path().to_owned());
+            } else if e.file_type().is_file() && ws.files.len() < 50000 {
+                ws.files.push(e.into_path());
+            }
+        }
+    }
+    for root in dirs {
+        let mut error = None;
+        let (branch, tracking, changes) = status(&root).unwrap_or_else(|e| {
+            error = Some(e.to_string());
+            Default::default()
+        });
+        ws.repos.push(Repo {
+            root,
+            branch,
+            tracking,
+            changes,
+            error,
+        });
+    }
+    for dir in ws.roots.iter().chain(ws.repos.iter().map(|r| &r.root)) {
+        if let Ok(nodes) = list(dir) {
+            ws.children.insert(dir.clone(), nodes);
+        }
+    }
+    ws
+}
+pub fn list(dir: &Path) -> Result<Vec<Node>> {
+    let mut nodes = vec![];
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_name() == ".git" {
+            continue;
+        }
+        let kind = e.file_type()?;
+        if kind.is_file() || kind.is_dir() {
+            nodes.push(Node {
+                path: e.path(),
+                folder: kind.is_dir(),
+            });
+        }
+    }
+    nodes.sort_by_cached_key(|n| {
+        (
+            !n.folder,
+            n.path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase(),
+        )
+    });
+    Ok(nodes)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Remote {
+    #[serde(rename = "nameWithOwner")]
+    pub name: String,
+    #[serde(rename = "isPrivate")]
+    pub private: bool,
+}
+impl Remote {
+    fn valid(&self) -> bool {
+        self.name.split('/').count() == 2
+            && self.name.split('/').all(|s| {
+                !s.is_empty()
+                    && s != "."
+                    && s != ".."
+                    && !s.starts_with('-')
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+            })
+    }
+}
+#[derive(Default)]
+pub struct Page {
+    pub items: Vec<Remote>,
+    pub cursor: Option<String>,
+}
+pub fn github(committed: bool, after: Option<String>) -> Result<Page> {
+    let gh = process::locate("gh").context("Install GitHub CLI and run gh auth login first")?;
+    github_with(&gh, committed, after)
+}
+fn github_with(gh: &Path, committed: bool, after: Option<String>) -> Result<Page> {
+    let field = if committed {
+        "repositoriesContributedTo(contributionTypes: [COMMIT], includeUserRepositories: true"
+    } else {
+        "repositories(affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]"
+    };
+    let query = format!(
+        "query($end:String) {{viewer {{repos: {field}, first: 50, after: $end, orderBy: {{field: PUSHED_AT, direction: DESC}}) {{nodes {{nameWithOwner isPrivate}} pageInfo {{hasNextPage endCursor}}}}}}}}"
+    );
+    let mut cmd = process::command(gh);
+    cmd.args([
+        "api",
+        "graphql",
+        "--hostname",
+        "github.com",
+        "-f",
+        &format!("query={query}"),
+    ]);
+    if let Some(cursor) = after {
+        cmd.args(["-f", &format!("end={cursor}")]);
+    }
+    let bytes = process::output(&mut cmd, 30, 128 * 1024)?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if let Some(err) = v["errors"][0]["message"].as_str() {
+        bail!("{err}")
+    }
+    let page = &v["data"]["viewer"]["repos"];
+    let mut items: Vec<Remote> = serde_json::from_value(page["nodes"].clone())?;
+    items.retain(Remote::valid);
+    let cursor = if page["pageInfo"]["hasNextPage"] == true {
+        page["pageInfo"]["endCursor"].as_str().map(str::to_owned)
+    } else {
+        None
+    };
+    Ok(Page { items, cursor })
+}
+pub fn clone_repo(remote: Remote, into: PathBuf) -> Result<PathBuf> {
+    ensure!(remote.valid(), "Invalid repository");
+    let gh = process::locate("gh").context("Install GitHub CLI first")?;
+    clone_with(&gh, remote, into)
+}
+fn clone_with(gh: &Path, remote: Remote, into: PathBuf) -> Result<PathBuf> {
+    let parent = normalise(&into)?;
+    let name = remote.name.split_once('/').unwrap().1;
+    let dest = parent.join(name);
+    ensure!(!dest.try_exists()?, "{} already exists", dest.display());
+    process::output(
+        process::command(gh).current_dir(&parent).args([
+            "repo",
+            "clone",
+            &format!("github.com/{}", remote.name),
+            name,
+            "--",
+            "--filter=blob:none",
+        ]),
+        600,
+        64 * 1024,
+    )?;
+    normalise(&dest)
+}
+
+#[derive(Clone)]
+pub struct Document {
+    pub path: PathBuf,
+    text: Arc<String>,
+    saved: Arc<String>,
+    crlf: bool,
+    bom: bool,
+}
+impl Document {
+    pub fn same_revision(&self, other: &Self) -> bool {
+        self.saved == other.saved && self.crlf == other.crlf && self.bom == other.bom
+    }
+    pub fn open(path: PathBuf, roots: &[PathBuf]) -> Result<Self> {
+        let path = normalise(&path)?;
+        ensure!(
+            roots.iter().any(|r| path.starts_with(r)),
+            "Outside the session folders"
+        );
+        ensure!(
+            path.is_file() && path.metadata()?.len() <= 2 * 1024 * 1024,
+            "Open text files up to 2 MiB"
+        );
+        let text = fs::read_to_string(&path).context("Not a UTF-8 text file")?;
+        ensure!(!text.contains('\0'), "Binary file");
+        let bom = text.starts_with('\u{feff}');
+        let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        // egui inserts LF on Enter. Convert only uniform Windows files, so
+        // opening a mixed file never silently normalises the whole document.
+        let crlf = body.contains("\r\n")
+            && body
+                .split_inclusive('\n')
+                .all(|line| !line.ends_with('\n') || line.ends_with("\r\n"));
+        let text = if crlf {
+            body.replace("\r\n", "\n")
+        } else {
+            body.to_owned()
+        };
+        let text = Arc::new(text);
+        Ok(Self {
+            path,
+            text: text.clone(),
+            saved: text,
+            crlf,
+            bom,
+        })
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    // Sharing an unchanged revision keeps open tabs and in-flight saves
+    // cheap. Compare text only on edits, including undo, never on a frame.
+    pub fn edit(&mut self, f: impl FnOnce(&mut String)) {
+        f(Arc::make_mut(&mut self.text));
+        self.reconcile();
+    }
+    fn reconcile(&mut self) {
+        if self.text == self.saved {
+            self.text = self.saved.clone();
+        }
+    }
+    pub fn dirty(&self) -> bool {
+        !Arc::ptr_eq(&self.text, &self.saved)
+    }
+    fn encoded(&self, text: &str) -> String {
+        let mut out = if self.bom {
+            "\u{feff}".to_owned()
+        } else {
+            String::new()
+        };
+        if self.crlf {
+            out.push_str(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        } else {
+            out.push_str(text);
+        }
+        out
+    }
+
+    /// Completing an asynchronous save advances the baseline only. A newer
+    /// keystroke made during the write still belongs to the editor.
+    pub fn acknowledge(&mut self, snapshot: Self) {
+        self.saved = snapshot.saved;
+        self.reconcile();
+        self.crlf = snapshot.crlf;
+        self.bom = snapshot.bom;
+    }
+    pub fn save(&mut self) -> Result<()> {
+        ensure!(
+            normalise(&self.path)? == self.path,
+            "The file moved on disk"
+        );
+        let bytes = self.encoded(&self.text);
+        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        tmp.write_all(bytes.as_bytes())?;
+        tmp.as_file()
+            .set_permissions(self.path.metadata()?.permissions())?;
+        ensure!(
+            normalise(&self.path)? == self.path
+                && fs::read_to_string(&self.path)? == self.encoded(&self.saved),
+            "The file changed on disk. Copy your edits before reloading."
+        );
+        tmp.persist(&self.path)?;
+        self.saved.clone_from(&self.text);
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn scan_two_pages_and_clone_without_overwriting() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let gh = dir.path().join("offline-gh");
+        fs::write(
+            &gh,
+            r#"#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+args=sys.argv[1:]
+if args[:2]==['api','graphql']:
+    assert args[2:5]==['--hostname','github.com','-f']
+    query=args[5]
+    assert 'first: 50' in query and 'nameWithOwner isPrivate' in query
+    mine='repositoriesContributedTo' in query
+    assert ('[COMMIT]' in query) if mine else ('ORGANIZATION_MEMBER' in query)
+    last='end=next' in args
+    page={'nodes':[{'nameWithOwner':'example/lib','isPrivate':mine}],'pageInfo':{'hasNextPage':not last,'endCursor':'next'}}
+    print(json.dumps({'data':{'viewer':{'repos':page}}}))
+else:
+    assert args==['repo','clone','github.com/example/lib','lib','--','--filter=blob:none']
+    Path('lib').mkdir()
+"#,
+        )?;
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o700))?;
+        let first = github_with(&gh, true, None)?;
+        assert!(first.items[0].private);
+        assert!(github_with(&gh, true, first.cursor)?.cursor.is_none());
+        let mut all = github_with(&gh, false, None)?;
+        let remote = all.items.remove(0);
+        assert!(!remote.private);
+        let cloned = clone_with(&gh, remote.clone(), dir.path().into())?;
+        assert_eq!(cloned, normalise(dir.path())?.join("lib"));
+        assert!(clone_with(&gh, remote, dir.path().into()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn git_header_and_diffs_keep_changes_in_file_coordinates() {
+        assert_eq!(
+            Tracking::parse("topic...origin/topic [ahead 2, behind 3]"),
+            Tracking {
+                ahead: 2,
+                behind: 3
+            }
+        );
+        assert_eq!(Tracking::parse("topic"), Tracking::default());
+        let lines = LineChanges::parse(b"@@ -0,0 +1,2 @@\n+text\n+text\n@@ -6 +8 @@ name\n-old\n+new\n@@ -12,2 +13,0 @@\n-gone\n-gone\n");
+        assert_eq!((lines.added, lines.removed), (3, 3));
+        assert_eq!(lines.at(1), Some(Mark::Added));
+        assert_eq!(lines.at(2), Some(Mark::Added));
+        assert_eq!(lines.at(3), None);
+        assert_eq!(lines.at(8), Some(Mark::Modified));
+        assert_eq!(lines.at(14), Some(Mark::Removed));
+    }
+    #[test]
+    fn separate_nested_and_sibling_trees() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = normalise(temp.path())?;
+        for dir in ["one", "two", "one/inner"] {
+            fs::create_dir_all(root.join(dir))?;
+            process::output(
+                process::command(&process::locate("git").unwrap())
+                    .args(["init", "-q"])
+                    .arg(root.join(dir)),
+                10,
+                4096,
+            )?;
+            fs::write(root.join(dir).join("note"), "test")?;
+        }
+        let ws = scan(vec![root]);
+        assert_eq!(ws.repos.len(), 3);
+        assert!(
+            ws.repos.iter().all(|repo| !repo.branch.is_empty()
+                && repo.changes.status(Path::new("note")) == Some("??"))
+        );
+        Ok(())
+    }
+    #[test]
+    fn git_tree_groups_files_by_directory_and_counts_descendants() {
+        let mut tree = ChangeTree::default();
+        for name in [
+            "README",
+            "src/lib.rs",
+            "src/ui/mod.rs",
+            "src/ui/chat.rs",
+            "tests/test.rs",
+        ] {
+            tree.add("M".into(), name.into());
+        }
+        assert_eq!(tree.files.len(), 1);
+        assert_eq!(tree.count, 5);
+        let src = &tree.dirs[Path::new("src")];
+        assert_eq!(src.count, 3);
+        let ui = &src.dirs[Path::new("ui")];
+        assert_eq!(ui.count, 2);
+        assert!(ui.files.contains_key(Path::new("src/ui/mod.rs")));
+    }
+    #[test]
+    fn save_preserves_windows_encoding_and_later_edits() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let f = d.path().join("windows.txt");
+        let root = normalise(d.path())?;
+        fs::write(&f, "\u{feff}one\r\ntwo\r\n")?;
+        let mut doc = Document::open(f.clone(), std::slice::from_ref(&root))?;
+        assert_eq!(doc.text(), "one\ntwo\n");
+        doc.edit(|s| s.push_str("three\n"));
+        let mut task = doc.clone();
+        doc.edit(|s| s.push_str("four\n"));
+        task.save()?;
+        doc.acknowledge(task);
+        assert!(doc.dirty());
+        assert_eq!(fs::read_to_string(&f)?, "\u{feff}one\r\ntwo\r\nthree\r\n");
+        doc.save()?;
+        assert!(!doc.dirty());
+        assert_eq!(
+            fs::read_to_string(&f)?,
+            "\u{feff}one\r\ntwo\r\nthree\r\nfour\r\n"
+        );
+        fs::write(&f, "one\ntwo\r\n")?;
+        let mut mixed = Document::open(f.clone(), &[root])?;
+        mixed.edit(|s| s.push_str("three"));
+        mixed.save()?;
+        assert_eq!(fs::read_to_string(&f)?, "one\ntwo\r\nthree");
+        Ok(())
+    }
+    #[test]
+    fn stale_editor_cannot_overwrite_agent_changes() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let f = d.path().join("f");
+        fs::write(&f, "a")?;
+        let mut doc = Document::open(f.clone(), &[normalise(d.path())?])?;
+        doc.edit(|s| *s = "edit".into());
+        fs::write(&f, "b")?;
+        assert!(doc.save().is_err());
+        assert_eq!(fs::read_to_string(f)?, "b");
+        Ok(())
+    }
+    #[test]
+    fn clone_target_must_be_one_repository() {
+        for n in [
+            "owner/..",
+            "../repository",
+            "x/-config",
+            "owner/y/z",
+            "owner/x;command",
+        ] {
+            assert!(
+                !Remote {
+                    name: n.into(),
+                    private: false
+                }
+                .valid()
+            )
+        }
+    }
+}

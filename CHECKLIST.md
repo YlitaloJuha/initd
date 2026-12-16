@@ -1,5 +1,29 @@
 # initd · Implementation checklist
 
+## Rust desktop · 16 December 2026
+
+The [Rust guide](README.md) explains how to build and use this target. The original Swift checklist follows separately.
+
+- [x] Build an ARM64 Windows GUI executable and check the native MSVC target. Keep the Mac build separate from the installed editor.
+- [x] Reuse the original dark palette, language tiles, app icon and Glim. Compare the same demo in the Swift and Rust layouts. Verify controls at 790 × 570 and larger desktop sizes.
+- [x] Detect both CLIs, watch their local versions, refresh their model and effort catalogues, and surface provider-specific permissions and Fast options.
+- [x] Preserve prompt text, resume independent threads, keep interactive commands local and queue follow-ups in batches or one at a time.
+- [x] Keep macros optional and specific to the provider and model. Preview the prefix, preserve queued settings, reset on model changes and skip commands.
+- [x] Run Duet in independent copies and check the selected result against the saved baseline. Exercise both choices, discard, failure, links and conflicts.
+- [x] Reuse folders in a fresh session. Show repository trees, changed files, active agents, recent subsessions and input/output files.
+- [x] Show local Git line changes, upstream counts and generic file links. Test a failed save, a concurrent edit and a Duet conflict in another session.
+- [x] Request permission for a GitHub scan and page through results by recent commits or accessible repositories. Test the command flow with an offline stand-in.
+- [x] Attach images, annotate a copy, undo strokes and apply or discard. Resolve generic file locations without compiler integrations.
+- [x] Save local schedules, skip duplicates and busy sessions and expose context usage and compaction.
+- [x] Read official release feeds and npm tags on demand, filter desktop mentions, pin and annotate ideas and flag new CLI capabilities. Check parsing against public samples.
+- [x] Show usage across four time ranges with provider, speed and session filters, model breakdowns, cost estimates, editable prices, limits and optional local history scans.
+- [x] Reopen append-only histories and recover after an interrupted save. Measure local layout with 5,000 synthetic turns and a 1.8 MB document.
+- [ ] Run the packaged build in a Windows ARM VM. Check graphics, clipboard formats, file dialogs, Stop and keyboard layout.
+- [ ] Exercise signed-in model turns and real permission prompts, CLI updates, account-specific model availability and a private GitHub clone with user approval.
+- [ ] Measure long-session performance and external network usage on the target VM. Local JSON sizes do not measure provider network traffic.
+
+## Swift editor
+
 Updated 16 December 2026 for provider parity. Checked items are implemented in source. Open items describe remaining work or verification. The feature tree uses checkboxes for scope.
 
 ## Council · F8

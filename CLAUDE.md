@@ -1,5 +1,20 @@
 # initd
 
+The cross-platform Rust app is in `src/`. Start with [README.md](README.md) for its build,
+tests, provider protocols and scope. Check it with `cargo fmt --check`, `cargo clippy --locked
+--all-targets -- -D warnings` and `cargo test --locked`. The offscreen Rust previews are a test
+target and never launch a window or contact a model. Keep the two providers equal, ordinary
+prompts literal except for macros the user writes and enables, and all Duet changes inside
+the temporary copies until explicit acceptance. `build.rs` reads the editor’s dark swatches,
+language tiles and Glim artwork from `Sources/Core`. Retain the black canvas, blue focus,
+compact tool strips, centre editor and chat composer when adding controls. Compare previews
+at small and large sizes using `sh scripts/check-rust.sh --previews`. See the Rust guide for
+the matching Swift demo, Windows checks and optional provider probes.
+
+## Swift editor
+
+The remaining map and Xcode commands describe the separate Swift target in `Sources/`.
+
 A native macOS editor built with AppKit and SwiftUI. The session root is a folder on disk and can
 contain zero or many Git repositories. Files, splits, unsaved text and the folder conversation survive
 a change of active repository. Git commands use the nearest owning repository. Keep editing responsive

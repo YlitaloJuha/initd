@@ -1,171 +1,110 @@
 # initd
 
-A native macOS text editor for ordinary files and folders that span several Git repositories.
+A Rust desktop workspace for Claude Code and Codex. Open a few folders, work with either provider, or compare their solutions in Duet. The interface uses egui and native windows. The original [Swift editor for macOS](docs/macos-editor.md) has its own build and data. Its Xcode, browser and IDE tools remain separate.
 
-Open a file or folder with ⌘O. Files live in the centre, with the folder tree on the left.
-Click a file to keep it open. When you close the last tab, type in the untitled note and press ⌘S to save it.
-Open Chat with ⌘3 or the embedded browser with ⌘5. Both use the right panel.
+## Start
 
-## What it does
+1. Unzip the Windows ARM64 bundle and run `initd.exe` inside the VM, or unzip the Apple Silicon bundle and open `initd Rust.app`. These are local development builds. Windows is unsigned and the Mac bundle is ad hoc signed. Windows uses Direct3D 12. Install the CLI tools inside the same OS as initd.
+2. Install [Claude Code](https://code.claude.com/docs/en/setup) or the [Codex CLI](https://developers.openai.com/codex/cli/). Use `claude auth login` or `codex login` in your terminal. Open **Providers → Check again** to refresh sign-in, versions and model options. Use both CLIs for Duet.
+3. Choose one or more distinct project folders. The first is the working directory. **New session → New session with same folders** starts fresh conversations using those folders. A new session resets elevated permissions.
+4. Choose Claude, Codex or Duet. Enter sends and Shift+Enter inserts a newline. You can pick a different provider for each turn. Each provider has its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft. You decide what to send.
 
-- **One folder session.** The folder owns the tabs, splits, tree expansion and default conversation.
-  The up arrow opens the parent folder. A folder’s context menu can make it the session root.
-- **Git per file.** The nearest discovered repository supplies the branch, diff and Git actions.
-  Loose files have no Git target. Opening files or expanding folders continues the initial bounded scan.
-- **Black appearance.** The dark palette follows [T3 Code](https://github.com/pingdotgg/t3code).
-  Light and Match System remain available in Settings.
-- **Optional chat.** A conversation can span sibling repositories. Earlier repository conversations remain in Agent Sessions.
-- **Review what changed.** Inspect the diff, accept or revert a hunk, or rewind a turn’s files.
-- **Edit with Claude (⌘I).** Select lines, say what to change, and the proposal appears in place as a diff you accept
-  or reject.
-- **A real editor:**
-  - several carets (⌥-click, ⌃G, ⌥-drag);
-  - line commands (⌘/, ⌘D, ⌘⌫, ⌥⇧↑ ↓);
-  - auto-closed brackets and quotes;
-  - find and replace in files (⇧⌘F, ⇧⌘R);
-  - go to declaration (⌘B), find usages (⌥F7), symbols (⌥⌘O), recent files (⌘E);
-  - rename (⇧F6): every place with the name is found, Claude says which ones are really the same symbol, and you
-    tick through them as changes before anything is written;
-  - a split editor (⌘\);
-  - blame in the gutter;
-  - change marks you can revert.
-- **Runs and problems.** Scripts run in the Run window, a tab per run, and Stop ends that run's whole process tree.
-  `file:line` in output and in the conversation is a link. Errors from a run show in the editor and in Problems (F2).
-  A run's localhost server opens in the side browser.
-- **Git.** The branch menu and Commit panel operate on one working copy at a time.
-- **Chat and MCP.** Both providers can use initd’s read tools when the local server is available.
-  Share a snapshot or explicitly attach or pin an unsaved file. Both can open files and read checks and run output.
-  Claude can also request permission to start or stop scripts in Run.
+initd adds no routing instructions or assigned roles. The only optional prefix is a model macro you write and enable yourself. Your CLI may load its own instructions, project settings and tools. Use trusted folders. A normal turn works directly on disk according to its selected permissions. Save any editor changes you want the provider to see first.
 
-## Connect Claude Code and Codex
+## The workspace
 
-Open **Chat** (⌘3) and click the provider name above the message box, or open **Settings → Agents**.
-Editing works before setup. Each CLI has its own status, so you can use one while connecting the other.
+The black canvas, blue tab edge, slim tool strips and Glim status indicator follow the original initd editor. Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right. A finished Duet expands to use the whole workspace. Choose **Show workspace** to put it back beside the editor.
 
-1. For a missing CLI, choose **Install…**. Review the official command and choose **Run installer**.
-2. Choose **Sign in** for Claude or ChatGPT and complete the CLI’s browser flow. The CLI keeps the account credentials. If you already signed in from Terminal, choose **Check again**.
-3. Choose **Use Codex** or **Use Claude** in a blank chat. The draft stays in place. In a conversation with history, **New chat** opens the other provider in its own tab. Return to the original tab to pick up that thread.
-4. Choose the model and effort below the message box. The default comes from each CLI. Codex models come from the installed CLI’s catalogue. **Plan first** uses a read-only Codex turn. Turn it off to allow implementation.
+Use Ctrl on Windows or Command on macOS with the keys below.
 
-Each conversation keeps its provider and thread ID. Codex runs through the local app-server and resumes the thread for each follow-up. Its normal turns use the workspace-write sandbox and request command approvals under the untrusted policy. ⌘I remains Claude-specific. Switching providers does not copy the transcript.
+| Key | Action |
+| --- | --- |
+| K | Search files, sessions and actions |
+| L | Focus the prompt |
+| O | Choose folders |
+| 1 | Show Files |
+| B | Toggle the sidebar |
+| S | Save the current file |
+| N | New session |
+| U | Open Usage |
 
-## Chat in a folder session
+## Sending and reviewing
 
-**Keep a standing instruction.** Open Chat (⌘3), click **Folder rules**, then **Use example** or write your own.
-Choose **Save and enable**. For example, a folder with two services might use this rule.
+- **Sequential** runs one queued prompt after each successful turn. **Queue all** sends waiting prompts together on the next turn, separated by a blank line. Changes of destination, settings, slash commands, compaction and the eight-image limit split batches. Nothing interrupts a running turn. Stop or a failure pauses the queue. Old queues reopen paused.
+- **Context** shows usage and limits when the connector reports them. Queue a manual compact or set an automatic threshold in tokens. The provider controls compaction and may impose its own limit.
+- **Models** come from [Codex app-server](https://developers.openai.com/codex/app-server/) and [Claude Code](https://code.claude.com/docs/en/cli-reference) on this computer. Pick an explicit model to see the efforts it advertises, including Persistent where available. Fast only appears on a supporting model. Subscription limits and charges still apply.
+- **Macro** is optional for each provider and model. Choose an explicit model, write your text, preview it and enable it for this session. A new session or a change of model starts with it off. A macro is added once per turn after batching. Commands skip it. The queue and schedules keep the version you chose at the time. In Duet the main request stays the same and each side sees only its own optional prefix.
+- **Permissions** are per provider. Claude offers manual review, plan, accept edits, deny prompts, supported Auto mode and confirmed bypass. Codex offers untrusted or on-request workspace approvals, read only, workspace with approvals denied and confirmed full access. A request to broaden access can be declined. Duet has fixed limits.
+- **Commands** include `/new`, `/same`, `/sessions`, `/settings`, `/help` and `/compact`. Interactive menus such as `/plugins` stay local. initd keeps your draft and shows how to use the provider terminal, including a copyable plugin listing command. It never simulates keystrokes or opens a terminal for you. Unrecognised Claude commands may be skills and go through unchanged. Unknown Codex and Duet commands stay in the composer.
+- **Agents** lists active work and provider-reported subsessions. **Files and media** groups session inputs and outputs. Attach a file reference with **+ → Insert file path** or paste an image, open its thumbnail, and edit with Marker, Highlight and Undo. Apply saves a new attachment. Discard preserves the previous one. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
+- **Automations** saves the current text prompt, destination and options for a local time, daily or on weekdays. initd must be open. It skips busy sessions and missed times. Unrestricted access is unavailable and scheduled Duets still need review.
 
-> Follow AGENTS.md and the agreed architecture. Keep persistence in the existing repository layer.
-> If the plan needs to change, explain the blocker and ask first. Run the relevant tests before claiming success.
+## Duet
 
-**Rules on** means initd adds the text once to each ordinary outgoing chat message, including follow-ups
-and messages steered into a running turn. Queued messages keep the rules in effect when submitted. The
-rule is stored locally for this folder across launches and chats. Use **Save paused** to keep it without
-sending it, or clear the text and choose **Clear rules**. Leave out secrets. The text uses context on
-each turn and guides the model without enforcing compliance. Disabling it cannot retract earlier messages.
-Slash commands, approval responses and the model’s own output stay unchanged.
+Both providers get the same request at the same time, each in a fresh, independent copy made from one baseline. Neither sees the other’s answer. When both finish, compare the replies and file diffs. **Keep Claude** or **Keep Codex** applies one change set to the originals. **Discard both** drops both copies. Failed results cannot be applied.
 
-**Choose the subject.** ⌘L focuses Chat. To ask about specific code, select it and click **Ask in Chat**
-in the editor. The removable chip holds the exact text at attachment time, including unsaved edits.
-With no selection, this action shares the file by path. **+ → Share editor snapshot** captures both panes’
-tabs, the active cursor and the focused selection for that message’s MCP request. Ordinary prompts omit
-that snapshot. The CLI keeps its usual access to the folder on disk.
+- The snapshot uses on-disk files, including uncommitted and untracked work. It honours ignore rules and skips Git metadata, CLI settings directories, `.env` files and common build caches. Links and Windows reparse points are refused. The limit is 60,000 files or 1 GiB across all roots. Allow space for three copies.
+- Claude uses restricted file tools with no shell. Codex uses an ephemeral workspace sandbox with tool networking off and approvals denied. Duet relies on the CLI restrictions and independent directories. It does not create an OS virtual machine. Use compatible CLIs and projects you trust.
+- initd checks the hashes of affected originals and the reviewed files before applying. An unsaved edit or pending save to an affected file in any open session blocks acceptance. Unrelated edits and the Git index stay untouched. File writes use temporary files with best-effort rollback across a set. Large and binary files have summary previews. A pending review lives for the current process.
 
-**Get a second opinion.** Click **Ask Codex** after a Claude answer or **Ask Claude** after a Codex answer.
-Check the editable brief before confirming. It starts with the latest question, final answer and active folder rules.
-Add any evidence you want checked. The reviewer runs separately and uses its own subscription allowance.
-Continue editing, stop the review or open the verdict to see agreement, concerns or a request for more context.
-**Draft feedback** writes an editable follow-up to the original chat. You decide whether to send it.
-An earlier review stays tied to the original question. Dismiss it to review a newer answer.
+## Files and repositories
 
-## initd, VS Code and JetBrains IDEs
+Install Git for **Git** status. **Files** and **Git** have separate trees for repositories, including nested repositories. The status bar shows changes and upstream counts for the selected repository. Saved, modified text files show changes against HEAD beside the line numbers. The editor wraps narrow panes automatically until you choose **Wrap** yourself.
 
-✅ built in · 🟡 partly · ❌ not yet · — not planned (on purpose)
+The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
 
-VS Code and JetBrains are compared out of the box, without extensions. Many gaps in VS Code are filled by extensions.
+**Clone from GitHub** uses the [GitHub CLI](https://cli.github.com/) after `gh auth login`. Nothing is listed until **Allow scan**. **Recent commits** is the default and uses [GitHub’s recent contribution history](https://docs.github.com/en/graphql/reference/users). **All accessible** includes personal, organisation and collaborator repositories. Results depend on the account’s access. Pages contain up to 50 names and visibility flags. Select a repository and parent folder to request a filtered clone into a new directory.
 
-### Agent
+## Usage
 
-| | initd | VS Code | JetBrains IDEs |
-|---|---|---|---|
-| Agent conversation as the main view | Optional right panel | 🟡 chat side panel | 🟡 AI chat tool window (Air: ✅) |
-| Several agent sessions as tabs, across repos | ✅ | 🟡 | 🟡 |
-| A session on its own branch (worktree) | ✅ | 🟡 | 🟡 |
-| Sessions from other apps, watched | Parked | ❌ | ❌ |
-| Inline edit on a selection, shown as a diff | ✅ ⌘I | ✅ ⌘I | ✅ |
-| Accept or revert each change Claude made | ✅ | ✅ | ✅ |
-| Rewind a turn's file changes | ✅ | ✅ | 🟡 |
-| Agent sees open files, unsaved edits and selection | ✅ Explicit sharing | ✅ | ✅ |
-| Agent runs scripts in a visible Run window | ✅ | 🟡 terminal | 🟡 |
-| Git rules enforced in code, not prompt | ✅ | ❌ | ❌ |
-| Inline completions as you type | — Claude writes | ✅ | ✅ |
+Open the chart icon, `/usage` or `/stats` for a dashboard inspired by [T3 Code’s usage view](https://github.com/pingdotgg/t3code/blob/main/docs/user/usage.md). Press T, C or L for tokens, cost or limits. Ctrl or Command plus Shift and 1–4 select 24 hours, 7 days, 30 days or 90 days. Filter by provider, speed or current session. Expand the session breakdown to see where usage came from.
 
-### Editing
+- **Tokens** shows input, output, cache reads and writes, cache hit rate and model breakdowns. Reasoning tokens count towards output. Each side of Duet counts even when both results are discarded.
+- **Cost** estimates the API value in USD. Actual subscription charges can differ. The app prefers a CLI-reported amount when available. Choose a model to override prices locally. The built-in rates use standard short-context [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing) and [OpenAI pricing](https://developers.openai.com/api/docs/pricing/) checked on 16 December 2026. Missing rates or unknown Fast premiums can leave entries unpriced. Long contexts, regional pricing and tool fees can change the total.
+- **Limits** or `/usage-limits` shows each CLI’s last reported account windows and reset times. Signed-in Codex can refresh on demand. Claude updates on rate limit events. [Claude Code’s terminal commands](https://code.claude.com/docs/en/commands) also include `/usage`. Snapshots can go stale after an account switch.
+- **Local history** is optional. Grant a single scan per provider to include other CLI sessions on this computer. The scan reads JSONL files that can contain prompts and replies. It keeps usage metadata in memory, skips known initd threads and uploads nothing. The limits are 90 days, 20,000 files, 512 MiB and 250,000 records. Use **Forget imported counts** or quit to clear them.
 
-| | initd | VS Code | JetBrains IDEs |
-|---|---|---|---|
-| Syntax colours | ✅ | ✅ | ✅ |
-| Several carets, column selection | ✅ | ✅ | ✅ |
-| Toggle comment, duplicate, delete, move line | ✅ | ✅ | ✅ |
-| Auto-closed brackets and quotes, matching bracket | ✅ | ✅ | ✅ |
-| Keeps a file's encoding, line endings and indentation | ✅ | ✅ | ✅ |
-| Split editor | 🟡 two groups | ✅ | ✅ |
-| Code folding | ✅ | ✅ | ✅ |
-| Rename symbol, refactorings | 🟡 rename ⇧F6, places checked by Claude, previewed | ✅ (language server) | ✅ |
-| Format document | — the repo's own scripts | ✅ | ✅ |
-| Snippets and live templates | — | ✅ | ✅ |
-| Rendered markdown beside the source | ✅ | ✅ | ✅ |
+## Keeping up with providers
 
-### Navigation and search
+**Providers** watches the installed executables for changes once a minute. **Update** asks before running the provider’s updater. Update bundled CLIs through their supplying app. A successful discovery refreshes the menus and records newly available models, efforts and modes.
 
-| | initd | VS Code | JetBrains IDEs |
-|---|---|---|---|
-| Search everywhere (files, symbols, commands, text) | ✅ ⌘K, ⇧⇧ | ✅ | ✅ |
-| Find and replace in files, with preview and undo | ✅ | ✅ | ✅ |
-| Go to declaration | 🟡 index, no type resolution | ✅ | ✅ |
-| Find usages | 🟡 whole-word search | ✅ | ✅ |
-| Go to symbol in file and project | ✅ | ✅ | ✅ |
-| Recent files and recent locations | ✅ | 🟡 recent files | ✅ |
-| Outline and breadcrumbs | ✅ | ✅ | ✅ |
-| Type hierarchy, call hierarchy | — | ✅ | ✅ |
+**Updates → Check now** reads [Claude releases](https://claude.com/changelog), [Codex releases](https://developers.openai.com/codex/changelog/) and public [npm release tags](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag/) for the two CLIs. Filter **Desktop mentions**, pin ideas, add notes and copy your shortlist. You can opt into a daily check while open. Feed coverage depends on the publishers. Release notes never install code or turn on settings. A desktop announcement can appear before the local CLI supports it.
 
-### Running, errors and git
+The UI communicates directly with CLI processes over standard input and output. It sends the current turn and resumes using the provider’s thread ID. Images use local paths for Codex and inline PNG data for Claude. Feed requests use curl with compression and conditional requests where available. The providers control network transport and billing. Local message sizes do not measure internet traffic.
 
-| | initd | VS Code | JetBrains IDEs |
-|---|---|---|---|
-| Run configurations, a tab per run, Stop per run | ✅ | 🟡 tasks | ✅ |
-| `file:line` in output is a link | ✅ | ✅ | ✅ |
-| Errors from a run in the editor and Problems | ✅ | ✅ problem matchers | ✅ |
-| Live errors as you type | — errors from runs instead | ✅ | ✅ |
-| Debugger | — | ✅ | ✅ |
-| Terminal | ❌ Run output available | ✅ | ✅ |
-| Change marks in the gutter, revert a change | ✅ | ✅ | ✅ |
-| Blame in the gutter | ✅ | 🟡 | ✅ |
-| A file's history: each commit's change, any two compared | ✅ | 🟡 timeline | ✅ |
-| Commit, branches, pull requests | ✅ | 🟡 | ✅ |
-| Three-way merge conflict view | ✅ with Ask Claude | ✅ | ✅ |
-| Local history | ✅ Claude's edits included | 🟡 timeline | ✅ |
+The Rust app keeps drafts, folders, macros, queues, schedules, price overrides and release notes in `sessions.json` under its per-user local application data directory. It appends completed transcript entries and usage records to per-session JSONL files under `history`. Images are stored under `media`. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
 
-### The app
+## Build and verify
 
-| | initd | VS Code | JetBrains IDEs |
-|---|---|---|---|
-| Native macOS (no Electron, no JVM) | ✅ | ❌ | ❌ |
-| Customisable shortcuts | ✅ | ✅ | ✅ |
-| Extensions | — | ✅ | ✅ |
-| Remote and SSH development | — | ✅ | ✅ |
-| Windows and Linux | — | ✅ | ✅ |
+Use rustup with the pinned toolchain in `rust-toolchain.toml`. On a Windows ARM64 machine, install Visual Studio C++ Build Tools with the ARM64 toolset and Windows SDK.
 
-## Building
-
-The standard build uses macOS, Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
-Install and sign in to [Claude Code](https://docs.claude.com/en/docs/claude-code) to use the assistant.
-The editor works independently. See the [implementation checklist](CHECKLIST.md) for scope and verification.
-
-```bash
-scripts/build.sh            # Debug build
-scripts/build.sh test       # unit tests
-scripts/build.sh release    # Release build
+```sh
+rustup target add aarch64-pc-windows-msvc
+cargo build --locked --release --target aarch64-pc-windows-msvc
 ```
 
-The Debug build is its own app (`dev.initd.app.debug`) with its own settings, so it never touches an installed copy.
-`CLAUDE.md` describes how the code is laid out and the rules for working on it.
+On macOS, install the Xcode command line tools. To cross-build Windows ARM64, put the [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases) `bin` directory on PATH. The packaging scripts write to `build/rust/` and leave installed copies alone.
+
+```sh
+cargo run --locked -- /path/to/project /path/to/another
+sh scripts/package-rust.sh mac
+rustup target add aarch64-pc-windows-gnullvm
+sh scripts/package-rust.sh windows-arm64
+```
+
+The regular tests use local files and, on Unix, Python 3 stand-ins for the providers and GitHub. Run the manual workflow with any combination of the optional flags. Preview rendering writes PNGs to `build/` without opening a window. The benchmark measures CPU layout and tessellation, excluding the GPU and provider network. The optional provider probes use empty config folders and submit no model prompts. The feeds step downloads only public samples. See the [verification checklist](CHECKLIST.md) for what still needs the target VM or signed-in accounts.
+
+```sh
+rustup component add clippy rustfmt
+sh scripts/check-rust.sh
+sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
+```
+
+For a visual comparison with the Swift editor on macOS, supply a fresh workspace from the repository’s fixture script. This also verifies the real Git diff for `demo/src/cart.ts` and produces a double-resolution `build/demo.png`. Run this from the repository root.
+
+```sh
+mkdir -p build
+fixture=$(mktemp -d "$PWD/build/sample-XXXXXX")
+scripts/fixture.sh "$fixture/workspace"
+INITD_PREVIEW_FIXTURE="$fixture/workspace" sh scripts/check-rust.sh --previews
+```

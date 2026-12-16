@@ -1,0 +1,165 @@
+use anyhow::{Context, Result, bail, ensure};
+use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+};
+
+const MAX_EDGE: u32 = 2048;
+const BYTES: usize = 5 * 1024 * 1024;
+
+pub fn paste() -> Result<RgbaImage> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    let pixels = clipboard.get_image().context("No image on the clipboard")?;
+    ensure!(
+        pixels.width <= 16000
+            && pixels.height <= 16000
+            && pixels.width * pixels.height <= 32_000_000,
+        "Image too large"
+    );
+    let rgba = RgbaImage::from_raw(
+        pixels.width as u32,
+        pixels.height as u32,
+        pixels.bytes.into_owned(),
+    )
+    .context("Invalid clipboard image")?;
+    fit(rgba)
+}
+
+pub fn load(path: &Path) -> Result<RgbaImage> {
+    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_000);
+    limits.max_image_height = Some(16_000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    fit(reader.decode()?.into_rgba8())
+}
+fn fit(img: RgbaImage) -> Result<RgbaImage> {
+    ensure!(img.width() > 0 && img.height() > 0, "Empty image");
+    if img.width().max(img.height()) <= MAX_EDGE {
+        return Ok(img);
+    }
+    Ok(DynamicImage::ImageRgba8(img)
+        .resize(MAX_EDGE, MAX_EDGE, FilterType::Triangle)
+        .into_rgba8())
+}
+
+pub fn store(dir: &Path, mut img: RgbaImage) -> Result<PathBuf> {
+    loop {
+        let mut bytes = Cursor::new(Vec::new());
+        img.write_to(&mut bytes, ImageFormat::Png)?;
+        let bytes = bytes.into_inner();
+        if bytes.len() <= BYTES {
+            let path = dir.join(format!("{:x}.png", Sha256::digest(&bytes)));
+            if !path.exists() {
+                let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+                tmp.write_all(&bytes)?;
+                tmp.persist(&path)?;
+            }
+            return Ok(path);
+        }
+        let edge = img.width().max(img.height()) * 3 / 4;
+        if edge < 256 {
+            bail!("Cannot compress this image")
+        }
+        img = DynamicImage::ImageRgba8(img)
+            .resize(edge, edge, FilterType::Triangle)
+            .into_rgba8();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    Marker,
+    Highlight,
+}
+pub struct Stroke {
+    pub points: Vec<[f32; 2]>,
+    pub ink: Ink,
+    pub colour: [u8; 3],
+    pub radius: f32,
+}
+impl Stroke {
+    // Use a coverage mask per stroke, so overlapping segments of the same
+    // translucent highlight do not turn opaque at every sampled point.
+    pub fn paint(&self, img: &mut RgbaImage) {
+        let mut mask = vec![false; img.width() as usize * img.height() as usize];
+        let r = self.radius;
+        let mut dot = |[x, y]: [f32; 2]| {
+            let maxx = ((x + r).ceil() as u32).min(img.width() - 1);
+            let maxy = ((y + r).ceil() as u32).min(img.height() - 1);
+            for j in (y - r) as u32..=maxy {
+                for i in (x - r) as u32..=maxx {
+                    let k = (j * img.width() + i) as usize;
+                    if mask[k] || (x - i as f32).powi(2) + (y - j as f32).powi(2) > r * r {
+                        continue;
+                    }
+                    mask[k] = true;
+                    let pixel = img.get_pixel_mut(i, j);
+                    let alpha = if self.ink == Ink::Marker { 255 } else { 88 };
+                    image::Pixel::blend(
+                        pixel,
+                        &image::Rgba([self.colour[0], self.colour[1], self.colour[2], alpha]),
+                    );
+                }
+            }
+        };
+        if let Some(point) = self.points.first() {
+            dot(*point);
+        }
+        for pair in self.points.windows(2) {
+            let [x, y] = pair[0];
+            let dx = pair[1][0] - x;
+            let dy = pair[1][1] - y;
+            let steps = (dx.hypot(dy) / (r * 0.45).max(0.5)).ceil() as usize;
+            for step in 1..=steps {
+                let t = step as f32 / steps as f32;
+                dot([x + t * dx, y + t * dy]);
+            }
+        }
+    }
+}
+
+pub struct Annotation {
+    pub original: RgbaImage,
+    pub strokes: Vec<Stroke>,
+}
+impl Annotation {
+    pub fn render(&self) -> RgbaImage {
+        let mut image = self.original.clone();
+        for stroke in &self.strokes {
+            stroke.paint(&mut image);
+        }
+        image
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn undo_and_apply_never_modify_source() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let original = RgbaImage::from_pixel(100, 50, image::Rgba([255; 4]));
+        let first = store(dir.path(), original.clone())?;
+        let mut a = Annotation {
+            original,
+            strokes: vec![Stroke {
+                points: vec![[1., 0.], [99., 0.], [45., 0.]],
+                ink: Ink::Highlight,
+                colour: [255, 200, 0],
+                radius: 7.,
+            }],
+        };
+        let highlighted = a.render();
+        assert_eq!(highlighted.get_pixel(45, 0), highlighted.get_pixel(12, 0));
+        assert_ne!(highlighted.get_pixel(45, 0), a.original.get_pixel(45, 0));
+        let next = store(dir.path(), highlighted)?;
+        assert_ne!(first, next);
+        assert_eq!(load(&first)?, a.original);
+        a.strokes.pop();
+        assert_eq!(a.render(), a.original);
+        Ok(())
+    }
+}

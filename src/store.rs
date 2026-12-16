@@ -1,0 +1,447 @@
+use crate::{
+    model::{Provider, Route, Schedule, Session},
+    news::News,
+};
+use anyhow::{Context, Result, ensure};
+use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize, Deserialize)]
+pub struct Desk {
+    pub sessions: Vec<Session>,
+    pub active: usize,
+    pub schedules: Vec<Schedule>,
+    pub news: News,
+    #[serde(default)]
+    pub macros: [std::collections::BTreeMap<String, String>; 2],
+    #[serde(default)]
+    pub prices: crate::usage::prices::Prices,
+}
+impl Default for Desk {
+    fn default() -> Self {
+        Self {
+            sessions: vec![Session::new(vec![], Route::Single(Provider::Claude))],
+            active: 0,
+            schedules: vec![],
+            news: News::default(),
+            macros: Default::default(),
+            prices: Default::default(),
+        }
+    }
+}
+impl Desk {
+    pub fn session(&self) -> &Session {
+        &self.sessions[self.active]
+    }
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.sessions[self.active]
+    }
+    pub fn new_session(&mut self, same: bool) {
+        let s = self.session();
+        let dirs = if same { s.folders.clone() } else { vec![] };
+        let mut next = Session::new(dirs, s.order.route);
+        next.together = s.together;
+        for p in crate::model::BOTH {
+            let i = p as usize;
+            next.order.profiles[i].model = s.order.profiles[i].model.clone();
+            next.order.profiles[i].effort = s.order.profiles[i].effort.clone();
+        }
+        self.sessions.push(next);
+        self.active = self.sessions.len() - 1;
+    }
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Cursor {
+    rows: usize,
+    bytes: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot<T> {
+    #[serde(flatten)]
+    desk: T,
+    #[serde(default)]
+    history_index: HashMap<String, Cursor>,
+    #[serde(default)]
+    usage_index: HashMap<String, Cursor>,
+}
+
+fn log_path(dir: &Path, id: &str) -> Result<PathBuf> {
+    let uuid = uuid::Uuid::parse_str(id).context("Invalid session ID")?;
+    ensure!(uuid.to_string() == id, "Invalid session ID");
+    Ok(dir.join("history").join(format!("{id}.jsonl")))
+}
+
+fn read_log<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    rows: &mut Vec<T>,
+    cursor: Cursor,
+) -> Result<()> {
+    ensure!(rows.is_empty(), "Multiple history sources for one session");
+    let f = File::open(path)?;
+    ensure!(
+        f.metadata()?.len() >= cursor.bytes,
+        "Truncated session history"
+    );
+    let mut reader = BufReader::new(f.take(cursor.bytes));
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        ensure!(buf.last() == Some(&b'\n'), "Incomplete history entry");
+        rows.push(serde_json::from_slice(&buf)?);
+    }
+    ensure!(rows.len() == cursor.rows, "Unexpected history length");
+    Ok(())
+}
+
+fn append_log<T: Serialize>(path: &Path, rows: &[T], committed: Cursor) -> Result<Cursor> {
+    let mut f = File::options()
+        .create(committed.bytes == 0)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    let len = f.metadata()?.len();
+    ensure!(len >= committed.bytes, "Session history was truncated");
+    // An interrupted save may leave an uncommitted tail. Never overwrite
+    // bytes referenced by the last atomically published sessions.json.
+    if len != committed.bytes {
+        f.set_len(committed.bytes)?;
+    }
+    f.seek(SeekFrom::Start(committed.bytes))?;
+    let mut writer = BufWriter::new(f);
+    for line in &rows[committed.rows..] {
+        serde_json::to_writer(&mut writer, line)?;
+        writer.write_all(b"\n")?;
+    }
+    writer.flush()?;
+    writer.get_ref().sync_data()?;
+    Ok(Cursor {
+        rows: rows.len(),
+        bytes: writer.stream_position()?,
+    })
+}
+
+pub struct Store {
+    pub dir: PathBuf,
+    pub media: PathBuf,
+    history_index: HashMap<String, Cursor>,
+    usage_index: HashMap<String, Cursor>,
+    lock: File,
+}
+impl Drop for Store {
+    fn drop(&mut self) {
+        // A concurrent CLI launch may still hold an inherited descriptor
+        // between fork and exec. Release the lock explicitly on close.
+        let _ = FileExt::unlock(&self.lock);
+    }
+}
+impl Store {
+    pub fn path() -> Result<PathBuf> {
+        let base = directories::ProjectDirs::from("dev", "initd", "initd-rust")
+            .context("No application data folder")?;
+        Ok(base.data_local_dir().to_owned())
+    }
+    pub fn open(dir: PathBuf) -> Result<(Self, Desk)> {
+        let media = dir.join("media");
+        fs::create_dir_all(&media)?;
+        fs::create_dir_all(dir.join("history"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("session.lock"))?;
+        lock.try_lock_exclusive().context("initd is already open")?;
+        let path = dir.join("sessions.json");
+        let Snapshot {
+            mut desk,
+            history_index,
+            usage_index,
+        }: Snapshot<Desk> = if path.try_exists()? {
+            serde_json::from_reader(BufReader::new(File::open(&path)?)).with_context(|| {
+                format!("Cannot read {}. The original is unchanged.", path.display())
+            })?
+        } else {
+            Snapshot {
+                desk: Desk::default(),
+                history_index: HashMap::new(),
+                usage_index: HashMap::new(),
+            }
+        };
+        ensure!(desk.active < desk.sessions.len(), "Invalid session index");
+        let mut ids = HashSet::new();
+        for s in &mut desk.sessions {
+            ensure!(ids.insert(s.id.clone()), "Duplicate session ID");
+            let file = log_path(&dir, &s.id)?;
+            if let Some(cursor) = history_index.get(&s.id) {
+                read_log(&file, &mut s.history, *cursor).with_context(|| {
+                    format!("Cannot read {}. The original is unchanged.", file.display())
+                })?;
+            }
+            if let Some(cursor) = usage_index.get(&s.id) {
+                read_log(
+                    &file.with_extension("usage.jsonl"),
+                    &mut s.ledger.records,
+                    *cursor,
+                )?;
+            }
+            if s.interrupted {
+                s.note(
+                    "Interrupted before completion. Check the files before continuing.",
+                    true,
+                );
+                s.finish(false);
+            }
+            // Persist queued drafts, but never silently submit old work on restart.
+            if !s.queue.is_empty() {
+                s.paused = true;
+            }
+            let mut reset = false;
+            for order in
+                std::iter::once(&mut s.order).chain(s.queue.iter_mut().map(|p| &mut p.order))
+            {
+                for p in crate::model::BOTH {
+                    let profile = &mut order.profiles[p as usize];
+                    if profile.unrestricted() {
+                        profile.mode = p.modes()[0].0.into();
+                        reset = true;
+                    }
+                }
+            }
+            if reset {
+                s.note(
+                    "Reset unrestricted permissions to Ask first, including queued prompts.",
+                    false,
+                );
+            }
+        }
+        Ok((
+            Self {
+                dir,
+                media,
+                history_index,
+                usage_index,
+                lock,
+            },
+            desk,
+        ))
+    }
+    pub fn save(&mut self, desk: &Desk) -> Result<()> {
+        let mut snapshot = Snapshot {
+            desk,
+            history_index: self.history_index.clone(),
+            usage_index: self.usage_index.clone(),
+        };
+        for s in &desk.sessions {
+            let stats = self.usage_index.get(&s.id).copied().unwrap_or_default();
+            ensure!(
+                s.ledger.records.len() >= stats.rows,
+                "Usage changed unexpectedly"
+            );
+            if s.ledger.records.len() > stats.rows {
+                let path = log_path(&self.dir, &s.id)?.with_extension("usage.jsonl");
+                let next = append_log(&path, &s.ledger.records, stats)?;
+                snapshot.usage_index.insert(s.id.clone(), next);
+            }
+            let committed = self.history_index.get(&s.id).copied().unwrap_or_default();
+            ensure!(
+                s.history.len() >= committed.rows,
+                "History changed unexpectedly"
+            );
+            if s.history.len() == committed.rows {
+                continue;
+            }
+            let next = append_log(&log_path(&self.dir, &s.id)?, &s.history, committed)?;
+            snapshot.history_index.insert(s.id.clone(), next);
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
+        {
+            let mut writer = BufWriter::new(tmp.as_file_mut());
+            serde_json::to_writer(&mut writer, &snapshot)?;
+            writer.flush()?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.dir.join("sessions.json"))?;
+        self.history_index = snapshot.history_index;
+        self.usage_index = snapshot.usage_index;
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn reopen_after_close_even_if_a_child_still_has_the_descriptor() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, _) = Store::open(dir.path().into())?;
+        let inherited = store.lock.try_clone()?;
+        assert!(Store::open(dir.path().into()).is_err());
+        drop(store);
+        let (next, _) = Store::open(dir.path().into())?;
+        drop(inherited);
+        assert!(Store::open(dir.path().into()).is_err());
+        drop(next);
+        Ok(())
+    }
+    #[test]
+    fn usage_survives_reopen_including_discarded_duet_and_resumed_thread() -> Result<()> {
+        use crate::usage::{Meter, Tokens};
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        let ledger = &mut desk.session_mut().ledger;
+        let mut meter = Meter {
+            total: Some(Tokens {
+                input: 800,
+                output: 12,
+                ..Default::default()
+            }),
+            model: "example".into(),
+            ..Default::default()
+        };
+        meter.finish(Provider::Codex, ledger, false, 1000, false);
+        meter.total = Some(Tokens {
+            input: 5000,
+            ..Default::default()
+        });
+        meter.finish(Provider::Codex, ledger, true, 1000, false);
+        Meter::default().finish(Provider::Claude, ledger, true, 900, true);
+        desk.session_mut().note("Both results discarded.", false);
+        store.save(&desk)?;
+        store.save(&desk)?;
+        drop(store);
+        let (_, mut desk) = Store::open(dir.path().into())?;
+        let ledger = &mut desk.session_mut().ledger;
+        assert_eq!(ledger.records.len(), 3);
+        assert_eq!(ledger.records.iter().filter(|r| r.duet).count(), 2);
+        meter.resumed = true;
+        meter.total = Some(Tokens {
+            input: 910,
+            output: 22,
+            ..Default::default()
+        });
+        meter.finish(Provider::Codex, ledger, false, 400, false);
+        assert_eq!(ledger.records[3].charges[0].tokens.unwrap().total(), 120);
+        Ok(())
+    }
+    #[test]
+    fn interrupted_append_is_ignored_and_only_new_entries_are_saved() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(tmp.path().into())?;
+        let log = log_path(tmp.path(), &desk.session().id)?;
+        desk.session_mut().note("kept\nwith a newline", false);
+        store.save(&desk)?;
+        let original = fs::read(&log)?;
+        desk.session_mut().draft.text = "unsent".into();
+        store.save(&desk)?;
+        assert_eq!(fs::read(&log)?, original);
+        File::options()
+            .append(true)
+            .open(&log)?
+            .write_all(b"{incomplete")?;
+        drop(store);
+        let (mut store, mut desk) = Store::open(tmp.path().into())?;
+        assert_eq!(desk.session().history.len(), 1);
+        assert_eq!(desk.session().draft.text, "unsent");
+        desk.session_mut().note("next", true);
+        desk.new_session(false);
+        desk.session_mut().note("separate", false);
+        store.save(&desk)?;
+        assert!(fs::read(&log)?.starts_with(&original));
+        drop(store);
+        let (store, desk) = Store::open(tmp.path().into())?;
+        assert_eq!(desk.sessions[0].history.len(), 2);
+        assert_eq!(desk.sessions[0].history[1].body, "next");
+        assert_eq!(desk.session().history[0].body, "separate");
+        drop(store);
+        fs::write(log, "incomplete")?;
+        assert!(Store::open(tmp.path().into()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inline_history_migrates_on_first_successful_save() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("sessions.json");
+        let mut data = serde_json::to_value(Desk::default())?;
+        data["sessions"][0]["history"] =
+            serde_json::json!([crate::model::Entry::output("Codex", "legacy")]);
+        fs::write(&path, serde_json::to_vec(&data)?)?;
+        let (mut store, desk) = Store::open(tmp.path().into())?;
+        assert_eq!(desk.session().history.len(), 1);
+        store.save(&desk)?;
+        assert!(!fs::read_to_string(path)?.contains("legacy"));
+        drop(store);
+        let (_, desk) = Store::open(tmp.path().into())?;
+        assert_eq!(desk.session().history[0].body, "legacy");
+        Ok(())
+    }
+    #[test]
+    fn restored_queues_are_paused_and_do_not_reuse_elevated_permissions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(temp.path().into())?;
+        let s = desk.session_mut();
+        s.folders = vec!["one".into()];
+        for p in crate::model::BOTH {
+            s.order.route = Route::Single(p);
+            s.order.profiles[p as usize].mode = p.modes().last().unwrap().0.into();
+            s.push(crate::model::Pending {
+                order: s.order.clone(),
+                draft: crate::model::Draft {
+                    text: p.name().into(),
+                    ..Default::default()
+                },
+            })?;
+        }
+        store.save(&desk)?;
+        drop(store);
+        let (_, mut restored) = Store::open(temp.path().into())?;
+        let s = restored.session_mut();
+        assert!(s.paused && s.take_turn().is_none());
+        assert!(s.order.profiles.iter().all(|p| !p.unrestricted()));
+        s.paused = false;
+        for p in crate::model::BOTH {
+            let task = s.take_turn().unwrap();
+            assert_eq!(task.draft.text, p.name());
+            assert_eq!(task.order.profiles[p as usize].mode, p.modes()[0].0);
+            s.finish(true);
+        }
+        Ok(())
+    }
+    #[test]
+    fn new_with_same_folders_is_a_fresh_thread() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (mut s, mut desk) = Store::open(temp.path().into())?;
+        let chat = desk.session_mut();
+        chat.folders = vec!["one".into(), "two".into()];
+        chat.threads[0].id = Some("previous".into());
+        chat.draft.text = "unsent".into();
+        chat.interrupted = true;
+        desk.new_session(true);
+        assert!(desk.session().threads[0].id.is_none());
+        assert_eq!(desk.session().folders, desk.sessions[0].folders);
+        assert!(desk.session().draft.text.is_empty());
+        s.save(&desk)?;
+        assert!(Store::open(temp.path().into()).is_err());
+        drop(s);
+        let (_, restored) = Store::open(temp.path().into())?;
+        assert_eq!(restored.sessions[0].draft.text, "unsent");
+        assert!(restored.sessions[0].paused);
+        Ok(())
+    }
+}

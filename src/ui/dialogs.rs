@@ -1,0 +1,688 @@
+use super::*;
+
+impl App {
+    pub(super) fn dialogs(&mut self, ctx: &Context) {
+        let dialog = self.dialog.clone();
+        let name = match &dialog {
+            Dialog::None => return,
+            Dialog::Palette => "Search everywhere",
+            Dialog::Macro(_, _) => "Model macro",
+            Dialog::Setup => "Providers",
+            Dialog::Stats => "Usage",
+            Dialog::Schedule => "Automations",
+            Dialog::Updates => "Provider updates",
+            Dialog::GitHub => "Clone from GitHub",
+            Dialog::Help => "Commands",
+            Dialog::Terminal(_) => "Open in your terminal",
+            Dialog::Update(_) => "Update CLI?",
+            Dialog::Unsafe(_, _) => "Allow unrestricted access?",
+            Dialog::Closing => "Close initd?",
+            Dialog::Remove(_) => "Remove automation?",
+        };
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new(("dialog", name)))
+            .frame(Frame::popup(ctx.style().as_ref()).inner_margin(16))
+            .show(ctx, |ui| {
+                let wide = dialog == Dialog::Stats;
+                ui.set_width((ctx.content_rect().width() - 80.).min(if wide {
+                    875.
+                } else {
+                    590.
+                }));
+                // An empty dialog may receive its results asynchronously. Give
+                // the scroll area room to grow after the first frame.
+                ui.set_max_height(ctx.content_rect().height() - 110.);
+                ui.horizontal(|ui| {
+                    ui.label(title(name));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.button("Close").clicked();
+                    });
+                });
+                ui.separator();
+                ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() - if wide { 145. } else { 190. })
+                    .id_salt(name)
+                    .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
+            });
+        if close || modal.should_close() {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_content(&mut self, ui: &mut Ui, ctx: &Context, dialog: &Dialog) {
+        match dialog {
+            Dialog::None => {}
+            Dialog::Palette => self.palette(ui, ctx),
+            Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
+            Dialog::Setup => self.providers(ui, ctx),
+            Dialog::Stats => self.usage(ui, ctx),
+            Dialog::Schedule => self.schedules(ui, ctx),
+            Dialog::Updates => self.updates(ui, ctx),
+            Dialog::GitHub => self.github(ui, ctx),
+            Dialog::Help => {
+                ui.label("Use the composer for model, effort, Fast and permission settings.");
+                for (cmd, action) in [
+                    ("/new", "Open a blank session"),
+                    ("/same", "New session with the same folders"),
+                    ("/sessions", "Browse your sessions"),
+                    ("/compact", "Compact the selected provider’s context"),
+                    ("/settings", "Check providers"),
+                    ("/usage", "Show token and cost statistics"),
+                    ("/usage-limits", "Show subscription limits"),
+                    ("/plugins", "Show the provider’s terminal instructions"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.monospace(cmd);
+                        ui.label(action);
+                    });
+                }
+                ui.label(label("Other Claude skill commands pass through unchanged. Unrecognised Codex and Duet commands stay in the draft."));
+            }
+            Dialog::Terminal(command) => {
+                ui.label(format!("{command} uses the provider’s interactive interface. Your draft is unchanged and no turn was sent."));
+                for &p in self.desk.session().order.route.providers() {
+                    ui.add_space(6.);
+                    ui.label(title(p.name()));
+                    if matches!(command.as_str(), "/plugin" | "/plugins") {
+                        let slash = if p == Provider::Claude {
+                            "/plugin"
+                        } else {
+                            "/plugins"
+                        };
+                        ui.label(format!("Run {} in your terminal and type {slash} to use the menu where supported.",p.cli()));
+                        copy(ui, ctx, &format!("{} plugin list", p.cli()));
+                    } else {
+                        ui.label(format!("Run {} in a terminal and use {command} there if your version supports it.",p.cli()));
+                        copy(ui, ctx, p.cli());
+                    }
+                }
+            }
+            Dialog::Update(p) => {
+                let p = *p;
+                let i = p as usize;
+                ui.label("This runs the installed CLI’s updater. It may download and replace the CLI. The provider controls which release channel it uses.");
+                ui.label(label(self.setup.info[i].exe.display().to_string()));
+                copy(ui, ctx, &format!("{} update", p.cli()));
+                let ready = !self.setup.checking[i]
+                    && !self.setup.updating[i]
+                    && !self.jobs.values().any(|j| j.route.providers().contains(&p));
+                if ui.add_enabled(ready, primary("Run updater")).clicked() {
+                    let info = self.setup.info[i].clone();
+                    self.setup.updating[i] = true;
+                    self.background(ctx, move || {
+                        Message::Updated(
+                            p,
+                            provider::update(p, &info).map_err(|e| format!("{e:#}")),
+                        )
+                    });
+                    self.dialog = Dialog::Setup;
+                }
+            }
+            Dialog::Unsafe(p, mode) => {
+                ui.colored_label(WARN,format!("{} can change files outside your working folders and run commands without asking. Only use this in a trusted, isolated environment.",p.name()));
+                ui.label("Duet and scheduled prompts cannot use this permission.");
+                if ui.button("Allow in this session").clicked() {
+                    self.desk.session_mut().order.profiles[*p as usize].mode = mode.clone();
+                    self.changed(ctx);
+                    self.dialog = Dialog::None;
+                }
+            }
+            Dialog::Closing => {
+                if !self.jobs.is_empty() {
+                    ui.label("Stop running sessions or finish reviewing Duet before closing.");
+                }
+                if self.dirty() {
+                    ui.label("There are unsaved file edits.");
+                }
+                if self.explorer.values().any(|ex| !ex.saving.is_empty()) {
+                    ui.label("Waiting for files to finish saving.");
+                }
+                if self.paint.editor.is_some() {
+                    ui.label("Image edits are still open.");
+                }
+                if self.paint.busy > 0 {
+                    ui.label("Waiting for your images to finish saving.");
+                }
+                if self.setup.updating.contains(&true) {
+                    ui.label("Wait for the CLI update to finish.");
+                }
+                if self.github.busy {
+                    ui.label("Wait for the GitHub request to finish.");
+                }
+                if self.ready_to_exit()
+                    && ui.button("Discard unsaved edits and close").clicked()
+                    && self.save_now()
+                {
+                    self.ready_to_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Dialog::Remove(i) => {
+                ui.label(&self.desk.schedules[*i].task.draft.text);
+                if ui.button("Remove automation").clicked() {
+                    self.desk.schedules.remove(*i);
+                    self.save_now();
+                    self.dialog = Dialog::Schedule;
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_macro(&mut self, p: Provider) {
+        let i = p as usize;
+        let profile = &self.desk.session().order.profiles[i];
+        let id = &profile.model;
+        if id.is_empty() || id == "default" {
+            return;
+        }
+        let enabled = !profile.steering.is_empty();
+        let text = if enabled {
+            profile.steering.clone()
+        } else {
+            self.desk.macros[i].get(id).cloned().unwrap_or_default()
+        };
+        self.macro_form = MacroForm { text, enabled };
+        self.dialog = Dialog::Macro(p, id.clone());
+    }
+
+    pub(super) fn save_macro(&mut self, ctx: &Context, p: Provider, id: &str) {
+        let i = p as usize;
+        if self.desk.session().order.profiles[i].model != id || id.is_empty() || id == "default" {
+            return;
+        }
+        let MacroForm { text, enabled } = std::mem::take(&mut self.macro_form);
+        if text.trim().is_empty() {
+            self.desk.macros[i].remove(id);
+        } else {
+            self.desk.macros[i].insert(id.to_owned(), text.clone());
+        }
+        self.desk.session_mut().order.profiles[i].steering = if enabled && !text.trim().is_empty() {
+            text
+        } else {
+            String::new()
+        };
+        self.dialog = Dialog::None;
+        self.changed(ctx);
+    }
+
+    fn model_macro(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
+        ui.label(title(format!("{}  ·  {id}", p.name())));
+        ui.label("Your words go before a normal prompt, once per turn. Commands skip macros. In Duet only this provider sees this prefix.");
+        ui.label(label("Saved for this model on this computer. New sessions and model changes start with the macro off. Queued and scheduled prompts keep their original settings."));
+        ui.add(
+            TextEdit::multiline(&mut self.macro_form.text)
+                .id_salt(("macro", p, id))
+                .desired_width(f32::INFINITY)
+                .desired_rows(5)
+                .char_limit(4000)
+                .hint_text("Write your own guidance for this model…"),
+        );
+        let valid = !self.macro_form.text.trim_start().starts_with('/');
+        if !valid {
+            ui.colored_label(WARN, "Use text instead of a slash command.");
+        }
+        ui.checkbox(
+            &mut self.macro_form.enabled,
+            "Use for this model in this session",
+        );
+        if self.macro_form.enabled && !self.macro_form.text.trim().is_empty() {
+            let draft = &self.desk.session().draft.text;
+            if draft.trim_start().starts_with('/') {
+                ui.label(label("The current command will be sent without a macro."));
+            } else {
+                ui.label(label("Prompt preview"));
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(&self.macro_form.text).wrap());
+                    ui.add_space(5.);
+                    ui.add(
+                        egui::Label::new(if draft.is_empty() {
+                            label("Your prompt")
+                        } else {
+                            RichText::new(draft)
+                        })
+                        .wrap(),
+                    );
+                });
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(valid, primary("Save")).clicked() {
+                self.save_macro(ctx, p, id);
+            }
+            if ui.button("Cancel").clicked() {
+                self.dialog = Dialog::None;
+            }
+            if self.desk.macros[p as usize].contains_key(id) && ui.button("Remove macro").clicked()
+            {
+                self.macro_form = MacroForm::default();
+                self.save_macro(ctx, p, id);
+            }
+        });
+    }
+
+    fn providers(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.label(label("initd watches local CLI installations. Sign in through the provider’s own terminal command."));
+        for p in BOTH {
+            let i = p as usize;
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let info = &self.setup.info[i];
+                let checking = self.setup.checking[i] || self.setup.updating[i];
+                let installed = !info.version.is_empty();
+                let bundled = info.exe.to_string_lossy().contains(".app/Contents/");
+                let running = self.jobs.values().any(|j| j.route.providers().contains(&p));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(title(p.name()));
+                    if self.setup.updating[i] {
+                        ui.label("Updating…");
+                    } else if checking {
+                        ui.label("Checking…");
+                    } else if !installed {
+                        ui.colored_label(WARN, "Not found");
+                    } else if info.signed_in {
+                        ui.colored_label(GOOD, "Signed in");
+                    } else {
+                        ui.colored_label(WARN, "Check sign-in");
+                    }
+                });
+                if installed {
+                    ui.label(format!(
+                        "{}    ·    {} models",
+                        info.version,
+                        info.models.len()
+                    ))
+                    .on_hover_text(info.exe.display().to_string());
+                    let tags = &self.desk.news.channels[i];
+                    if !tags.latest.is_empty() {
+                        if tags.newer(&info.version) {
+                            ui.colored_label(GOOD, "Newer CLI published on npm");
+                        }
+                        ui.label(label(tags.label()));
+                    }
+                    if !info.signed_in {
+                        copy(
+                            ui,
+                            ctx,
+                            if p == Provider::Claude {
+                                "claude auth login"
+                            } else {
+                                "codex login"
+                            },
+                        );
+                    }
+                    if bundled {
+                        ui.label(label(
+                            "Bundled CLI. Update the desktop app that supplied it.",
+                        ));
+                    }
+                } else if !checking {
+                    ui.hyperlink_to(
+                        "Installation instructions",
+                        if p == Provider::Claude {
+                            "https://code.claude.com/docs/en/setup"
+                        } else {
+                            "https://developers.openai.com/codex/cli/"
+                        },
+                    );
+                }
+                if !info.notice.is_empty() {
+                    ui.colored_label(WARN, &info.notice);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!checking, Button::new("Check again"))
+                        .clicked()
+                    {
+                        self.inspect(p, true, ctx);
+                    }
+                    if installed
+                        && !bundled
+                        && ui
+                            .add_enabled(!checking && !running, Button::new("Update…"))
+                            .clicked()
+                    {
+                        self.dialog = Dialog::Update(p);
+                    }
+                });
+            });
+        }
+        if ui.button("View provider releases").clicked() {
+            self.dialog = Dialog::Updates;
+        }
+    }
+
+    fn schedules(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.label("Runs locally while initd is open. Busy or paused sessions and missed times are skipped.");
+        ui.label(label("Schedule the current draft with its selected provider, model and permissions. Times use this computer’s local clock."));
+        let s = &self.desk.sessions[self.desk.active];
+        let mut change = false;
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(title(format!("{}  ·  {}", s.name(), s.order.route.name())));
+            ui.label(label(s.order.describe()));
+            for d in &s.folders {
+                ui.label(label(d.display().to_string()));
+            }
+            if s.draft.text.trim().is_empty() {
+                ui.label("Type a prompt in the composer first.");
+            } else {
+                ui.label(&s.draft.text);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.schedule.weekdays, false, "Daily");
+                ui.selectable_value(&mut self.schedule.weekdays, true, "Weekdays");
+                ui.add(
+                    egui::DragValue::new(&mut self.schedule.hour)
+                        .range(0..=23)
+                        .suffix(" h"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.schedule.minute)
+                        .range(0..=59)
+                        .suffix(" min"),
+                );
+            });
+            let task = Pending {
+                order: s.order.clone(),
+                draft: s.draft.clone(),
+            };
+            let valid = (|| -> Result<()> {
+                ensure!(!s.folders.is_empty(), "Choose folders first.");
+                ensure!(!s.draft.text.trim().is_empty(), "");
+                ensure!(
+                    s.draft.images.is_empty(),
+                    "Schedule a text prompt without attachments."
+                );
+                ensure!(
+                    !s.draft.text.trim_start().starts_with('/'),
+                    "Schedule a prompt instead of a command."
+                );
+                ensure!(
+                    !s.order
+                        .route
+                        .providers()
+                        .iter()
+                        .any(|p| s.order.profiles[*p as usize].unrestricted()),
+                    "Choose a restricted permission mode."
+                );
+                Prepared::from(&task, s, &self.setup.info)?;
+                Ok(())
+            })();
+            if let Err(e) = &valid {
+                ui.colored_label(WARN, e.to_string());
+            }
+            if ui
+                .add_enabled(valid.is_ok(), primary("Schedule draft"))
+                .clicked()
+            {
+                change = true;
+                self.desk.schedules.push(Schedule {
+                    session: s.id.clone(),
+                    task,
+                    hour: self.schedule.hour,
+                    minute: self.schedule.minute,
+                    weekdays: self.schedule.weekdays,
+                    enabled: true,
+                    last_day: None,
+                    status: "Scheduled".into(),
+                });
+            }
+        });
+        for (i, a) in self.desk.schedules.iter_mut().enumerate() {
+            ui.separator();
+            ui.horizontal(|ui| {
+                change |= ui
+                    .checkbox(
+                        &mut a.enabled,
+                        format!(
+                            "{} {:02}:{:02} · {}",
+                            if a.weekdays { "Weekdays" } else { "Daily" },
+                            a.hour,
+                            a.minute,
+                            a.task.order.route.name()
+                        ),
+                    )
+                    .changed();
+                if ui.small_button("Remove").clicked() {
+                    self.dialog = Dialog::Remove(i);
+                }
+            });
+            if let Some(target) = self.desk.sessions.iter().find(|s| s.id == a.session) {
+                ui.label(label(format!(
+                    "{}  ·  {}",
+                    target.name(),
+                    target
+                        .folders
+                        .iter()
+                        .map(|p| file_name(p))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+            ui.label(label(a.task.order.describe()));
+            ui.label(&a.task.draft.text);
+            ui.label(label(&a.status));
+        }
+        if change {
+            self.changed(ctx);
+        }
+    }
+
+    fn updates(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.label("Check the Claude and Codex release feeds and CLI versions on npm.");
+        ui.label(label("Pin ideas and add private notes. Only features reported by your installed CLIs appear in model menus."));
+        let busy = self.setup.feed_busy.iter().any(|b| *b);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!busy, primary(if busy { "Checking…" } else { "Check now" }))
+                .clicked()
+            {
+                self.feeds(ctx);
+            }
+            if ui
+                .checkbox(&mut self.desk.news.watch, "Check daily while open")
+                .changed()
+            {
+                if self.desk.news.watch && !busy {
+                    self.feeds(ctx);
+                }
+                self.changed(ctx);
+            }
+            ui.checkbox(&mut self.setup.pins_only, "Pinned only");
+            ui.checkbox(&mut self.setup.desktop_only, "Desktop mentions");
+            if self.desk.news.items.iter().any(|e| e.pinned)
+                && ui
+                    .button("Copy shortlist")
+                    .on_hover_text("Copy all pinned releases, links and notes")
+                    .clicked()
+            {
+                ctx.copy_text(self.desk.news.shortlist());
+            }
+            if ui.button("Mark all read").clicked() {
+                self.desk.news.changes.clear();
+                for item in &mut self.desk.news.items {
+                    item.unread = false;
+                }
+                self.changed(ctx);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to("Claude changelog", "https://claude.com/changelog");
+            ui.hyperlink_to(
+                "Codex changelog",
+                "https://developers.openai.com/codex/changelog/",
+            );
+            if let Some(when) = chrono::DateTime::from_timestamp(self.desk.news.checked, 0)
+                && self.desk.news.checked > 0
+            {
+                ui.label(label(format!(
+                    "Last check · {}",
+                    when.with_timezone(&Local).format("%d %b %H:%M")
+                )));
+            }
+        });
+        if !self.setup.pins_only && !self.setup.desktop_only {
+            for p in BOTH {
+                let i = p as usize;
+                let tags = &self.desk.news.channels[i];
+                if tags.latest.is_empty() {
+                    continue;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{} CLI · {}", p.name(), tags.label()));
+                    let installed = &self.setup.info[i].version;
+                    if tags.newer(installed) && ui.small_button("Review update").clicked() {
+                        self.dialog = Dialog::Setup;
+                    }
+                });
+            }
+        }
+        for s in &self.setup.updates_note {
+            if !s.is_empty() {
+                ui.colored_label(WARN, s);
+            }
+        }
+        if !self.setup.pins_only && !self.setup.desktop_only && !self.desk.news.changes.is_empty() {
+            ui.separator();
+            ui.label(title("CLI changes"));
+            for item in &self.desk.news.changes {
+                ui.colored_label(GOOD, item);
+            }
+        }
+        let mut changed = false;
+        for item in self
+            .desk
+            .news
+            .items
+            .iter_mut()
+            .filter(|i| !self.setup.pins_only || i.pinned)
+            .filter(|i| !self.setup.desktop_only || i.desktop())
+        {
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button(if item.pinned { "Unpin" } else { "Pin" })
+                    .clicked()
+                {
+                    item.pinned = !item.pinned;
+                    changed = true;
+                }
+                ui.label(label(format!(
+                    "{}   ·   {}",
+                    item.provider.name(),
+                    item.date
+                )));
+                if item.unread {
+                    ui.colored_label(GOOD, "New");
+                }
+            });
+            if ui.hyperlink_to(&item.title, &item.url).clicked() {
+                item.unread = false;
+                changed = true;
+            }
+            if !item.summary.is_empty() {
+                ui.add(egui::Label::new(label(&item.summary)).wrap());
+            }
+            if item.pinned {
+                changed |= ui
+                    .add(
+                        TextEdit::multiline(&mut item.note)
+                            .id_salt(("release note", &item.url, &item.title))
+                            .desired_rows(1)
+                            .desired_width(f32::INFINITY)
+                            .char_limit(2000)
+                            .hint_text("What would be useful in initd?"),
+                    )
+                    .changed();
+            }
+        }
+        if changed {
+            self.changed(ctx);
+        }
+    }
+
+    fn github(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.label("Allow a one-time scan with your signed-in GitHub CLI account. Only names and visibility are requested, 50 repositories per page.");
+        ui.label(label("Recent commits uses GitHub’s contribution history. All accessible includes your own, organisation and collaborator repositories."));
+        let mut scan = false;
+        let mut more = false;
+        let mut clone = None;
+        let view = &mut self.github;
+        ui.add_enabled_ui(!view.busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut changed = ui
+                    .selectable_value(&mut view.committed, true, "Recent commits")
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut view.committed, false, "All accessible")
+                    .changed();
+                if changed {
+                    view.page = Page::default();
+                    view.notice.clear();
+                }
+                scan = ui.add(primary("Allow scan")).clicked();
+            });
+            if !view.page.items.is_empty() {
+                ui.add(
+                    TextEdit::singleline(&mut view.query)
+                        .hint_text("Filter results")
+                        .desired_width(f32::INFINITY),
+                );
+                for repo in view
+                    .page
+                    .items
+                    .iter()
+                    .filter(|r| r.name.to_lowercase().contains(&view.query.to_lowercase()))
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Clone…").clicked() {
+                            clone = Some(repo.clone());
+                        }
+                        ui.label(&repo.name);
+                        if repo.private {
+                            ui.label(label("Private"));
+                        }
+                    });
+                }
+                more = view.page.cursor.is_some() && ui.button("Load next 50").clicked();
+            }
+        });
+        if !view.notice.is_empty() {
+            ui.colored_label(WARN, &view.notice);
+        }
+        if view.busy {
+            ui.spinner();
+        }
+        if scan || more {
+            view.busy = true;
+            view.notice.clear();
+            if scan {
+                view.page = Page::default();
+            }
+            let committed = view.committed;
+            let cursor = view.page.cursor.clone();
+            self.background(ctx, move || {
+                Message::Github(workspace::github(committed, cursor).map_err(|e| format!("{e:#}")))
+            });
+        } else if let Some(repo) = clone
+            && let Some(dir) = rfd::FileDialog::new()
+                .set_title(format!("Choose parent folder for {}", repo.name))
+                .pick_folder()
+        {
+            view.busy = true;
+            view.notice.clear();
+            self.background(ctx, move || {
+                Message::Cloned(workspace::clone_repo(repo, dir).map_err(|e| format!("{e:#}")))
+            });
+        }
+    }
+}
+fn copy(ui: &mut Ui, ctx: &Context, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.monospace(text);
+        if ui.small_button("Copy").clicked() {
+            ctx.copy_text(text.to_owned());
+        }
+    });
+}
