@@ -1,0 +1,267 @@
+use super::*;
+use crate::engine::tests::Fixture;
+
+fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str) -> Result<()> {
+    let s = app.desk.session_mut();
+    s.order.route = Route::Single(provider);
+    s.draft.text = text.into();
+    app.queue(ctx)?;
+    app.dispatch(ctx);
+    Ok(())
+}
+
+pub(super) fn until(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(8);
+    loop {
+        app.dispatch(ctx);
+        if done(app) {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "Stalled. History {:?}, queue {:?}",
+            app.desk.sessions[0].history,
+            app.desk.sessions[0].queue
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn idle(app: &App) -> bool {
+    app.jobs.is_empty() && app.background_jobs.is_empty() && app.desk.sessions[0].queue.is_empty()
+}
+
+#[test]
+fn queued_follow_up_uses_the_same_process_after_switching_sessions() -> Result<()> {
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let (dir, mut app, ctx) = app()?;
+        app.setup.info = f.providers.clone();
+        app.desk.session_mut().folders = vec![f.root.clone()];
+        send(&mut app, &ctx, p, "bg-reuse")?;
+        send(&mut app, &ctx, p, "Follow up now.")?;
+        app.desk.new_session(true);
+        until(&mut app, &ctx, idle);
+        assert!(app.desk.session().history.is_empty());
+        assert_eq!(app.desk.active, 1);
+        assert!(app.ready_to_exit());
+        drop(app);
+        let (_, desk) = Store::open(dir.path().join("store"))?;
+        let s = &desk.sessions[0];
+        assert!(!s.interrupted && !s.paused && !s.background.contains(&true));
+        let messages: Vec<_> = s.history.iter().map(|e| e.body.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "bg-reuse",
+                "Started the review.",
+                "Follow up now.",
+                "Same conversation.",
+                "Totals verified.",
+                "Review complete."
+            ],
+            "{p:?}"
+        );
+        assert_eq!(s.ledger.records.len(), 3);
+        let rows = &s.ledger.records;
+        assert!(!rows[0].background && !rows[1].background && rows[2].background);
+        assert_eq!(rows[2].ms, 0);
+        for r in &s.ledger.records {
+            assert_eq!(r.charges[0].tokens.unwrap().total(), 10);
+        }
+        assert_eq!(s.subsessions[0].status, "completed");
+    }
+    Ok(())
+}
+
+#[test]
+fn queue_all_reuses_a_background_session_with_one_opt_in_macro() -> Result<()> {
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let (_dir, mut app, ctx) = app()?;
+        app.setup.info = f.providers.clone();
+        let i = p as usize;
+        app.setup.info[i].models.push(model::Model {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            ..Default::default()
+        });
+        let s = app.desk.session_mut();
+        s.folders = vec![f.root.clone()];
+        s.order.profiles[i].model = "fixture".into();
+        s.together = true;
+        send(&mut app, &ctx, p, "bg-batch")?;
+        app.desk.session_mut().order.profiles[i].steering = "Stay brief.".into();
+        for text in ["First.", "Second."] {
+            app.desk.session_mut().draft.text = text.into();
+            app.queue(&ctx)?;
+        }
+        app.desk.session_mut().order.profiles[i].steering.clear();
+        until(&mut app, &ctx, idle);
+        let s = app.desk.session();
+        assert!(!s.paused && s.history.iter().all(|e| !e.failed));
+        assert_eq!(s.history[2].body, "First.\n\nSecond.");
+        assert_eq!(s.history[2].macros, [(p, "Stay brief.".to_owned())]);
+        assert_eq!(s.history[3].body, "Same conversation.");
+        assert_eq!(s.ledger.records.len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn background_notification_during_a_queued_claude_turn_is_metered_separately() -> Result<()> {
+    let f = Fixture::new()?;
+    let (_dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    send(&mut app, &ctx, Provider::Claude, "bg-race")?;
+    send(&mut app, &ctx, Provider::Claude, "Follow up now.")?;
+    until(&mut app, &ctx, idle);
+    let s = app.desk.session();
+    let messages: Vec<_> = s.history.iter().map(|entry| entry.body.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "bg-race",
+            "Started the review.",
+            "Follow up now.",
+            "Totals verified.",
+            "Review complete.",
+            "Same conversation."
+        ]
+    );
+    assert_eq!(s.history[4].author, "Claude · Background");
+    let records = &s.ledger.records;
+    assert_eq!(records.len(), 3);
+    assert!(!records[0].background && records[1].background && !records[2].background);
+    assert!(
+        records
+            .iter()
+            .all(|r| r.charges[0].tokens.unwrap().total() == 10)
+    );
+    Ok(())
+}
+
+#[test]
+fn simultaneous_background_providers_only_stop_the_selected_session() -> Result<()> {
+    let f = Fixture::new()?;
+    let (_dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    for p in BOTH {
+        send(&mut app, &ctx, p, "bg-stay")?;
+        until(&mut app, &ctx, |a| a.background_jobs.contains_key(&(0, p)));
+        assert!(app.provider_busy(p));
+    }
+    assert!(app.jobs.is_empty() && !app.ready_to_exit());
+    let size = [790, 570];
+    app.tab = Tab::Agents;
+    app.sidebar = true;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    label_pos(&out, "Stop Codex");
+    click(&mut app, &ctx, size, label_pos(&out, "Stop Claude"));
+    until(&mut app, &ctx, |a| !a.provider_busy(Provider::Claude));
+    assert!(app.provider_busy(Provider::Codex));
+    assert_eq!(app.desk.session().background, [false, true]);
+    app.dialog = Dialog::Closing;
+    app.desk.session_mut().draft.text = "Wait until I return.".into();
+    app.queue(&ctx)?;
+    render(&mut app, &ctx, size, 1.);
+    let out = render(&mut app, &ctx, size, 1.3);
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Stop background work"),
+    );
+    until(&mut app, &ctx, |a| a.background_jobs.is_empty());
+    assert!(app.ready_to_exit());
+    assert!(app.desk.session().paused && app.desk.session().queue.len() == 1);
+    assert_eq!(app.desk.session().background, [false, false]);
+    Ok(())
+}
+
+#[test]
+fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> {
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let (_dir, mut app, ctx) = app()?;
+        app.setup.info = f.providers.clone();
+        app.desk.session_mut().folders = vec![f.root.clone()];
+        send(&mut app, &ctx, p, "bg-ask")?;
+        app.desk.session_mut().draft.text = "Hold this.".into();
+        app.desk.new_session(true);
+        until(&mut app, &ctx, |a| {
+            a.background_jobs
+                .get(&(0, p))
+                .is_some_and(|job| !job.sides[p as usize].requests.is_empty())
+        });
+        assert_eq!(app.keeper().1, "Waiting for you");
+        assert!(app.desk.session().history.is_empty());
+        app.activate(&ctx, 0);
+        let size = [790, 570];
+        render(&mut app, &ctx, size, 0.);
+        let mut out = render(&mut app, &ctx, size, 0.3);
+        if p == Provider::Claude {
+            out = click(&mut app, &ctx, size, label_pos(&out, "Src"));
+        }
+        out = click(&mut app, &ctx, size, label_pos(&out, "Tests"));
+        click(&mut app, &ctx, size, label_pos(&out, "Send answers"));
+        until(&mut app, &ctx, idle);
+        assert_eq!(app.desk.session().draft.text, "Hold this.");
+        assert_eq!(
+            app.desk.session().history.last().unwrap().body,
+            "Review complete."
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_permissions_duet_and_timers_wait_for_live_agents() -> Result<()> {
+    use chrono::Timelike;
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let (_dir, mut app, ctx) = app()?;
+        app.setup.info = f.providers.clone();
+        app.desk.session_mut().folders = vec![f.root.clone()];
+        send(&mut app, &ctx, p, "bg-stay")?;
+        until(&mut app, &ctx, |a| !a.background_jobs.is_empty());
+        let s = app.desk.session();
+        let now = Local::now();
+        app.desk.schedules.push(Schedule {
+            session: s.id.clone(),
+            task: Pending {
+                order: s.order.clone(),
+                draft: Draft {
+                    text: "timer".into(),
+                    ..Default::default()
+                },
+            },
+            hour: now.hour(),
+            minute: now.minute(),
+            weekdays: false,
+            enabled: true,
+            last_day: None,
+            status: String::new(),
+        });
+        app.timers(&ctx);
+        assert!(app.desk.schedules[0].status.contains("Skipped"));
+        assert!(app.desk.session().queue.is_empty());
+        app.desk.session_mut().order.profiles[p as usize].mode = p.modes()[1].0.into();
+        send(&mut app, &ctx, p, "After the old session closes.")?;
+        assert!(app.waiting_for_background(0) && app.jobs.is_empty());
+        assert_eq!(app.desk.session().queue.len(), 1);
+        app.desk.session_mut().queue[0].order.route = Route::Duet;
+        assert!(app.waiting_for_background(0));
+        app.desk.session_mut().queue[0].order.route = Route::Single(p);
+        app.background_jobs[&(0, p)].stop();
+        until(&mut app, &ctx, idle);
+        assert_eq!(
+            app.desk.session().history.last().unwrap().body,
+            "After the old session closes."
+        );
+    }
+    Ok(())
+}

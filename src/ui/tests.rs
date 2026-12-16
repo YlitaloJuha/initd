@@ -1,6 +1,8 @@
 //! Exercise the real panels without launching a window, using the network or
 //! sending system input. Optional previews use a small CPU mesh painter.
 use super::*;
+#[cfg(unix)]
+mod background;
 use egui::{
     ColorImage, TextureId,
     epaint::{ImageData, Primitive},
@@ -890,6 +892,7 @@ fn previews() -> Result<()> {
                         at: now - day * 86400 - 3600,
                         ms: 6000 + n as u64 * 1800,
                         duet: n < 2,
+                        background: n == 4,
                         failed: false,
                         fast: n == 3,
                         charges: vec![crate::usage::Charge {
@@ -1030,6 +1033,35 @@ fn previews() -> Result<()> {
         ex.docs.push(Document::open(cart, &dirs)?);
         ex.active = Some(0);
         draw(&mut demo, "demo", [1360, 830])?;
+    }
+    #[cfg(unix)]
+    {
+        use crate::engine::tests::{Fixture, wait_for};
+        let fixture = Fixture::new()?;
+        let (_dir, mut live, _) = self::app()?;
+        live.setup.info = fixture.providers.clone();
+        let p = Provider::Codex;
+        let session = live.desk.session_mut();
+        session.title = "Review the cart".into();
+        session.folders = vec![fixture.root.clone()];
+        session.order.route = Route::Single(p);
+        let mut job = fixture.launch(session, session.order.route, "bg-siblings", &ctx)?;
+        assert!(wait_for(&mut job, session, &ctx, |_| false)?);
+        let mut prompt = model::Entry::output(
+            "You  ·  Codex",
+            "Check the cart totals in the background. Let me know when the review is complete.",
+        );
+        prompt.input = true;
+        session.history.insert(0, prompt);
+        live.background_jobs.insert((0, p), job);
+        live.tab = Tab::Agents;
+        live.sidebar = true;
+        draw(&mut live, "agents", [1100, 690])?;
+        draw(&mut live, "agents-narrow", [790, 570])?;
+        let job = &live.background_jobs[&(0, p)];
+        job.stop_agent(&job.sides[p as usize].targets["sibling"])?;
+        background::until(&mut live, &ctx, |app| app.background_jobs.is_empty());
+        draw(&mut live, "background-result", [790, 570])?;
     }
     Ok(())
 }

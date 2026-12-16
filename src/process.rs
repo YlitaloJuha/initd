@@ -304,6 +304,15 @@ pub(crate) fn failure_detail(raw: &str) -> String {
     first.chars().take(500).collect()
 }
 
+#[derive(Debug)]
+pub(crate) struct Closed(String);
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Provider closed before finishing. {}", self.0)
+    }
+}
+impl std::error::Error for Closed {}
+
 pub struct Pipe {
     group: Group,
     input: Option<SyncSender<Value>>,
@@ -406,10 +415,7 @@ impl Pipe {
                     .errors
                     .recv_timeout(Duration::from_millis(100))
                     .unwrap_or_default();
-                bail!(
-                    "Provider closed before finishing. {}",
-                    failure_detail(&String::from_utf8_lossy(&e))
-                )
+                Err(Closed(failure_detail(&String::from_utf8_lossy(&e))).into())
             }
         }
     }

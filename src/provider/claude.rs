@@ -1,4 +1,5 @@
 use super::*;
+mod tasks;
 use crate::usage::{Charge, Tokens};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -99,7 +100,13 @@ fn prompt(t: &Turn) -> Result<Value> {
         json!({"type":"user","uuid":uuid::Uuid::new_v4().to_string(),"message":{"role":"user","content":body}}),
     )
 }
-fn control(t: &Turn, v: &Value, requests: &mut Requests, events: &Events) -> Result<Option<Value>> {
+fn control(
+    t: &Turn,
+    v: &Value,
+    requests: &mut Requests,
+    events: &Events,
+    tasks: &tasks::Tasks,
+) -> Result<Option<Value>> {
     let request = &v["request"];
     let id = v["request_id"].clone();
     let tool = request["tool_name"].as_str().unwrap_or("Tool");
@@ -110,7 +117,7 @@ fn control(t: &Turn, v: &Value, requests: &mut Requests, events: &Events) -> Res
     } else {
         Some(vec![])
     };
-    let detail = if is_question {
+    let mut detail = if is_question {
         String::new()
     } else {
         format!("{tool}\n{}", serde_json::to_string_pretty(&input)?)
@@ -122,7 +129,12 @@ fn control(t: &Turn, v: &Value, requests: &mut Requests, events: &Events) -> Res
     };
     let tool_id = request["tool_use_id"].clone();
     let elicitation = request["subtype"] == "elicitation";
+    let owner = tasks.request_owner(v);
+    if let Some(agent) = &owner {
+        detail = format!("Agent · {}\n{detail}", agent.title);
+    }
     let valid = !t.duet
+        && !owner.as_ref().is_some_and(|o| o.done)
         && t.profile.mode != "dontAsk"
         && request["subtype"] == "can_use_tool"
         && request["tool_name"]
@@ -154,7 +166,7 @@ fn control(t: &Turn, v: &Value, requests: &mut Requests, events: &Events) -> Res
     }
     requests.ask(
         events,
-        ("", &v["request_id"]),
+        (owner.map_or("", |o| o.key), &v["request_id"]),
         detail,
         action,
         questions.unwrap(),
@@ -223,22 +235,46 @@ pub(super) struct Stream {
     serial: usize,
     tools: HashMap<String, PathBuf>,
     running: HashSet<String>,
-    agents: HashMap<String, String>,
-    settled: HashSet<String>,
+    tasks: tasks::Tasks,
     runs: HashSet<String>,
+    listening: bool,
+    same_process: bool,
     resume: Option<String>,
+    session: Option<String>,
     version: String,
     usage: Usage,
     model: String,
     calls: std::collections::BTreeMap<String, Charge>,
 }
 impl Stream {
+    fn reset_turn(&mut self, prompt: Option<String>) {
+        self.listening = prompt.is_none();
+        self.prompt = prompt.unwrap_or_default();
+        self.same_process = true;
+        self.started = false;
+        self.queued = false;
+        self.current.clear();
+        self.parts.clear();
+        self.frames.clear();
+        self.transcript = Transcript::default();
+        self.running.clear();
+        self.calls.clear();
+    }
+
     fn notice(&mut self, s: &str, events: &Events) {
         self.serial += 1;
         let key = format!("notice:{}", self.serial);
         self.transcript.complete(&key, s, events);
     }
     fn matches_result(&self, v: &Value) -> bool {
+        if self.listening {
+            return v["origin"]["kind"] == "task-notification"
+                || (v["origin"].is_null()
+                    && v["user_message_uuid"].is_null()
+                    && v["user_message_uuids"]
+                        .as_array()
+                        .is_none_or(|ids| ids.is_empty()));
+        }
         if let Some(ids) = v["user_message_uuids"].as_array().filter(|a| !a.is_empty()) {
             return ids.iter().any(|id| id == &self.prompt);
         }
@@ -262,17 +298,27 @@ impl Stream {
     pub(super) fn receive(&mut self, v: &Value, events: &Events) -> Result<bool> {
         let sub = v["subtype"].as_str().unwrap_or_default();
         let top = v["parent_tool_use_id"].is_null();
+        if v["type"] == "system"
+            && matches!(
+                sub,
+                "task_started"
+                    | "task_progress"
+                    | "task_updated"
+                    | "task_notification"
+                    | "background_tasks_changed"
+            )
+        {
+            self.tasks.receive(v, &mut self.runs, events);
+            return Ok(false);
+        }
         if self.background_result(v) {
             // Older streams can identify a background wake only on its
             // result. Discard its provisional text, attachments and counters.
-            *self = Self {
-                prompt: std::mem::take(&mut self.prompt),
-                requested_auto: self.requested_auto,
-                resume: self.resume.take(),
-                version: std::mem::take(&mut self.version),
-                model: std::mem::take(&mut self.model),
-                ..Self::default()
-            };
+            self.current.clear();
+            self.parts.clear();
+            self.transcript = Transcript::default();
+            self.running.clear();
+            self.calls.clear();
             events.emit(Signal::BackgroundResult);
             return Ok(false);
         }
@@ -310,10 +356,16 @@ impl Stream {
                     }
                     if let Some(id) = v["session_id"].as_str().filter(|id| !id.is_empty()) {
                         ensure!(
-                            self.resume.as_deref().is_none_or(|expected| id == expected),
+                            self.session
+                                .as_deref()
+                                .or(self.resume.as_deref())
+                                .is_none_or(|expected| id == expected),
                             "Claude returned a different conversation. Check the original session before retrying."
                         );
-                        events.emit(Signal::Thread(id.into()));
+                        if self.session.is_none() {
+                            self.session = Some(id.into());
+                            events.emit(Signal::Thread(id.into()));
+                        }
                     }
                 }
                 "compact_boundary" if top => {
@@ -328,43 +380,6 @@ impl Stream {
                     self.transcript.retry(events);
                     self.parts.clear();
                     events.emit(Signal::Activity("Claude is retrying".into()));
-                }
-                "task_started" | "task_progress" | "task_updated" | "task_notification" => {
-                    if let Some(id) = v["task_id"].as_str() {
-                        if sub == "task_started" {
-                            self.settled.remove(id);
-                        } else if self.settled.contains(id) {
-                            return Ok(false);
-                        }
-                        if let Some(call) = v["tool_use_id"].as_str() {
-                            self.agents.insert(call.into(), id.into());
-                            if self.runs.remove(call) && call != id {
-                                events.emit(Signal::AgentMoved(call.into(), id.into()));
-                            }
-                        }
-                        let status = v["status"]
-                            .as_str()
-                            .or_else(|| v["patch"]["status"].as_str())
-                            .unwrap_or(if sub == "task_notification" {
-                                "finished"
-                            } else {
-                                "running"
-                            });
-                        if sub == "task_notification"
-                            || matches!(status, "completed" | "failed" | "stopped" | "cancelled")
-                        {
-                            self.settled.insert(id.into());
-                        }
-                        events.emit(Signal::Agent {
-                            id: id.into(),
-                            description: v["description"]
-                                .as_str()
-                                .or_else(|| v["summary"].as_str())
-                                .unwrap_or_default()
-                                .into(),
-                            status: status.into(),
-                        });
-                    }
                 }
                 "status" | "notification" => {
                     if let Some(s) = v["text"].as_str().or_else(|| v["status"].as_str()) {
@@ -411,9 +426,16 @@ impl Stream {
                         if let Some(file) = self.tools.remove(id)
                             && !error
                         {
-                            events.emit(Signal::File(file));
+                            if let Some(report) = self.tasks.attachment(&v["parent_tool_use_id"]) {
+                                if report.files.len() < 500 && !report.files.contains(&file) {
+                                    report.files.push(file);
+                                }
+                            } else {
+                                events.emit(Signal::File(file));
+                            }
                         }
-                        if self.runs.remove(id) && !self.agents.contains_key(id) {
+                        self.tasks.launched(v, id, &mut self.runs, events);
+                        if self.runs.remove(id) && self.tasks.owner(id).is_none() {
                             events.emit(Signal::Agent {
                                 id: id.into(),
                                 description: String::new(),
@@ -424,7 +446,15 @@ impl Stream {
                     if let Some(output) = block["content"].as_str() {
                         let paths = crate::locations::find(output, None);
                         if !paths.is_empty() {
-                            events.emit(Signal::Locations(paths));
+                            if let Some(report) = self.tasks.attachment(&v["parent_tool_use_id"]) {
+                                report.locations.extend(
+                                    paths
+                                        .into_iter()
+                                        .take(24usize.saturating_sub(report.locations.len())),
+                                );
+                            } else {
+                                events.emit(Signal::Locations(paths));
+                            }
                         }
                     }
                 }
@@ -494,6 +524,11 @@ impl Stream {
                                 self.running.insert(id.to_owned());
                             }
                             let name = part["name"].as_str().unwrap_or("Tool");
+                            if (name == "Monitor" || part["input"]["run_in_background"] == true)
+                                && let Some(id) = part["id"].as_str()
+                            {
+                                self.tasks.hint(id);
+                            }
                             events.emit(Signal::Activity(name.into()));
                             if matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
                                 && let Some(id) = part["id"].as_str()
@@ -505,7 +540,7 @@ impl Stream {
                             }
                             if matches!(name, "Agent" | "Task")
                                 && let Some(id) = part["id"].as_str()
-                                && !self.agents.contains_key(id)
+                                && self.tasks.owner(id).is_none()
                             {
                                 self.runs.insert(id.into());
                                 events.emit(Signal::Agent {
@@ -533,9 +568,10 @@ impl Stream {
                         usd: values["costUSD"].as_f64().filter(|x| *x >= 0.),
                     })
                     .collect::<Vec<_>>();
-                let restored = self.resume.is_some()
-                    && semver::Version::parse(&self.version)
-                        .is_ok_and(|ver| ver >= semver::Version::new(2, 1, 280));
+                let restored = self.same_process
+                    || self.resume.is_some()
+                        && semver::Version::parse(&self.version)
+                            .is_ok_and(|ver| ver >= semver::Version::new(2, 1, 280));
                 let mut turn = Tokens::from_usage(Provider::Claude, &v["usage"]);
                 if turn.is_none() && !self.calls.is_empty() {
                     let mut sum = Tokens::default();
@@ -594,7 +630,7 @@ fn verify_duet(pipe: &mut Pipe, cancelled: impl Fn() -> bool) -> Result<()> {
     }
 }
 
-pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events) -> Result<()> {
+pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runtime) -> Result<()> {
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
     if t.duet {
@@ -610,8 +646,16 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events) -> Result<()> {
     ensure!(!events.stopped(), "Stopped");
     pipe.send_owned(message)?;
     let mut requests = Requests::default();
+    let mut waking = false;
+    let mut stopping = HashMap::new();
     loop {
-        let v = match requests.next(&mut pipe, events) {
+        let v = match runtime.next(
+            &mut pipe,
+            &mut requests,
+            events,
+            stream.tasks.live(),
+            waking,
+        ) {
             Err(_) if events.stopped() => {
                 pipe.interrupt(
                     json!({"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}}),
@@ -619,29 +663,134 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events) -> Result<()> {
                 );
                 bail!("Stopped");
             }
-            other => other?,
+            Err(error) => return Err(error),
+            Ok(Input::Frame(v)) => v,
+            Ok(Input::Tick) => continue,
+            Ok(Input::End) => break,
+            Ok(Input::Stop(target)) => {
+                if stream.tasks.current(&target) && !stopping.values().any(|t| t == &target) {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    pipe.send_owned(json!({"type":"control_request", "request_id":id,
+                        "request":{"subtype":"stop_task","task_id":target.id}}))?;
+                    stopping.insert(id, target);
+                }
+                continue;
+            }
+            Ok(Input::Submit(next)) => {
+                let message = prompt(&next)?;
+                stream.reset_turn(Some(
+                    message["uuid"]
+                        .as_str()
+                        .context("Missing prompt ID")?
+                        .into(),
+                ));
+                stream.resume = next.resume;
+                stream.requested_auto = next.profile.mode == "auto";
+                ensure!(!events.stopped(), "Stopped");
+                pipe.send_owned(message)?;
+                events.emit(Signal::Foreground);
+                continue;
+            }
         };
         match v["type"].as_str() {
+            Some("control_response") => {
+                let r = &v["response"];
+                if let Some(id) = r["request_id"].as_str()
+                    && let Some(target) = stopping.remove(id)
+                    && r["subtype"] != "success"
+                    && stream.tasks.current(&target)
+                {
+                    events.emit(Signal::Notice("Claude could not stop that agent. You can stop the provider session in Agents.".into()));
+                }
+                continue;
+            }
             Some("control_cancel_request") => {
-                requests.withdraw(events, "", Some(&v["request_id"]));
+                requests.withdraw_matching(events, |_, id| *id == v["request_id"]);
                 continue;
             }
             Some("control_request") => {
-                if let Some(response) = control(t, &v, &mut requests, events)? {
+                if let Some(response) = control(t, &v, &mut requests, events, &stream.tasks)? {
                     pipe.send_owned(response)?;
                 }
                 continue;
             }
             _ => {}
         }
-        if stream.background_result(&v) {
+        let top = v["parent_tool_use_id"].is_null();
+        let result = top && v["type"] == "result";
+        let foreign = stream.background_result(&v);
+        if foreign {
             requests.withdraw(events, "", None);
             requests.waiting_for_model(true);
         }
-        if stream.receive(&v, events)? {
-            events.flush();
-            pipe.close();
-            return Ok(());
+        let outcome = stream.receive(&v, events);
+        if requests.pending() && v["type"] == "system" {
+            stream.tasks.withdraw_finished(events, &mut requests);
+        }
+        if !runtime.foreground && result && !foreign {
+            let error = outcome.err().map(|e| e.to_string());
+            events.emit(Signal::Wake(error));
+            stream.reset_turn(None);
+            stream.tasks.wake_due = false;
+            runtime.received_wake();
+            waking = false;
+            continue;
+        }
+        if matches!(outcome, Ok(true)) || (outcome.is_err() && result && stream.matches_result(&v))
+        {
+            let keep = stream.tasks.live() || stream.tasks.wake_due;
+            if !runtime.detach(events, &mut requests, keep, outcome.map(|_| ()))? {
+                break;
+            }
+            stream.tasks.detach();
+            if std::mem::take(&mut stream.tasks.wake_due) {
+                runtime.notification();
+            }
+            stream.reset_turn(None);
+            continue;
+        }
+        outcome?;
+        if !runtime.foreground && std::mem::take(&mut stream.tasks.wake_due) {
+            runtime.notification();
+        }
+        if !runtime.foreground {
+            stream.tasks.detach();
+            if foreign {
+                waking = false;
+            }
+        }
+        if result
+            && runtime.foreground
+            && runtime.reused
+            && v["origin"]["kind"] == "task-notification"
+            && !stream.matches_result(&v)
+        {
+            // The provider woke the parent while our next prompt was queued.
+            // That result is a separate report, never a foreground completion.
+            if !stream.started {
+                // Only the result can be attributed with certainty. Record
+                // its model counters without consuming the queued prompt ID.
+                let mut wake = Stream {
+                    listening: true,
+                    same_process: true,
+                    model: stream.model.clone(),
+                    usage: stream.usage.clone(),
+                    ..Default::default()
+                };
+                let error = wake.receive(&v, events).err().map(|e| e.to_string());
+                events.emit(Signal::Wake(error));
+            } else {
+                let error = check_result(&v).err();
+                events.emit(Signal::Report(runtime::Report {
+                    failed: error.is_some(),
+                    text: error
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| v["result"].as_str().unwrap_or("").into()),
+                    ..Default::default()
+                }));
+            }
+            stream.tasks.wake_due = false;
+            runtime.received_wake();
         }
         let progress = match v["type"].as_str() {
             Some("system") => {
@@ -653,10 +802,16 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events) -> Result<()> {
             Some("stream_event" | "user" | "assistant") => true,
             _ => false,
         };
-        if progress && v["parent_tool_use_id"].is_null() {
+        if progress && top {
+            if !runtime.foreground && v["type"] != "user" {
+                waking = true;
+            }
             requests.waiting_for_model(stream.running.is_empty());
         }
     }
+    stream.tasks.flush_reports(events);
+    pipe.close();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -724,7 +879,22 @@ mod tests {
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
         configure(&t, &mut cmd);
         let mut pipe = Pipe::spawn(&mut cmd)?;
-        verify_duet(&mut pipe, || false)
+        verify_duet(&mut pipe, || false)?;
+        // Verify the native request shape with an unused ID in this empty,
+        // isolated process. No model or task has been started.
+        pipe.send(&json!({"type":"control_request","request_id":"unused",
+            "request":{"subtype":"stop_task","task_id":"initd-unused-probe"}}))?;
+        let deadline = Some(Instant::now() + Duration::from_secs(10));
+        loop {
+            let v = pipe.next(deadline, || false)?;
+            if v["response"]["request_id"] == "unused" {
+                ensure!(
+                    v["response"]["subtype"] == "success",
+                    "Claude did not accept stop_task"
+                );
+                return Ok(());
+            }
+        }
     }
     #[test]
     fn catalogue_is_per_model() {

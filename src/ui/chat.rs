@@ -468,6 +468,12 @@ impl App {
             })
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
+                if BOTH
+                    .iter()
+                    .any(|p| self.background_jobs.contains_key(&(index, *p)))
+                {
+                    self.background_bar(ui, index, ctx);
+                }
                 if let Some(j) = self.jobs.get_mut(&index) {
                     ui.horizontal_wrapped(|ui| {
                         if j.review.is_some() {
@@ -499,7 +505,12 @@ impl App {
                                     "Working"
                                 },
                             ));
-                            if ui.button("Stop").clicked() {
+                            let hint = if j.route == Route::Duet {
+                                "Stop both providers and discard the copies".to_owned()
+                            } else {
+                                format!("Stop {} and its agents in this session", j.route.name())
+                            };
+                            if ui.button("Stop").on_hover_text(hint).clicked() {
                                 j.stop();
                             }
                         }
@@ -701,8 +712,13 @@ impl App {
     fn composer(&mut self, ui: &mut Ui, ctx: &Context) {
         let idx = self.desk.active;
         let mut changed = false;
-        if let Some(job) = self.jobs.get_mut(&idx) {
-            for &p in job.route.providers() {
+        for p in BOTH {
+            if let Some(job) = self
+                .jobs
+                .get_mut(&idx)
+                .filter(|j| j.route.providers().contains(&p))
+                .or_else(|| self.background_jobs.get_mut(&(idx, p)))
+            {
                 let requests = &mut job.sides[p as usize].requests;
                 let count = requests.len();
                 if let Some(request) = requests.front_mut() {
@@ -717,6 +733,9 @@ impl App {
                     ui.separator();
                 }
             }
+        }
+        if !self.desk.session().paused && self.waiting_for_background(idx) {
+            ui.label(label("Queue waiting for background work"));
         }
         let s = self.desk.session_mut();
         if s.paused || !s.queue.is_empty() {

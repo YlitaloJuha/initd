@@ -172,6 +172,40 @@ fn duet_refuses_callbacks_without_changing_permissions_or_waiting_for_input() ->
     Ok(())
 }
 #[test]
+fn duet_keeps_background_agents_in_their_copies_until_review() -> Result<()> {
+    for prompt in ["bg-duet", "bg-disconnect"] {
+        let f = Fixture::new()?;
+        let ctx = egui::Context::default();
+        let mut s = Session::new(vec![f.root.clone()], Route::Duet);
+        let mut job = f.launch(&mut s, Route::Duet, prompt, &ctx)?;
+        assert!(!wait_for(&mut job, &mut s, &ctx, |j| j.review.is_some())?);
+        let review = job.review.as_ref().unwrap();
+        assert!(s.interrupted && !s.background.contains(&true));
+        assert!(s.history.is_empty() && s.subsessions.is_empty());
+        assert!(s.threads.iter().all(|t| t.id.is_none()));
+        assert_eq!(s.ledger.records.len(), 2);
+        assert!(s.ledger.records.iter().all(|r| r.duet));
+        let app = f.root.join("app.txt");
+        assert_eq!(fs::read_to_string(&app)?, "original\n");
+        if prompt == "bg-disconnect" {
+            assert!(review.errors.iter().all(Option::is_some));
+            continue;
+        }
+        assert_eq!(review.errors, [None, None]);
+        assert!(review.changes.iter().all(|changes| changes.len() == 1));
+        for side in &job.sides {
+            assert_eq!(
+                side.answer,
+                "Started the review.\n\nTotals verified.\n\nReview complete."
+            );
+        }
+        job.accept(Provider::Claude, ctx.clone())?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(fs::read_to_string(app)?, "Claude after reply\n");
+    }
+    Ok(())
+}
+#[test]
 fn duet_waits_for_choice_and_applies_only_the_selected_provider() -> Result<()> {
     let ctx = egui::Context::default();
     for choice in [None, Some(Provider::Claude), Some(Provider::Codex)] {
@@ -436,5 +470,277 @@ fn codex_waits_for_close_once_and_never_steals_an_active_thread() -> Result<()> 
             assert_eq!(line.body, "hello");
         }
     }
+    Ok(())
+}
+
+fn background_fixture(p: Provider, prompt: &str) -> Result<(Fixture, egui::Context, Session, Job)> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let route = Route::Single(p);
+    let mut s = Session::new(vec![f.root.clone()], route);
+    let mut job = f.launch(&mut s, route, prompt, &ctx)?;
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert!(
+        job.background() && s.background[p as usize],
+        "{p:?} · {:?}",
+        s.history
+    );
+    assert!(!s.interrupted && !s.paused);
+    assert_eq!(s.history.last().unwrap().body, "Started the review.");
+    assert_eq!(s.ledger.records.len(), 1);
+    Ok((f, ctx, s, job))
+}
+
+#[test]
+fn background_tasks_finish_after_the_parent_and_publish_one_follow_up() -> Result<()> {
+    for p in BOTH {
+        let (_f, ctx, mut s, mut job) = background_fixture(p, "bg-ask")?;
+        let i = p as usize;
+        assert!(!wait_for(&mut job, &mut s, &ctx, |job| !job.sides[i]
+            .requests
+            .is_empty())?);
+        s.draft.text = "Leave this draft alone.".into();
+        let mut req = job.sides[i].requests.pop_front().unwrap();
+        if p == Provider::Claude {
+            req.questions[0].select(0);
+        }
+        req.questions[0].select(1);
+        let answers = req.answer().unwrap();
+        req.respond(answers);
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(!job.background() && !s.background[i] && !s.interrupted);
+        assert_eq!(s.draft.text, "Leave this draft alone.");
+        assert_eq!(
+            s.history
+                .iter()
+                .map(|e| e.body.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Started the review.",
+                "Totals verified.",
+                "Review complete."
+            ],
+            "{p:?}"
+        );
+        assert_eq!(s.history[1].files, [PathBuf::from("review.txt")]);
+        assert_eq!(s.subsessions[0].status, "completed");
+        assert_eq!(s.ledger.records.len(), 2);
+        assert!(!s.ledger.records[0].background && s.ledger.records[1].background);
+        assert_eq!(
+            s.ledger.records[1].charges[0].tokens.unwrap().total(),
+            10,
+            "{p:?}"
+        );
+        if p == Provider::Claude {
+            assert_eq!(s.ledger.records[1].charges[0].usd, Some(0.01));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn background_stop_addresses_one_native_run_without_cancelling_a_sibling() -> Result<()> {
+    for p in BOTH {
+        let (_f, ctx, mut s, mut job) = background_fixture(p, "bg-siblings")?;
+        let side = &job.sides[p as usize];
+        assert_eq!(side.targets.len(), 2);
+        let mut stale = side.targets["worker"].clone();
+        stale.run.push_str("-old");
+        job.stop_agent(&stale)?;
+        job.stop_agent(&side.targets["sibling"])?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(
+            s.subsessions
+                .iter()
+                .find(|c| c.id == "sibling")
+                .unwrap()
+                .status,
+            "stopped"
+        );
+        assert_eq!(
+            s.subsessions
+                .iter()
+                .find(|c| c.id == "worker")
+                .unwrap()
+                .status,
+            "completed"
+        );
+        assert_eq!(s.history.last().unwrap().body, "Review complete.");
+        assert!(!s.paused);
+    }
+    Ok(())
+}
+
+#[test]
+fn background_stop_reaps_a_quiet_provider_and_does_not_finish_another_turn() -> Result<()> {
+    for p in BOTH {
+        let (f, ctx, mut s, mut job) = background_fixture(p, "bg-stay")?;
+        s.interrupted = true;
+        job.stop();
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(s.interrupted && !s.background[p as usize]);
+        assert_eq!(s.ledger.records.len(), 1);
+        assert_eq!(s.subsessions[0].status, "stopped");
+        assert_eq!(fs::read_to_string(f.root.join("stopped"))?, p.name());
+    }
+    Ok(())
+}
+
+#[test]
+fn background_follow_up_rejected_before_send_is_kept_for_retry() -> Result<()> {
+    for p in BOTH {
+        let (f, ctx, mut s, mut job) = background_fixture(p, "bg-stay")?;
+        let task = Pending {
+            order: s.order.clone(),
+            draft: Draft {
+                text: "Send with the image.".into(),
+                images: vec![f.root.join("vanished.png")],
+                ..Draft::default()
+            },
+        };
+        s.push(task.clone())?;
+        let next = s.take_turn().unwrap();
+        job.follow_up(Prepared::from(&next, &s, &f.providers)?, &next)?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(job.background() && s.background[p as usize] && !s.interrupted && s.paused);
+        assert_eq!(s.queue.front(), Some(&task));
+        assert_eq!(s.ledger.records.len(), 1);
+        job.stop();
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_background_child_can_finish_with_only_a_final_snapshot() -> Result<()> {
+    let (_f, ctx, mut s, mut job) = background_fixture(Provider::Codex, "bg-final-only")?;
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert_eq!(s.history[1].body, "Totals verified.");
+    assert_eq!(s.history[1].files, [PathBuf::from("review.txt")]);
+    assert_eq!(s.subsessions[0].status, "completed");
+    Ok(())
+}
+
+#[test]
+fn background_agents_can_finish_after_a_parent_error_without_releasing_the_queue() -> Result<()> {
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let ctx = egui::Context::default();
+        let route = Route::Single(p);
+        let mut s = Session::new(vec![f.root.clone()], route);
+        let mut job = f.launch(&mut s, route, "bg-parent-failed", &ctx)?;
+        s.push(Pending {
+            order: s.order.clone(),
+            draft: Draft {
+                text: "Wait.".into(),
+                ..Draft::default()
+            },
+        })?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(job.background() && s.history[0].failed && s.paused);
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(s.history[1].body, "Totals verified.");
+        assert_eq!(s.history[2].body, "Review complete.");
+        assert!(s.ledger.records[0].failed && !s.ledger.records[1].failed);
+        assert!(s.paused && s.take_turn().is_none() && s.queue.len() == 1);
+        assert!(!s.interrupted && !s.background.contains(&true));
+    }
+    Ok(())
+}
+
+#[test]
+fn idle_background_processes_release_stdin_after_the_last_follow_up() -> Result<()> {
+    let mut jobs = vec![];
+    for p in BOTH {
+        jobs.push((p, background_fixture(p, "bg-standby")?));
+    }
+    for (p, (f, ctx, mut s, mut job)) in jobs {
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(fs::read_to_string(f.root.join("released"))?, p.name());
+        assert_eq!(s.history.last().unwrap().body, "Review complete.");
+        assert!(!s.background.contains(&true) && !s.interrupted && !s.paused);
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_background_terminal_requires_a_matching_item_and_process() -> Result<()> {
+    for prompt in [
+        "bg-terminal",
+        "bg-terminal-exit",
+        "bg-terminal-stale",
+        "bg-terminal-old",
+    ] {
+        let (_f, ctx, mut s, mut job) = background_fixture(Provider::Codex, prompt)?;
+        if prompt == "bg-terminal" {
+            assert!(!wait_for(&mut job, &mut s, &ctx, |j| !j.sides[1]
+                .targets
+                .is_empty())?);
+            assert_eq!(job.sides[1].targets.len(), 1);
+            job.stop_agent(job.sides[1].targets.values().next().unwrap())?;
+        }
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(s.ledger.records.len(), 1);
+        assert!(!s.history[0].failed && !s.background[1] && !s.interrupted);
+        match prompt {
+            "bg-terminal" => assert_eq!(s.subsessions[0].status, "stopped"),
+            "bg-terminal-exit" => {
+                assert_eq!(s.subsessions[0].status, "completed");
+                assert_eq!(s.history[1].body, "Background terminal completed.");
+            }
+            "bg-terminal-stale" => assert!(s.subsessions.is_empty() && s.history.len() == 1),
+            _ => {
+                assert!(s.subsessions.is_empty() && s.history[1].body.contains("could not confirm"))
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn background_disconnect_preserves_foreground_success_and_marks_work_interrupted() -> Result<()> {
+    for p in BOTH {
+        let (_f, ctx, mut s, mut job) = background_fixture(p, "bg-disconnect")?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(!s.history[0].failed && s.history.last().unwrap().failed);
+        assert_eq!(s.subsessions[0].status, "disconnected");
+        assert_eq!(s.ledger.records.len(), 1);
+        assert!(!s.background[p as usize]);
+    }
+    Ok(())
+}
+
+#[test]
+fn background_withdrawal_only_removes_the_finished_agents_permissions() -> Result<()> {
+    let (_f, ctx, mut s, mut job) = background_fixture(Provider::Claude, "bg-task-cancel")?;
+    assert!(!wait_for(&mut job, &mut s, &ctx, |job| {
+        let live = &job.sides[0];
+        live.agents["sibling"].1 == "stopped" && live.requests.len() == 1
+    })?);
+    let q = job.sides[0].requests.pop_front().unwrap();
+    assert!(q.detail.contains("Check the cart totals") && q.detail.contains("worker"));
+    q.respond(crate::provider::interaction::Reply::Decline);
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert_eq!(s.history.last().unwrap().body, "Review complete.");
+    Ok(())
+}
+
+#[test]
+fn background_files_survive_a_missing_final_notification() -> Result<()> {
+    let (_f, ctx, mut s, mut job) = background_fixture(Provider::Claude, "bg-no-notification")?;
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert_eq!(s.history.len(), 2);
+    assert_eq!(s.history[1].files, [PathBuf::from("review.txt")]);
+    assert_eq!(s.subsessions[0].status, "completed");
+    Ok(())
+}
+
+#[test]
+fn claude_background_snapshot_replaces_tasks_and_skips_ambient_watchers() -> Result<()> {
+    let (_f, ctx, mut s, mut job) = background_fixture(Provider::Claude, "bg-snapshot")?;
+    assert_eq!(job.sides[0].agents.len(), 1);
+    assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    assert_eq!(s.subsessions[0].status, "finished");
+    assert_eq!(s.history.last().unwrap().body, "Review complete.");
     Ok(())
 }

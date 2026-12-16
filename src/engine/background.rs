@@ -1,0 +1,316 @@
+//! Ownership of a single provider process can move between the foreground
+//! and the Agents pane. Only a foreground result can release a queued prompt.
+use super::*;
+use crate::{model::Profile, process::Fingerprint};
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Phase {
+    Active,
+    Background,
+    // A follow-up is reserved, but the worker may still be receiving the
+    // provider's own notification turn. Its output stays separate.
+    Resuming(Box<Pending>),
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Binding {
+    exe: PathBuf,
+    stamp: Fingerprint,
+    folders: Vec<PathBuf>,
+    profile: Profile,
+    fast: Option<String>,
+    pub thread: Option<String>,
+}
+
+impl Binding {
+    pub fn from(plan: &Prepared) -> Option<Self> {
+        let Route::Single(p) = plan.route else {
+            return None;
+        };
+        let turn = &plan.turns[0];
+        let mut profile = turn.profile.clone();
+        // Macros are already part of this prompt. They are never a
+        // process setting and must not spill over to a later submission.
+        profile.steering.clear();
+        Some(Self {
+            exe: turn.exe.clone(),
+            stamp: plan.installations[p as usize].clone()?,
+            folders: turn.folders.clone(),
+            profile,
+            fast: turn.fast.clone(),
+            thread: turn.resume.clone(),
+        })
+    }
+}
+
+impl Live {
+    pub(super) fn checkpoint(&self, session: &mut Session, provider: Provider) {
+        for (id, (name, status)) in &self.agents {
+            session
+                .subsessions
+                .retain(|a| a.id != *id || a.provider != provider);
+            session.subsessions.push_front(model::Subsession {
+                provider,
+                id: id.clone(),
+                description: name.chars().take(180).collect(),
+                status: status.clone(),
+            });
+        }
+        session.subsessions.truncate(50);
+    }
+
+    // Duet retains ownership of its isolated copies through the last child.
+    // A replacement from a later notification can only rewrite its own text.
+    pub(super) fn hold_duet_reply(&mut self) {
+        self.activity = "Waiting for background work".into();
+        if self.answer.len() > self.duet_prefix {
+            self.answer.push_str("\n\n");
+            self.duet_prefix = self.answer.len();
+        }
+    }
+
+    pub(super) fn add_duet_report(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            let section = format!("{}\n\n", text.trim());
+            self.answer.insert_str(self.duet_prefix, &section);
+            self.duet_prefix += section.len();
+        }
+    }
+
+    pub(super) fn settle_agents(&mut self, status: &str) {
+        for (_, state) in self.agents.values_mut() {
+            if model::agent_active(state) {
+                *state = status.into();
+            }
+        }
+        self.requests.clear();
+        self.targets.clear();
+    }
+
+    fn take_output(&mut self, author: String, error: Option<String>, failed: bool) -> Entry {
+        let mut line = Entry::output(author, std::mem::take(&mut self.answer));
+        line.questions = std::mem::take(&mut self.questions);
+        line.files = std::mem::take(&mut self.files);
+        for location in self.locations.drain(..) {
+            if !line.locations.contains(&location) {
+                line.locations.push(location);
+            }
+        }
+        line.failed = failed;
+        if let Some(e) = error {
+            if !line.body.is_empty() {
+                line.body.push('\n');
+            }
+            line.body.push_str(&e);
+        }
+        line
+    }
+
+    fn begin_meter(&mut self) {
+        let fast = self.meter.fast;
+        let model = std::mem::take(&mut self.meter.model);
+        self.meter = Default::default();
+        self.meter.model = model;
+        self.meter.fast = fast;
+        self.meter.resumed = true;
+    }
+}
+
+impl Job {
+    pub fn background(&self) -> bool {
+        self.phase == Phase::Background
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    pub fn compatible(&self, next: &Prepared) -> bool {
+        self.background()
+            && !self.stopping()
+            && self.route == next.route
+            && self.binding.as_ref().is_some_and(|b| b.thread.is_some())
+            && self.binding == Binding::from(next)
+    }
+
+    pub fn follow_up(&mut self, mut plan: Prepared, pending: &Pending) -> Result<()> {
+        ensure!(self.compatible(&plan), "Wait for background work to finish");
+        let turn = plan.turns.pop().context("Missing next turn")?;
+        let stamp = plan.installations[turn.provider as usize]
+            .take()
+            .context("Missing CLI version")?;
+        self.controls
+            .try_send(Control::Submit(Box::new(turn), stamp))
+            .map_err(|_| {
+                anyhow::anyhow!("The provider disconnected before receiving this prompt.")
+            })?;
+        self.phase = Phase::Resuming(Box::new(pending.clone()));
+        Ok(())
+    }
+
+    pub(super) fn restore_unsent(&mut self, s: &mut Session, reason: &str) {
+        if let Phase::Resuming(pending) = std::mem::replace(&mut self.phase, Phase::Background) {
+            s.queue.push_front(*pending);
+            s.finish(false);
+            s.note(format!("{reason} Prompt kept in the paused queue."), true);
+        }
+    }
+
+    pub fn stop_agent(&self, target: &Target) -> Result<()> {
+        ensure!(
+            self.route != Route::Duet && !self.stopping(),
+            "This session is stopping"
+        );
+        self.controls
+            .try_send(Control::Stop(target.clone()))
+            .map_err(|_| anyhow::anyhow!("The agent is no longer connected"))
+    }
+
+    pub(super) fn finish_turn(
+        &mut self,
+        s: &mut Session,
+        p: Provider,
+        error: Option<String>,
+        keep: bool,
+    ) {
+        let failed = error.is_some() || self.stopping();
+        let live = &mut self.sides[p as usize];
+        live.meter.finish(
+            p,
+            &mut s.ledger,
+            false,
+            self.started.elapsed().as_millis() as u64,
+            failed,
+        );
+        live.finished = !keep;
+        s.background[p as usize] = keep;
+        if keep {
+            self.phase = Phase::Background;
+            self.started = Instant::now();
+            live.begin_meter();
+            live.activity = "In background".into();
+        } else {
+            live.settle_agents(if failed { "interrupted" } else { "finished" });
+            live.activity = error.clone().unwrap_or_else(|| "Complete".into());
+        }
+        live.checkpoint(s, p);
+        let mut line = live.take_output(p.name().into(), error, failed);
+        if line.body.trim().is_empty() {
+            line.body = if failed { "Stopped." } else { "Turn complete." }.into();
+        }
+        s.history.push(line);
+        s.finish(!failed);
+    }
+
+    pub(super) fn finish_background(
+        &mut self,
+        s: &mut Session,
+        p: Provider,
+        error: Option<String>,
+    ) {
+        let stopped = self.stopping();
+        self.restore_unsent(
+            s,
+            &format!("{} stopped before receiving the prompt.", p.name()),
+        );
+        let live = &mut self.sides[p as usize];
+        live.finished = true;
+        live.settle_agents(if stopped {
+            "stopped"
+        } else if error.is_some() {
+            "disconnected"
+        } else {
+            "finished"
+        });
+        live.checkpoint(s, p);
+        s.background[p as usize] = false;
+        self.phase = Phase::Active;
+        if stopped
+            || error.is_some()
+            || !live.answer.is_empty()
+            || !live.files.is_empty()
+            || !live.locations.is_empty()
+        {
+            let reason = if stopped {
+                Some("Background work stopped.".into())
+            } else {
+                error
+            };
+            let failed = reason.is_some() && !stopped;
+            let line = live.take_output(format!("{} · Background", p.name()), reason, failed);
+            s.history.push(line);
+            if failed
+                && s.queue
+                    .front()
+                    .is_some_and(|next| next.order.route.providers().contains(&p))
+            {
+                s.paused = true;
+            }
+        }
+    }
+
+    pub(super) fn finish_wake(&mut self, s: &mut Session, p: Provider, error: Option<String>) {
+        let live = &mut self.sides[p as usize];
+        let failed = error.is_some();
+        if live.meter.measured() {
+            // A notification turn has no user-visible start time. Do not
+            // count time spent waiting for the task as model latency.
+            live.meter.background = true;
+            live.meter.finish(p, &mut s.ledger, false, 0, failed);
+        }
+        live.begin_meter();
+        live.activity = if self.phase == Phase::Active {
+            "Waiting for your turn"
+        } else {
+            "In background"
+        }
+        .into();
+        let entry = live.take_output(format!("{} · Background", p.name()), error, failed);
+        push_report(s, entry);
+    }
+
+    pub(super) fn start_follow_up(&mut self, p: Provider) {
+        self.phase = Phase::Active;
+        self.started = Instant::now();
+        let live = &mut self.sides[p as usize];
+        live.begin_meter();
+        if let Some(binding) = &self.binding
+            && !binding.profile.model.is_empty()
+        {
+            live.meter.model.clone_from(&binding.profile.model);
+        }
+        live.activity = "Working".into();
+    }
+
+    pub(super) fn report(s: &mut Session, p: Provider, report: Report) {
+        let name = if report.name.is_empty() {
+            "Background"
+        } else {
+            &report.name
+        };
+        let mut entry = Entry::output(format!("{} · {name}", p.name()), report.text);
+        entry.files = report.files;
+        entry.failed = report.failed;
+        for location in report.locations {
+            if !entry.locations.contains(&location) {
+                entry.locations.push(location);
+            }
+        }
+        push_report(s, entry);
+    }
+}
+
+fn push_report(s: &mut Session, line: Entry) {
+    if !line.failed
+        && line.files.is_empty()
+        && line.locations.is_empty()
+        && line.questions.is_empty()
+        && (line.body.trim().is_empty()
+            || s.history
+                .last()
+                .is_some_and(|last| last.author == line.author && last.body == line.body))
+    {
+        return;
+    }
+    s.history.push(line);
+}

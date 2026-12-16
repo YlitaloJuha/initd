@@ -207,6 +207,17 @@ impl Store {
                 );
                 s.finish(false);
             }
+            for p in crate::model::BOTH {
+                if std::mem::take(&mut s.background[p as usize]) {
+                    for child in &mut s.subsessions {
+                        if child.provider == p && crate::model::agent_active(&child.status) {
+                            child.status = "interrupted".into();
+                        }
+                    }
+                    s.note(format!("{} background work was interrupted. Check the files before continuing.", p.name()), true);
+                    s.paused = true;
+                }
+            }
             // Persist queued drafts, but never silently submit old work on restart.
             if !s.queue.is_empty() {
                 s.paused = true;
@@ -385,6 +396,51 @@ mod tests {
         drop(store);
         let (_, desk) = Store::open(tmp.path().into())?;
         assert_eq!(desk.session().history[0].body, "legacy");
+        Ok(())
+    }
+    #[test]
+    fn interrupted_background_tasks_are_settled_once_without_restarting() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        let s = desk.session_mut();
+        s.background = [true, true];
+        for provider in crate::model::BOTH {
+            s.threads[provider as usize].id = Some(provider.name().into());
+            for status in ["running", "completed"] {
+                s.subsessions.push_back(crate::model::Subsession {
+                    provider,
+                    id: status.into(),
+                    description: "Check totals".into(),
+                    status: status.into(),
+                });
+            }
+        }
+        store.save(&desk)?;
+        drop(store);
+        for _ in 0..2 {
+            let (mut store, desk) = Store::open(dir.path().into())?;
+            let s = desk.session();
+            assert!(s.paused && !s.interrupted && !s.background.contains(&true));
+            assert_eq!(s.history.len(), 2);
+            assert!(
+                s.history
+                    .iter()
+                    .all(|e| e.failed && e.body.contains("interrupted"))
+            );
+            for child in &s.subsessions {
+                let expected = if child.id == "running" {
+                    "interrupted"
+                } else {
+                    "completed"
+                };
+                assert_eq!(child.status, expected);
+                assert_eq!(
+                    s.threads[child.provider as usize].id.as_deref(),
+                    Some(child.provider.name())
+                );
+            }
+            store.save(&desk)?;
+        }
         Ok(())
     }
     #[test]

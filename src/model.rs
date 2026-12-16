@@ -360,6 +360,19 @@ pub struct Subsession {
     pub description: String,
     pub status: String,
 }
+pub fn agent_active(status: &str) -> bool {
+    !matches!(
+        status,
+        "completed"
+            | "stopped"
+            | "failed"
+            | "finished"
+            | "cancelled"
+            | "killed"
+            | "interrupted"
+            | "disconnected"
+    )
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Session {
@@ -379,6 +392,9 @@ pub struct Session {
     pub together: bool,
     pub paused: bool,
     pub interrupted: bool,
+    /// Recovery markers only. A CLI process is owned by this app instance.
+    #[serde(default)]
+    pub background: [bool; 2],
     #[serde(default)]
     pub subsessions: VecDeque<Subsession>,
 }
@@ -398,6 +414,7 @@ impl Session {
             together: false,
             paused: false,
             interrupted: false,
+            background: [false; 2],
             subsessions: VecDeque::new(),
         }
     }

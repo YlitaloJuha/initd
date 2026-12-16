@@ -438,6 +438,7 @@ fn read_file(
             provider: p,
             fast,
             duet: false,
+            background: false,
             ms: 0,
             failed: false,
             charges: vec![Charge {

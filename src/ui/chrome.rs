@@ -94,8 +94,7 @@ impl App {
     }
     pub(super) fn keeper(&self) -> (Glim, &'static str) {
         if self
-            .jobs
-            .values()
+            .all_jobs()
             .any(|j| j.sides.iter().any(|s| !s.requests.is_empty()))
         {
             (Glim::Waiting, "Waiting for you")
@@ -107,6 +106,8 @@ impl App {
             (Glim::Ready, "Ready for review")
         } else if !self.jobs.is_empty() {
             (Glim::Working, "Working")
+        } else if !self.background_jobs.is_empty() {
+            (Glim::Working, "Background work")
         } else if self.desk.session().history.last().is_some_and(|e| e.failed) {
             (Glim::Failed, "Stopped with an error")
         } else {
@@ -385,7 +386,10 @@ impl App {
                     if art::named(response, "Working agents and subsessions").clicked() {
                         self.show_tab(ctx, Tab::Agents);
                     }
-                    if !self.jobs.is_empty() || matches!(glim, Glim::Failed) {
+                    if !self.jobs.is_empty()
+                        || !self.background_jobs.is_empty()
+                        || matches!(glim, Glim::Failed)
+                    {
                         ui.label(label(caption));
                     }
                     let ex = &self.explorer[&self.desk.active];

@@ -3,6 +3,7 @@ pub mod codex;
 pub mod interaction;
 #[cfg(test)]
 mod recordings;
+pub(crate) mod runtime;
 mod transcript;
 use crate::{
     model::{Draft, Model, Profile, Provider, Usage},
@@ -10,6 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use interaction::{Question, Reply, Requests};
+use runtime::{Input, Runtime, Target};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -196,7 +198,12 @@ pub struct Turn {
     pub duet: bool,
 }
 impl Turn {
-    pub fn run(&self, cancel: &AtomicBool, send: &dyn Fn(Signal)) -> Result<()> {
+    pub(crate) fn run(
+        &self,
+        cancel: &AtomicBool,
+        send: &dyn Fn(Signal),
+        control: Option<mpsc::Receiver<runtime::Control>>,
+    ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         ensure!(
             !self.duet || (self.resume.is_none() && !self.compact),
@@ -205,10 +212,11 @@ impl Turn {
         let mut cmd = cli(&self.exe);
         cmd.current_dir(cwd);
         let events = Events::new(send, cancel);
+        let runtime = Runtime::new(control);
         ensure!(!events.stopped(), "Stopped");
         let result = match self.provider {
-            Provider::Claude => claude::run(self, cmd, &events),
-            Provider::Codex => codex::run(self, cmd, &events),
+            Provider::Claude => claude::run(self, cmd, &events, runtime),
+            Provider::Codex => codex::run(self, cmd, &events, runtime),
         };
         events.flush();
         result
@@ -231,6 +239,12 @@ pub enum Signal {
     FollowUp(crate::model::FollowUp),
     Activity(String),
     Notice(String),
+    Detached(Option<String>),
+    Foreground,
+    Rejected(String),
+    Wake(Option<String>),
+    Target(Target),
+    Report(runtime::Report),
     BackgroundResult,
     File(PathBuf),
     Locations(Vec<crate::locations::Location>),

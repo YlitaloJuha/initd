@@ -153,6 +153,207 @@ fn claude_recordings() -> Result<()> {
     Ok(())
 }
 
+// Exercise the actual process boundary and turn handoff, including provider
+// notifications between prompts and multiple runs of the same native task.
+#[cfg(unix)]
+#[test]
+#[ignore = "Reads public T3 Code recordings from INITD_T3_SOURCE"]
+fn claude_background_recordings() -> Result<()> {
+    use crate::{
+        engine::{Prepared, tests::Fixture},
+        model::{Order, Pending, Route, Session},
+    };
+    for (name, expected) in [
+        ("claude_background_monitor_wake", 2),
+        ("claude_background_subagent_after_root", 2),
+        ("claude_background_task_after_root", 2),
+        ("claude_background_task_wake", 3),
+        ("claude_background_subagent_lifecycle", 7),
+        ("claude_nested_background_subagent_wake", 2),
+    ] {
+        let rows = frames(Provider::Claude, name)?;
+        let mut batches: Vec<(&Value, Vec<&Value>)> = vec![];
+        for row in &rows {
+            let frame = &row["frame"];
+            if frame["type"] == "prompt.offer" {
+                batches.push((&frame["message"]["uuid"], vec![]));
+            } else if row["type"] == "emit_inbound"
+                && let Some((_, batch)) = batches.last_mut()
+            {
+                batch.push(frame);
+            }
+        }
+        let f = Fixture::new()?;
+        std::fs::write(f.root.join("frames.json"), serde_json::to_vec(&batches)?)?;
+        let route = Route::Single(Provider::Claude);
+        let mut s = Session::new(vec![f.root.clone()], route);
+        let ctx = eframe::egui::Context::default();
+        let prompt = "replay-background";
+        let mut job = f.launch(&mut s, route, prompt, &ctx)?;
+        let mut finished = 0;
+        let mut ended = false;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        for (i, (_, batch)) in batches.iter().enumerate() {
+            if i > 0 {
+                assert!(job.background() && !s.interrupted && !s.paused, "{name}");
+                s.push(Pending {
+                    order: Order::new(route),
+                    draft: Draft {
+                        text: prompt.into(),
+                        ..Default::default()
+                    },
+                })?;
+                let pending = s.take_turn().unwrap();
+                job.follow_up(Prepared::from(&pending, &s, &f.providers)?, &pending)?;
+            }
+            for result in batch.iter().filter(|v| v["type"] == "result") {
+                let author = if result["origin"].is_null() {
+                    "Claude"
+                } else {
+                    "Claude · Background"
+                };
+                let text = result["result"]
+                    .as_str()
+                    .context("Missing recorded response")?;
+                finished += 1;
+                while s.ledger.records.len() < finished {
+                    ensure!(
+                        !ended && Instant::now() < deadline,
+                        "{name} · stalled at {text} · {:?}",
+                        s.history
+                    );
+                    ended = job.drain(&mut s, &ctx) && !job.background();
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                assert_eq!(
+                    s.history
+                        .iter()
+                        .filter(|line| line.author == author
+                            && line.body.ends_with(text)
+                            && !line.failed)
+                        .count(),
+                    1,
+                    "{name} · {text} · {:?}",
+                    s.history
+                );
+            }
+        }
+        while !ended {
+            ensure!(Instant::now() < deadline, "{name} · never settled");
+            ended = job.drain(&mut s, &ctx) && !job.background();
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!(finished, expected, "{name}");
+        assert_eq!(s.ledger.records.len(), expected, "{name}");
+        assert!(
+            !s.history.iter().any(|e| e.failed),
+            "{name} · {:?}",
+            s.history
+        );
+        assert!(
+            !s.interrupted && !s.background.contains(&true) && !s.paused,
+            "{name}"
+        );
+        assert!(
+            !s.subsessions.is_empty()
+                && s.subsessions
+                    .iter()
+                    .all(|a| !crate::model::agent_active(&a.status)),
+            "{name}"
+        );
+        println!(
+            "Claude · {name} · {finished} turns · {} records",
+            rows.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Reads public T3 Code recordings from INITD_T3_SOURCE"]
+#[cfg(unix)]
+fn codex_children_with_an_earlier_parent_completion() -> Result<()> {
+    use crate::{
+        engine::tests::{Fixture, wait_for},
+        model::{Route, Session},
+    };
+    // The originals settle the parent last. Vary only the arrival order of
+    // its completion to exercise the same descendants on a retained process.
+    for (name, count) in [
+        ("subagent", 2),
+        ("subagent_v2", 1),
+        ("subagent_v2_approval", 1),
+        ("subagent_v2_nested", 3),
+        ("subagent_v2_nested_approval", 2),
+    ] {
+        let mut frames: Vec<_> = frames(Provider::Codex, name)?
+            .into_iter()
+            .filter(|r| r["type"] == "emit_inbound" && r["frame"]["method"].is_string())
+            .map(|mut r| r["frame"].take())
+            .skip_while(|v| v["method"] != "turn/started")
+            .collect();
+        let root = &frames[0]["params"]["threadId"];
+        let mut expected = BTreeMap::new();
+        for frame in &frames {
+            let p = &frame["params"];
+            if frame["method"] == "item/completed"
+                && p["threadId"] != *root
+                && p["item"]["type"] == "agentMessage"
+            {
+                expected.insert(
+                    p["threadId"].as_str().unwrap(),
+                    p["item"]["text"].as_str().unwrap(),
+                );
+            }
+        }
+        let mut messages: Vec<_> = expected.into_values().map(str::to_owned).collect();
+        messages.sort();
+        assert_eq!(messages.len(), count, "{name}");
+        let last = frames
+            .iter()
+            .position(|v| v["method"] == "turn/completed" && v["params"]["threadId"] == *root)
+            .unwrap();
+        let end = frames.remove(last);
+        let started = frames
+            .iter()
+            .rposition(|v| v["method"] == "turn/started")
+            .unwrap();
+        frames.insert(started + 1, end);
+        let f = Fixture::new()?;
+        std::fs::write(f.root.join("frames.json"), serde_json::to_vec(&frames)?)?;
+        let route = Route::Single(Provider::Codex);
+        let mut s = Session::new(vec![f.root.clone()], route);
+        let ctx = eframe::egui::Context::default();
+        let mut job = f.launch(&mut s, route, "replay-codex-children", &ctx)?;
+        assert!(
+            wait_for(&mut job, &mut s, &ctx, |_| false)? && job.background(),
+            "{name}"
+        );
+        if name.ends_with("_approval") {
+            assert!(
+                !wait_for(&mut job, &mut s, &ctx, |j| !j.sides[1].requests.is_empty())?,
+                "{name}"
+            );
+            let request = job.sides[1].requests.pop_front().unwrap();
+            assert!(request.detail.contains("Subagent"), "{name}");
+            request.respond(Reply::Decline);
+        }
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(s.subsessions.len(), count, "{name}");
+        assert!(
+            s.subsessions.iter().all(|a| a.status == "completed"),
+            "{name} · {:?}",
+            s.subsessions
+        );
+        let mut reports: Vec<_> = s.history.iter().skip(1).map(|e| e.body.clone()).collect();
+        reports.sort();
+        assert_eq!(reports, messages, "{name}");
+        assert_eq!(s.ledger.records.len(), 1);
+        assert!(!s.interrupted && !s.background.contains(&true) && !s.paused);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "Reads public T3 Code recordings from INITD_T3_SOURCE"]
 fn codex_recordings() -> Result<()> {

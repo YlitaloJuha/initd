@@ -548,12 +548,14 @@ fn overview(ui: &mut Ui, r: &Report, cost: bool) -> Option<(Provider, String)> {
             }
         }
         ui.label(label(format!(
-            "{} Fast  ·  {} Duet sides  ·  {} failed  ·  {} imported",
+            "{} Fast  ·  {} Duet sides  ·  {} background  ·  {} failed  ·  {} imported",
             number(r.fast),
-            r.duet,
-            r.failures,
-            r.imported
-        )));
+            number(r.duet),
+            number(r.background),
+            number(r.failures),
+            number(r.imported)
+        )))
+        .on_hover_text("Provider follow-ups from background work are included in initd turns");
         if r.measured_ms > 0 {
             ui.label(label(format!(
                 "Mean turn {:.1}s",

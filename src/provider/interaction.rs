@@ -227,8 +227,14 @@ impl Requests {
     }
 
     pub fn withdraw(&mut self, events: &Events, thread: &str, native: Option<&Value>) {
+        self.withdraw_matching(events, |owner, id| {
+            owner == thread && native.is_none_or(|v| v == id)
+        });
+    }
+
+    pub fn withdraw_matching(&mut self, events: &Events, matches: impl Fn(&str, &Value) -> bool) {
         self.pending.retain(|q| {
-            if q.thread == thread && native.is_none_or(|id| *id == q.native) {
+            if matches(&q.thread, &q.native) {
                 events.emit(Signal::Withdraw(q.id));
                 false
             } else {
@@ -237,36 +243,50 @@ impl Requests {
         });
     }
 
-    pub fn next(&mut self, pipe: &mut Pipe, events: &Events) -> Result<Value> {
+    pub fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    // Keep input, provider callbacks and cancellation on the same reader.
+    // A background task can be silent until the user sends its next prompt.
+    pub fn poll(&mut self, pipe: &mut Pipe, events: &Events) -> Result<Option<Value>> {
+        ensure!(!events.stopped(), "Stopped");
+        if !self.pending.is_empty() {
+            self.since = Instant::now();
+        }
+        if let Some(timeout) = self.timeout {
+            ensure!(
+                self.since.elapsed() < timeout,
+                "No response from the CLI for {} seconds. Check the provider before retrying.",
+                timeout.as_secs()
+            );
+        }
+        let mut i = 0;
+        while i < self.pending.len() {
+            let reply = match self.pending[i].reply.try_recv() {
+                Ok(reply) => reply,
+                Err(TryRecvError::Disconnected) => Reply::Decline,
+                Err(TryRecvError::Empty) => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let pending = self.pending.remove(i);
+            pipe.send_owned((pending.encode)(reply))?;
+        }
+        let frame = pipe.poll(Duration::from_millis(50))?;
+        if frame.is_none() {
+            events.flush();
+        }
+        Ok(frame)
+    }
+
+    #[cfg(all(test, unix))]
+    fn next(&mut self, pipe: &mut Pipe, events: &Events) -> Result<Value> {
         loop {
-            ensure!(!events.stopped(), "Stopped");
-            if !self.pending.is_empty() {
-                self.since = Instant::now();
-            }
-            if let Some(timeout) = self.timeout {
-                ensure!(
-                    self.since.elapsed() < timeout,
-                    "No response from the CLI for {} seconds. Check the provider before retrying.",
-                    timeout.as_secs()
-                );
-            }
-            let mut i = 0;
-            while i < self.pending.len() {
-                let reply = match self.pending[i].reply.try_recv() {
-                    Ok(reply) => reply,
-                    Err(TryRecvError::Disconnected) => Reply::Decline,
-                    Err(TryRecvError::Empty) => {
-                        i += 1;
-                        continue;
-                    }
-                };
-                let pending = self.pending.remove(i);
-                pipe.send_owned((pending.encode)(reply))?;
-            }
-            if let Some(v) = pipe.poll(Duration::from_millis(50))? {
+            if let Some(v) = self.poll(pipe, events)? {
                 return Ok(v);
             }
-            events.flush();
         }
     }
 }

@@ -95,6 +95,8 @@ pub struct Record {
     pub provider: Provider,
     pub fast: bool,
     pub duet: bool,
+    #[serde(default)]
+    pub background: bool,
     pub ms: u64,
     pub failed: bool,
     pub charges: Vec<Charge>,
@@ -258,6 +260,7 @@ impl ClaudeReport {
 pub struct Meter {
     pub model: String,
     pub fast: bool,
+    pub background: bool,
     pub claude: Option<ClaudeReport>,
     total: Option<Tokens>,
     last: Option<Tokens>,
@@ -265,6 +268,10 @@ pub struct Meter {
     accumulated: Option<Tokens>,
 }
 impl Meter {
+    pub fn measured(&self) -> bool {
+        self.claude.is_some() || self.accumulated.is_some() || self.last.is_some()
+    }
+
     pub fn codex_usage(&mut self, ledger: &Ledger, total: Option<Tokens>, last: Option<Tokens>) {
         if let Some(now) = total {
             let previous = self
@@ -312,6 +319,7 @@ impl Meter {
             provider: p,
             fast: self.fast,
             duet,
+            background: self.background,
             ms,
             failed,
             charges,

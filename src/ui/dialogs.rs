@@ -103,9 +103,8 @@ impl App {
                 ui.label("This runs the installed CLI’s updater. It may download and replace the CLI. The provider controls which release channel it uses.");
                 ui.label(label(self.setup.info[i].exe.display().to_string()));
                 copy(ui, ctx, &format!("{} update", p.cli()));
-                let ready = !self.setup.checking[i]
-                    && !self.setup.updating[i]
-                    && !self.jobs.values().any(|j| j.route.providers().contains(&p));
+                let ready =
+                    !self.setup.checking[i] && !self.setup.updating[i] && !self.provider_busy(p);
                 if ui.add_enabled(ready, primary("Run updater")).clicked() {
                     let info = self.setup.info[i].clone();
                     self.setup.updating[i] = true;
@@ -131,6 +130,19 @@ impl App {
                 if !self.jobs.is_empty() {
                     ui.label("Stop running sessions or finish reviewing Duet before closing.");
                 }
+                if !self.background_jobs.is_empty() {
+                    ui.label("Background agents need initd to stay open.");
+                    if ui.button("Stop background work").clicked() {
+                        for ((index, _), job) in &self.background_jobs {
+                            job.stop();
+                            let s = &mut self.desk.sessions[*index];
+                            if !s.queue.is_empty() {
+                                s.paused = true;
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
+                }
                 if self.dirty() {
                     ui.label("There are unsaved file edits.");
                 }
@@ -149,10 +161,12 @@ impl App {
                 if self.github.busy {
                     ui.label("Wait for the GitHub request to finish.");
                 }
-                if self.ready_to_exit()
-                    && ui.button("Discard unsaved edits and close").clicked()
-                    && self.save_now()
-                {
+                let close_label = if self.dirty() || self.paint.editor.is_some() {
+                    "Discard unsaved edits and close"
+                } else {
+                    "Close initd"
+                };
+                if self.ready_to_exit() && ui.button(close_label).clicked() && self.save_now() {
                     self.ready_to_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -271,7 +285,7 @@ impl App {
                 let checking = self.setup.checking[i] || self.setup.updating[i];
                 let installed = !info.version.is_empty();
                 let bundled = info.bundled();
-                let running = self.jobs.values().any(|j| j.route.providers().contains(&p));
+                let running = self.provider_busy(p);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(title(p.name()));
                     if self.setup.updating[i] {

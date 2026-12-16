@@ -1,9 +1,12 @@
 use crate::{
     duet::{Copies, Review},
     model::{self, Entry, Pending, Provider, Route, Session, Usage},
+    provider::runtime::{Control, Report, Target},
     provider::{Installation, Signal, Turn},
 };
+mod background;
 use anyhow::{Context, Result, ensure};
+use background::{Binding, Phase};
 use eframe::egui;
 #[cfg(all(test, unix))]
 pub(crate) mod tests;
@@ -22,8 +25,10 @@ use std::{
 #[derive(Default)]
 pub struct Live {
     meter: crate::usage::Meter,
+    duet_prefix: usize,
     pub activity: String,
     pub agents: BTreeMap<String, (String, String)>,
+    pub targets: BTreeMap<String, Target>,
     pub answer: String,
     pub questions: Vec<model::FollowUp>,
     pub files: Vec<PathBuf>,
@@ -42,6 +47,9 @@ pub struct Job {
     pub compare_file: usize,
     pub conflict: Option<String>,
     pub applying: bool,
+    phase: Phase,
+    binding: Option<Binding>,
+    controls: SyncSender<Control>,
     rx: Receiver<Event>,
     tx: SyncSender<Event>,
 }
@@ -130,7 +138,12 @@ impl Prepared {
         })
     }
 
-    fn execute(mut self, bus: &Bus, cancel: &AtomicBool) -> Result<()> {
+    fn execute(
+        mut self,
+        bus: &Bus,
+        cancel: &AtomicBool,
+        controls: Receiver<Control>,
+    ) -> Result<()> {
         let folders = &self.turns[0].folders;
         ensure!(
             model::folders(folders)? == *folders,
@@ -154,14 +167,33 @@ impl Prepared {
                 turn.provider.name()
             );
         }
-        let run = |mut turn: Turn| {
+        let run = |mut turn: Turn, controls| {
             let p = turn.provider;
             if let Some(c) = &copies {
                 turn.folders.clone_from(&c.sides[p as usize]);
             }
-            let emit = |v| bus.send(Event::Stream(p, v));
+            let failed_child = std::cell::Cell::new(false);
+            let emit = |v| {
+                if turn.duet
+                    && matches!(
+                        &v,
+                        Signal::Wake(Some(_)) | Signal::Report(Report { failed: true, .. })
+                    )
+                {
+                    failed_child.set(true);
+                }
+                bus.send(Event::Stream(p, v));
+            };
             emit(Signal::Activity("Connecting".into()));
-            let error = turn.run(cancel, &emit).err().map(|e| format!("{e:#}"));
+            let error = turn
+                .run(cancel, &emit, controls)
+                .err()
+                .map(|e| format!("{e:#}"))
+                .or_else(|| {
+                    failed_child
+                        .get()
+                        .then(|| "Background work failed.".to_owned())
+                });
             bus.send(Event::Finished(p, error.clone()));
             error
         };
@@ -169,8 +201,8 @@ impl Prepared {
             let errors = thread::scope(|scope| {
                 let right = self.turns.pop().unwrap();
                 let left = self.turns.pop().unwrap();
-                let handle = scope.spawn(|| run(left));
-                let b = run(right);
+                let handle = scope.spawn(|| run(left, None));
+                let b = run(right, None);
                 [
                     handle
                         .join()
@@ -189,7 +221,7 @@ impl Prepared {
             );
             bus.send(Event::Review(Box::new(review)));
         } else {
-            run(self.turns.pop().unwrap());
+            run(self.turns.pop().unwrap(), Some(controls));
         }
         Ok(())
     }
@@ -205,6 +237,8 @@ impl Job {
             ctx,
         };
         let route = prepared.route;
+        let binding = Binding::from(&prepared);
+        let (controls, commands) = mpsc::sync_channel(32);
         let mut sides: [Live; 2] = Default::default();
         for t in &prepared.turns {
             let m = &mut sides[t.provider as usize].meter;
@@ -214,7 +248,7 @@ impl Job {
         }
         thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                prepared.execute(&bus, &stop)
+                prepared.execute(&bus, &stop, commands)
             }));
             match result {
                 Ok(Ok(())) => {}
@@ -224,6 +258,9 @@ impl Job {
         });
         Self {
             route,
+            phase: Phase::Active,
+            binding,
+            controls,
             sides,
             started: Instant::now(),
             cancel,
@@ -257,7 +294,7 @@ impl Job {
         });
         Ok(())
     }
-    // Returns true only when the job has released its session's queue.
+    // A true result moves this job to the background pool or retires it.
     pub fn drain(&mut self, s: &mut Session, ctx: &egui::Context) -> bool {
         for _ in 0..256 {
             let Ok(event) = self.rx.try_recv() else {
@@ -268,6 +305,28 @@ impl Job {
                     let i = p as usize;
                     let live = &mut self.sides[i];
                     match signal {
+                        Signal::Detached(_) | Signal::Wake(_) if self.route == Route::Duet => {
+                            live.hold_duet_reply();
+                        }
+                        Signal::Report(report) if self.route == Route::Duet => {
+                            live.add_duet_report(&report.text);
+                        }
+                        Signal::Detached(error) => {
+                            self.finish_turn(s, p, error, true);
+                            return true;
+                        }
+                        Signal::Foreground => {
+                            self.start_follow_up(p);
+                        }
+                        Signal::Rejected(message) => {
+                            self.restore_unsent(s, &message);
+                            return true;
+                        }
+                        Signal::Wake(error) => self.finish_wake(s, p, error),
+                        Signal::Target(target) => {
+                            live.targets.insert(target.id.clone(), target);
+                        }
+                        Signal::Report(report) => Self::report(s, p, report),
                         Signal::Model(name) => live.meter.model = name,
                         Signal::CodexUsage { total, last } => {
                             live.meter.codex_usage(&s.ledger, total, last);
@@ -277,6 +336,9 @@ impl Job {
                             crate::usage::merge_windows(&mut s.ledger.limits[i], windows)
                         }
                         Signal::Thread(id) => {
+                            if let Some(binding) = &mut self.binding {
+                                binding.thread = Some(id.clone());
+                            }
                             if self.route != Route::Duet {
                                 s.threads[i].id = Some(id)
                             }
@@ -290,10 +352,13 @@ impl Job {
                         Signal::Activity(a) => live.activity = a,
                         Signal::BackgroundResult => {
                             live.activity = "Waiting for your turn".into();
-                            live.answer.clear();
+                            live.answer.truncate(live.duet_prefix);
                             live.files.clear();
                             live.locations.clear();
-                            live.agents.clear();
+                            if !s.background[i] && live.duet_prefix == 0 {
+                                live.agents.clear();
+                                live.targets.clear();
+                            }
                             live.questions.clear();
                         }
                         Signal::Notice(text) => {
@@ -307,7 +372,10 @@ impl Job {
                             live.activity = "Responding".into();
                             live.answer.push_str(&text);
                         }
-                        Signal::Replace(text) => live.answer = text,
+                        Signal::Replace(text) => {
+                            live.answer.truncate(live.duet_prefix);
+                            live.answer.push_str(&text);
+                        }
                         Signal::FollowUp(question) => {
                             if live.questions.len() < 16 {
                                 live.questions.push(question);
@@ -329,6 +397,7 @@ impl Job {
                             }
                         }
                         Signal::AgentMoved(old, id) => {
+                            live.targets.remove(&old);
                             if let Some(details) = live.agents.remove(&old) {
                                 live.agents.entry(id).or_insert(details);
                             }
@@ -338,6 +407,9 @@ impl Job {
                             description,
                             status,
                         } => {
+                            if !model::agent_active(&status) {
+                                live.targets.remove(&id);
+                            }
                             let item = live.agents.entry(id).or_default();
                             if !description.is_empty() {
                                 item.0 = description;
@@ -347,48 +419,30 @@ impl Job {
                     }
                 }
                 Event::Finished(p, err) => {
-                    let live = &mut self.sides[p as usize];
-                    live.meter.finish(
-                        p,
-                        &mut s.ledger,
-                        self.route == Route::Duet,
-                        self.started.elapsed().as_millis() as u64,
-                        err.is_some() || self.cancel.load(Ordering::Acquire),
-                    );
-                    live.finished = true;
-                    live.requests.clear();
-                    live.activity = err.clone().unwrap_or_else(|| "Complete".into());
                     if self.route == Route::Duet {
+                        let live = &mut self.sides[p as usize];
+                        live.meter.finish(
+                            p,
+                            &mut s.ledger,
+                            true,
+                            self.started.elapsed().as_millis() as u64,
+                            err.is_some() || self.cancel.load(Ordering::Acquire),
+                        );
+                        live.finished = true;
+                        live.answer.truncate(live.answer.trim_end().len());
+                        live.settle_agents(if err.is_some() {
+                            "interrupted"
+                        } else {
+                            "finished"
+                        });
+                        live.activity = err.unwrap_or_else(|| "Complete".into());
                         continue;
                     }
-                    for (id, (name, status)) in &live.agents {
-                        s.subsessions.retain(|a| a.id != *id || a.provider != p);
-                        s.subsessions.push_front(model::Subsession {
-                            provider: p,
-                            id: id.clone(),
-                            description: name.chars().take(180).collect(),
-                            status: status.clone(),
-                        });
+                    if self.phase == Phase::Active {
+                        self.finish_turn(s, p, err, false);
+                    } else {
+                        self.finish_background(s, p, err);
                     }
-                    s.subsessions.truncate(50);
-                    let mut line = Entry::output(p.name(), std::mem::take(&mut live.answer));
-                    line.questions = std::mem::take(&mut live.questions);
-                    line.files = std::mem::take(&mut live.files);
-                    for location in live.locations.drain(..) {
-                        if !line.locations.contains(&location) {
-                            line.locations.push(location);
-                        }
-                    }
-                    let ok = err.is_none() && !self.cancel.load(Ordering::Acquire);
-                    line.failed = !ok;
-                    if let Some(e) = err {
-                        line.body.push_str(&format!("\n{e}"));
-                    }
-                    if line.body.trim().is_empty() {
-                        line.body = if ok { "Turn complete." } else { "Stopped." }.into();
-                    }
-                    s.history.push(line);
-                    s.finish(ok);
                     return true;
                 }
                 Event::Review(review) => {
@@ -429,6 +483,12 @@ impl Job {
                     self.conflict = Some(msg);
                 }
                 Event::Failed(msg) => {
+                    if let Route::Single(p) = self.route
+                        && self.phase != Phase::Active
+                    {
+                        self.finish_background(s, p, Some(msg));
+                        return true;
+                    }
                     s.finish(false);
                     s.note(msg, true);
                     return true;

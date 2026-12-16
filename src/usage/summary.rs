@@ -55,6 +55,7 @@ pub struct Report {
     pub filter: Filter,
     pub fast: u64,
     pub duet: u64,
+    pub background: u64,
     pub failures: u64,
     pub ms: u64,
     pub measured_ms: u64,
@@ -79,6 +80,7 @@ impl Report {
             filter,
             fast: 0,
             duet: 0,
+            background: 0,
             failures: 0,
             ms: 0,
             measured_ms: 0,
@@ -112,6 +114,7 @@ impl Report {
         }
         self.fast += row.fast as u64;
         self.duet += row.duet as u64;
+        self.background += row.background as u64;
         self.failures += row.failed as u64;
         if row.ms > 0 {
             self.ms = self.ms.saturating_add(row.ms);
@@ -152,6 +155,7 @@ mod tests {
             at: r.start,
             provider: Provider::Codex,
             duet: true,
+            background: false,
             fast: false,
             failed: false,
             ms: 20,
@@ -177,9 +181,13 @@ mod tests {
         r.add(&prices, &row, false);
         assert!(r.models.is_empty());
         row.at += 1;
+        row.duet = false;
+        row.background = true;
         r.add(&prices, &row, false);
         row.at = 90_000;
+        row.background = false;
         r.add(&prices, &row, true);
+        assert_eq!(r.background, 1);
         assert_eq!(r.total.requests, 2);
         assert_eq!(r.total.hit_rate(), Some(20.));
         assert_eq!(r.total.tokens.total(), 224);

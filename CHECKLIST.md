@@ -1,13 +1,15 @@
 # initd · Implementation checklist
 
-## Rust desktop · 16 December 2026
+## Rust desktop · 17 December 2026
 
 The [Rust guide](README.md) explains how to build and use this target. The original Swift checklist follows separately.
 
 - [x] Build an ARM64 Windows GUI executable and check the native MSVC target. Keep the Mac build separate from the installed editor.
 - [x] Reuse the original dark palette, language tiles, app icon and Glim. Compare the same demo in the Swift and Rust layouts. Verify controls at 790 × 570 and larger desktop sizes.
 - [x] Detect both CLIs, watch their local versions, refresh their model and effort catalogues, and surface provider-specific permissions and Fast options.
-- [x] Compare the Rust adapters with [T3 Code’s provider cases](docs/provider-compatibility.md) and replay 45 public recordings offline. Cover interrupted turns, delayed starts, retries, reroutes, background replies and nested approvals.
+- [x] Compare the Rust adapters with [T3 Code’s provider cases](docs/provider-compatibility.md) and replay 51 public recordings offline. Cover interrupted turns, delayed starts, retries, reroutes, background replies and nested approvals.
+- [x] Keep native background tasks and nested agents alive after a reply. Exercise same-process follow-ups, late files and approvals, single-agent and group cancellation, terminal discovery, separate usage, shutdown and recovery.
+- [x] Wait for background work in Duet copies. Check that the originals stay unchanged until acceptance and a disconnected side cannot be applied.
 - [x] Answer and skip provider questions, withdraw resolved requests and preserve the next draft. Check that Duet declines new permissions on both sides.
 - [x] Preserve prompt text, resume independent threads, keep interactive commands local and queue follow-ups in batches or one at a time.
 - [x] Keep macros optional and specific to the provider and model. Preview the prefix, preserve queued settings, reset on model changes and skip commands.
@@ -23,6 +25,7 @@ The [Rust guide](README.md) explains how to build and use this target. The origi
 - [x] Reopen append-only histories and recover after an interrupted save. Measure local layout with 5,000 synthetic turns and a 1.8 MB document.
 - [ ] Run the packaged build in a Windows ARM VM. Check graphics, clipboard formats, file dialogs, Stop and keyboard layout.
 - [ ] Exercise signed-in model turns and real permission prompts, CLI updates, account-specific model availability and a private GitHub clone with user approval.
+- [ ] On each signed-in CLI, start two background agents, switch sessions, answer a late request, stop one agent and confirm the other can finish. Check a follow-up and session closure on Windows ARM64.
 - [ ] Measure long-session performance and external network usage on the target VM. Local JSON sizes do not measure provider network traffic.
 
 ## Swift editor

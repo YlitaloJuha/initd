@@ -51,6 +51,117 @@ def claude_interaction(content):
         assert result["updatedInput"]["questions"][0]["multiSelect"]
 
 
+def claude_background(content, req):
+    def finish(reply, total, **extra):
+        send(type="result", subtype="success", is_error=False, result=reply,
+             usage=dict(input_tokens=8, output_tokens=2),
+             modelUsage={"sim": {"contextWindow":100000, "inputTokens":8*total,
+                                 "outputTokens":2*total, "costUSD":0.01*total}}, **extra)
+
+    def start(child, name):
+        send(type="system", subtype="task_started", task_id=child, run_id="run-" + child,
+             tool_use_id="tool-" + child, description=name, task_type="local_agent", is_backgrounded=True)
+
+    if content == "bg-snapshot":
+        send(type="system", subtype="background_tasks_changed",
+             tasks=[dict(task_id="worker", description="Check the cart totals"),
+                    dict(task_id="internal", description="Internal watcher", ambient=True)])
+    else:
+        start("worker", "Check the cart totals")
+    if content in ("bg-siblings", "bg-task-cancel"):
+        start("sibling", "Review the discount rules")
+    if content == "bg-parent-failed":
+        finish("", 1, user_message_uuid=req["uuid"], terminal_reason="api_error", api_error_status=429)
+    else:
+        finish("Started the review.", 1, user_message_uuid=req["uuid"])
+    if content == "bg-duet":
+        Path("app.txt").write_text("Claude after reply\n")
+    if content == "bg-disconnect":
+        return
+    if content == "bg-stay":
+        stop = read()
+        assert stop["request"]["subtype"] == "interrupt"
+        Path("stopped").write_text("Claude")
+        send(type="control_response", response=dict(request_id=stop["request_id"], subtype="success"))
+        return
+    if content == "bg-ask":
+        claude_interaction("question")
+    if content == "bg-task-cancel":
+        for task in ["sibling", "worker"]:
+            send(type="control_request", request_id=task, request=dict(
+                subtype="can_use_tool", agent_id=task, tool_name="Edit", input=dict(file_path=task)))
+        send(type="control_request", request_id="other", parent_tool_use_id="tool-worker",
+             request=dict(subtype="can_use_tool", tool_name="Read", input=dict(file_path="other")))
+        send(type="control_cancel_request", request_id="other")
+        send(type="system", subtype="task_notification", task_id="sibling",
+             run_id="run-sibling", status="stopped")
+        response = read()["response"]
+        assert response["request_id"] == "worker"
+        assert response["response"]["behavior"] == "deny"
+    if content == "bg-siblings":
+        stop = read()
+        assert stop["request"] == dict(subtype="stop_task",task_id="sibling")
+        send(type="control_response", response=dict(request_id=stop["request_id"], subtype="success"))
+        send(type="system", subtype="task_notification", task_id="sibling", run_id="run-sibling",
+             status="stopped", summary="Discount review stopped.")
+    if content == "bg-race":
+        follow = read()
+        assert follow["message"]["content"] == "Follow up now."
+        send(type="command_lifecycle", command_uuid=follow["uuid"], state="queued")
+        send(type="system", subtype="task_notification", task_id="worker", run_id="run-worker",
+             status="completed", summary="Totals verified.")
+        send(type="assistant", message=dict(content=[dict(type="text",text="Provisional.")]))
+        finish("Review complete.", 2, origin=dict(kind="task-notification"))
+        send(type="command_lifecycle", command_uuid=follow["uuid"], state="started")
+        finish("Same conversation.", 3, user_message_uuid=follow["uuid"])
+        return
+    if content in ("bg-reuse", "bg-batch"):
+        follow = read()
+        expected = "Stay brief.\n\nFirst.\n\nSecond." if content == "bg-batch" else "Follow up now."
+        assert follow["type"] == "user" and follow["message"]["content"] == expected
+        assert follow["uuid"] != req["uuid"]
+        send(type="command_lifecycle", command_uuid=follow["uuid"], state="started")
+        finish("Same conversation.", 2, user_message_uuid=follow["uuid"])
+    if content == "bg-snapshot":
+        send(type="system", subtype="background_tasks_changed", tasks=[])
+    else:
+        send(type="assistant", parent_tool_use_id="tool-worker", message=dict(content=[
+            dict(type="tool_use", id="edit",name="Write",input=dict(file_path="review.txt"))]))
+        send(type="user", parent_tool_use_id="tool-worker",message=dict(content=[
+            dict(type="tool_result",tool_use_id="edit",is_error=False)]))
+        send(type="system",subtype="task_updated",task_id="worker",run_id="run-worker",
+             patch=dict(status="completed"))
+        if content == "bg-no-notification":
+            return
+        send(type="system",subtype="task_notification",task_id="worker",run_id="run-worker",
+             status="completed",summary="Totals verified.")
+        send(type="system",subtype="task_progress",task_id="worker",run_id="run-worker")
+    send(type="system",subtype="init",session_id="claude-thread",claude_code_version="2.1.332")
+    send(type="assistant",message=dict(id="late",content=[dict(type="text",text="Review complete.")]))
+    finish("Review complete.", 3 if content in ("bg-reuse", "bg-batch") else 2, origin=dict(kind="task-notification"))
+    if content == "bg-standby":
+        assert not sys.stdin.readline()
+        Path("released").write_text("Claude")
+
+
+def replay_background(req):
+    # Only feed recorded JSON to initd. No recorded commands or user prompts
+    # are run. The native UUID belongs to the prompt initd actually offered.
+    for index, (old, frames) in enumerate(json.loads(Path("frames.json").read_text())):
+        if index:
+            req = read()
+        assert req["message"]["content"] == "replay-background"
+        for frame in frames:
+            if old:
+                for key in ["command_uuid", "user_message_uuid"]:
+                    if frame.get(key) == old:
+                        frame[key] = req["uuid"]
+                if isinstance(frame.get("user_message_uuids"), list):
+                    frame["user_message_uuids"] = [
+                        req["uuid"] if item == old else item for item in frame["user_message_uuids"]]
+            send(**frame)
+
+
 def claude():
     assert "--append-system-prompt" not in sys.argv
     req = read()
@@ -64,6 +175,8 @@ def claude():
         req = read()
     assert req["message"]["role"] == "user"
     content = req["message"]["content"]
+    if content == "replay-background":
+        return replay_background(req)
     if isinstance(content, list):
         assert content[0]["source"]["data"].startswith("iVBOR")
         content = content[1]["text"]
@@ -94,6 +207,8 @@ def claude():
         send(type="result", subtype="success", user_message_uuid="peer", result="peer")
     send(type="command_lifecycle", command_uuid=req["uuid"], state="started")
     send(type="system", subtype="init", session_id="claude-thread", claude_code_version="2.1.332")
+    if content.startswith("bg-"):
+        return claude_background(content, req)
     if content == "native-stop":
         stop = read()
         assert stop["request"]["subtype"] == "interrupt"
@@ -140,6 +255,7 @@ def claude():
     text = edit(content, "Claude")
     if content != "tools":
         send(type="system", subtype="task_started", task_id="child", description="Check")
+        send(type="system", subtype="task_notification", task_id="child", status="completed")
     if content == "retry":
         send(type="stream_event", event=dict(type="message_start", message=dict(id="draft")))
         send(type="stream_event", event=dict(type="content_block_delta",
@@ -186,6 +302,132 @@ def codex_approvals(info):
     replies = [read(), read()]
     assert {v["id"]: v["result"]["decision"] for v in replies} == {"first": "accept", "second": "decline"}
     send(method="turn/completed", params=dict(threadId=info["threadId"], turn=dict(id=info["turnId"], status="completed")))
+
+
+def codex_background(content, info):
+    thread = info["threadId"]
+
+    def finish(tid, reply, total):
+        send(method="thread/tokenUsage/updated",params=dict(threadId=thread,turnId=tid,
+             tokenUsage=dict(last=dict(totalTokens=10,inputTokens=8,outputTokens=2),
+                             total=dict(totalTokens=10*total,inputTokens=8*total,outputTokens=2*total),
+                             modelContextWindow=100000)))
+        send(method="turn/completed",params=dict(threadId=thread,turn=dict(id=tid,status="completed",
+             items=[dict(id="reply",type="agentMessage",text=reply)])))
+
+    def start(child, name):
+        send(method="item/started",params=dict(**info,item=dict(type="subAgentActivity",
+             kind="started", id=child,agentPath=name,agentThreadId=child)))
+        if content != "bg-final-only":
+            send(method="turn/started",params=dict(threadId=child,turn=dict(id="turn-"+child)))
+
+    if content.startswith("bg-terminal"):
+        send(method="item/started", params=dict(**info, item=dict(
+            id="run", type="commandExecution", processId="shell", status="inProgress")))
+        finish("turn", "Started the review.", 1)
+        query = read()
+        assert query["method"] == "thread/backgroundTerminals/list"
+        assert query["params"] == {"threadId": thread}
+        if content == "bg-terminal-old":
+            send(id=query["id"], error=dict(code=-32601, message="unknown method"))
+            return
+        unrelated = dict(itemId="other", processId="external")
+        send(id=query["id"], result=dict(data=[unrelated], nextCursor="next"))
+        page = read()
+        assert page["params"] == {"threadId": thread, "cursor": "next"}
+        if content == "bg-terminal-stale":
+            send(id=page["id"], result=dict(data=[dict(itemId="run", processId="reused")]))
+            return
+        send(id=page["id"], result=dict(data=[dict(itemId="run",processId="shell")]))
+        if content == "bg-terminal-exit":
+            send(method="item/completed", params=dict(**info, item=dict(
+                id="run", type="commandExecution", processId="shell", status="completed")))
+            return
+        stop = read()
+        assert stop["method"] == "thread/backgroundTerminals/terminate"
+        assert stop["params"] == {"threadId": thread, "processId": "shell"}
+        send(id=stop["id"], result={})
+        check = read()
+        assert check["method"] == "thread/backgroundTerminals/list"
+        assert "cursor" not in check["params"]
+        send(id=check["id"], result=dict(data=[unrelated]))
+        return
+    start("worker", "Check the cart totals")
+    if content == "bg-siblings":
+        start("sibling", "Review the discount rules")
+    if content == "bg-parent-failed":
+        send(method="turn/completed", params=dict(threadId=thread, turn=dict(
+            id="turn", status="failed", error=dict(message="Model unavailable"))))
+    else:
+        finish("turn", "Started the review.", 1)
+    if content == "bg-duet":
+        Path("app.txt").write_text("Codex after reply\n")
+    if content == "bg-disconnect":
+        return
+    if content == "bg-stay":
+        stop = read()
+        assert stop["method"] == "turn/interrupt" and stop["params"]["threadId"] == "worker"
+        Path("stopped").write_text("Codex")
+        return
+    if content == "bg-ask":
+        codex_interaction("question",dict(threadId="worker",turnId="turn-worker"))
+    if content == "bg-siblings":
+        stop = read()
+        assert stop["method"] == "turn/interrupt"
+        assert stop["params"] == dict(threadId="sibling", turnId="turn-sibling")
+        send(id=stop["id"], result={})
+        send(method="turn/completed", params=dict(threadId="sibling",turn=dict(
+            id="turn-sibling",status="interrupted")))
+    worker = "turn-worker"
+    owner = info
+    if content in ("bg-reuse", "bg-batch"):
+        follow = read()
+        assert follow["method"] == "turn/start" and follow["params"]["threadId"] == thread
+        expected = "Stay brief.\n\nFirst.\n\nSecond." if content == "bg-batch" else "Follow up now."
+        assert follow["params"]["input"] == [dict(type="text",text=expected)]
+        assert follow["id"] != 4
+        send(id=follow["id"], result=dict(turn=dict(id="second")))
+        send(method="turn/started", params=dict(threadId=thread,turn=dict(id="second")))
+        # A previous root turn must not settle or leak into this one.
+        send(method="turn/completed", params=dict(threadId=thread,turn=dict(id="turn",status="failed")))
+        worker = "turn-worker-2"
+        owner = dict(threadId=thread, turnId="second")
+        send(method="turn/started", params=dict(threadId="worker",turn=dict(id=worker)))
+        send(method="item/completed",params=dict(**info,item=dict(type="subAgentActivity",
+             kind="completed",id="stale",agentThreadId="worker")))
+        send(method="turn/started", params=dict(threadId="worker",turn=dict(id="turn-worker")))
+        finish("second", "Same conversation.", 2)
+    # In v2 item/started can describe a completion before the native child turn settles.
+    done = dict(**owner, item=dict(type="subAgentActivity", kind="completed", id="done",
+                agentThreadId="worker", agentPath="Check the cart totals"))
+    send(method="item/started", params=done)
+    send(method="turn/completed", params=dict(threadId="worker",turn=dict(id=worker,
+         status="completed",items=[
+             dict(id="edit", type="fileChange",status="completed",changes=[dict(path="review.txt")]),
+             dict(id="final", type="agentMessage",text="Totals verified.")])))
+    send(method="item/completed", params=done)
+    send(method="thread/closed", params=dict(threadId="worker"))
+    send(method="turn/started",params=dict(threadId=thread,turn=dict(id="wake")))
+    finish("wake", "Review complete.", 3 if content in ("bg-reuse", "bg-batch") else 2)
+    if content == "bg-standby":
+        assert not sys.stdin.readline()
+        Path("released").write_text("Codex")
+
+
+def replay_codex_children(thread_id):
+    frames = json.loads(Path("frames.json").read_text())
+    parent = frames[0]["params"]
+    send(id=4, result={"turn": {"id": parent["turn"]["id"]}})
+    root = parent["threadId"]
+    for frame in frames:
+        params = frame.get("params", {})
+        if params.get("threadId") == root:
+            params["threadId"] = thread_id
+        send(**frame)
+        if frame.get("id") is not None:
+            assert frame["method"] == "item/commandExecution/requestApproval"
+            reply = read()
+            assert reply["id"] == frame["id"] and reply["result"]["decision"] == "decline"
 
 
 def codex():
@@ -239,6 +481,8 @@ def codex():
         if len(parts) == 2:
             assert parts[0]["type"] == "localImage" and Path(parts[0]["path"]).exists()
         content = parts[-1]["text"]
+    if content == "replay-codex-children":
+        return replay_codex_children(thread_id)
     if content == "resume":
         assert msg["method"] == "thread/resume"
         assert args["threadId"] == "codex-thread" and args["excludeTurns"]
@@ -257,6 +501,8 @@ def codex():
     else:
         send(id=4, result={"turn": {"id": "turn"}})
     info = dict(threadId=thread_id, turnId="turn")
+    if content.startswith("bg-"):
+        return codex_background(content, info)
     if content == "native-stop":
         # A queued acknowledgement isn't a native start. Interrupting too
         # early can be ignored by the actual server.
@@ -310,7 +556,7 @@ def codex():
         send(method="turn/completed", params=dict(threadId="child", turn=dict(id="child-turn", status="completed")))
         send(method="thread/closed", params=dict(threadId="child"))
     send(method="item/completed", params=dict(**info, item=dict(id="y", type="collabAgentToolCall",
-         receiverThreadIds=["child"], agentsStates={"child": {"status": "running"}})))
+         receiverThreadIds=["child"], agentsStates={"child": {"status": "running" if content == "late-status" else "completed"}})))
     send(method="thread/tokenUsage/updated", params=dict(**info,
          tokenUsage=dict(last=dict(totalTokens=42, inputTokens=40, cachedInputTokens=4, outputTokens=2), modelContextWindow=100000)))
     send(method="turn/completed", params=dict(**info, turn=dict(status="completed", id="turn")))

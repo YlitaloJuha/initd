@@ -176,14 +176,19 @@ impl App {
                 Tab::Sessions => {
                     for (i, s) in self.desk.sessions.iter().enumerate().rev() {
                         let selected = i == index;
-                        let status = if let Some(job) = self.jobs.get(&i) {
+                        let status = if self
+                            .session_jobs(i)
+                            .any(|job| job.sides.iter().any(|side| !side.requests.is_empty()))
+                        {
+                            "Needs you"
+                        } else if let Some(job) = self.jobs.get(&i) {
                             if job.review.is_some() {
                                 "Review"
-                            } else if job.sides.iter().any(|side| !side.requests.is_empty()) {
-                                "Needs you"
                             } else {
                                 "Working"
                             }
+                        } else if s.background.contains(&true) {
+                            "Background"
                         } else if s.paused {
                             "Paused"
                         } else {
@@ -337,58 +342,7 @@ impl App {
                         }
                     }
                 }
-                Tab::Agents => {
-                    if self.jobs.is_empty() {
-                        ui.label(label("No active agents."));
-                    }
-                    for (i, j) in &self.jobs {
-                        if row(ui, self.desk.sessions[*i].name(), *i == index).clicked() {
-                            switch = Some(*i);
-                        }
-                        for p in j.route.providers() {
-                            let side = &j.sides[*p as usize];
-                            ui.colored_label(
-                                if !side.requests.is_empty() {
-                                    WARN
-                                } else {
-                                    BLUE
-                                },
-                                p.name(),
-                            );
-                            ui.label(label(if !side.requests.is_empty() {
-                                "Waiting for you"
-                            } else {
-                                &side.activity
-                            }));
-                            for (id, (name, status)) in &side.agents {
-                                ui.indent(id, |ui| {
-                                    ui.label(if name.is_empty() { id } else { name })
-                                        .on_hover_text(id);
-                                    ui.label(label(status));
-                                });
-                            }
-                        }
-                        ui.separator();
-                    }
-                    let recent = &self.desk.session().subsessions;
-                    if !recent.is_empty() {
-                        ui.label(label("RECENT SUBSESSIONS"));
-                        for child in recent {
-                            ui.label(if child.description.is_empty() {
-                                &child.id
-                            } else {
-                                &child.description
-                            })
-                            .on_hover_text(&child.id);
-                            ui.label(label(format!(
-                                "{} · Last seen {}",
-                                child.provider.name(),
-                                child.status
-                            )));
-                            ui.separator();
-                        }
-                    }
-                }
+                Tab::Agents => switch = self.agents(ui, index),
                 Tab::Media => {
                     let s = self.desk.session();
                     for input in [true, false] {

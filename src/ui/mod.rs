@@ -1,3 +1,4 @@
+mod agents;
 mod art;
 mod chat;
 mod chrome;
@@ -153,6 +154,7 @@ pub struct App {
     tx: Sender<Message>,
     rx: Receiver<Message>,
     jobs: HashMap<usize, Job>,
+    background_jobs: HashMap<(usize, Provider), Job>,
     setup: Setup,
     palette: palette::Palette,
     stats: stats::View,
@@ -189,6 +191,7 @@ impl App {
             tx,
             rx,
             jobs: HashMap::new(),
+            background_jobs: HashMap::new(),
             setup: Setup::default(),
             palette: Default::default(),
             stats: Default::default(),
@@ -745,21 +748,83 @@ impl App {
         Ok(())
     }
 
+    fn all_jobs(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.values().chain(self.background_jobs.values())
+    }
+
+    fn provider_busy(&self, p: Provider) -> bool {
+        self.all_jobs().any(|j| j.route.providers().contains(&p))
+    }
+
+    fn session_jobs(&self, index: usize) -> impl Iterator<Item = &Job> {
+        self.jobs.get(&index).into_iter().chain(
+            BOTH.into_iter()
+                .filter_map(move |p| self.background_jobs.get(&(index, p))),
+        )
+    }
+
+    fn waiting_for_background(&self, i: usize) -> bool {
+        let s = &self.desk.sessions[i];
+        let Some(next) = s.queue.front() else {
+            return false;
+        };
+        match next.order.route {
+            Route::Duet => s.background.contains(&true),
+            Route::Single(p) => self.background_jobs.get(&(i, p)).is_some_and(|job| {
+                !job.sides[p as usize].requests.is_empty()
+                    || Prepared::from(next, s, &self.setup.info)
+                        .is_ok_and(|plan| !job.compatible(&plan))
+            }),
+        }
+    }
+
+    fn drain_background(&mut self, ctx: &Context, i: usize) {
+        for p in BOTH {
+            let Some(job) = self.background_jobs.get_mut(&(i, p)) else {
+                continue;
+            };
+            let s = &mut self.desk.sessions[i];
+            let before = (s.history.len(), s.ledger.records.len());
+            let ended = job.drain(s, ctx);
+            let changed = before != (s.history.len(), s.ledger.records.len());
+            if ended {
+                self.background_jobs.remove(&(i, p));
+            }
+            if ended || changed {
+                self.save_now();
+                self.refresh(ctx, i);
+                ctx.request_repaint();
+            }
+        }
+    }
+
     fn dispatch(&mut self, ctx: &Context) {
+        let closing =
+            self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested());
         for i in 0..self.desk.sessions.len() {
+            self.drain_background(ctx, i);
             let s = &mut self.desk.sessions[i];
             if let Some(j) = self.jobs.get_mut(&i) {
-                let before = s.ledger.records.len();
+                let before = (s.history.len(), s.ledger.records.len());
                 if j.drain(s, ctx) {
-                    self.jobs.remove(&i);
+                    if let Some(job) = self.jobs.remove(&i)
+                        && job.background()
+                        && let Route::Single(p) = job.route
+                    {
+                        self.background_jobs.insert((i, p), job);
+                    }
                     self.save_now();
                     self.refresh(ctx, i);
                     ctx.request_repaint();
-                } else if before != s.ledger.records.len() {
+                } else if before != (s.history.len(), s.ledger.records.len()) {
                     self.changed(ctx);
                 }
                 continue;
             }
+            if closing || s.paused || s.interrupted || self.waiting_for_background(i) {
+                continue;
+            }
+            let s = &mut self.desk.sessions[i];
             let Some(first) = s.queue.front() else {
                 continue;
             };
@@ -814,11 +879,30 @@ impl App {
                 s.finish(false);
                 continue;
             }
-            self.jobs.insert(i, Job::start(prepared, ctx.clone()));
+            let job = if let Route::Single(p) = pending.order.route
+                && let Some(mut job) = self.background_jobs.remove(&(i, p))
+            {
+                if let Err(e) = job.follow_up(prepared, &pending) {
+                    self.background_jobs.insert((i, p), job);
+                    let s = &mut self.desk.sessions[i];
+                    s.finish(false);
+                    s.queue.push_front(pending);
+                    s.note(e.to_string(), true);
+                    self.save_now();
+                    continue;
+                }
+                job
+            } else {
+                Job::start(prepared, ctx.clone())
+            };
+            self.jobs.insert(i, job);
             ctx.request_repaint();
         }
     }
     fn timers(&mut self, ctx: &Context) {
+        if self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
         if Instant::now() >= self.setup.next_poll {
             for p in BOTH {
                 self.inspect(p, false, ctx);
@@ -841,7 +925,11 @@ impl App {
                     a.enabled = false;
                     continue;
                 };
-                let result = if s.paused || s.interrupted || !s.queue.is_empty() {
+                let result = if s.paused
+                    || s.interrupted
+                    || !s.queue.is_empty()
+                    || s.background.contains(&true)
+                {
                     "Skipped · session busy or paused".to_owned()
                 } else if a
                     .task
@@ -908,6 +996,7 @@ impl App {
     }
     fn ready_to_exit(&self) -> bool {
         self.jobs.is_empty()
+            && self.background_jobs.is_empty()
             && self.explorer.values().all(|ex| ex.saving.is_empty())
             && self.paint.busy == 0
             && !self.setup.updating.contains(&true)
