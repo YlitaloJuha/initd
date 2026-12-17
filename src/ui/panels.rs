@@ -3,6 +3,12 @@ use super::*;
 impl App {
     pub(super) fn frame(&mut self, ctx: &Context) {
         let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
+        #[cfg(any(windows, target_os = "macos"))]
+        if keys {
+            self.dock.shortcuts(ctx);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        let keys = keys && !terminal::focused(ctx) && !self.dock.writing(ctx);
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::U)) {
             self.dialog = Dialog::Stats;
         }
@@ -13,6 +19,7 @@ impl App {
             self.toggle_workspace(ctx);
         }
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O)) {
+            self.show_tab(ctx, Tab::Files);
             self.pick(ctx);
         }
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::L)) {
@@ -21,12 +28,28 @@ impl App {
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
             self.open_palette();
         }
-        if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Num1)) {
-            self.show_tab(ctx, Tab::Files);
+        if keys {
+            #[cfg(any(windows, target_os = "macos"))]
+            self.dock.tool_shortcuts(ctx);
+            for (key, tab) in [
+                (Key::Num1, Tab::Files),
+                (Key::Num2, Tab::Changes),
+                (Key::Num3, Tab::Sessions),
+            ] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                    self.show_tab(ctx, tab);
+                }
+            }
         }
         if self.focus_prompt {
             self.hide_chat = false;
         }
+        hints::begin(
+            ctx,
+            self.dialog == Dialog::None && self.paint.editor.is_none(),
+            keys,
+        );
+        self.session_tabs(ctx);
         self.toolbar(ctx);
         self.status(ctx);
         if !self.notice.is_empty() {
@@ -49,7 +72,19 @@ impl App {
         let editor = self.explorer[&idx].active.is_some() && !self.hide_editor && !focus;
         let wide = ctx.content_rect().width() >= 1060.;
         let sidebar = self.sidebar && !focus && (!editor || wide || self.hide_chat);
+        #[cfg(not(any(windows, target_os = "macos")))]
         self.tools(ctx, sidebar, editor);
+        #[cfg(any(windows, target_os = "macos"))]
+        let (sidebar, editor) = {
+            let (visible, _) = self.dock.layout(sidebar, editor, self.hide_chat);
+            self.tools(ctx, visible, editor);
+            self.side_panel(ctx);
+            if self.desk.active != idx {
+                ctx.request_discard("Switched session");
+                return;
+            }
+            self.dock.layout(sidebar, editor, self.hide_chat)
+        };
         if sidebar {
             let max_sidebar = if editor && !self.hide_chat {
                 (ctx.available_rect().width() - 670.).clamp(210., 410.)
@@ -65,6 +100,10 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(5, 0)),
                 )
                 .show(ctx, |ui| self.sidebar(ui, ctx));
+            if self.desk.active != idx {
+                ctx.request_discard("Switched session");
+                return;
+            }
         }
         if editor {
             if !self.hide_chat {
@@ -74,7 +113,7 @@ impl App {
                     .width_range(335.0..=(room - 290.).max(335.))
                     .default_width(width)
                     .frame(Frame::new().fill(CANVAS))
-                    .show(ctx, |ui| self.chat(ui, ctx));
+                    .show(ctx, |ui| self.chat(ui, ctx, sidebar));
             }
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(CANVAS))
@@ -82,10 +121,18 @@ impl App {
         } else {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(CANVAS))
-                .show(ctx, |ui| self.chat(ui, ctx));
+                .show(ctx, |ui| self.chat(ui, ctx, sidebar));
         }
     }
     fn toggle_workspace(&mut self, ctx: &Context) {
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.dock.open {
+            let editor = self.explorer[&self.desk.active].active.is_some() && !self.hide_editor;
+            if !self.dock.layout(self.sidebar, editor, self.hide_chat).0 {
+                self.show_tab(ctx, self.tab);
+                return;
+            }
+        }
         if let Some(job) = self.jobs.get_mut(&self.desk.active)
             && job.focus_review
             && job.review.is_some()
@@ -105,47 +152,105 @@ impl App {
             self.sidebar = !self.sidebar;
         }
     }
-    pub(super) fn pick(&mut self, ctx: &Context) {
-        if let Some(paths) = rfd::FileDialog::new()
-            .set_title("Choose working folders")
-            .pick_folders()
-        {
+    fn pick(&mut self, ctx: &Context) {
+        let title = if self.folders_locked(self.desk.active) {
+            "Choose folders for a new session"
+        } else {
+            "Choose folders for this session"
+        };
+        if let Some(paths) = rfd::FileDialog::new().set_title(title).pick_folders() {
             self.add_folders(paths, ctx);
         }
     }
+
+    pub(super) fn remove_folder(&mut self, ctx: &Context, root: &Path) {
+        let idx = self.desk.active;
+        if self.folders_locked(idx) {
+            self.notice = "Start a new session to use different folders.".into();
+            return;
+        }
+        let Some(n) = self.desk.session().folders.iter().position(|p| p == root) else {
+            return;
+        };
+        let ex = self.explorer.get_mut(&idx).unwrap();
+        if ex.saving.iter().any(|p| p.starts_with(root))
+            || ex
+                .docs
+                .iter()
+                .any(|doc| doc.path.starts_with(root) && doc.dirty())
+        {
+            self.notice = "Save or close unsaved files before removing a folder.".into();
+            return;
+        }
+        let active = ex
+            .active
+            .and_then(|i| ex.docs.get(i))
+            .map(|d| d.path.clone());
+        ex.docs.retain(|d| !d.path.starts_with(root));
+        ex.active = ex
+            .docs
+            .iter()
+            .position(|d| Some(&d.path) == active.as_ref())
+            .or_else(|| ex.docs.len().checked_sub(1));
+        ex.close_dirty = None;
+        ex.stale.retain(|p| !p.starts_with(root));
+        ex.pages.retain(|p, _| !p.starts_with(root));
+        ex.workspace = Workspace::default();
+        ex.repo = 0;
+        if ex.active.is_none() {
+            self.hide_chat = false;
+        }
+        let session = self.desk.session_mut();
+        let removed = session.folders.remove(n);
+        session
+            .draft
+            .references
+            .retain(|(_, p)| !p.starts_with(&removed));
+        self.refresh(ctx, idx);
+        self.changed(ctx);
+        ctx.request_discard("Updated session folders");
+    }
+
     fn sidebar(&mut self, ui: &mut Ui, ctx: &Context) {
         let index = self.desk.active;
         let heading = match self.tab {
-            Tab::Sessions => "Sessions".to_owned(),
-            Tab::Files => self
-                .desk
-                .session()
-                .folders
-                .first()
-                .map_or_else(|| "Files".into(), |d| file_name(d)),
-            Tab::Changes => "Git changes".to_owned(),
-            Tab::Agents => "Agents".to_owned(),
-            Tab::Media => "Files and media".to_owned(),
+            Tab::Sessions => "Sessions",
+            Tab::Files => "Files",
+            Tab::Changes => "Git changes",
+            Tab::Agents => "Agents",
+            Tab::Media => "Files and media",
         };
+        let project_view = matches!(self.tab, Tab::Files | Tab::Changes);
+        let empty = self.desk.session().folders.is_empty();
+        let locked = project_view && self.folders_locked(index);
         ui.spacing_mut().item_spacing.y = 0.;
         ui.horizontal(|ui| {
             ui.set_height(25.);
             ui.add_space(3.);
             ui.label(
-                RichText::new(chrome::short(&heading, 17).to_uppercase())
+                RichText::new(heading.to_uppercase())
                     .family(bold())
                     .size(11.),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 1.;
-                if matches!(self.tab, Tab::Files | Tab::Changes) {
+                if project_view && !empty {
                     if Icon::Refresh
                         .button(ui, 22., false, "Refresh folders and changes")
                         .clicked()
                     {
                         self.refresh(ctx, index);
                     }
-                    if Icon::Add.button(ui, 22., false, "Choose folders").clicked() {
+                    let add = if locked {
+                        "Choose folders for a new session"
+                    } else {
+                        "Add folders to this session"
+                    };
+                    if Icon::Add
+                        .button(ui, 22., false, &format!("{add} · {}", shortcut("O")))
+                        .hint("O")
+                        .clicked()
+                    {
                         self.pick(ctx);
                     }
                     if Icon::Globe
@@ -161,79 +266,162 @@ impl App {
                 }
             });
         });
-        ui.spacing_mut().item_spacing.y = if matches!(self.tab, Tab::Files | Tab::Changes) {
-            0.
-        } else {
-            4.
-        };
+        if self.desk.active != index {
+            return;
+        }
+        if project_view && empty {
+            ui.add_space(10.);
+            ui.spacing_mut().item_spacing.y = 7.;
+            let size = [ui.available_width(), 31.];
+            if ui
+                .add_sized(size, primary("Choose folders…"))
+                .hint("O")
+                .on_hover_text(shortcut("O"))
+                .clicked()
+            {
+                self.pick(ctx);
+            }
+            if ui
+                .add_sized(size, Button::new("Clone from GitHub…"))
+                .clicked()
+            {
+                self.dialog = Dialog::GitHub;
+            }
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = if project_view { 0. } else { 4. };
         let mut open = None;
         let mut switch = None;
         let mut list = vec![];
+        let mut root = None;
+        if project_view {
+            let state = self.explorer.get_mut(&index).unwrap();
+            let mut remove = None;
+            let dir = workspace_root(ui, state, self.tab, locked, &mut remove);
+            if let Some(path) = remove {
+                self.remove_folder(ctx, &path);
+                return;
+            }
+            let Some(dir) = dir else {
+                return;
+            };
+            if self.tab == Tab::Changes
+                && let Some(commit) = self.commits.panel(ui, &dir, (index, state.generation))
+            {
+                self.commit = Some(commit);
+                self.dialog = Dialog::Commit;
+            }
+            root = Some(dir);
+        }
         ScrollArea::vertical()
-            .id_salt(("side", index, self.tab as u8))
+            .id_salt(("side", index, self.tab as u8, &root))
             .auto_shrink([false, false])
             .show(ui, |ui| match self.tab {
                 Tab::Sessions => {
+                    use egui::{Align2, FontId, Sense, vec2};
+
+                    // Repeated sessions for the same project don't need a qualifier.
+                    let mut roots = HashMap::<_, HashSet<&Path>>::new();
+                    for dir in self.desk.sessions.iter().flat_map(|s| &s.folders) {
+                        roots.entry(dir.file_name()).or_default().insert(dir);
+                    }
+                    let project = |dir: &Path| {
+                        let peers = &roots[&dir.file_name()];
+                        for parent in dir.ancestors().skip(1) {
+                            let suffix = dir.strip_prefix(parent).unwrap_or(dir);
+                            if !peers.iter().any(|&p| p != dir && p.ends_with(suffix)) {
+                                return suffix.display().to_string();
+                            }
+                        }
+                        dir.display().to_string()
+                    };
                     for (i, s) in self.desk.sessions.iter().enumerate().rev() {
                         let selected = i == index;
-                        let status = if self
+                        let (status, status_ink) = if self
                             .session_jobs(i)
                             .any(|job| job.sides.iter().any(|side| !side.requests.is_empty()))
                         {
-                            "Needs you"
+                            ("Needs you", WARN)
                         } else if let Some(job) = self.jobs.get(&i) {
                             if job.review.is_some() {
-                                "Review"
+                                ("Review", WARN)
                             } else {
-                                "Working"
+                                ("Working", GOOD)
                             }
                         } else if s.background.contains(&true) {
-                            "Background"
+                            ("Background", GOOD)
                         } else if s.paused {
-                            "Paused"
+                            ("Paused", MUTED)
                         } else {
-                            s.order.route.name()
+                            (s.order.route.name(), MUTED)
                         };
-                        let name = s
-                            .folders
-                            .first()
-                            .map(|d| file_name(d))
-                            .unwrap_or_else(|| "Choose folders".into());
-                        let suffix = if s.folders.len() > 1 {
-                            format!(" +{}", s.folders.len() - 1)
-                        } else {
-                            String::new()
+                        let names = match s.folders.as_slice() {
+                            [] => "No folders".into(),
+                            [one] => project(one),
+                            [first, second, ..] => {
+                                format!("{} · {}", project(first), project(second))
+                            }
                         };
-                        let title = s.name();
-                        let text = egui::WidgetText::from(RichText::new(title).color(FG).strong());
-                        let mut clicked = false;
-                        let response = Frame::new()
-                            .inner_margin(6)
-                            .fill(if selected {
-                                SELECT
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .corner_radius(7)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                clicked = ui
-                                    .add(egui::Button::new(text).frame(false).truncate())
-                                    .clicked();
-                                ui.add(
-                                    egui::Label::new(label(format!(
-                                        "{name}{suffix}   ·   {status}"
-                                    )))
-                                    .truncate(),
+                        let (r, response) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::click());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                response.enabled(),
+                                selected,
+                                format!("{} · {names} · {status}", s.name()),
+                            )
+                        });
+                        let response = response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_ui(|ui| {
+                                ui.strong(s.name());
+                                for dir in &s.folders {
+                                    ui.label(dir.display().to_string());
+                                }
+                            });
+                        if ui.is_rect_visible(r) {
+                            let p = ui.painter();
+                            if selected || response.hovered() || response.has_focus() {
+                                p.rect_filled(r, 7., if selected { SELECT } else { HOVER });
+                            }
+                            let mut top = r.shrink2(vec2(8., 5.));
+                            let mut bottom = top;
+                            top.max.y = r.center().y;
+                            bottom.min.y = r.center().y;
+                            let small = FontId::proportional(11.5);
+                            let badge = p.text(
+                                top.right_center(),
+                                Align2::RIGHT_CENTER,
+                                status,
+                                small.clone(),
+                                status_ink,
+                            );
+                            top.max.x = badge.left() - 8.;
+                            chrome::line(p, top, s.name(), FontId::new(13., bold()), FG);
+                            let ink = if selected { BLUE } else { MUTED };
+                            Icon::Folder.draw(p, bottom.left_center() + vec2(6., 0.), 13., ink);
+                            bottom.min.x += 17.;
+                            if s.folders.len() > 1 {
+                                let count = format!("{} folders", s.folders.len());
+                                let badge = p.text(
+                                    bottom.right_center(),
+                                    Align2::RIGHT_CENTER,
+                                    count,
+                                    small,
+                                    MUTED,
                                 );
-                            })
-                            .response
-                            .interact(egui::Sense::click());
-                        if response.clicked() || clicked {
+                                bottom.max.x = badge.left() - 8.;
+                            }
+                            chrome::line(p, bottom, &names, FontId::proportional(12.), ink);
+                        }
+                        if response.clicked() {
                             switch = Some(i);
                         }
                         response.context_menu(|ui| {
-                            if ui.button("New session with same folders").clicked() {
+                            if !s.folders.is_empty()
+                                && ui.button("New session with same folders").clicked()
+                            {
                                 switch = Some(i);
                                 ui.data_mut(|d| d.insert_temp(egui::Id::new("same"), true));
                                 ui.close();
@@ -242,82 +430,9 @@ impl App {
                     }
                 }
                 Tab::Files | Tab::Changes => {
-                    let state = self.explorer.get_mut(&index).unwrap();
-                    if state.loading {
-                        ui.label(label("Reading folders…"));
-                    }
+                    let state = &self.explorer[&index];
                     let ws = &state.workspace;
-                    if ws.truncated {
-                        ui.colored_label(WARN, "Partial scan. Open a smaller folder to see more.");
-                    }
-                    let roots = ws.tabs();
-                    if roots.is_empty() {
-                        ui.label(label("Choose a folder or clone a repository."));
-                        return;
-                    }
-                    if self.tab == Tab::Changes && ws.repos.is_empty() {
-                        ui.label(label("No Git repositories found."));
-                        return;
-                    }
-                    if self.tab == Tab::Changes
-                        && !ws
-                            .repos
-                            .iter()
-                            .any(|r| Some(&r.root) == roots.get(state.repo))
-                    {
-                        state.repo = roots
-                            .iter()
-                            .position(|d| *d == ws.repos[0].root)
-                            .unwrap_or(0);
-                    }
-                    if roots.len() > 1 {
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, dir) in roots.iter().enumerate() {
-                                let repo = ws.repos.iter().find(|r| r.root == *dir);
-                                if self.tab == Tab::Changes && repo.is_none() {
-                                    continue;
-                                }
-                                let mut name = file_name(dir);
-                                if roots
-                                    .iter()
-                                    .any(|d| d != dir && d.file_name() == dir.file_name())
-                                    && let Some(parent) = dir.parent()
-                                {
-                                    name = format!("{}/{}", file_name(parent), name);
-                                }
-                                if let Some(r) = repo
-                                    && r.changes.count > 0
-                                {
-                                    name.push_str(&format!("  {}", r.changes.count))
-                                }
-                                let button = chrome::control(
-                                    ui,
-                                    Some(Icon::Folder),
-                                    &chrome::short(&name, 21),
-                                    if state.repo == i { FG } else { MUTED },
-                                    false,
-                                    egui::FontId::proportional(12.5),
-                                )
-                                .on_hover_text(dir.display().to_string());
-                                if button.clicked() {
-                                    state.repo = i;
-                                }
-                                if state.repo == i {
-                                    let r = button.rect;
-                                    ui.painter().hline(
-                                        r.x_range(),
-                                        r.bottom(),
-                                        Stroke::new(1_f32, ACCENT),
-                                    );
-                                }
-                            }
-                        });
-                        ui.separator();
-                    }
-                    let Some(dir) = roots.get(state.repo) else {
-                        state.repo = 0;
-                        return;
-                    };
+                    let Some(dir) = root.as_ref() else { return };
                     let selected = state
                         .active
                         .and_then(|i| state.docs.get(i))
@@ -345,6 +460,22 @@ impl App {
                 Tab::Agents => switch = self.agents(ui, index),
                 Tab::Media => {
                     let s = self.desk.session();
+                    let draft = s.draft.inputs();
+                    if !draft.is_empty() {
+                        egui::CollapsingHeader::new(format!("Draft   {}", draft.len()))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for path in &draft {
+                                    if ui
+                                        .button(file_name(path))
+                                        .on_hover_text(path.display().to_string())
+                                        .clicked()
+                                    {
+                                        open = Some(path.clone());
+                                    }
+                                }
+                            });
+                    }
                     for input in [true, false] {
                         let files = s
                             .history
@@ -451,6 +582,136 @@ impl App {
         });
     }
 }
+fn workspace_root(
+    ui: &mut Ui,
+    state: &mut Explorer,
+    tab: Tab,
+    locked: bool,
+    remove: &mut Option<PathBuf>,
+) -> Option<PathBuf> {
+    use egui::{Align2, FontId, Rect, Sense, vec2};
+    let ws = &state.workspace;
+    if state.loading {
+        ui.label(label("Reading folders…"));
+    }
+    if ws.truncated {
+        ui.colored_label(WARN, "Partial scan. Open a smaller folder to see more.");
+    }
+    let roots = ws.tabs();
+    if roots.is_empty() {
+        if !state.loading {
+            ui.label(label("Choose a folder or clone a repository."));
+        }
+        return None;
+    }
+    let visible: Vec<_> = roots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, dir)| {
+            let repo = ws.repos.iter().find(|r| r.root == *dir);
+            (tab == Tab::Files || repo.is_some()).then_some((i, dir, repo))
+        })
+        .collect();
+    let Some((first, _, _)) = visible.first() else {
+        ui.label(label("No Git repositories found."));
+        return None;
+    };
+    if !visible.iter().any(|(i, _, _)| *i == state.repo) {
+        state.repo = *first;
+    }
+    if tab == Tab::Files || roots.len() > 1 {
+        let height = (ui.available_height() * 0.3).clamp(50., 175.);
+        ScrollArea::vertical()
+            .id_salt(("workspace roots", tab as u8))
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show_rows(ui, 25., visible.len(), |ui, rows| {
+                for &(i, dir, repo) in &visible[rows] {
+                    let mut name = file_name(dir);
+                    if roots
+                        .iter()
+                        .any(|d| d != dir && d.file_name() == dir.file_name())
+                        && let Some(parent) = dir.parent()
+                    {
+                        name = format!("{}/{}", file_name(parent), name);
+                    }
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 25.), Sense::hover());
+                    let mut target = r;
+                    let removable = tab == Tab::Files && !locked && ws.roots.contains(dir);
+                    if removable {
+                        target.max.x -= 24.;
+                    }
+                    let resp = ui.interact(target, ui.id().with(("root", dir)), Sense::click());
+                    let resp = art::named(resp, &name).on_hover_text(dir.display().to_string());
+                    if resp.clicked() {
+                        state.repo = i;
+                    }
+                    let active = state.repo == i;
+                    let color = if active { FG } else { MUTED };
+                    let p = ui.painter();
+                    if active || resp.hovered() || resp.has_focus() {
+                        p.rect_filled(
+                            r.shrink2(vec2(0., 1.)),
+                            4.,
+                            if active { SELECT } else { HOVER },
+                        );
+                    }
+                    if active {
+                        p.rect_filled(
+                            Rect::from_min_size(r.min + vec2(0., 4.), vec2(2., 17.)),
+                            1.,
+                            ACCENT,
+                        );
+                    }
+                    Icon::Folder.draw(p, r.left_center() + vec2(16., 0.), 15., color);
+                    if removable {
+                        let close = Rect::from_center_size(
+                            r.right_center() - vec2(12., 0.),
+                            vec2(20., 20.),
+                        );
+                        let dismiss = ui.interact(close, resp.id.with("remove"), Sense::click());
+                        if dismiss.hovered() || dismiss.has_focus() {
+                            p.rect_filled(close, 4., BORDER);
+                        }
+                        Icon::Close.draw(
+                            p,
+                            close.center(),
+                            12.,
+                            if dismiss.hovered() { FG } else { FAINT },
+                        );
+                        if art::named(dismiss, "Remove folder from this session").clicked() {
+                            *remove = Some(dir.clone());
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Remove from session").clicked() {
+                                *remove = Some(dir.clone());
+                                ui.close();
+                            }
+                        });
+                    }
+                    let mut text = target.shrink2(vec2(8., 0.));
+                    text.min.x = r.left() + 29.;
+                    if let Some(repo) = repo
+                        && repo.changes.count > 0
+                    {
+                        let count = p.text(
+                            text.right_center(),
+                            Align2::RIGHT_CENTER,
+                            repo.changes.count.to_string(),
+                            FontId::monospace(11.5),
+                            color,
+                        );
+                        text.max.x = count.left() - 8.;
+                    }
+                    chrome::line(p, text, &name, FontId::proportional(13.), color);
+                }
+            });
+        ui.separator();
+    }
+    roots.into_iter().nth(state.repo)
+}
+
 fn more_rows(ui: &mut Ui, key: egui::Id, shown: usize, total: usize) {
     if shown < total
         && ui
@@ -473,7 +734,10 @@ impl Tree<'_> {
     fn folder(&mut self, ui: &mut Ui, dir: &Path, depth: usize) {
         let Some(nodes) = self.ws.children.get(dir) else {
             self.list.push(dir.to_owned());
-            ui.label(label("Loading…"));
+            ui.horizontal(|ui| {
+                Flick::busy(ui);
+                ui.label(label("Loading…"));
+            });
             return;
         };
         if nodes.is_empty() {

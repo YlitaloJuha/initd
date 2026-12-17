@@ -1,0 +1,572 @@
+//! Shared desktop side panel. Tabs keep their native resources when hidden.
+//! A browser grant belongs to one visible tab and one main conversation.
+mod annotation;
+mod browser;
+mod launcher;
+use super::*;
+use crate::browser_tools::Bridge;
+use browser::Browser;
+use egui::{Align, FontId, Layout, Rect, Sense, vec2};
+
+// Keep reply text literal. Only an explicit click opens a page, and code
+// samples and embedded credentials are never treated as navigation actions.
+pub(super) fn reply_links(text: &str) -> Vec<url::Url> {
+    let mut links = Vec::new();
+    if !text.contains("://") {
+        return links;
+    }
+    for token in text
+        .split("\x60\x60\x60")
+        .step_by(2)
+        .flat_map(|part| part.split(|c: char| c.is_whitespace() || "<>()[]\"'\x60".contains(c)))
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .take(15)
+    {
+        if token.len() <= 4096
+            && let Ok(url) = url::Url::parse(token.trim_end_matches(['.', ',', ';', ':']))
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !links.contains(&url)
+        {
+            links.push(url);
+            if links.len() == 5 {
+                break;
+            }
+        }
+    }
+    links
+}
+
+#[derive(Default)]
+pub(super) struct Dock {
+    owner: Option<usize>,
+    pub(super) open: bool,
+    pub(super) native_parent: isize,
+    main_width: f32,
+    panes: Vec<Pane>,
+    selected: usize,
+    split: f32,
+    grant: Option<Grant>,
+    pending: Option<(Launch, String)>,
+}
+struct Grant {
+    session: String,
+    tab: u64,
+    bridge: Bridge,
+}
+#[derive(Default)]
+struct Pane {
+    tabs: Vec<Tool>,
+    active: usize,
+}
+struct Tool {
+    id: u64,
+    kind: Kind,
+}
+enum Kind {
+    Launcher(launcher::Launcher),
+    Browser(Box<Browser>),
+    Terminal(Box<terminal::Terminal>),
+    Notes(String),
+    Chat(usize),
+}
+#[derive(Clone, Copy)]
+pub(super) enum Launch {
+    New,
+    Browser,
+    Terminal,
+    Notes,
+    Chat,
+}
+enum Action {
+    Activate(usize),
+    Close,
+    Add,
+    Split,
+    Replace(Launch, String),
+    Hide,
+}
+impl Tool {
+    fn title(&self) -> (Icon, &str) {
+        match &self.kind {
+            Kind::Launcher(_) => (Icon::Add, "New tab"),
+            Kind::Browser(b) => (Icon::Globe, b.title()),
+            Kind::Terminal(_) => (Icon::Terminal, "Terminal"),
+            Kind::Notes(_) => (Icon::File, "Notes"),
+            Kind::Chat(_) => (Icon::Chat, "Side chat"),
+        }
+    }
+    fn browser(&mut self) -> Option<&mut Browser> {
+        match &mut self.kind {
+            Kind::Browser(b) => Some(b),
+            _ => None,
+        }
+    }
+}
+impl Dock {
+    pub(super) fn for_session(index: usize) -> Self {
+        Self {
+            owner: Some(index),
+            ..Self::default()
+        }
+    }
+    // Keep the command strip in sync with what actually fit on the previous
+    // frame. Clicking a collapsed tool must still bring that tool into view.
+    pub(super) fn fits(&self, minimum: f32) -> bool {
+        !self.open || self.main_width == 0. || self.main_width >= minimum
+    }
+
+    pub(super) fn layout(&self, sidebar: bool, editor: bool, hide_chat: bool) -> (bool, bool) {
+        let editor = editor && (hide_chat || self.fits(655.));
+        let sidebar = sidebar && self.fits(if editor && !hide_chat { 890. } else { 595. });
+        (sidebar, editor)
+    }
+
+    pub(super) fn toggle(&mut self) {
+        self.open = !self.open;
+        if !self.open {
+            self.grant = None;
+        }
+    }
+    pub(super) fn launch(&mut self, what: Launch) {
+        self.open = true;
+        self.pending = Some((what, String::new()));
+    }
+    pub(super) fn open_url(&mut self, address: String) {
+        self.open = true;
+        self.pending = Some((Launch::Browser, address));
+    }
+    pub(super) fn shortcuts(&mut self, ctx: &Context) {
+        use egui::Modifiers as M;
+        if ctx.input_mut(|i| i.consume_key(M::COMMAND | M::SHIFT, Key::B)) {
+            self.toggle();
+        } else if ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::T)) {
+            self.launch(Launch::New);
+        } else if ctx.input_mut(|i| {
+            i.consume_key(M::COMMAND, Key::Backtick)
+                || (cfg!(target_os = "macos") && i.consume_key(M::CTRL, Key::Backtick))
+        }) {
+            self.launch(Launch::Terminal);
+        } else if self.open && (cfg!(target_os = "macos") || !terminal::focused(ctx)) {
+            if ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::W)) {
+                self.close(self.selected);
+            } else if let Some(b) = self
+                .panes
+                .get_mut(self.selected)
+                .and_then(|p| p.tabs.get_mut(p.active))
+                .and_then(Tool::browser)
+                && ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::L))
+            {
+                b.focus_address();
+            }
+        }
+    }
+    fn active_kind(&self) -> Option<&Kind> {
+        let p = self.panes.get(self.selected)?;
+        Some(&p.tabs.get(p.active)?.kind)
+    }
+    pub(super) fn browser_selected(&self) -> bool {
+        self.open && matches!(self.active_kind(), Some(Kind::Browser(_)))
+    }
+    pub(super) fn tool_shortcuts(&mut self, ctx: &Context) {
+        for (key, _, _, what) in launcher::TOOLS {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                self.launch(what);
+                break;
+            }
+        }
+    }
+    pub(super) fn writing(&self, ctx: &Context) -> bool {
+        self.open
+            && self.panes.iter().any(|p| {
+                p.tabs.get(p.active).is_some_and(|t| {
+                    !matches!(t.kind, Kind::Launcher(_))
+                        && ctx.memory(|m| {
+                            m.has_focus(edit_id(t.id)) || m.has_focus(edit_id(t.id).with("comment"))
+                        })
+                })
+            })
+    }
+    fn add(&mut self, pane: usize, pos: Option<usize>, kind: Kind) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let tool = Tool {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            kind,
+        };
+        if self.panes.len() == pane {
+            self.panes.push(Pane::default());
+        }
+        let p = &mut self.panes[pane];
+        if let Some(i) = pos {
+            p.tabs[i] = tool;
+            p.active = i;
+        } else {
+            p.active = p.tabs.len();
+            p.tabs.push(tool);
+        }
+        self.selected = pane;
+    }
+    fn close(&mut self, pane: usize) {
+        let Some(p) = self.panes.get_mut(pane) else {
+            return;
+        };
+        p.tabs.remove(p.active);
+        p.active = p.active.min(p.tabs.len().saturating_sub(1));
+        if p.tabs.is_empty() {
+            self.panes.remove(pane);
+            self.selected = 0;
+            self.open = !self.panes.is_empty();
+        }
+    }
+    fn create(
+        &mut self,
+        app: &mut App,
+        ctx: &Context,
+        pane: usize,
+        what: Launch,
+        value: String,
+        replace: bool,
+    ) {
+        let kind = match what {
+            Launch::New => Kind::Launcher(launcher::Launcher::new()),
+            Launch::Browser => Kind::Browser(Box::new(Browser::new(value))),
+            Launch::Terminal => {
+                let cwd = app
+                    .desk
+                    .session()
+                    .folders
+                    .first()
+                    .cloned()
+                    .or_else(std::env::home_dir)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                Kind::Terminal(Box::new(terminal::Terminal::new(&cwd)))
+            }
+            Launch::Notes => Kind::Notes(String::new()),
+            Launch::Chat => {
+                if app.desk.session().folders.is_empty() {
+                    app.notice = "Choose a working folder before opening a side chat.".into();
+                    return;
+                }
+                let index = app.desk.active;
+                app.desk.new_session(true);
+                let child = app.desk.active;
+                if app.desk.session().order.route == Route::Duet {
+                    app.desk.session_mut().order.route = Route::Single(Provider::Codex);
+                }
+                app.desk.active = index;
+                app.changed(ctx);
+                Kind::Chat(child)
+            }
+        };
+        let pos = replace.then(|| self.panes[pane].active);
+        self.add(pane, pos, kind);
+        app.focus_prompt = false;
+        ctx.request_repaint();
+    }
+    fn act(&mut self, app: &mut App, ctx: &Context, n: usize, action: Action) {
+        match action {
+            Action::Activate(i) => {
+                self.panes[n].active = i;
+                self.selected = n;
+            }
+            Action::Close => self.close(n),
+            Action::Add => self.create(app, ctx, n, Launch::New, String::new(), false),
+            Action::Replace(what, v) => self.create(app, ctx, n, what, v, true),
+            Action::Hide => self.toggle(),
+            Action::Split if self.panes.len() == 1 => {
+                self.split = 0.5;
+                self.create(app, ctx, 1, Launch::New, String::new(), false);
+            }
+            Action::Split => {
+                let bottom = self.panes.remove(1);
+                if n == 1 {
+                    self.panes[0].active = self.panes[0].tabs.len() + bottom.active;
+                }
+                self.panes[0].tabs.extend(bottom.tabs);
+                self.selected = 0;
+            }
+        }
+        ctx.request_repaint();
+    }
+    fn draw(&mut self, app: &mut App, ctx: &Context, ui: &mut Ui) {
+        // Child UIs do not allocate space in their parent. Retain the width
+        // negotiated by SidePanel, including the user's drag.
+        ui.set_min_size(ui.available_size());
+        let whole = ui.available_rect_before_wrap();
+        let split = self.panes.len() == 2;
+        let mut areas = [whole; 2];
+        if split {
+            let min = (166. / whole.height().max(1.)).min(0.48);
+            let mut y = whole.top() + whole.height() * self.split.clamp(min, 1. - min);
+            let bar =
+                Rect::from_center_size(egui::pos2(whole.center().x, y), vec2(whole.width(), 8.));
+            let drag = ui
+                .interact(bar, ui.id().with("divider"), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+            if drag.dragged()
+                && let Some(p) = drag.interact_pointer_pos()
+            {
+                self.split = ((p.y - whole.top()) / whole.height()).clamp(min, 1. - min);
+                y = whole.top() + whole.height() * self.split;
+            }
+            let ink = if drag.hovered() || drag.dragged() {
+                ACCENT
+            } else {
+                BORDER
+            };
+            ui.painter()
+                .hline(whole.x_range(), y, Stroke::new(1_f32, ink));
+            ui.painter().rect_filled(
+                Rect::from_center_size(egui::pos2(whole.center().x, y), vec2(34., 3.)),
+                2.,
+                ink,
+            );
+            areas[0].max.y = y - 4.;
+            areas[1].min.y = y + 4.;
+        }
+        let mut op = None;
+        for (n, p) in self.panes.iter_mut().enumerate() {
+            let area = areas[n];
+            if ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer.interact_pos().is_some_and(|p| area.contains(p))
+            }) {
+                self.selected = n;
+            }
+            let mut part = ui.new_child(egui::UiBuilder::new().id_salt(n).max_rect(area));
+            part.set_clip_rect(area.intersect(ui.clip_rect()));
+            part.spacing_mut().item_spacing.y = 0.;
+            if let Some(a) = p.header(&mut part, split, n, n == self.selected) {
+                op = Some((n, a));
+            }
+            let tool = &mut p.tabs[p.active];
+            let id = tool.id;
+            let bounds = part.available_rect_before_wrap();
+            let mut body = part.new_child(egui::UiBuilder::new().id_salt(id).max_rect(bounds));
+            body.set_clip_rect(bounds.intersect(part.clip_rect()));
+            body.spacing_mut().item_spacing = vec2(5., 5.);
+            if app.dialog != Dialog::None || app.paint.editor.is_some() {
+                body.disable();
+            }
+            let ui = &mut body;
+            let action = match &mut tool.kind {
+                Kind::Launcher(l) => l.show(ui, id, app, n == self.selected),
+                Kind::Browser(b) => b.show(
+                    ui,
+                    id,
+                    self.native_parent,
+                    app,
+                    &mut self.grant,
+                    n == self.selected,
+                ),
+                Kind::Terminal(t) => {
+                    t.show(ui);
+                    None
+                }
+                Kind::Notes(text) => {
+                    launcher::notes(ui, id, text, app);
+                    None
+                }
+                Kind::Chat(index) => {
+                    launcher::chat(ui, id, *index, app);
+                    None
+                }
+            };
+            if let Some(a) = action {
+                op = Some((n, a));
+            }
+        }
+        if let Some((n, action)) = op {
+            self.act(app, ctx, n, action);
+        }
+    }
+    // A native child sits above the GPU surface. Never let a hidden tab or a
+    // modal occlude egui, and invalidate grants before switching conversations.
+    pub(super) fn finish(&mut self, ctx: &Context, session: &str, modal: bool) {
+        let mut valid = false;
+        for p in &mut self.panes {
+            for (i, t) in p.tabs.iter_mut().enumerate() {
+                let active = self.open && i == p.active;
+                let granted = active
+                    && self
+                        .grant
+                        .as_ref()
+                        .is_some_and(|g| g.tab == t.id && g.session == session);
+                if let Some(b) = t.browser() {
+                    valid |= granted;
+                    b.finish(ctx, active && !modal, granted);
+                }
+            }
+        }
+        if !valid {
+            self.grant = None;
+        }
+    }
+}
+impl Pane {
+    fn header(&self, ui: &mut Ui, split: bool, n: usize, active_pane: bool) -> Option<Action> {
+        let mut action = None;
+        let available = ui.available_width();
+        chrome::strip(ui, |ui| {
+            let room = available - if n == 0 { 106. } else { 80. };
+            let count = self.tabs.len() as f32;
+            let width = (room / count).clamp(89., 174.);
+            egui::ScrollArea::horizontal()
+                .id_salt(("tabs", n))
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_width(room)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, t) in self.tabs.iter().enumerate() {
+                            let (icon, name) = t.title();
+                            let selected = i == self.active;
+                            let resp = chrome::tab(
+                                ui,
+                                icon,
+                                &chrome::short(name, ((width - 39.) / 7.5) as usize),
+                                selected,
+                                width,
+                            )
+                            .on_hover_text(name);
+                            if resp.clicked() {
+                                action = Some(Action::Activate(i));
+                            }
+                            if selected {
+                                let key = ui.id().with("last-active");
+                                if ui.data(|d| d.get_temp::<u64>(key)) != Some(t.id) {
+                                    resp.scroll_to_me(None);
+                                    ui.data_mut(|d| d.insert_temp(key, t.id));
+                                }
+                            }
+                        }
+                    });
+                });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if n == 0
+                    && Icon::Split
+                        .button(
+                            ui,
+                            25.,
+                            false,
+                            &format!("Hide side panel · {}", shortcut("Shift+B")),
+                        )
+                        .clicked()
+                {
+                    action = Some(Action::Hide);
+                }
+                if Icon::SplitDown
+                    .button(
+                        ui,
+                        25.,
+                        split,
+                        if split { "Merge panes" } else { "Split below" },
+                    )
+                    .clicked()
+                {
+                    action = Some(Action::Split);
+                }
+                if Icon::Add
+                    .button(ui, 25., false, &format!("New tab · {}", shortcut("T")))
+                    .panel_hint("T", active_pane)
+                    .clicked()
+                {
+                    action = Some(Action::Add);
+                }
+                if Icon::Close
+                    .button(
+                        ui,
+                        25.,
+                        false,
+                        &format!("Close current tab · {}", shortcut("W")),
+                    )
+                    .panel_hint(
+                        "W",
+                        active_pane && (cfg!(target_os = "macos") || !terminal::focused(ui.ctx())),
+                    )
+                    .clicked()
+                {
+                    action = Some(Action::Close);
+                }
+            });
+        });
+        action
+    }
+}
+fn edit_id(id: u64) -> egui::Id {
+    egui::Id::new(("side-input", id))
+}
+fn append(app: &mut App, ctx: &Context, text: &str) {
+    let draft = &mut app.desk.session_mut().draft.text;
+    if !draft.is_empty() && !draft.ends_with('\n') {
+        draft.push('\n');
+    }
+    draft.push_str(text);
+    app.focus_prompt = true;
+    app.hide_chat = false;
+    app.changed(ctx);
+}
+impl App {
+    // Hide native views and revoke the agent grant before parking a session.
+    // Terminals keep running in their original project until closed.
+    pub(super) fn switch_side_panel(&mut self, ctx: &Context) {
+        let Some(old) = self.dock.owner else { return };
+        let next = self.desk.active;
+        if next == old {
+            return;
+        }
+        let parent = self.dock.native_parent;
+        self.dock.finish(ctx, "", true);
+        let restored = self
+            .explorer
+            .entry(next)
+            .or_default()
+            .parked
+            .take()
+            .unwrap_or_else(|| Dock::for_session(next));
+        self.explorer.entry(old).or_default().parked =
+            Some(std::mem::replace(&mut self.dock, restored));
+        self.dock.native_parent = parent;
+    }
+
+    pub(super) fn side_panel(&mut self, ctx: &Context) {
+        if !self.dock.open {
+            return;
+        }
+        let mut dock = std::mem::take(&mut self.dock);
+        if dock
+            .grant
+            .as_ref()
+            .is_some_and(|g| g.session != self.desk.session().id)
+        {
+            dock.grant = None;
+        }
+        if let Some((what, value)) = dock.pending.take().or_else(|| {
+            dock.panes
+                .is_empty()
+                .then_some((Launch::New, String::new()))
+        }) {
+            let replace = !matches!(what, Launch::New)
+                && matches!(dock.active_kind(), Some(Kind::Launcher(_)));
+            dock.create(self, ctx, dock.selected, what, value, replace);
+        }
+        if dock.panes.is_empty() {
+            dock.open = false;
+            self.dock = dock;
+            return;
+        }
+        let room = ctx.available_rect().width();
+        let max = (room - 340.).max(330.);
+        egui::SidePanel::right("workbench")
+            .resizable(true)
+            .width_range(330.0..=max)
+            .default_width((room * 0.49).clamp(330., max))
+            .frame(Frame::new().fill(Color32::from_gray(23)))
+            .show(ctx, |ui| dock.draw(self, ctx, ui));
+        dock.main_width = ctx.available_rect().width();
+        self.dock = dock;
+        self.switch_side_panel(ctx);
+    }
+}

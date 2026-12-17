@@ -1,6 +1,6 @@
 [package]
 name = "initd"
-version = "0.2.0"
+version = "0.2.4"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -14,6 +14,7 @@ directories = "6"
 fs2 = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ignore = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 ruzstd = "0.9.1"
 semver = "1"
@@ -29,10 +30,25 @@ walkdir = "2"
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
 libc = "0.2"
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+portable-pty = "0.9"
+vt100 = "0.16"
+raw-window-handle = "0.6"
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSEvent", "NSResponder", "objc2-core-foundation", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL", "NSURLRequest", "NSDictionary", "NSData", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSUUID", "block2"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKFrameInfo", "WKUIDelegate", "WKSnapshotConfiguration", "WKWebsiteDataStore", "objc2-core-foundation", "block2", "objc2-app-kit"] }
+block2 = "0.6.2"
+
 [target.'cfg(windows)'.dependencies]
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "accesskit"] }
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "glow", "accesskit"] }
 wgpu = { version = "27", default-features = false, features = ["dx12", "wgsl"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
 
 [profile.release]
 lto = "thin"

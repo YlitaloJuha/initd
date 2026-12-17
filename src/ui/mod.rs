@@ -3,16 +3,27 @@ mod art;
 mod chat;
 mod chrome;
 mod palette;
-use art::{Glim, Icon};
+use art::{Flick, Icon};
 mod dialogs;
+#[cfg(any(windows, target_os = "macos"))]
+mod dock;
 mod editor;
+mod hints;
+mod history;
+use hints::KeyHint;
 mod paint;
 mod panels;
+mod session_tabs;
 mod stats;
+mod suggest;
+#[cfg(any(windows, target_os = "macos"))]
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod theme;
 mod transcript;
+#[cfg(any(windows, target_os = "macos"))]
+mod webview;
 
 use crate::{
     engine::{Job, Prepared},
@@ -23,7 +34,7 @@ use crate::{
     store::{Desk, Store},
     workspace::{self, Document, Page, Workspace},
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use chrono::{Datelike, Local};
 use eframe::egui::{
     self, Button, Color32, ComboBox, Context, Frame, Key, RichText, ScrollArea, Stroke, TextEdit,
@@ -45,16 +56,13 @@ enum Message {
     Updated(Provider, Reply<String>),
     Imported(Provider, Reply<crate::usage::history::Imported>),
     Quota(Reply<Vec<crate::usage::Window>>),
-    Feed(
-        Provider,
-        Reply<Vec<news::Item>>,
-        Reply<Option<news::Channels>>,
-    ),
+    Feed(Provider, Reply<Vec<news::Item>>),
+    Versions(Provider, Reply<Option<news::Channels>>),
     Workspace(usize, u64, Workspace),
     GitLines(usize, u64, PathBuf, workspace::LineChanges),
     Listed(usize, u64, PathBuf, Reply<Vec<workspace::Node>>),
     Github(Reply<Page>),
-    Cloned(Reply<PathBuf>),
+    Cloned(usize, Reply<PathBuf>),
     Attached(usize, Reply<PathBuf>),
     Edited(usize, usize, PathBuf, Reply<PathBuf>),
     Loaded(usize, Reply<Document>, Option<crate::locations::Location>),
@@ -77,6 +85,7 @@ enum Dialog {
     Macro(Provider, String),
     Setup,
     Stats,
+    Commit,
     Schedule,
     Updates,
     GitHub,
@@ -95,12 +104,26 @@ struct GithubView {
     query: String,
     notice: String,
 }
+#[derive(Default)]
+enum VersionCheck {
+    #[default]
+    Unchecked,
+    Checking,
+    Checked(Instant),
+    Failed(String),
+}
+impl VersionCheck {
+    fn fresh(&self) -> bool {
+        matches!(self, Self::Checked(at) if at.elapsed() < Duration::from_secs(3600))
+    }
+}
 struct Setup {
     info: [Installation; 2],
     checking: [bool; 2],
     updating: [bool; 2],
     next_poll: Instant,
     feed_busy: [bool; 2],
+    versions: [VersionCheck; 2],
     updates_note: [String; 2],
     pins_only: bool,
     desktop_only: bool,
@@ -113,6 +136,7 @@ impl Default for Setup {
             updating: [false; 2],
             next_poll: Instant::now(),
             feed_busy: [false; 2],
+            versions: Default::default(),
             updates_note: Default::default(),
             pins_only: false,
             desktop_only: false,
@@ -121,6 +145,8 @@ impl Default for Setup {
 }
 #[derive(Default)]
 struct Explorer {
+    #[cfg(any(windows, target_os = "macos"))]
+    parked: Option<dock::Dock>,
     workspace: Workspace,
     repo: usize,
     loading: bool,
@@ -149,6 +175,8 @@ struct MacroForm {
     enabled: bool,
 }
 pub struct App {
+    #[cfg(any(windows, target_os = "macos"))]
+    dock: dock::Dock,
     store: Store,
     desk: Desk,
     tx: Sender<Message>,
@@ -158,6 +186,8 @@ pub struct App {
     setup: Setup,
     palette: palette::Palette,
     stats: stats::View,
+    commits: history::View,
+    commit: Option<history::Inspection>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -172,20 +202,19 @@ pub struct App {
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
+    suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
     expand_settings: bool,
     duet_composer: bool,
 }
 impl App {
-    pub fn new(store: Store, desk: Desk) -> Self {
+    pub fn new(store: Store, mut desk: Desk) -> Self {
+        desk.show_session(desk.active);
         let (tx, rx) = mpsc::channel();
-        let tab = if desk.session().folders.is_empty() {
-            Tab::Sessions
-        } else {
-            Tab::Files
-        };
         Self {
+            #[cfg(any(windows, target_os = "macos"))]
+            dock: dock::Dock::for_session(desk.active),
             store,
             desk,
             tx,
@@ -195,8 +224,10 @@ impl App {
             setup: Setup::default(),
             palette: Default::default(),
             stats: Default::default(),
+            commits: Default::default(),
+            commit: None,
             explorer: HashMap::new(),
-            tab,
+            tab: Tab::Files,
             sidebar: true,
             github: GithubView {
                 committed: true,
@@ -215,6 +246,7 @@ impl App {
             ready_to_close: false,
             show_history: HashMap::new(),
             focus_prompt: false,
+            suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
             expand_settings: false,
@@ -273,9 +305,31 @@ impl App {
             )
         });
     }
+    fn check_versions(&mut self, p: Provider, ctx: &Context) {
+        let i = p as usize;
+        if matches!(self.setup.versions[i], VersionCheck::Checking) {
+            return;
+        }
+        let cache = self.store.dir.clone();
+        // Only reuse an ETag when this session received its matching data.
+        let cached = matches!(self.setup.versions[i], VersionCheck::Checked(_));
+        self.setup.versions[i] = VersionCheck::Checking;
+        self.background(ctx, move || {
+            Message::Versions(
+                p,
+                news::versions(p, &cache, cached).map_err(|e| format!("{e:#}")),
+            )
+        });
+    }
+    fn update_available(&self, p: Provider) -> bool {
+        let i = p as usize;
+        self.setup.versions[i].fresh()
+            && self.desk.news.channels[i].newer(&self.setup.info[i].version)
+    }
     fn feeds(&mut self, ctx: &Context) {
         for p in BOTH {
             self.inspect(p, true, ctx);
+            self.check_versions(p, ctx);
             let i = p as usize;
             if self.setup.feed_busy[i] {
                 continue;
@@ -284,12 +338,10 @@ impl App {
             self.setup.updates_note[i].clear();
             let cache = self.store.dir.clone();
             let conditional = self.desk.news.items.iter().any(|e| e.provider == p);
-            let versions_cached = !self.desk.news.channels[i].latest.is_empty();
             self.background(ctx, move || {
                 Message::Feed(
                     p,
                     news::fetch(p, &cache, conditional).map_err(|e| format!("{e:#}")),
-                    news::versions(p, &cache, versions_cached).map_err(|e| format!("{e:#}")),
                 )
             });
         }
@@ -359,10 +411,7 @@ impl App {
             return;
         }
         let s = self.desk.session();
-        let fresh = !s.history.is_empty()
-            || !s.queue.is_empty()
-            || s.interrupted
-            || self.desk.schedules.iter().any(|a| a.session == s.id);
+        let fresh = self.folders_locked(self.desk.active);
         let mut dirs = if fresh { vec![] } else { s.folders.clone() };
         dirs.append(&mut new);
         match model::folders(&dirs) {
@@ -385,7 +434,9 @@ impl App {
         }
     }
     fn activate(&mut self, ctx: &Context, i: usize) {
-        self.desk.active = i;
+        self.desk.show_session(i);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.switch_side_panel(ctx);
         self.focus_prompt = true;
         self.hide_editor = false;
         self.hide_chat = false;
@@ -423,7 +474,7 @@ impl App {
     fn new_chat(&mut self, ctx: &Context, same: bool) {
         self.desk.new_session(same);
         self.activate(ctx, self.desk.active);
-        self.tab = if same { Tab::Files } else { Tab::Sessions };
+        self.show_tab(ctx, Tab::Files);
     }
     fn messages(&mut self, ctx: &Context) {
         while let Ok(m) = self.rx.try_recv() {
@@ -451,35 +502,43 @@ impl App {
                         self.notice = "Update finished.".into();
                     }
                     self.inspect(p, true, ctx);
+                    self.check_versions(p, ctx);
                 }
-                Message::Feed(p, result, versions) => {
+                Message::Versions(p, versions) => {
+                    let i = p as usize;
+                    self.setup.versions[i] = match versions {
+                        Ok(tags) => {
+                            if let Some(tags) = tags {
+                                let seen = &self.desk.news.channels[i].latest;
+                                if &tags.latest != seen && tags.newer(&self.setup.info[i].version) {
+                                    self.desk.news.changes.insert(
+                                        0,
+                                        format!(
+                                            "{} · Newer CLI on npm · {}",
+                                            p.name(),
+                                            tags.latest
+                                        ),
+                                    );
+                                    self.desk.news.changes.truncate(12);
+                                }
+                                self.desk.news.channels[i] = tags;
+                                self.changed(ctx);
+                            }
+                            VersionCheck::Checked(Instant::now())
+                        }
+                        Err(e) => VersionCheck::Failed(e),
+                    };
+                }
+                Message::Feed(p, result) => {
                     let i = p as usize;
                     self.setup.feed_busy[i] = false;
-                    let mut errors = Vec::new();
-                    match versions {
-                        Ok(Some(tags)) => {
-                            let seen = &self.desk.news.channels[i].latest;
-                            if &tags.latest != seen && tags.newer(&self.setup.info[i].version) {
-                                self.desk.news.changes.insert(
-                                    0,
-                                    format!("{} · Newer CLI on npm · {}", p.name(), tags.latest),
-                                );
-                                self.desk.news.changes.truncate(12);
-                            }
-                            self.desk.news.channels[i] = tags;
-                            self.changed(ctx);
-                        }
-                        Ok(None) => {}
-                        Err(e) => errors.push(format!("{} versions · {e}", p.name())),
-                    }
                     match result {
                         Ok(items) => {
                             self.desk.news.merge(items);
                             self.changed(ctx);
                         }
-                        Err(e) => errors.push(format!("{} feed · {e}", p.name())),
+                        Err(e) => self.setup.updates_note[i] = format!("{} feed · {e}", p.name()),
                     }
-                    self.setup.updates_note[i] = errors.join("\n");
                 }
                 Message::Workspace(i, g, w) => {
                     if let Some(state) = self.explorer.get_mut(&i)
@@ -532,12 +591,14 @@ impl App {
                         Err(e) => self.github.notice = e,
                     }
                 }
-                Message::Cloned(result) => {
+                Message::Cloned(owner, result) => {
                     self.github.busy = false;
                     match result {
                         Ok(dir) => {
-                            self.dialog = Dialog::None;
-                            self.add_folders(vec![dir], ctx);
+                            if self.dialog == Dialog::GitHub {
+                                self.dialog = Dialog::None;
+                            }
+                            self.finish_clone(owner, dir, ctx);
                         }
                         Err(e) => self.github.notice = e,
                     }
@@ -669,6 +730,10 @@ impl App {
                                 explorer.repo = n;
                             }
                             self.hide_editor = false;
+                            #[cfg(any(windows, target_os = "macos"))]
+                            if !self.hide_chat && !self.dock.fits(655.) {
+                                self.dock.toggle();
+                            }
                             if let Some(job) = self.jobs.get_mut(&i) {
                                 job.focus_review = false;
                             }
@@ -682,11 +747,71 @@ impl App {
     fn queue(&mut self, ctx: &Context) -> Result<()> {
         let s = self.desk.session();
         let mut order = s.order.clone();
+        if let Route::Single(p) = order.route {
+            let shortcut = s.draft.text.trim().to_ascii_lowercase();
+            let replace = match shortcut.as_str() {
+                "/model" | "/effort" => {
+                    egui::Popup::open_id(ctx, egui::Id::new("composer models"));
+                    Some("")
+                }
+                "/permissions" => {
+                    egui::Popup::open_id(ctx, egui::Id::new("composer permissions"));
+                    Some("")
+                }
+                "/skills" => Some(if p == Provider::Codex { "$" } else { "/" }),
+                "/mention" if p == Provider::Codex => Some("@"),
+                _ => None,
+            };
+            if let Some(replacement) = replace {
+                self.desk.session_mut().draft.text = replacement.into();
+                self.focus_prompt = !replacement.is_empty();
+                self.notice.clear();
+                self.changed(ctx);
+                return Ok(());
+            }
+        }
         match model::command(&s.draft.text, order.route) {
             Command::Prompt => {}
             Command::Compact => {
                 ensure!(s.draft.images.is_empty(), "Remove images before compacting");
                 order.compact = true;
+            }
+            Command::Clear => {
+                ensure!(s.draft.images.is_empty(), "Remove images before clearing");
+                // A waiting or running turn may still start the conversation to clear.
+                let idle = s.queue.is_empty()
+                    && !s.interrupted
+                    && self.session_jobs(self.desk.active).next().is_none();
+                if idle && !s.has_context(order.route) {
+                    self.desk.session_mut().draft.text.clear();
+                    self.notice = "No conversation to clear yet.".into();
+                    self.changed(ctx);
+                    return Ok(());
+                }
+                order.clear = true;
+            }
+            Command::Context => {
+                ensure!(
+                    order.route != Route::Duet,
+                    "Duet starts both sides fresh. Choose Claude or Codex to see its context."
+                );
+                self.desk.session_mut().draft.text.clear();
+                self.expand_settings = true;
+                self.notice.clear();
+                self.changed(ctx);
+                return Ok(());
+            }
+            Command::Set(setting, value) => {
+                let Route::Single(p) = order.route else {
+                    bail!("Choose Claude or Codex to change its settings")
+                };
+                let i = p as usize;
+                let s = self.desk.session_mut();
+                s.order.profiles[i].set(setting, &value, &self.setup.info[i].models)?;
+                s.draft.text.clear();
+                self.notice.clear();
+                self.changed(ctx);
+                return Ok(());
             }
             Command::Terminal(name) => {
                 self.dialog = Dialog::Terminal(name);
@@ -715,6 +840,8 @@ impl App {
                     }
                     Command::New | Command::Same => self.new_chat(ctx, action == Command::Same),
                     Command::Sessions => self.show_tab(ctx, Tab::Sessions),
+                    // As the tab's own Close: the session stays under Sessions.
+                    Command::Close => self.close_tab(ctx, self.desk.active),
                     _ => {}
                 }
                 self.changed(ctx);
@@ -725,7 +852,9 @@ impl App {
             order,
             draft: s.draft.clone(),
         };
-        Prepared::from(&pending, s, &self.setup.info)?;
+        if !pending.order.clear {
+            Prepared::from(&pending, s, &self.setup.info)?;
+        }
         self.desk.session_mut().push(pending)?;
         self.desk.session_mut().draft = Draft::default();
         self.focus_prompt = true;
@@ -768,6 +897,15 @@ impl App {
         let Some(next) = s.queue.front() else {
             return false;
         };
+        if next.order.clear {
+            // A live process still owns the old conversation and would report it again.
+            return next
+                .order
+                .route
+                .providers()
+                .iter()
+                .any(|&p| s.background[p as usize] || self.background_jobs.contains_key(&(i, p)));
+        }
         match next.order.route {
             Route::Duet => s.background.contains(&true),
             Route::Single(p) => self.background_jobs.get(&(i, p)).is_some_and(|job| {
@@ -828,6 +966,15 @@ impl App {
             let Some(first) = s.queue.front() else {
                 continue;
             };
+            if first.order.clear {
+                if let Some(clear) = s.take_turn() {
+                    s.clear_context(clear.order.route);
+                    s.finish(true);
+                    self.save_now();
+                    ctx.request_repaint();
+                }
+                continue;
+            }
             if self.explorer.values().any(|ex| {
                 ex.saving
                     .iter()
@@ -870,6 +1017,7 @@ impl App {
                 questions: vec![],
                 locations: vec![],
                 input: true,
+                work: None,
                 failed: false,
             });
             if !self.save_now() {
@@ -993,6 +1141,14 @@ impl App {
         if self.dialog == Dialog::None {
             self.annotation(ctx);
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        self.dock.finish(
+            ctx,
+            &self.desk.session().id,
+            self.dialog != Dialog::None
+                || self.paint.editor.is_some()
+                || egui::Popup::is_any_open(ctx),
+        );
     }
     fn ready_to_exit(&self) -> bool {
         self.jobs.is_empty()
@@ -1010,7 +1166,20 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(window) = _frame.window_handle() {
+                self.dock.native_parent = match window.as_raw() {
+                    #[cfg(windows)]
+                    RawWindowHandle::Win32(win) => win.hwnd.get(),
+                    #[cfg(target_os = "macos")]
+                    RawWindowHandle::AppKit(mac) => mac.ns_view.as_ptr() as isize,
+                    _ => 0,
+                };
+            }
+        }
         self.render(ctx);
     }
 }

@@ -15,6 +15,8 @@ pub(super) enum Phase {
 #[derive(PartialEq, Eq)]
 pub(super) struct Binding {
     exe: PathBuf,
+    #[cfg(any(windows, target_os = "macos"))]
+    browser: Option<crate::browser_tools::Grant>,
     stamp: Fingerprint,
     folders: Vec<PathBuf>,
     profile: Profile,
@@ -34,6 +36,8 @@ impl Binding {
         profile.steering.clear();
         Some(Self {
             exe: turn.exe.clone(),
+            #[cfg(any(windows, target_os = "macos"))]
+            browser: plan.browser.clone(),
             stamp: plan.installations[p as usize].clone()?,
             folders: turn.folders.clone(),
             profile,
@@ -87,8 +91,72 @@ impl Live {
         self.targets.clear();
     }
 
-    fn take_output(&mut self, author: String, error: Option<String>, failed: bool) -> Entry {
+    pub(super) fn step(&mut self, update: StepUpdate) {
+        let known = self.steps.iter().rposition(|step| step.id == update.id);
+        let Some(i) = known.or_else(|| {
+            if update.doing.is_empty() {
+                return None;
+            }
+            // A very long turn keeps its latest steps.
+            if self.steps.len() >= 400 {
+                self.steps.remove(0);
+            }
+            self.steps.push(Step {
+                id: update.id.clone(),
+                doing: String::new(),
+                done: String::new(),
+                detail: String::new(),
+                output: String::new(),
+                failed: false,
+                shown: false,
+                started: Instant::now(),
+                took: None,
+            });
+            Some(self.steps.len() - 1)
+        }) else {
+            return;
+        };
+        let step = &mut self.steps[i];
+        if !update.doing.is_empty() {
+            step.doing = update.doing;
+            step.done = update.done;
+        }
+        if !update.detail.is_empty() {
+            step.detail = update.detail;
+        }
+        if let Some((failed, output)) = update.result
+            && step.took.is_none()
+        {
+            step.failed = failed;
+            step.output = output;
+            step.took = Some(step.started.elapsed());
+        }
+    }
+
+    // The steps move to the reply as names only. A step still open when the
+    // turn ends, as after a stop, is kept as one that did not finish.
+    fn take_work(&mut self, worked: Option<Duration>) -> Option<model::Work> {
+        let first = self.steps.first().map(|step| step.started.elapsed());
+        let secs = worked.or(first)?.as_secs();
+        let skip = self.steps.len().saturating_sub(200);
+        let steps = self.steps.drain(..).skip(skip);
+        Some(model::Work {
+            secs,
+            steps: steps
+                .map(|step| (step.failed || step.open(), step.title().to_owned()))
+                .collect(),
+        })
+    }
+
+    fn take_output(
+        &mut self,
+        author: String,
+        error: Option<String>,
+        failed: bool,
+        worked: Option<Duration>,
+    ) -> Entry {
         let mut line = Entry::output(author, std::mem::take(&mut self.answer));
+        line.work = self.take_work(worked);
         line.questions = std::mem::take(&mut self.questions);
         line.files = std::mem::take(&mut self.files);
         for location in self.locations.drain(..) {
@@ -174,14 +242,10 @@ impl Job {
         keep: bool,
     ) {
         let failed = error.is_some() || self.stopping();
+        let worked = self.started.elapsed();
         let live = &mut self.sides[p as usize];
-        live.meter.finish(
-            p,
-            &mut s.ledger,
-            false,
-            self.started.elapsed().as_millis() as u64,
-            failed,
-        );
+        live.meter
+            .finish(p, &mut s.ledger, false, worked.as_millis() as u64, failed);
         live.finished = !keep;
         s.background[p as usize] = keep;
         if keep {
@@ -194,7 +258,7 @@ impl Job {
             live.activity = error.clone().unwrap_or_else(|| "Complete".into());
         }
         live.checkpoint(s, p);
-        let mut line = live.take_output(p.name().into(), error, failed);
+        let mut line = live.take_output(p.name().into(), error, failed, Some(worked));
         if line.body.trim().is_empty() {
             line.body = if failed { "Stopped." } else { "Turn complete." }.into();
         }
@@ -237,7 +301,8 @@ impl Job {
                 error
             };
             let failed = reason.is_some() && !stopped;
-            let line = live.take_output(format!("{} · Background", p.name()), reason, failed);
+            let author = format!("{} · Background", p.name());
+            let line = live.take_output(author, reason, failed, None);
             s.history.push(line);
             if failed
                 && s.queue
@@ -265,7 +330,8 @@ impl Job {
             "In background"
         }
         .into();
-        let entry = live.take_output(format!("{} · Background", p.name()), error, failed);
+        let author = format!("{} · Background", p.name());
+        let entry = live.take_output(author, error, failed, None);
         push_report(s, entry);
     }
 

@@ -1,0 +1,179 @@
+//! Paint keycaps on top of existing controls without changing layout or hit targets.
+use super::*;
+use egui::{Align2, FontId, Id, Pos2, Rect, Response, Sense, StrokeKind, vec2};
+
+const MOD: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl"
+};
+const INK: Color32 = Color32::from_rgb(201, 222, 255);
+const FILL: Color32 = Color32::from_rgb(27, 55, 102);
+const RIM: Color32 = Color32::from_rgb(82, 133, 216);
+
+#[derive(Default, Clone, Copy)]
+struct Hints {
+    pinned: bool,
+    visible: bool,
+    workspace: bool,
+}
+
+fn id() -> Id {
+    Id::new("shortcut hints")
+}
+fn state(ctx: &Context) -> Hints {
+    ctx.data(|d| d.get_temp(id()).unwrap_or_default())
+}
+
+pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool) {
+    let (focused, held, alt) = ctx.input(|i| (i.focused, i.modifiers.command, i.modifiers.alt));
+    let available = enabled && focused && !egui::Popup::is_any_open(ctx);
+    let pinned = available
+        && state(ctx).pinned
+        && !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let visible = available && !alt && (held || pinned);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id(),
+            Hints {
+                pinned,
+                visible,
+                workspace: visible && workspace,
+            },
+        )
+    });
+}
+
+fn keycap(p: &egui::Painter, center: Pos2, key: &str, active: bool) {
+    let font = FontId::new(if key == "⌘" { 13. } else { 11.5 }, bold());
+    let (bg, rim, ink) = if active {
+        (FILL, RIM, INK)
+    } else {
+        (SURFACE, Color32::from_gray(69), MUTED)
+    };
+    let text = p.layout_no_wrap(key.to_owned(), font, ink);
+    let rect = Rect::from_center_size(center, vec2((text.size().x + 9.).max(17.), 16.));
+    p.rect_filled(rect.expand(1.), 5., CANVAS);
+    p.rect(rect, 4., bg, Stroke::new(1_f32, rim), StrokeKind::Inside);
+    p.galley(rect.center() - text.size() * 0.5, text, ink);
+}
+
+pub(super) fn badge(ctx: &Context, center: Pos2, key: &str) {
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id()));
+    keycap(&p, center, key, true);
+}
+
+pub(super) fn workspace(ctx: &Context) -> bool {
+    state(ctx).workspace
+}
+
+pub(super) fn visible(ctx: &Context) -> bool {
+    state(ctx).visible
+}
+
+pub(super) trait KeyHint {
+    fn hint(self, key: &str) -> Self;
+    #[cfg(any(windows, target_os = "macos"))]
+    fn panel_hint(self, key: &str, selected: bool) -> Self;
+}
+
+impl KeyHint for Response {
+    fn hint(self, key: &str) -> Self {
+        if self.enabled() && workspace(&self.ctx) {
+            let r = self.rect;
+            let pos = match key {
+                "O" if r.width() > 80. => r.right_center() - vec2(15., 0.),
+                "L" => r.left_bottom() + vec2(1., -2.),
+                _ => r.right_bottom() - vec2(2., 2.),
+            };
+            badge(&self.ctx, pos, key);
+        }
+        self
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn panel_hint(self, key: &str, selected: bool) -> Self {
+        if selected && self.enabled() && visible(&self.ctx) {
+            let pos = if key == "Shift+B" {
+                self.rect.center_bottom() - vec2(9., 2.)
+            } else {
+                self.rect.center_top() - vec2(0., 2.)
+            };
+            badge(&self.ctx, pos, key);
+        }
+        self
+    }
+}
+
+pub(super) fn status(ui: &mut Ui) {
+    let current = state(ui.ctx());
+    let (r, response) = ui.allocate_exact_size(vec2(137., 20.), Sense::click());
+    let response =
+        art::named(response, "Show keyboard shortcuts").on_hover_text(if current.pinned {
+            "Hide shortcut hints (Esc)".to_owned()
+        } else {
+            format!("Hold {MOD} to see shortcuts, or click to keep them visible")
+        });
+    let p = ui.painter();
+    let ink = if response.hovered() || current.visible {
+        INK
+    } else {
+        MUTED
+    };
+    let font = FontId::proportional(11.5);
+    let start = r.left_center();
+    p.text(
+        start,
+        Align2::LEFT_CENTER,
+        if current.pinned { "Hide" } else { "Hold" },
+        font.clone(),
+        ink,
+    );
+    keycap(
+        p,
+        start + vec2(43., 0.),
+        MOD,
+        current.visible || response.hovered(),
+    );
+    p.text(
+        start + vec2(63., 0.),
+        Align2::LEFT_CENTER,
+        if current.pinned {
+            "shortcuts"
+        } else {
+            "for shortcuts"
+        },
+        font,
+        ink,
+    );
+    if response.clicked() {
+        ui.data_mut(|d| {
+            d.insert_temp(
+                id(),
+                Hints {
+                    pinned: !current.pinned,
+                    ..current
+                },
+            )
+        });
+        ui.ctx().request_repaint();
+    }
+    if current.visible && ui.available_width() > 610. {
+        ui.add_space(6.);
+        if current.workspace {
+            legend(ui, "B", "Sidebar");
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            legend(ui, "T", "New tab");
+            legend(ui, "`", "Terminal");
+        }
+    }
+}
+
+fn legend(ui: &mut Ui, key: &str, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(17., 16.), Sense::hover());
+    keycap(ui.painter(), rect.center(), key, true);
+    ui.label(label(text).size(11.5));
+    ui.add_space(4.);
+}

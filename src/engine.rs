@@ -2,7 +2,7 @@ use crate::{
     duet::{Copies, Review},
     model::{self, Entry, Pending, Provider, Route, Session, Usage},
     provider::runtime::{Control, Report, Target},
-    provider::{Installation, Signal, Turn},
+    provider::{Installation, Signal, StepUpdate, Turn},
 };
 mod background;
 use anyhow::{Context, Result, ensure};
@@ -22,10 +22,44 @@ use std::{
     time::{Duration, Instant},
 };
 
+// One tool call or command of the running turn.
+pub struct Step {
+    id: String,
+    pub doing: String,
+    pub done: String,
+    pub detail: String,
+    pub output: String,
+    pub failed: bool,
+    // Whether the transcript shows its detail and output.
+    pub shown: bool,
+    started: Instant,
+    pub took: Option<Duration>,
+}
+impl Step {
+    pub fn title(&self) -> &str {
+        if self.took.is_some() {
+            &self.done
+        } else {
+            &self.doing
+        }
+    }
+    pub fn open(&self) -> bool {
+        self.took.is_none()
+    }
+    // How long it took, or how long it has been running.
+    pub fn time(&self) -> Duration {
+        self.took.unwrap_or_else(|| self.started.elapsed())
+    }
+}
+
 #[derive(Default)]
 pub struct Live {
     meter: crate::usage::Meter,
     duet_prefix: usize,
+    // In order, for the activity list. The reply keeps their names.
+    pub steps: Vec<Step>,
+    // When the provider last said anything at all.
+    pub heard: Option<Instant>,
     pub activity: String,
     pub agents: BTreeMap<String, (String, String)>,
     pub targets: BTreeMap<String, Target>,
@@ -74,6 +108,8 @@ impl Bus {
 
 pub struct Prepared {
     turns: Vec<Turn>,
+    #[cfg(any(windows, target_os = "macos"))]
+    browser: Option<crate::browser_tools::Grant>,
     installations: [Option<crate::process::Fingerprint>; 2],
     route: Route,
 }
@@ -133,6 +169,8 @@ impl Prepared {
         }
         Ok(Self {
             turns,
+            #[cfg(any(windows, target_os = "macos"))]
+            browser: crate::browser_tools::Grant::for_turn(&s.id, route),
             installations: std::array::from_fn(|i| providers[i].fingerprint.clone()),
             route,
         })
@@ -186,7 +224,13 @@ impl Prepared {
             };
             emit(Signal::Activity("Connecting".into()));
             let error = turn
-                .run(cancel, &emit, controls)
+                .run(
+                    cancel,
+                    &emit,
+                    controls,
+                    #[cfg(any(windows, target_os = "macos"))]
+                    self.browser.as_ref(),
+                )
                 .err()
                 .map(|e| format!("{e:#}"))
                 .or_else(|| {
@@ -276,6 +320,9 @@ impl Job {
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Release)
     }
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
     pub fn accept(&mut self, p: Provider, ctx: egui::Context) -> Result<()> {
         let review = self.review.take().context("Review still in progress")?;
         self.sides[p as usize].files = review.output_paths(p);
@@ -304,7 +351,9 @@ impl Job {
                 Event::Stream(p, signal) => {
                     let i = p as usize;
                     let live = &mut self.sides[i];
+                    live.heard = Some(Instant::now());
                     match signal {
+                        Signal::Step(update) => live.step(update),
                         Signal::Detached(_) | Signal::Wake(_) if self.route == Route::Duet => {
                             live.hold_duet_reply();
                         }
@@ -497,6 +546,48 @@ impl Job {
         }
         ctx.request_repaint();
         false
+    }
+}
+#[cfg(test)]
+impl Job {
+    // A turn without a worker. Tests and previews feed it what a provider
+    // said, and it reads as a turn that began `age` ago.
+    pub fn replay(
+        route: Route,
+        said: Vec<(Provider, Signal)>,
+        age: Duration,
+        s: &mut Session,
+        ctx: &egui::Context,
+    ) -> Self {
+        let (tx, rx) = mpsc::sync_channel(256);
+        let (controls, _) = mpsc::sync_channel(1);
+        for (p, signal) in said {
+            tx.send(Event::Stream(p, signal)).unwrap();
+        }
+        let now = Instant::now();
+        let mut job = Self {
+            route,
+            phase: Phase::Active,
+            binding: None,
+            controls,
+            sides: Default::default(),
+            started: now.checked_sub(age).unwrap_or(now),
+            cancel: Default::default(),
+            rx,
+            tx,
+            review: None,
+            focus_review: true,
+            compare_file: 0,
+            conflict: None,
+            applying: false,
+        };
+        job.drain(s, ctx);
+        job
+    }
+    // The provider ended its turn.
+    pub fn end(&mut self, p: Provider, s: &mut Session, ctx: &egui::Context) -> bool {
+        self.tx.send(Event::Finished(p, None)).unwrap();
+        self.drain(s, ctx)
     }
 }
 impl Drop for Job {

@@ -77,6 +77,53 @@ pub(super) fn init() -> Value {
         }),
     )
 }
+// Query the local catalog without starting a conversation or submitting a turn.
+pub fn skills(info: &Installation, root: &Path) -> Result<Vec<String>> {
+    ensure!(
+        info.fingerprint.is_some() && info.fingerprint == process::fingerprint(&info.exe),
+        "Check Codex again in Providers"
+    );
+    let dir = tempfile::tempdir()?;
+    let mut pipe = Pipe::spawn(cli(&info.exe).current_dir(dir.path()).args(SERVER))?;
+    let deadline = Some(Instant::now() + Duration::from_secs(12));
+    pipe.send(&init())?;
+    loop {
+        let v = pipe.next(deadline, || false)?;
+        if let Some(msg) = v["error"]["message"].as_str() {
+            bail!("{msg}")
+        }
+        match v["id"].as_u64() {
+            Some(1) => {
+                pipe.send(&json!({"method":"initialized"}))?;
+                pipe.send(&request(2, "skills/list", json!({"cwds":[root]})))?;
+            }
+            Some(2) => return Ok(skill_names(&v["result"])),
+            _ => {}
+        }
+    }
+}
+
+fn skill_names(result: &Value) -> Vec<String> {
+    result["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group["skills"].as_array().into_iter().flatten())
+        .filter(|s| s["enabled"] != false)
+        .filter_map(|s| s["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn disabled_skills_are_not_offered() {
+    assert_eq!(
+        skill_names(
+            &json!({"data":[{"skills":[{"name":"review"},{"name":"skip","enabled":false}]}]})
+        ),
+        ["review"]
+    );
+}
+
 pub fn limits(exe: &Path) -> Result<Vec<crate::usage::Window>> {
     let dir = tempfile::tempdir()?;
     let mut pipe = Pipe::spawn(cli(exe).current_dir(dir.path()).args(SERVER))?;
@@ -538,6 +585,9 @@ impl Stream {
                     self.running.insert(key);
                 }
                 queue.waiting_for_model(self.running.is_empty());
+                if root && let Some(update) = step(id, item, completed) {
+                    events.emit(Signal::Step(update));
+                }
                 match item["type"].as_str().unwrap_or("") {
                     "agentMessage" if !root && completed => {
                         if let Some(text) = item["text"].as_str().filter(|s| !s.trim().is_empty())
@@ -646,6 +696,88 @@ impl Stream {
     }
 }
 
+// A command, edit, search or tool call in a few words. A completed item also
+// carries how it went, and may be the first that is heard of it.
+fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
+    let text = |key: &str| item[key].as_str().unwrap_or_default();
+    let (doing, done, what, detail) = match item["type"].as_str()? {
+        "commandExecution" => (
+            "Running",
+            "Ran",
+            brief(text("command")),
+            text("command").to_owned(),
+        ),
+        "fileChange" => {
+            let paths: Vec<&str> = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|change| change["path"].as_str())
+                .collect();
+            let mut names: Vec<String> = paths
+                .iter()
+                .take(3)
+                .map(|path| {
+                    Path::new(path)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            if paths.len() > 3 {
+                names.push(format!("{} more", paths.len() - 3));
+            }
+            let what = if names.is_empty() {
+                "files".into()
+            } else {
+                names.join(", ")
+            };
+            ("Editing", "Edited", what, paths.join("\n"))
+        }
+        "webSearch" => (
+            "Searching the web for",
+            "Searched the web for",
+            brief(text("query")),
+            String::new(),
+        ),
+        "mcpToolCall" => {
+            let tool = [text("server"), text("tool")]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (
+                "Using",
+                "Used",
+                if tool.is_empty() {
+                    "a tool".into()
+                } else {
+                    tool
+                },
+                String::new(),
+            )
+        }
+        _ => return None,
+    };
+    let result = completed.then(|| {
+        let failed = matches!(text("status"), "failed" | "declined")
+            || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+        let output = item["aggregatedOutput"]
+            .as_str()
+            .or_else(|| item["error"]["message"].as_str())
+            .unwrap_or_default();
+        (failed, clip(output, 4000))
+    });
+    Some(StepUpdate {
+        id: id.into(),
+        doing: format!("{doing} {what}").trim().into(),
+        done: format!("{done} {what}").trim().into(),
+        detail,
+        result,
+    })
+}
+
 fn configure(t: &Turn, cmd: &mut Command) {
     cmd.args(SERVER);
     if t.duet {
@@ -687,6 +819,20 @@ fn receive_frame(
 pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runtime) -> Result<()> {
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
+    #[cfg(any(windows, target_os = "macos"))]
+    let browser = runtime.browser.as_ref().map(|host| &host.config).cloned();
+    let load = |config: &Value| {
+        let request = thread(t, config);
+        #[cfg(any(windows, target_os = "macos"))]
+        if !t.duet
+            && let Some(server) = &browser
+        {
+            let mut request = request;
+            request["params"]["config"]["mcp_servers"]["initd_browser"] = server.clone();
+            return request;
+        }
+        request
+    };
     let mut stream = Stream::default();
     let mut queue = Requests::default();
     let mut closing = false;
@@ -784,7 +930,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 && v["params"]["threadId"].as_str() == t.resume.as_deref()
             {
                 closing = false;
-                pipe.send_owned(thread(t, &Value::Null))?;
+                pipe.send_owned(load(&Value::Null))?;
                 continue;
             }
             if !acknowledged
@@ -877,12 +1023,12 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 if t.duet {
                     pipe.send(&request(2, "config/read", json!({})))?;
                 } else {
-                    pipe.send_owned(thread(t, &Value::Null))?;
+                    pipe.send_owned(load(&Value::Null))?;
                 }
             }
             Some(2) => {
                 ensure!(r["config"].is_object(), "Cannot inspect Codex settings");
-                pipe.send_owned(thread(t, &r["config"]))?;
+                pipe.send_owned(load(&r["config"]))?;
             }
             Some(3) if stream.root.is_empty() && !closing => {
                 if t.duet {

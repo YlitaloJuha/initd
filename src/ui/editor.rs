@@ -5,6 +5,7 @@ use egui::{
     vec2,
 };
 use std::borrow::Cow;
+mod markdown;
 
 pub(super) fn kind(path: &Path) -> &'static str {
     match path
@@ -24,7 +25,12 @@ pub(super) fn kind(path: &Path) -> &'static str {
         "cs" => "C#",
         "html" => "HTML",
         "css" | "scss" => "CSS",
-        "md" | "mdx" => "Markdown",
+        ext if ["md", "mdx", "markdown"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e)) =>
+        {
+            "Markdown"
+        }
         "toml" => "TOML",
         "json" => "JSON",
         "yml" | "yaml" => "YAML",
@@ -139,6 +145,7 @@ impl egui::cache::ComputerMut<(&str, &str), LayoutJob> for Syntax {
 /// the size of that buffer for generated files and long minified lines.
 #[derive(Default)]
 pub(super) struct Pages {
+    editing: bool,
     edges: Vec<usize>,
     breaks: usize,
     index: usize,
@@ -178,6 +185,7 @@ impl Pages {
         self.column = before.rsplit('\n').next().unwrap_or("").chars().count();
     }
     fn jump(&mut self, text: &str, cursor: usize) -> usize {
+        self.editing = true;
         let byte = text
             .char_indices()
             .nth(cursor)
@@ -356,6 +364,13 @@ impl App {
         let parts = path.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>();
         let pages = ex.pages.entry(doc.path.clone()).or_default();
         pages.prepare(doc.text());
+        let lang = kind(&doc.path);
+        let markdown = lang == "Markdown";
+        let jump = ex
+            .jump
+            .take()
+            .map(|loc| pages.jump(doc.text(), loc.offset(doc.text())));
+        let mut focus_edit = false;
         let count = pages.lines(doc.text());
         let marks = ex.git_lines.get(&doc.path).filter(|m| {
             (m.added > 0 || m.removed > 0) && !doc.dirty() && !ex.stale.contains(&doc.path)
@@ -370,47 +385,66 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(25.);
             ui.add_space(8.);
-            let mut room = ui.available_width() - if doc.dirty() { 155. } else { 117. };
-            if marks.is_some() && room > 280. {
-                room -= 80.;
-            }
-            let mut visible = 0;
-            for part in parts.iter().rev() {
-                room -= 18. + part.chars().count() as f32 * 6.;
-                if room < 0. && visible > 0 {
-                    break;
+            if markdown {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    ui.spacing_mut().button_padding = vec2(7., 2.);
+                    ui.selectable_value(
+                        &mut pages.editing,
+                        false,
+                        RichText::new("Formatted").size(12.),
+                    )
+                    .on_hover_text("Preview the current text, including unsaved edits");
+                    focus_edit = ui
+                        .selectable_value(&mut pages.editing, true, RichText::new("Edit").size(12.))
+                        .on_hover_text("Edit Markdown source")
+                        .changed();
+                });
+            } else {
+                let mut room = ui.available_width() - if doc.dirty() { 155. } else { 117. };
+                if marks.is_some() && room > 280. {
+                    room -= 80.;
                 }
-                visible += 1;
-            }
-            for (j, part) in parts.iter().rev().take(visible).rev().enumerate() {
-                if j > 0 {
-                    let (r, _) = ui.allocate_exact_size(vec2(6., 12.), egui::Sense::hover());
-                    Icon::Right.draw(ui.painter(), r.center(), 11., FAINT);
+                let mut visible = 0;
+                for part in parts.iter().rev() {
+                    room -= 18. + part.chars().count() as f32 * 6.;
+                    if room < 0. && visible > 0 {
+                        break;
+                    }
+                    visible += 1;
                 }
-                let last = j + 1 == visible;
-                if last {
-                    let (r, _) = ui.allocate_exact_size(vec2(13., 13.), egui::Sense::hover());
-                    Icon::File.draw(ui.painter(), r.center(), 14., MUTED);
+                for (j, part) in parts.iter().rev().take(visible).rev().enumerate() {
+                    if j > 0 {
+                        let (r, _) = ui.allocate_exact_size(vec2(6., 12.), egui::Sense::hover());
+                        Icon::Right.draw(ui.painter(), r.center(), 11., FAINT);
+                    }
+                    let last = j + 1 == visible;
+                    if last {
+                        let (r, _) = ui.allocate_exact_size(vec2(13., 13.), egui::Sense::hover());
+                        Icon::File.draw(ui.painter(), r.center(), 14., MUTED);
+                    }
+                    ui.label(
+                        label(chrome::short(
+                            part,
+                            if ui.max_rect().width() < 400. { 14 } else { 30 },
+                        ))
+                        .color(if last { FG } else { MUTED }),
+                    )
+                    .on_hover_text(doc.path.display().to_string());
                 }
-                ui.label(
-                    label(chrome::short(
-                        part,
-                        if ui.max_rect().width() < 400. { 14 } else { 30 },
-                    ))
-                    .color(if last { FG } else { MUTED }),
-                )
-                .on_hover_text(doc.path.display().to_string());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(7.);
-                if let Some(status) = status {
+                if let Some(status) = status
+                    && (!markdown || ui.available_width() > 137.)
+                {
                     ui.label(
                         label(if status == "??" { "U" } else { status })
                             .color(if status == "??" { GOOD } else { WARN })
                             .monospace(),
                     );
                 }
-                if ui.available_width() > 111. {
+                if ui.available_width() > if markdown { 185. } else { 111. } {
                     let summary = if let Some(m) = marks
                         && ui.available_width() > 200.
                     {
@@ -425,14 +459,16 @@ impl App {
                 } else if doc.dirty()
                     && ui
                         .small_button("Save")
+                        .hint("S")
                         .on_hover_text(shortcut("S"))
                         .clicked()
                 {
                     save = true;
                 }
-                if ui
-                    .toggle_value(&mut wrap, RichText::new("Wrap").size(11.5))
-                    .changed()
+                if (!markdown || (pages.editing && ui.available_width() > 55.))
+                    && ui
+                        .toggle_value(&mut wrap, RichText::new("Wrap").size(11.5))
+                        .changed()
                 {
                     ex.wrap = Some(wrap);
                 }
@@ -457,126 +493,130 @@ impl App {
                 }
             });
         }
-        let jump = ex
-            .jump
-            .take()
-            .map(|loc| pages.jump(doc.text(), loc.offset(doc.text())));
         pages.controls(ui, doc.text());
-        let mut body = Cow::Borrowed(&doc.text()[pages.range()]);
         let id = (self.desk.active, &doc.path, pages.index);
-        ui.add_space(12.);
-        let gutter = (if ui.available_width() < 440. {
-            41.
+        let mut link = None;
+        if markdown && !pages.editing {
+            link = markdown::show(ui, id, &doc.text()[pages.range()])
+                .map(|target| (doc.path.clone(), target));
         } else {
-            51.
-        }) + (count.ilog10() as f32) * 7.;
-        let lang = kind(&doc.path);
-        let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
-            let mut job = ui.memory_mut(|m| {
-                m.caches
-                    .cache::<egui::cache::FrameCache<LayoutJob, Syntax>>()
-                    .get((buf.as_str(), lang))
-            });
-            if wrap {
-                job.wrap.max_width = width;
-            }
-            ui.fonts_mut(|f| f.layout_job(job))
-        };
-        ScrollArea::new([!wrap, true])
-            .id_salt(id)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let edge = ui.max_rect().left();
-                let output = Frame::new()
-                    .inner_margin(egui::Margin {
-                        left: gutter as i8,
-                        right: 8,
-                        ..Default::default()
-                    })
-                    .show(ui, |ui| {
-                        TextEdit::multiline(&mut body)
-                            .id_salt(id)
-                            .code_editor()
-                            .layouter(&mut layout)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(30)
-                            .frame(false)
-                            .show(ui)
-                    });
-                let mut output = output.inner;
-                if let Some(offset) = jump {
-                    let cursor = egui::text::CCursor::new(offset);
-                    output
-                        .state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
-                    output.state.store(ui.ctx(), output.response.id);
-                    let target = output
-                        .galley
-                        .pos_from_cursor(cursor)
-                        .translate(output.galley_pos.to_vec2());
-                    ui.scroll_to_rect(target, Some(egui::Align::Center));
-                    output.response.request_focus();
+            let mut body = Cow::Borrowed(&doc.text()[pages.range()]);
+            ui.add_space(12.);
+            let gutter = (if ui.available_width() < 440. {
+                41.
+            } else {
+                51.
+            }) + (count.ilog10() as f32) * 7.;
+            let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
+                let mut job = ui.memory_mut(|m| {
+                    m.caches
+                        .cache::<egui::cache::FrameCache<LayoutJob, Syntax>>()
+                        .get((buf.as_str(), lang))
+                });
+                if wrap {
+                    job.wrap.max_width = width;
                 }
-                let cursor = output.cursor_range.map_or(0, |r| r.primary.index);
-                let mut line = pages.line;
-                let mut first = true;
-                let mut offset = 0;
-                let mut start = 0;
-                let clip = ui.clip_rect();
-                for row in &output.galley.rows {
-                    let end = offset + row.glyphs.len();
-                    if (offset..=end).contains(&cursor) {
-                        let col = if line == pages.line { pages.column } else { 0 };
-                        ex.line = (line, cursor.saturating_sub(start) + 1 + col);
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            ScrollArea::new([!wrap, true])
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let edge = ui.max_rect().left();
+                    let output = Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: gutter as i8,
+                            right: 8,
+                            ..Default::default()
+                        })
+                        .show(ui, |ui| {
+                            TextEdit::multiline(&mut body)
+                                .id_salt(id)
+                                .code_editor()
+                                .layouter(&mut layout)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(30)
+                                .frame(false)
+                                .show(ui)
+                        });
+                    let mut output = output.inner;
+                    if focus_edit {
+                        output.response.request_focus();
                     }
-                    let y = output.galley_pos.y + row.rect().center().y;
-                    let visible = y >= clip.top() - 10. && y <= clip.bottom() + 10.;
-                    if first && visible {
-                        ui.painter().text(
-                            egui::pos2(edge + gutter - 24., y),
-                            Align2::RIGHT_CENTER,
-                            line.to_string(),
-                            FontId::monospace(11.5),
-                            FAINT,
-                        );
+                    if let Some(offset) = jump {
+                        let cursor = egui::text::CCursor::new(offset);
+                        output
+                            .state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                        output.state.store(ui.ctx(), output.response.id);
+                        let target = output
+                            .galley
+                            .pos_from_cursor(cursor)
+                            .translate(output.galley_pos.to_vec2());
+                        ui.scroll_to_rect(target, Some(egui::Align::Center));
+                        output.response.request_focus();
                     }
-                    if visible && let Some(mark) = marks.and_then(|m| m.at(line)) {
-                        let ink = match mark {
-                            workspace::Mark::Added => GOOD,
-                            workspace::Mark::Modified => WARN,
-                            workspace::Mark::Removed => RED,
-                        };
-                        let x = edge + gutter - 15.;
-                        if mark == workspace::Mark::Removed {
-                            if first {
-                                ui.painter().hline(
-                                    x - 2.0..=x + 3.,
-                                    y - 8.,
-                                    Stroke::new(2_f32, ink),
-                                );
-                            }
-                        } else {
-                            ui.painter().vline(
-                                x,
-                                y - 9.0..=y + 9.,
-                                Stroke::new(3_f32, ink.gamma_multiply(0.65)),
+                    let cursor = output.cursor_range.map_or(0, |r| r.primary.index);
+                    let mut line = pages.line;
+                    let mut first = true;
+                    let mut offset = 0;
+                    let mut start = 0;
+                    let clip = ui.clip_rect();
+                    for row in &output.galley.rows {
+                        let end = offset + row.glyphs.len();
+                        if (offset..=end).contains(&cursor) {
+                            let col = if line == pages.line { pages.column } else { 0 };
+                            ex.line = (line, cursor.saturating_sub(start) + 1 + col);
+                        }
+                        let y = output.galley_pos.y + row.rect().center().y;
+                        let visible = y >= clip.top() - 10. && y <= clip.bottom() + 10.;
+                        if first && visible {
+                            ui.painter().text(
+                                egui::pos2(edge + gutter - 24., y),
+                                Align2::RIGHT_CENTER,
+                                line.to_string(),
+                                FontId::monospace(11.5),
+                                FAINT,
                             );
                         }
+                        if visible && let Some(mark) = marks.and_then(|m| m.at(line)) {
+                            let ink = match mark {
+                                workspace::Mark::Added => GOOD,
+                                workspace::Mark::Modified => WARN,
+                                workspace::Mark::Removed => RED,
+                            };
+                            let x = edge + gutter - 15.;
+                            if mark == workspace::Mark::Removed {
+                                if first {
+                                    ui.painter().hline(
+                                        x - 2.0..=x + 3.,
+                                        y - 8.,
+                                        Stroke::new(2_f32, ink),
+                                    );
+                                }
+                            } else {
+                                ui.painter().vline(
+                                    x,
+                                    y - 9.0..=y + 9.,
+                                    Stroke::new(3_f32, ink.gamma_multiply(0.65)),
+                                );
+                            }
+                        }
+                        first = row.ends_with_newline;
+                        offset = end + usize::from(first);
+                        if first {
+                            line += 1;
+                            start = offset;
+                        }
+                        if offset > cursor && y > clip.bottom() + 10. {
+                            break;
+                        }
                     }
-                    first = row.ends_with_newline;
-                    offset = end + usize::from(first);
-                    if first {
-                        line += 1;
-                        start = offset;
-                    }
-                    if offset > cursor && y > clip.bottom() + 10. {
-                        break;
-                    }
-                }
-            });
-        if let Cow::Owned(text) = body {
-            doc.edit(|s| pages.replace(s, &text));
+                });
+            if let Cow::Owned(text) = body {
+                doc.edit(|s| pages.replace(s, &text));
+            }
         }
         let snapshot = if save && doc.dirty() && ex.saving.insert(doc.path.clone()) {
             Some(doc.clone())
@@ -600,6 +640,9 @@ impl App {
                     .map_err(|e| format!("{e:#}"));
                 Message::Saved(session, path, result)
             });
+        }
+        if let Some((source, target)) = link {
+            markdown::follow(self, ui.ctx(), &source, &target);
         }
     }
 }

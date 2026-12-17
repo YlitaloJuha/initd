@@ -1,0 +1,247 @@
+//! Open tabs are a view of saved conversations. Closing a tab never deletes a
+//! conversation or stops its jobs.
+use super::*;
+use egui::{Align, FontId, Layout, Rect, Sense, vec2};
+
+impl App {
+    pub(super) fn folders_locked(&self, index: usize) -> bool {
+        self.desk.folders_locked(index) || self.session_jobs(index).next().is_some()
+    }
+
+    pub(super) fn finish_clone(&mut self, owner: usize, path: PathBuf, ctx: &Context) {
+        let active = self.desk.active;
+        if active == owner {
+            self.add_folders(vec![path], ctx);
+            return;
+        }
+        let fresh = self.folders_locked(owner);
+        let mut roots = if fresh {
+            vec![]
+        } else {
+            self.desk.sessions[owner].folders.clone()
+        };
+        roots.push(path);
+        match model::folders(&roots) {
+            Ok(valid) => {
+                if fresh {
+                    self.desk.active = owner;
+                    self.desk.new_session(false);
+                    self.desk.session_mut().folders = valid;
+                    self.desk.show_session(self.desk.active);
+                    self.desk.active = active;
+                } else {
+                    self.desk.sessions[owner].folders = valid;
+                }
+                self.changed(ctx);
+            }
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+
+    pub(super) fn close_tab(&mut self, ctx: &Context, i: usize) {
+        let Some(n) = self.desk.open_tabs.iter().position(|&t| t == i) else {
+            return;
+        };
+        self.desk.open_tabs.remove(n);
+        if self.desk.open_tabs.is_empty() {
+            self.new_chat(ctx, false);
+        } else if self.desk.active == i {
+            self.activate(
+                ctx,
+                self.desk.open_tabs[n.min(self.desk.open_tabs.len() - 1)],
+            );
+        }
+        self.changed(ctx);
+    }
+
+    pub(super) fn session_tabs(&mut self, ctx: &Context) {
+        let mut switch = None;
+        let mut close = None;
+        let mut new = false;
+        egui::TopBottomPanel::top("session tabs")
+            .exact_height(36.)
+            .frame(Frame::new().fill(BAR))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                let drag = ui.interact(r, ui.id().with("drag"), Sense::drag());
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    ui.add_space(if cfg!(target_os = "macos") && !cfg!(test) {
+                        86.
+                    } else {
+                        6.
+                    });
+                    let space = ui.available_width() - 88.;
+                    let width = ((space - 4.) / self.desk.open_tabs.len().max(1) as f32 - 2.)
+                        .clamp(142., 218.);
+                    ScrollArea::horizontal()
+                        .id_salt("open conversations")
+                        .max_width(space)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().interact_size.y = 36.;
+                            ui.horizontal(|ui| {
+                                for &i in &self.desk.open_tabs {
+                                    let s = &self.desk.sessions[i];
+                                    let active = i == self.desk.active;
+                                    let mut name = s
+                                        .folders
+                                        .first()
+                                        .map_or_else(|| s.name().to_owned(), |p| file_name(p));
+                                    if s.folders.len() > 1 {
+                                        name.push_str(&format!(" +{}", s.folders.len() - 1));
+                                    }
+                                    if !s.title.is_empty() && !s.folders.is_empty() {
+                                        name.push_str(&format!("  ·  {}", s.title));
+                                    }
+                                    let (area, _) =
+                                        ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
+                                    let r = Rect::from_min_max(area.min + vec2(0., 4.), area.max);
+                                    let id = ui.id().with(("session", &s.id));
+                                    let mut target = r;
+                                    target.max.x -= 27.;
+                                    let tab = ui.interact(target, id, Sense::click());
+                                    let x = Rect::from_center_size(
+                                        r.right_center() - vec2(15., 0.),
+                                        vec2(21., 21.),
+                                    );
+                                    let dismiss = ui.interact(x, id.with("close"), Sense::click());
+                                    if active {
+                                        let key = ui.id().with("active session");
+                                        if ui.data(|d| d.get_temp::<usize>(key)) != Some(i) {
+                                            tab.scroll_to_me(None);
+                                            ui.data_mut(|d| d.insert_temp(key, i));
+                                        }
+                                    }
+                                    if ui.is_rect_visible(r) {
+                                        let p = ui.painter_at(r);
+                                        let color = if active { FG } else { MUTED };
+                                        if active
+                                            || tab.hovered()
+                                            || tab.has_focus()
+                                            || dismiss.hovered()
+                                        {
+                                            p.rect_filled(
+                                                r,
+                                                egui::CornerRadius {
+                                                    nw: 7,
+                                                    ne: 7,
+                                                    sw: 0,
+                                                    se: 0,
+                                                },
+                                                if active { CANVAS } else { SELECT },
+                                            );
+                                        } else {
+                                            p.vline(
+                                                r.right() - 1.,
+                                                (r.top() + 7.)..=(r.bottom() - 7.),
+                                                Stroke::new(1_f32, BORDER),
+                                            );
+                                        }
+                                        let icon = if s.folders.is_empty() {
+                                            Icon::Home
+                                        } else {
+                                            Icon::Folder
+                                        };
+                                        icon.draw(
+                                            &p,
+                                            r.left_center() + vec2(17., 0.),
+                                            15.,
+                                            if active { BLUE } else { MUTED },
+                                        );
+                                        let mut label = target;
+                                        label.min.x += 31.;
+                                        label.max.x -= 5.;
+                                        if self.jobs.contains_key(&i)
+                                            || s.background.contains(&true)
+                                            || self
+                                                .explorer
+                                                .get(&i)
+                                                .is_some_and(|e| e.docs.iter().any(Document::dirty))
+                                        {
+                                            p.circle_filled(
+                                                label.right_center(),
+                                                3.,
+                                                if self.jobs.contains_key(&i)
+                                                    || s.background.contains(&true)
+                                                {
+                                                    GOOD
+                                                } else {
+                                                    WARN
+                                                },
+                                            );
+                                            label.max.x -= 9.;
+                                        }
+                                        chrome::line(
+                                            &p,
+                                            label,
+                                            &name,
+                                            FontId::new(
+                                                12.5,
+                                                if active {
+                                                    bold()
+                                                } else {
+                                                    egui::FontFamily::Proportional
+                                                },
+                                            ),
+                                            color,
+                                        );
+                                        if dismiss.hovered() || dismiss.has_focus() {
+                                            p.rect_filled(x, 4., BORDER);
+                                        }
+                                        Icon::Close.draw(&p, x.center(), 13., color);
+                                    }
+                                    tab.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::WidgetType::SelectableLabel,
+                                            tab.enabled(),
+                                            active,
+                                            &name,
+                                        )
+                                    });
+                                    let tab = tab
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_ui(|ui| {
+                                            ui.strong(s.name());
+                                            for folder in &s.folders {
+                                                ui.label(folder.display().to_string());
+                                            }
+                                        });
+                                    if tab.clicked() && !active {
+                                        switch = Some(i);
+                                    }
+                                    if art::named(dismiss, "Close tab · Reopen from Sessions")
+                                        .clicked()
+                                        || tab.middle_clicked()
+                                    {
+                                        close = Some(i);
+                                    }
+                                }
+                            });
+                        });
+                    ui.add_space(4.);
+                    let plus = Icon::Add.button(
+                        ui,
+                        27.,
+                        false,
+                        &format!("New session · {}", shortcut("N")),
+                    );
+                    if hints::workspace(ctx) {
+                        hints::badge(ctx, plus.rect.right_bottom() - vec2(1., 3.), "N");
+                    }
+                    new = plus.clicked();
+                });
+            });
+        if new {
+            self.new_chat(ctx, false);
+        } else if let Some(i) = close {
+            self.close_tab(ctx, i);
+        } else if let Some(i) = switch {
+            self.activate(ctx, i);
+        }
+    }
+}

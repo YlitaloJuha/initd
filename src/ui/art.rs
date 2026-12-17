@@ -1,40 +1,98 @@
-//! The 16 point artwork in Sources/Core/IconArt.swift, drawn in the current
+//! The 16 point toolbar artwork, drawn in the current
 //! ink. Native strokes keep these readable with fractional Windows scaling.
 use super::*;
 use egui::{Align2, FontId, Painter, Pos2, Rect, Response, Sense, Shape, StrokeKind, vec2};
 
-include!(concat!(env!("OUT_DIR"), "/glim.rs"));
+// Native 16 × 16 Flick artwork for the compact controls.
+const TAIL: &[u8; 256] = b".W.......W......\
+    .WW.....WW......\
+    .WSW...WSW...B..\
+    .WSWWWWWSW..BBB.\
+    .WWWWWWWWW.BBBBB\
+    WWNWWWWNWW.BWWBB\
+    .WNWWWWNWWS.BWWB\
+    ..WWNNWWWS..WWBB\
+    ...SWWWSS..CBBBB\
+    ...WWWWSW..WWCCW\
+    ..SWWWSWW..WWWWW\
+    ..SWWSWWWS.WWWWS\
+    ..WSWSWWWWSWWWSS\
+    .SWSWSWWWWSSSSS.\
+    .WWSWWSSSSSSS...\
+    ................";
 
-#[derive(Clone, Copy)]
-pub(super) enum Glim {
-    Quiet,
+#[cfg(any(windows, target_os = "macos"))]
+const SHELL: &[u8; 256] = b"W..............W\
+    WW............WW\
+    WWW..........WWW\
+    WBCW........WCBW\
+    WBBWWWWWWWWWWBBW\
+    WWWWWWWWWWWWWWWW\
+    .WWNNNNNNNNNNWW.\
+    .WNNBBNNNNNNNNW.\
+    .WNNNBBNNNNNNNW.\
+    .SNNNNBBNNNNNNS.\
+    .SNNNBBNNNNNNNS.\
+    ..SNBBNNNCCCCS..\
+    ...SSNNNNNNSS...\
+    .....WWWWWW.....\
+    .......SS.......\
+    ................";
+
+const PEEK: &[u8; 256] = b"...W........W...\
+    ...WW......WW...\
+    ...WCW....WCW...\
+    ...WSWWWWWWSW...\
+    ...WWWWWWWWWW...\
+    ..WWNWWWWWWNWW..\
+    ..WWNWWWWWWNWW..\
+    ...WWWWSNWWWW...\
+    .BBWWBBBBBBWWBB.\
+    BNSWSNNNNNNSWSNB\
+    BNNNWWNNNNNNNNNB\
+    BNNNNWWNNNNNNNNB\
+    BNNNNNWWNNNNNNNB\
+    BNNNNWWNNNNNNNNB\
+    BNNNWWNNNCCCCNNB\
+    .BBBBBBBBBBBBBB.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Flick {
+    Tail,
     Working,
     Waiting,
     Ready,
     Failed,
-    Logo,
+    #[cfg(any(windows, target_os = "macos"))]
+    Shell,
 }
-impl Glim {
-    pub fn draw(self, ui: &Ui, center: Pos2, size: f32) {
-        let p = ui.painter();
+impl Flick {
+    pub fn busy(ui: &mut Ui) {
+        let (r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+        Self::Working.draw(ui.painter(), r.center(), 16.);
+    }
+
+    pub fn draw(self, p: &Painter, center: Pos2, size: f32) {
         let pixels = match self {
-            Self::Quiet => QUIET,
-            Self::Working => {
-                if ui.style().animation_time > 0. {
-                    ui.ctx().request_repaint_after(Duration::from_millis(700));
-                }
-                if ui.style().animation_time > 0. && ui.input(|i| (i.time / 0.7) as u64 % 2 == 1) {
-                    WORKING2
-                } else {
-                    WORKING1
-                }
-            }
-            Self::Waiting => NEEDSYOU,
-            Self::Ready => READY,
-            Self::Failed => FAILED,
-            Self::Logo => ICON,
+            Self::Working => PEEK,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Shell => SHELL,
+            _ => TAIL,
         };
-        let zoom = ui.ctx().pixels_per_point();
+        let accent = match self {
+            Self::Waiting => WARN,
+            Self::Ready => GOOD,
+            Self::Failed => RED,
+            _ => Color32::from_rgb(67, 134, 255),
+        };
+        let blink = self == Self::Working && p.ctx().style().animation_time > 0.;
+        let dim = if blink {
+            p.ctx().request_repaint_after(Duration::from_millis(600));
+            p.ctx().input(|i| (i.time / 0.6) as u64 % 2 == 1)
+        } else {
+            false
+        };
+        let zoom = p.ctx().pixels_per_point();
         let unit = size / 16.;
         let snap = |value: f32| (value * zoom).round() / zoom;
         let pos = |x: usize, y: usize| {
@@ -54,13 +112,12 @@ impl Glim {
                     x += 1;
                 }
                 let color = match ink {
-                    b'#' => Color32::from_rgb(196, 197, 204),
-                    b'l' => Color32::from_gray(75),
-                    b'L' => Color32::WHITE,
-                    b'M' => FAINT,
-                    b'A' => ACCENT,
-                    b'h' if unit >= 2. => ACCENT.gamma_multiply(0.37),
-                    b'x' => RED,
+                    b'W' => Color32::from_rgb(239, 244, 255),
+                    b'S' => Color32::from_rgb(157, 175, 204),
+                    b'B' => accent,
+                    b'C' if dim && y == 14 => Color32::from_rgb(11, 15, 22),
+                    b'C' => Color32::from_rgb(132, 208, 255),
+                    b'N' => Color32::from_rgb(11, 15, 22),
                     _ => continue,
                 };
                 p.rect_filled(Rect::from_min_max(pos(start, y), pos(x, y + 1)), 0, color);
@@ -71,13 +128,30 @@ impl Glim {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Icon {
+    Tail,
+    #[cfg(any(windows, target_os = "macos"))]
+    Split,
+    #[cfg(any(windows, target_os = "macos"))]
+    SplitDown,
+    #[cfg(any(windows, target_os = "macos"))]
+    Terminal,
+    #[cfg(any(windows, target_os = "macos"))]
+    Pen,
+    #[cfg(any(windows, target_os = "macos"))]
+    Back,
     Folder,
+    Home,
     File,
     Branch,
     Chat,
     Sessions,
     Agents,
     Search,
+    Paperclip,
+    Shield,
+    Unlocked,
+    Pencil,
+    Star,
     Add,
     More,
     Down,
@@ -125,6 +199,33 @@ impl Icon {
             );
         };
         match self {
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Split => {
+                rect(1.5, 2., 13., 12.);
+                path(&[(9., 2.), (9., 14.)]);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::SplitDown => {
+                rect(1.5, 2., 13., 12.);
+                path(&[(1.5, 8.), (14.5, 8.)]);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Terminal => Flick::Shell.draw(p, center, size),
+            Self::Tail => Flick::Tail.draw(p, center, size),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Pen => {
+                path(&[
+                    (2., 14.),
+                    (3., 10.),
+                    (11.5, 1.5),
+                    (14.5, 4.5),
+                    (6., 13.),
+                    (2., 14.),
+                ]);
+                path(&[(9., 4.), (12., 7.)]);
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Back => path(&[(10., 3.), (5., 8.), (10., 13.)]),
             Self::Folder => path(&[
                 (1.5, 12.5),
                 (1.5, 3.5),
@@ -173,26 +274,30 @@ impl Icon {
                 (2., 11.),
                 (2., 2.8),
             ]),
-            Self::Sessions => {
+            Self::Home => {
+                path(&[(1.5, 7.), (8., 1.5), (14.5, 7.)]);
                 path(&[
-                    (6., 11.),
-                    (4., 13.),
-                    (4., 11.),
-                    (1., 11.),
-                    (1., 2.),
-                    (10., 2.),
-                    (10., 5.),
-                ]);
-                path(&[
-                    (6., 5.5),
-                    (15., 5.5),
-                    (15., 12.),
-                    (13., 12.),
+                    (3., 6.),
+                    (3., 14.),
+                    (6.25, 14.),
+                    (6.25, 9.5),
+                    (9.75, 9.5),
+                    (9.75, 14.),
                     (13., 14.),
-                    (10., 12.),
-                    (6., 12.),
-                    (6., 5.5),
+                    (13., 6.),
                 ]);
+            }
+            Self::Sessions => {
+                // A history arrow distinguishes saved sessions from the chat toggle.
+                let arc: Vec<_> = (0..=24)
+                    .map(|i| {
+                        let a = 3.48 + 5.55 * i as f32 / 24.;
+                        point(8.2 + 6. * a.cos(), 8. + 6. * a.sin())
+                    })
+                    .collect();
+                p.add(Shape::line(arc, pen));
+                path(&[(1.8, 2.4), (2., 6.5), (6., 6.1)]);
+                path(&[(8., 4.7), (8., 8.), (10.4, 9.5)]);
             }
             Self::Agents => {
                 circle(6., 5., 2.7);
@@ -210,6 +315,69 @@ impl Icon {
             Self::Search => {
                 circle(7., 7., 4.7);
                 path(&[(10.5, 10.5), (14., 14.)]);
+            }
+            Self::Shield | Self::Unlocked => {
+                path(&[
+                    (8., 1.),
+                    (14., 3.7),
+                    (13.6, 9.),
+                    (12., 12.),
+                    (8., 14.8),
+                    (4., 12.),
+                    (2.4, 9.),
+                    (2., 3.7),
+                    (8., 1.),
+                ]);
+                if self == Self::Shield {
+                    path(&[(5.3, 7.7), (7.2, 9.5), (10.7, 5.9)]);
+                } else {
+                    path(&[(1., 1.), (15., 15.)]);
+                }
+            }
+            Self::Pencil => {
+                path(&[
+                    (2., 14.),
+                    (3., 10.),
+                    (11.5, 1.5),
+                    (14.5, 4.5),
+                    (6., 13.),
+                    (2., 14.),
+                ]);
+                path(&[(9., 14.), (15., 14.)]);
+            }
+            Self::Star => path(&[
+                (8., 1.),
+                (10., 5.6),
+                (15., 6.),
+                (11.3, 9.4),
+                (12.3, 14.4),
+                (8., 11.8),
+                (3.7, 14.4),
+                (4.7, 9.4),
+                (1., 6.),
+                (6., 5.6),
+                (8., 1.),
+            ]),
+            Self::Paperclip => {
+                path(&[
+                    (13., 7.),
+                    (6.2, 13.8),
+                    (4.6, 14.5),
+                    (3., 14.3),
+                    (1.7, 13.2),
+                    (1.3, 11.6),
+                    (1.9, 10.),
+                    (9.5, 2.4),
+                    (11., 1.6),
+                    (12.6, 1.9),
+                    (13.5, 3.2),
+                    (13.2, 4.7),
+                    (6.1, 11.8),
+                    (5., 12.1),
+                    (4.1, 11.2),
+                    (4.5, 10.),
+                    (10.4, 4.1),
+                ]);
             }
             Self::Add => {
                 path(&[(8., 3.), (8., 13.)]);

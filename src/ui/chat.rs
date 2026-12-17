@@ -1,3 +1,4 @@
+mod chooser;
 use super::*;
 use egui::{FontId, Response, vec2};
 
@@ -208,6 +209,75 @@ fn context_button(ui: &mut Ui, u: &model::Usage) -> Response {
     }
     art::named(resp, "Context use and compaction")
 }
+fn token_count(n: u64) -> String {
+    if n < 1_000 {
+        return n.to_string();
+    }
+    // Round the readout before choosing the unit so 999,950 displays as 1M.
+    let step = if n >= 1_000_000 { 10_000. } else { 100. };
+    format_token_limit((n as f64 / step).round() * step)
+}
+
+fn format_token_limit(n: f64) -> String {
+    if n >= 1_000_000. {
+        format!("{}M", n / 1_000_000.)
+    } else {
+        format!("{}K", n / 1_000.)
+    }
+}
+
+fn context_counts(u: &model::Usage, display: fn(u64) -> String) -> String {
+    format!(
+        "{} / {} tokens",
+        u.used.map_or_else(|| "—".into(), display),
+        u.limit.map_or_else(|| "—".into(), display)
+    )
+}
+
+fn parse_token_limit(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (value, scale) = if let Some(m) = text.strip_suffix(['M', 'm']) {
+        (m, 1_000_000.)
+    } else if let Some(k) = text.strip_suffix(['K', 'k']) {
+        (k, 1_000.)
+    } else {
+        (text, 1.)
+    };
+    let n = value.trim().parse::<f64>().ok()? * scale;
+    n.is_finite().then_some(n.round())
+}
+
+#[test]
+fn context_counts_use_k_and_m_and_keep_exact_values() {
+    let usage = model::Usage {
+        used: Some(29_070),
+        limit: Some(1_000_000),
+    };
+    assert_eq!(context_counts(&usage, token_count), "29.1K / 1M tokens");
+    assert_eq!(
+        context_counts(&usage, stats::number),
+        "29,070 / 1,000,000 tokens"
+    );
+    assert_eq!(
+        context_counts(&model::Usage::default(), token_count),
+        "— / — tokens"
+    );
+    assert_eq!(token_count(999), "999");
+    assert_eq!(token_count(1_000), "1K");
+    assert_eq!(token_count(999_949), "999.9K");
+    assert_eq!(token_count(999_950), "1M");
+    assert_eq!(token_count(1_250_000), "1.25M");
+    assert_eq!(format_token_limit(1_000_000.), "1M");
+    assert_eq!(parse_token_limit("1.5m"), Some(1_500_000.));
+    for n in [100_001., 999_999., 1_000_001., 10_000_000.] {
+        assert_eq!(parse_token_limit(&format_token_limit(n)), Some(n));
+    }
+    assert_eq!(parse_token_limit("125.125K"), Some(125_125.));
+    assert_eq!(parse_token_limit("200k"), Some(200_000.));
+    assert_eq!(parse_token_limit("200000"), Some(200_000.));
+    assert_eq!(parse_token_limit("K"), None);
+}
+
 fn context_settings(
     ui: &mut Ui,
     u: &model::Usage,
@@ -216,11 +286,8 @@ fn context_settings(
 ) -> bool {
     let mut compact = false;
     ui.horizontal_wrapped(|ui| {
-        ui.label(label(format!(
-            "{} / {} tokens",
-            u.used.map_or("—".into(), |x| x.to_string()),
-            u.limit.map_or("—".into(), |x| x.to_string())
-        )));
+        ui.label(label(context_counts(u, token_count)))
+            .on_hover_text(context_counts(u, stats::number));
         let mut custom = profile.compact.is_some();
         if ui.checkbox(&mut custom, "Auto-compact limit").changed() {
             profile.compact = custom.then_some(100_000);
@@ -229,8 +296,11 @@ fn context_settings(
             ui.add(
                 egui::DragValue::new(limit)
                     .range(100_000..=10_000_000)
-                    .speed(1000),
-            );
+                    .speed(1000)
+                    .custom_formatter(|n, _| format_token_limit(n))
+                    .custom_parser(parse_token_limit),
+            )
+            .on_hover_text(format!("{} tokens", stats::number(*limit)));
         }
         compact = ui
             .add_enabled(has_thread, Button::new("Compact now"))
@@ -238,155 +308,130 @@ fn context_settings(
     });
     compact
 }
-fn profile_buttons(
-    ui: &mut Ui,
-    p: Provider,
-    profile: &mut model::Profile,
-    info: &Installation,
-    dialog: &mut Dialog,
-    duet: bool,
-    width: f32,
-) {
-    let name = info.models.iter().find(|m| m.id == profile.model).map_or(
-        if profile.model.is_empty() {
-            "Default model"
-        } else {
-            "Unavailable"
-        },
-        |m| m.name.as_str(),
-    );
-    let button = picker(
-        ui,
-        &chrome::short(
-            name,
-            if width < 340. {
-                11
-            } else if width < 420. {
-                15
-            } else {
-                22
-            },
-        ),
-        MUTED,
-    )
-    .on_hover_text(name);
-    egui::Popup::menu(&button).show(|ui| {
-        let mut updated = ui
-            .selectable_value(&mut profile.model, String::new(), "CLI default")
-            .changed();
-        for m in &info.models {
-            updated |= ui
-                .selectable_value(&mut profile.model, m.id.clone(), &m.name)
-                .on_hover_text(&m.id)
-                .changed();
-        }
-        if updated {
-            profile.effort.clear();
-            profile.fast = false;
-            profile.steering.clear();
-            if profile.mode == "auto" {
-                profile.mode = "manual".into();
-            }
-            ui.close();
-        }
-        if info.models.is_empty() && ui.button("Check providers…").clicked() {
-            *dialog = Dialog::Setup;
-            ui.close();
-        }
-    });
-    let model = info.models.iter().find(|m| m.id == profile.model);
-    if let Some(m) = model
-        && !m.efforts.is_empty()
-    {
-        let effort = if profile.effort.is_empty() {
-            "Effort"
-        } else {
-            &profile.effort
-        };
-        let button = picker(ui, effort, MUTED).on_hover_text("Reasoning effort");
-        egui::Popup::menu(&button).show(|ui| {
-            ui.selectable_value(&mut profile.effort, String::new(), "Default");
-            for e in &m.efforts {
-                ui.selectable_value(&mut profile.effort, e.clone(), e);
-            }
-        });
-    }
-    if !duet {
-        let mode = p
-            .modes()
-            .iter()
-            .find(|m| m.0 == profile.mode)
-            .map_or("Unknown", |m| m.1);
-        let ink = if profile.unrestricted() { WARN } else { MUTED };
-        let button = picker(ui, mode, ink).on_hover_text("Permissions");
-        egui::Popup::menu(&button).show(|ui| {
-            for &(id, name) in p.modes() {
-                if id == "auto" && model.is_none_or(|m| !m.auto) {
-                    continue;
-                }
-                if ui.selectable_label(profile.mode == id, name).clicked() {
-                    if matches!(id, "danger-full-access" | "bypassPermissions") {
-                        *dialog = Dialog::Unsafe(p, id.into());
-                    } else {
-                        profile.mode = id.into();
+// Every waiting prompt in order, one line each. Returns the row to remove.
+fn queue_rows(ui: &mut Ui, queue: &std::collections::VecDeque<Pending>) -> Option<usize> {
+    let mut remove = None;
+    ScrollArea::vertical()
+        .id_salt("queue")
+        .max_height(86.)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            for (i, p) in queue.iter().enumerate() {
+                let (r, row) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 26.), egui::Sense::hover());
+                let x =
+                    egui::Rect::from_center_size(r.right_center() - vec2(14., 0.), vec2(21., 21.));
+                let dismiss = ui.interact(x, ui.id().with(("queued", i)), egui::Sense::click());
+                let text = if p.order.compact {
+                    "/compact".to_owned()
+                } else {
+                    p.draft
+                        .text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                if ui.is_rect_visible(r) {
+                    let paint = ui.painter();
+                    paint.rect_filled(r, 6., SURFACE);
+                    let mut to = p.order.route.name().to_owned();
+                    if !p.draft.images.is_empty() {
+                        to.push_str(&format!(" · Images {}", p.draft.images.len()));
                     }
-                    ui.close();
+                    let to = paint.layout_no_wrap(to, FontId::proportional(12.), MUTED);
+                    let mut line = r.shrink2(vec2(9., 0.));
+                    line.max.x = x.left() - 4.;
+                    line.min.x += to.size().x + 9.;
+                    paint.galley(r.left_center() + vec2(9., -0.5 * to.size().y), to, MUTED);
+                    chrome::line(paint, line, &text, FontId::proportional(13.), FG);
+                    if dismiss.hovered() || dismiss.has_focus() {
+                        paint.rect_filled(x, 4., BORDER);
+                    }
+                    Icon::Close.draw(paint, x.center(), 13., MUTED);
+                }
+                row.on_hover_text(format!(
+                    "{}\n\n{}",
+                    p.order.describe(),
+                    chrome::short(&text, 600)
+                ));
+                if art::named(dismiss, "Remove from queue").clicked() {
+                    remove = Some(i);
                 }
             }
         });
+    remove
+}
+
+const CHAT_TOOL_WIDTH: f32 = 48.;
+
+fn chat_tool(ui: &mut Ui, icon: Icon, name: &str, count: usize, active: bool) -> Response {
+    let (r, response) = ui.allocate_exact_size(vec2(CHAT_TOOL_WIDTH, 25.), egui::Sense::click());
+    let hot = response.hovered() || response.has_focus();
+    if active || hot {
+        ui.painter()
+            .rect_filled(r, 6., if active { SURFACE } else { HOVER });
     }
+    let ink = if active || hot { FG } else { MUTED };
+    icon.draw(ui.painter(), r.left_center() + vec2(12., 0.), 15., ink);
+    ui.painter().text(
+        r.center() + vec2(10., 0.),
+        egui::Align2::CENTER_CENTER,
+        if count > 99 {
+            "99+".into()
+        } else {
+            count.to_string()
+        },
+        FontId::proportional(11.5),
+        if active { BLUE } else { ink },
+    );
+    art::named(response, &format!("{name} · {count} in this session"))
 }
 
 impl App {
-    pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn chat_agent_count(&self) -> usize {
         let index = self.desk.active;
-        let ex = &self.explorer[&index];
-        let mut switch = None;
-        let mut show_sessions = false;
+        // Match the provider groups and recent subsessions in the Agents panel.
+        let mut count = 0;
+        for job in self.session_jobs(index) {
+            for &p in job.route.providers() {
+                count += 1 + job.sides[p as usize].agents.len();
+            }
+        }
+        for child in &self.desk.session().subsessions {
+            if !self.session_jobs(index).any(|job| {
+                job.sides[child.provider as usize]
+                    .agents
+                    .contains_key(&child.id)
+            }) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context, sidebar: bool) {
+        let index = self.desk.active;
+        let s = self.desk.session();
+        let media = s.draft.inputs().len() + s.history.iter().map(|e| e.files.len()).sum::<usize>();
+        let tools = [
+            (Tab::Media, Icon::Media, "Files and media", media),
+            (Tab::Agents, Icon::Agents, "Agents", self.chat_agent_count()),
+        ];
+        let show_file = self.explorer[&index].active.is_some()
+            && !self
+                .jobs
+                .get(&index)
+                .is_some_and(|j| j.focus_review && j.review.is_some());
+        let mut show = None;
         chrome::strip(ui, |ui| {
-            let title = self.desk.session().name();
-            let room = ui.available_width();
-            let max_chars = if room > 510. {
-                40
-            } else {
-                ((room - 155.).max(60.) / 7.8) as usize
-            };
-            let caption = chrome::short(title, max_chars);
-            if chrome::tab(ui, Icon::Chat, &caption, true, room - 99.)
-                .on_hover_text(title)
-                .clicked()
-            {
-                self.focus_prompt = true;
-            }
-            if room > 600. {
-                for (i, s) in self
-                    .desk
-                    .sessions
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .filter(|(i, _)| *i != index)
-                    .take(4)
-                {
-                    if ui.available_width() < 270. {
-                        break;
-                    }
-                    if chrome::tab(ui, Icon::Chat, &chrome::short(s.name(), 17), false, 165.)
-                        .on_hover_text(s.name())
-                        .clicked()
-                    {
-                        switch = Some(i);
-                    }
-                }
-            }
+            ui.set_height(32.);
+            ui.add_space(12.);
+            ui.add(egui::Label::new(label("Chat").family(bold()).size(12.5)).selectable(false))
+                .on_hover_text(s.name());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.);
                 let more = Icon::More.button(ui, 25., false, "Session actions");
                 egui::Popup::menu(&more).show(|ui| {
-                    if ui.button("All sessions").clicked() {
-                        show_sessions = true;
-                        ui.close();
-                    }
                     if ui.button("Usage").clicked() {
                         self.dialog = Dialog::Stats;
                         ui.close();
@@ -404,11 +449,7 @@ impl App {
                         ui.close();
                     }
                 });
-                if ex.active.is_some()
-                    && !self
-                        .jobs
-                        .get(&index)
-                        .is_some_and(|j| j.focus_review && j.review.is_some())
+                if show_file
                     && Icon::File
                         .button(
                             ui,
@@ -424,22 +465,23 @@ impl App {
                 {
                     self.hide_editor = !self.hide_editor;
                 }
-                if Icon::Add.button(ui, 25., false, "New session").clicked() {
-                    switch = Some(self.desk.sessions.len());
+                for (tab, icon, name, count) in tools {
+                    if count == 0 {
+                        continue;
+                    }
+                    let active = sidebar && self.tab == tab;
+                    if chat_tool(ui, icon, name, count, active).clicked() {
+                        if active {
+                            self.sidebar = false;
+                        } else {
+                            show = Some(tab);
+                        }
+                    }
                 }
             });
         });
-        if let Some(i) = switch {
-            if i == self.desk.sessions.len() {
-                self.new_chat(ctx, false);
-            } else {
-                self.activate(ctx, i);
-            }
-            ctx.request_repaint();
-            return;
-        }
-        if show_sessions {
-            self.show_tab(ctx, Tab::Sessions);
+        if let Some(tab) = show {
+            self.show_tab(ctx, tab);
         }
         let review = self
             .jobs
@@ -493,18 +535,20 @@ impl App {
                         if j.route == Route::Duet {
                             ui.toggle_value(&mut self.duet_composer, "Queue prompt");
                         }
+                        let waiting = j.sides.iter().any(|side| !side.requests.is_empty());
+                        if j.applying || (j.review.is_none() && !waiting) {
+                            Flick::busy(ui);
+                        }
                         if j.applying {
                             ui.colored_label(BLUE, "Applying…");
                         } else if j.review.is_none() {
-                            ui.label(label(
-                                if j.sides.iter().any(|side| !side.requests.is_empty()) {
-                                    "Waiting for you"
-                                } else if j.route == Route::Duet {
-                                    "Duet running"
-                                } else {
-                                    "Working"
-                                },
-                            ));
+                            ui.label(label(if waiting {
+                                "Waiting for you"
+                            } else if j.route == Route::Duet {
+                                "Duet running"
+                            } else {
+                                "Working"
+                            }));
                             let hint = if j.route == Route::Duet {
                                 "Stop both providers and discard the copies".to_owned()
                             } else {
@@ -564,7 +608,7 @@ impl App {
             .map(|r| r.changes.count)
             .sum::<usize>();
         let summary = if empty {
-            "Choose a project to start a session.".to_string()
+            "Start in the Files sidebar.".to_string()
         } else if ex.loading {
             "Reading folders…".into()
         } else if s.folders.len() > 1 {
@@ -582,14 +626,20 @@ impl App {
                 }
             )
         };
-        let mut pick = false;
         let mut example = None;
+        let suggest = !empty && s.draft.text.trim().is_empty() && s.draft.images.is_empty();
         let width = ui.available_width().min(360.);
-        ui.add_space(((height - 305.) * 0.55).clamp(0., 260.));
+        let content_height = if empty {
+            260.
+        } else if suggest {
+            265.
+        } else {
+            160.
+        };
+        ui.add_space(((height - content_height) * 0.5).clamp(0., 260.));
         ui.vertical_centered(|ui| {
             if empty {
-                let (r, _) = ui.allocate_exact_size(vec2(48., 48.), Sense::hover());
-                Glim::Logo.draw(ui, r.center(), 48.);
+                self.paint.mascot(ui);
                 ui.add_space(5.);
             }
             ui.label(
@@ -645,27 +695,8 @@ impl App {
                     self.dialog = Dialog::Setup;
                 }
             }
-            ui.add_space(13.);
-            if empty {
-                if ui
-                    .add_sized([width, 31.], primary("Choose folders…"))
-                    .clicked()
-                {
-                    pick = true;
-                }
-                if chrome::control(
-                    ui,
-                    Some(Icon::Branch),
-                    "Clone from GitHub…",
-                    FG,
-                    false,
-                    FontId::proportional(13.),
-                )
-                .clicked()
-                {
-                    self.dialog = Dialog::GitHub;
-                }
-            } else if s.draft.text.trim().is_empty() && s.draft.images.is_empty() {
+            if suggest {
+                ui.add_space(13.);
                 for prompt in [
                     "Summarise what changed on this branch",
                     "Review the uncommitted changes",
@@ -675,7 +706,7 @@ impl App {
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 5., HOVER);
                     }
-                    Icon::Chat.draw(ui.painter(), r.left_center() + vec2(16., 0.), 15., MUTED);
+                    Icon::Right.draw(ui.painter(), r.left_center() + vec2(16., 0.), 12., MUTED);
                     ui.painter().text(
                         r.left_center() + vec2(30., 0.),
                         Align2::LEFT_CENTER,
@@ -700,9 +731,6 @@ impl App {
                 .color(FAINT),
             );
         });
-        if pick {
-            self.pick(ctx);
-        }
         if let Some(prompt) = example {
             self.desk.session_mut().draft.text = prompt.into();
             self.focus_prompt = true;
@@ -737,7 +765,7 @@ impl App {
         if !self.desk.session().paused && self.waiting_for_background(idx) {
             ui.label(label("Queue waiting for background work"));
         }
-        let s = self.desk.session_mut();
+        let s = &mut self.desk.sessions[idx];
         if s.paused || !s.queue.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(label(format!("{} waiting", s.queue.len())));
@@ -748,39 +776,11 @@ impl App {
                     s.paused = !s.paused;
                     changed = true;
                 }
-                if !s.queue.is_empty() {
-                    ui.menu_button("View queue", |ui| {
-                        let mut remove = None;
-                        ui.set_width(310.);
-                        ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                            for (i, p) in s.queue.iter().enumerate() {
-                                ui.label(label(p.order.describe()));
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui.small_button("Remove").clicked() {
-                                        remove = Some(i);
-                                    }
-                                    if p.order.compact {
-                                        ui.label("/compact");
-                                    } else {
-                                        if !p.draft.images.is_empty() {
-                                            ui.label(label(format!(
-                                                "Images · {}",
-                                                p.draft.images.len()
-                                            )));
-                                        }
-                                        ui.label(p.draft.text.chars().take(75).collect::<String>());
-                                    }
-                                });
-                                ui.separator();
-                            }
-                        });
-                        if let Some(i) = remove {
-                            s.queue.remove(i);
-                            changed = true;
-                        }
-                    });
-                }
             });
+            if let Some(i) = queue_rows(ui, &s.queue) {
+                s.queue.remove(i);
+                changed = true;
+            }
         }
         let mut compact = false;
         let mut edit_macro = None;
@@ -794,9 +794,18 @@ impl App {
         let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
         let selected = ctx.memory(|m| m.has_focus(session_id));
         if keys && selected {
+            changed |= self.suggestions.complete(
+                ui,
+                session_id,
+                s,
+                &self.explorer[&idx],
+                &self.setup.info,
+            );
+            // Shift+Enter stays with the text box, which adds a line.
             submit = ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, Key::Enter)
-                    || i.consume_key(egui::Modifiers::COMMAND, Key::Enter)
+                !i.modifiers.shift
+                    && (i.consume_key(egui::Modifiers::NONE, Key::Enter)
+                        || i.consume_key(egui::Modifiers::COMMAND, Key::Enter))
             });
             // egui-winit consumes the paste key press to read text. Its release
             // still arrives for image-only clipboards on both desktop platforms.
@@ -808,69 +817,20 @@ impl App {
                 self.paint.text_paste = false;
             }
         }
-        let outline = if selected { ACCENT } else { BORDER };
+        let outline = if selected {
+            Color32::from_gray(69)
+        } else {
+            Color32::from_gray(39)
+        };
         Frame::new()
-            .inner_margin(egui::Margin::symmetric(6, 5))
-            .corner_radius(9)
-            .fill(CANVAS)
+            .inner_margin(egui::Margin::symmetric(13, 10))
+            .corner_radius(17)
+            .fill(Color32::from_gray(14))
             .stroke(Stroke::new(1_f32, outline))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
-                ui.horizontal_wrapped(|ui| {
-                    let button = picker(ui, s.order.route.name(), FG);
-                    egui::Popup::menu(&button).show(|ui| {
-                        for route in [
-                            Route::Single(Provider::Claude),
-                            Route::Single(Provider::Codex),
-                            Route::Duet,
-                        ] {
-                            if ui
-                                .selectable_value(&mut s.order.route, route, route.name())
-                                .clicked()
-                            {
-                                ui.close();
-                            }
-                        }
-                    });
-                    if let Route::Single(p) = s.order.route {
-                        let profile = &mut s.order.profiles[p as usize];
-                        if macro_button(ui, profile, width > 315.) {
-                            edit_macro = Some(p);
-                        }
-                        speed_button(ui, profile, &self.setup.info[p as usize], width > 410.);
-                    } else {
-                        ui.label(label("Isolated copies"));
-                    }
-                    let queue = picker(
-                        ui,
-                        if s.together {
-                            "Queue all"
-                        } else {
-                            "Sequential"
-                        },
-                        MUTED,
-                    );
-                    egui::Popup::menu(&queue).show(|ui| {
-                        for (together, title) in [
-                            (false, "Sequential · one prompt per turn"),
-                            (true, "Queue all · combine waiting prompts"),
-                        ] {
-                            let selected = ui.selectable_value(&mut s.together, together, title);
-                            changed |= selected.changed();
-                            if selected.clicked() {
-                                ui.close();
-                            }
-                        }
-                    });
-                    if let Route::Single(p) = s.order.route {
-                        let u = &s.threads[p as usize].usage;
-                        if context_button(ui, u).clicked() {
-                            self.expand_settings = !self.expand_settings;
-                        }
-                    }
-                });
                 let duet = s.order.route == Route::Duet;
                 if let Route::Single(p) = s.order.route
                     && self.expand_settings
@@ -882,6 +842,9 @@ impl App {
                         s.threads[i].id.is_some(),
                         &mut s.order.profiles[i],
                     );
+                }
+                if duet {
+                    ui.label(label("Compare before applying"));
                 }
                 for &p in s.order.route.providers() {
                     let profile = &s.order.profiles[p as usize];
@@ -899,11 +862,10 @@ impl App {
                     let mut remove = None;
                     ui.horizontal_wrapped(|ui| {
                         for (n, path) in s.draft.images.iter().enumerate() {
-                            if self.paint.thumbnail(path, ui, ctx, &self.tx) {
-                                preview = Some((n, path.clone()));
-                            }
-                            if ui.small_button("×").on_hover_text("Remove image").clicked() {
-                                remove = Some(n);
+                            match self.paint.tile(path, ui, ctx, &self.tx, true) {
+                                paint::Tap::Open => preview = Some((n, path.clone())),
+                                paint::Tap::Remove => remove = Some(n),
+                                paint::Tap::None => {}
                             }
                         }
                     });
@@ -921,13 +883,18 @@ impl App {
                             TextEdit::multiline(&mut s.draft.text)
                                 .id(session_id)
                                 .desired_width(f32::INFINITY)
-                                .desired_rows(2)
+                                .desired_rows(3)
+                                .font(FontId::proportional(15.))
                                 .frame(false)
                                 .hint_text(
-                                    RichText::new(if duet {
-                                        "Message both providers…".to_owned()
-                                    } else {
-                                        format!("Message {}…", s.order.route.name())
+                                    RichText::new(match s.order.route {
+                                        Route::Duet => "Ask both providers. @ files, / commands",
+                                        Route::Single(Provider::Claude) => {
+                                            "Ask anything. @ files, / skills and commands"
+                                        }
+                                        Route::Single(Provider::Codex) => {
+                                            "Ask anything. @ files, $ skills, / commands"
+                                        }
                                     })
                                     .color(FAINT),
                                 ),
@@ -938,61 +905,41 @@ impl App {
                         }
                         changed |= edit.changed();
                     });
-                if duet {
-                    for p in BOTH {
-                        let i = p as usize;
-                        ui.push_id(p, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add_sized(
-                                    [48., 20.],
-                                    egui::Label::new(label(p.name()).color(FG)),
-                                );
-                                let profile = &mut s.order.profiles[i];
-                                profile_buttons(
-                                    ui,
-                                    p,
-                                    profile,
-                                    &self.setup.info[i],
-                                    &mut self.dialog,
-                                    true,
-                                    width,
-                                );
-                                speed_button(ui, profile, &self.setup.info[i], width > 410.);
-                                if macro_button(ui, profile, width > 370.) {
-                                    edit_macro = Some(p);
-                                }
-                            });
-                        });
-                    }
-                }
-                // Reserve the send button before measuring the pickers. A
-                // wrapped label must never push the arrow to the other edge.
                 let area = ui.available_rect_before_wrap();
                 let send =
-                    egui::Rect::from_min_size(area.right_top() - vec2(23., 0.), vec2(23., 23.));
+                    egui::Rect::from_min_size(area.right_top() - vec2(32., 0.), vec2(32., 32.));
                 ui.allocate_ui_with_layout(
-                    vec2((area.width() - 28.).max(1.), 23.),
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    vec2((area.width() - 40.).max(1.), 32.),
+                    egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        let plus = Icon::Add.button(
-                            ui,
-                            23.,
-                            false,
-                            "Attach files, paste an image or see commands",
-                        );
-                        egui::Popup::menu(&plus).show(|ui| {
-                            if ui.button("Insert file path…").clicked() {
-                                ui.close();
-                                if let Some(file) = rfd::FileDialog::new()
-                                    .set_title("Reference a project file")
-                                    .pick_file()
+                        ui.spacing_mut().item_spacing.x = 5.;
+                        let paperclip =
+                            Icon::Paperclip.button(ui, 30., false, "Attach files or a folder");
+                        egui::Popup::menu(&paperclip).show(|ui| {
+                            for folder in [false, true] {
+                                if ui
+                                    .button(if folder {
+                                        "Reference folder…"
+                                    } else {
+                                        "Insert file path…"
+                                    })
+                                    .clicked()
                                 {
-                                    match s.draft.mention(&file, &s.folders) {
-                                        Ok(()) => {
-                                            changed = true;
-                                            self.focus_prompt = true;
+                                    ui.close();
+                                    let picker = rfd::FileDialog::new()
+                                        .set_title("Choose inside a working folder");
+                                    if let Some(path) = if folder {
+                                        picker.pick_folder()
+                                    } else {
+                                        picker.pick_file()
+                                    } {
+                                        match s.draft.mention(&path, &s.folders) {
+                                            Ok(()) => {
+                                                changed = true;
+                                                self.focus_prompt = true;
+                                            }
+                                            Err(e) => self.notice = e.to_string(),
                                         }
-                                        Err(e) => self.notice = e.to_string(),
                                     }
                                 }
                             }
@@ -1009,27 +956,70 @@ impl App {
                                 self.dialog = Dialog::Help;
                                 ui.close();
                             }
+                            if width < 340. {
+                                for (together, title) in
+                                    [(false, "Sequential"), (true, "Queue all")]
+                                {
+                                    changed |= ui
+                                        .selectable_value(&mut s.together, together, title)
+                                        .changed();
+                                }
+                            }
                         });
-                        if let Route::Single(p) = s.order.route {
-                            let i = p as usize;
-                            profile_buttons(
+                        if width >= 340. {
+                            let queue = picker(
                                 ui,
-                                p,
-                                &mut s.order.profiles[i],
-                                &self.setup.info[i],
-                                &mut self.dialog,
-                                false,
-                                width,
+                                if s.together {
+                                    "Queue all"
+                                } else {
+                                    "Sequential"
+                                },
+                                MUTED,
                             );
-                        } else {
-                            ui.label(label("Compare before applying"));
+                            egui::Popup::menu(&queue).show(|ui| {
+                                for (together, title) in [
+                                    (false, "Sequential · one prompt per turn"),
+                                    (true, "Queue all · combine waiting prompts"),
+                                ] {
+                                    changed |= ui
+                                        .selectable_value(&mut s.together, together, title)
+                                        .changed();
+                                }
+                            });
                         }
+                        if let Route::Single(p) = s.order.route
+                            && width >= 450.
+                            && context_button(ui, &s.threads[p as usize].usage).clicked()
+                        {
+                            self.expand_settings = !self.expand_settings;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Route::Single(p) = s.order.route {
+                                let i = p as usize;
+                                chooser::permissions(
+                                    ui,
+                                    p,
+                                    &mut s.order.profiles[i],
+                                    &self.setup.info[i],
+                                    &mut self.dialog,
+                                    width >= 585.,
+                                );
+                            }
+                            let mut picker = chooser::Picker {
+                                order: &mut s.order,
+                                info: &self.setup.info,
+                                stars: &mut self.desk.favorite_models,
+                                dialog: &mut self.dialog,
+                                edit_macro: &mut edit_macro,
+                            };
+                            changed |= picker.show(ui, ui.available_width());
+                        });
                     },
                 );
                 {
                     let local = !matches!(
                         model::command(&s.draft.text, s.order.route),
-                        Command::Prompt | Command::Compact
+                        Command::Prompt | Command::Compact | Command::Clear
                     );
                     let enabled = (!s.folders.is_empty() || local)
                         && self.paint.busy == 0
@@ -1046,12 +1036,14 @@ impl App {
                     let r = send;
                     let resp = ui.interact(r, session_id.with("send"), egui::Sense::click());
                     if enabled {
-                        ui.painter().rect_filled(r, 6., ACCENT);
+                        ui.painter().rect_filled(r, 16., ACCENT);
+                    } else {
+                        ui.painter().rect_filled(r, 16., SELECT);
                     }
                     Icon::Send.draw(
                         ui.painter(),
                         r.center(),
-                        15.,
+                        17.,
                         if enabled { Color32::WHITE } else { FAINT },
                     );
                     if art::named(resp, hint).clicked() && enabled {

@@ -1,3 +1,5 @@
+#[cfg(any(windows, target_os = "macos"))]
+pub mod browser_tools;
 mod duet;
 mod engine;
 mod locations;
@@ -9,10 +11,14 @@ mod provider;
 mod store;
 mod ui;
 mod usage;
+#[cfg(windows)]
+mod windows_renderer;
 mod workspace;
 
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
+        #[cfg(windows)]
+        renderer: windows_renderer::select(),
         #[cfg(windows)]
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             desired_maximum_frame_latency: Some(1),
@@ -27,7 +33,7 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size([790.0, 570.0])
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!(
-                    "../Sources/Assets.xcassets/AppIcon.appiconset/icon_256x256.png"
+                    "../assets/initd.iconset/icon_256x256.png"
                 ))
                 .expect("app icon"),
             ),
@@ -45,10 +51,14 @@ pub fn run() -> eframe::Result {
                 .collect::<Vec<_>>();
             if !args.is_empty() {
                 let folders = model::folders(&args)?;
-                if !desk.session().folders.is_empty() {
+                if !desk.session().folders.is_empty()
+                    || desk.session().draft != model::Draft::default()
+                    || desk.folders_locked(desk.active)
+                {
                     desk.new_session(false);
                 }
                 desk.session_mut().folders = folders;
+                desk.show_session(desk.active);
             }
             Ok(Box::new(ui::App::new(store, desk)))
         }),

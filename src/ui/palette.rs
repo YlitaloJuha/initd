@@ -2,12 +2,13 @@ use super::*;
 
 #[derive(Clone)]
 enum Target {
+    #[cfg(any(windows, target_os = "macos"))]
+    Side(dock::Launch),
     File(PathBuf),
     Session(usize),
     Panel(Tab),
     Window(Dialog),
-    New(bool),
-    Folders,
+    New,
     Prompt,
 }
 
@@ -39,9 +40,7 @@ impl App {
         let matches = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
         for (name, target) in [
             ("Message", Target::Prompt),
-            ("Open folders…", Target::Folders),
-            ("New session", Target::New(false)),
-            ("New session with same folders", Target::New(true)),
+            ("New session", Target::New),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
             ("Sessions", Target::Panel(Tab::Sessions)),
@@ -54,12 +53,19 @@ impl App {
             ("Automations", Target::Window(Dialog::Schedule)),
             ("Provider updates", Target::Window(Dialog::Updates)),
             ("Providers", Target::Window(Dialog::Setup)),
-            ("Clone from GitHub", Target::Window(Dialog::GitHub)),
             ("Commands", Target::Window(Dialog::Help)),
+            #[cfg(any(windows, target_os = "macos"))]
+            ("New side tab", Target::Side(dock::Launch::New)),
+            #[cfg(any(windows, target_os = "macos"))]
+            ("Open browser", Target::Side(dock::Launch::Browser)),
+            #[cfg(any(windows, target_os = "macos"))]
+            ("Open terminal", Target::Side(dock::Launch::Terminal)),
+            #[cfg(any(windows, target_os = "macos"))]
+            ("Start side chat", Target::Side(dock::Launch::Chat)),
+            #[cfg(any(windows, target_os = "macos"))]
+            ("Open notes", Target::Side(dock::Launch::Notes)),
         ] {
-            if matches(name)
-                && !(matches!(target, Target::New(true)) && self.desk.session().folders.is_empty())
-            {
+            if matches(name) {
                 results.push((name.to_owned(), target));
             }
         }
@@ -138,12 +144,13 @@ impl App {
         if let Some(i) = chosen {
             self.dialog = Dialog::None;
             match p.matches[i].1.clone() {
+                #[cfg(any(windows, target_os = "macos"))]
+                Target::Side(kind) => self.dock.launch(kind),
                 Target::File(path) => self.open_file(ctx, path),
                 Target::Session(i) => self.activate(ctx, i),
                 Target::Panel(t) => self.show_tab(ctx, t),
                 Target::Window(d) => self.dialog = d,
-                Target::New(same) => self.new_chat(ctx, same),
-                Target::Folders => self.pick(ctx),
+                Target::New => self.new_chat(ctx, false),
                 Target::Prompt => {
                     self.hide_chat = false;
                     self.focus_prompt = true;

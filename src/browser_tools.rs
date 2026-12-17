@@ -1,0 +1,310 @@
+//! A grant belongs to one open tab in one initd session. Only the UI owns
+//! the grant. Prepared turns and provider processes can never keep it alive.
+mod mcp;
+
+use crate::model::{Provider, Route};
+use anyhow::{Context as _, Result, ensure};
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    sync::{
+        Arc, LazyLock, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const MODE: &str = "--initd-browser-mcp";
+const CONNECTION: &str = "INITD_BROWSER_CONNECTION";
+const MAX_REPLY: usize = 12 * 1024 * 1024;
+const APPROVAL: Duration = Duration::from_secs(50);
+type Answer = Result<String, String>;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Action {
+    Inspect,
+    Screenshot,
+    Navigate { url: String },
+    Click { selector: String },
+    Type { selector: String, text: String },
+    Scroll { x: i32, y: i32 },
+}
+
+impl Action {
+    fn validate(&self) -> Result<()> {
+        let valid_selector = |s: &str| !s.trim().is_empty() && s.len() <= 1024 && !s.contains('\0');
+        match self {
+            Self::Navigate { url } => {
+                let parsed = url::Url::parse(url).context("Enter an absolute HTTP or HTTPS URL")?;
+                ensure!(
+                    url.len() <= 4096
+                        && !url.chars().any(|c| c.is_control())
+                        && matches!(parsed.scheme(), "http" | "https")
+                        && parsed.host().is_some()
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none(),
+                    "Use an HTTP(S) URL without credentials"
+                );
+            }
+            Self::Click { selector } => ensure!(valid_selector(selector), "Invalid selector"),
+            Self::Type { selector, text } => ensure!(
+                valid_selector(selector) && text.len() <= 4096 && !text.contains('\0'),
+                "Invalid selector or input text"
+            ),
+            Self::Scroll { x, y } => ensure!(
+                x.unsigned_abs() <= 10_000 && y.unsigned_abs() <= 10_000,
+                "Scroll by up to 10000 pixels"
+            ),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+pub struct Request {
+    pub action: Action,
+    provider: Provider,
+    answer: SyncSender<Answer>,
+    grant: Grant,
+    live: Weak<()>,
+    client: Weak<()>,
+    expires: Instant,
+}
+
+impl Request {
+    pub fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.expires
+            || self.live.strong_count() == 0
+            || self.client.strong_count() == 0
+            || !self.grant.active()
+    }
+
+    pub fn reply(self, result: Answer) {
+        if !self.expired() {
+            let _ = self.answer.try_send(result);
+        }
+    }
+}
+
+struct Gate {
+    active: AtomicBool,
+    tx: SyncSender<Request>,
+    ctx: egui::Context,
+}
+
+#[derive(Clone)]
+pub(crate) struct Grant(Weak<Gate>);
+
+impl PartialEq for Grant {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for Grant {}
+
+static GRANTS: LazyLock<Mutex<HashMap<String, Grant>>> = LazyLock::new(Default::default);
+
+impl Grant {
+    fn active(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|gate| gate.active.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn for_turn(session: &str, route: Route) -> Option<Self> {
+        if route == Route::Duet {
+            return None;
+        }
+        GRANTS
+            .lock()
+            .ok()?
+            .get(session)
+            .filter(|g| g.active())
+            .cloned()
+    }
+}
+
+pub struct Bridge {
+    session: String,
+    gate: Arc<Gate>,
+    rx: Receiver<Request>,
+}
+
+impl Bridge {
+    pub fn new(session_id: &str, ctx: egui::Context) -> Result<Self> {
+        let mut grants = GRANTS.lock().ok().context("Browser access unavailable")?;
+        ensure!(
+            !grants.contains_key(session_id),
+            "Another tab already has agent access"
+        );
+        let (tx, rx) = mpsc::sync_channel(2);
+        let gate = Arc::new(Gate {
+            active: AtomicBool::new(true),
+            tx,
+            ctx,
+        });
+        grants.insert(session_id.to_owned(), Grant(Arc::downgrade(&gate)));
+        Ok(Self {
+            session: session_id.to_owned(),
+            gate,
+            rx,
+        })
+    }
+
+    pub fn try_recv(&self) -> Option<Request> {
+        self.rx.try_iter().find(|r| !r.expired())
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.gate.active.store(false, Ordering::Release);
+        if let Ok(mut grants) = GRANTS.lock() {
+            grants.remove(&self.session);
+        }
+    }
+}
+
+// Each provider process receives a fresh capability over its private stdin.
+// The two random halves let each end verify its peer before disclosing a
+// request or page data, even if a revoked loopback port gets reused.
+pub(crate) struct Host {
+    pub config: Value,
+    _live: Arc<()>,
+}
+
+impl Host {
+    pub fn start(grant: &Grant, provider: Provider) -> Result<Self> {
+        ensure!(grant.active(), "Agent access has been turned off");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let client_key = Uuid::new_v4();
+        let server_key = Uuid::new_v4();
+        let credential = format!("{port}:{client_key}:{server_key}");
+        let config = json!({
+            "command": std::env::current_exe()?.to_str().context("Invalid executable path")?,
+            "args":[MODE],
+            "env":{(CONNECTION): credential}
+        });
+        let alive = Arc::new(());
+        let live = Arc::downgrade(&alive);
+        let grant = grant.clone();
+        thread::Builder::new()
+            .name("browser requests".into())
+            .spawn(move || {
+                while live.strong_count() > 0 && grant.active() {
+                    match listener.accept() {
+                        Ok((socket, _)) => {
+                            let _ =
+                                serve(socket, &client_key, &server_key, &grant, &live, provider);
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(60));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })?;
+        Ok(Self {
+            config,
+            _live: alive,
+        })
+    }
+}
+
+fn serve(
+    mut socket: TcpStream,
+    client_key: &Uuid,
+    server_key: &Uuid,
+    grant: &Grant,
+    live: &Weak<()>,
+    provider: Provider,
+) -> Result<()> {
+    // Accepted sockets can inherit the listener's nonblocking mode.
+    socket.set_nonblocking(false)?;
+    let handshake = Some(Duration::from_secs(2));
+    socket.set_read_timeout(handshake)?;
+    socket.set_write_timeout(handshake)?;
+    let mut key = [0; 16];
+    socket.read_exact(&mut key)?;
+    ensure!(key == *client_key.as_bytes(), "Invalid browser connection");
+    socket.write_all(server_key.as_bytes())?;
+    let action: Action = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
+    action.validate()?;
+    let client = Arc::new(());
+    let expires = Instant::now() + APPROVAL;
+    let (answer, replies) = mpsc::sync_channel(1);
+    let request = Request {
+        action,
+        provider,
+        answer,
+        grant: grant.clone(),
+        live: live.clone(),
+        client: Arc::downgrade(&client),
+        expires,
+    };
+    ensure!(!request.expired(), "Access expired");
+    let gate = grant.0.upgrade().context("Browser disconnected")?;
+    gate.tx
+        .try_send(request)
+        .map_err(|_| anyhow::anyhow!("Browser busy"))?;
+    gate.ctx.request_repaint();
+    socket.set_nonblocking(true)?;
+    let result = loop {
+        if !grant.active() || live.strong_count() == 0 || Instant::now() >= expires {
+            break Err("Browser access expired or was revoked".to_owned());
+        }
+        match replies.recv_timeout(Duration::from_millis(75)) {
+            Ok(result) => break result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err("Browser request dismissed".into());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A cancelled tool or terminated CLI closes this connection.
+                if !matches!(socket.peek(&mut [0]), Err(err) if err.kind() == std::io::ErrorKind::WouldBlock)
+                {
+                    drop(client);
+                    gate.ctx.request_repaint();
+                    return Ok(());
+                }
+            }
+        }
+    };
+    drop(client);
+    gate.ctx.request_repaint();
+    socket.set_nonblocking(false)?;
+    let mut response = serde_json::to_vec(&result)?;
+    if response.len() > MAX_REPLY {
+        response = serde_json::to_vec(&Answer::Err("Browser result too large".into()))?;
+    }
+    response.push(b'\n');
+    socket.write_all(&response)?;
+    Ok(())
+}
+
+fn read_line(reader: &mut impl BufRead, limit: u64) -> Result<Vec<u8>> {
+    let mut line = Vec::new();
+    let size = reader.take(limit + 1).read_until(b'\n', &mut line)?;
+    ensure!(
+        size as u64 <= limit && (size == 0 || line.ends_with(b"\n")),
+        "Invalid browser frame"
+    );
+    Ok(line)
+}
+
+pub fn serve_if_requested() -> Option<Result<()>> {
+    (std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(MODE))).then(mcp::run)
+}

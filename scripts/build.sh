@@ -1,26 +1,32 @@
-#!/bin/zsh
-# Build, test or install the app.
-#   scripts/build.sh            Debug build  -> build/Build/Products/Debug/initd.app
-#   scripts/build.sh test       unit tests
-#   scripts/build.sh release    Release build
-#   scripts/build.sh install    Release build copied to /Applications (quit and reopen initd afterwards)
-cd "$(dirname "$0")/.." || exit 1
-command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcodegen"; exit 1; }
-xcodegen generate --quiet || exit 1
+#!/bin/sh
+# Build the shared Rust desktop app.
+# For the legacy AppKit editor, run zsh scripts/build-swift-legacy.sh.
+set -eu
+cd "$(dirname "$0")/.."
 
-# Prints only what matters (errors, test totals, the verdict) and returns xcodebuild's own status.
-run() {
-  xcodebuild -project initd.xcodeproj -scheme initd -derivedDataPath build "$@" 2>&1 \
-    | grep -E "error:|error :|Executed .* tests|\*\* (BUILD|TEST)"
-  return ${pipestatus[1]}
+usage() {
+    echo 'Usage: sh scripts/build.sh [debug|test|release|install]'
+    echo 'Debug is the default. On macOS, release builds the app, portable ZIP and setup in build/rust/.'
+    echo 'Only install opens the macOS installer for installation, repair, update or removal.'
 }
 
+[ "$#" -le 1 ] || { usage >&2; exit 2; }
 case "${1:-debug}" in
-  debug)   run -configuration Debug build ;;
-  test)    run -configuration Debug test ;;
-  release) run -configuration Release build ;;
-  install) run -configuration Release build \
-             && ditto build/Build/Products/Release/initd.app /Applications/initd.app \
-             && echo "Installed to /Applications/initd.app" ;;
-  *) echo "usage: scripts/build.sh [debug|test|release|install]"; exit 2 ;;
+    debug) exec cargo build --locked ;;
+    test) exec cargo test --locked ;;
+    release|install)
+        if [ "$(uname -s)" != Darwin ]; then
+            if [ "$1" = install ]; then
+                echo 'The install command requires macOS.' >&2
+                exit 2
+            fi
+            exec cargo build --locked --release
+        fi
+        sh scripts/package-rust.sh mac
+        if [ "$1" = install ]; then
+            exec "build/rust/initd Setup.app/Contents/MacOS/setup"
+        fi
+        ;;
+    -h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
 esac

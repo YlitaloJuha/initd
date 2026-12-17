@@ -57,14 +57,15 @@ impl Channels {
         Ok(channels)
     }
 
-    pub fn newer(&self, installed: &str) -> bool {
+    pub fn compare_installed(&self, installed: &str) -> Option<std::cmp::Ordering> {
         let local = installed
             .split_whitespace()
-            .find_map(|s| Version::parse(s.trim_start_matches('v')).ok());
-        let published = Version::parse(&self.latest).ok();
-        local
-            .zip(published)
-            .is_some_and(|(a, b)| b.cmp_precedence(&a).is_gt())
+            .find_map(|s| Version::parse(s.trim_start_matches('v')).ok())?;
+        Some(local.cmp_precedence(&Version::parse(&self.latest).ok()?))
+    }
+
+    pub fn newer(&self, installed: &str) -> bool {
+        self.compare_installed(installed) == Some(std::cmp::Ordering::Less)
     }
 
     pub fn label(&self) -> String {

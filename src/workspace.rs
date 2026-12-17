@@ -1,3 +1,5 @@
+pub mod history;
+pub mod patch;
 use crate::{model::normalise, process};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;

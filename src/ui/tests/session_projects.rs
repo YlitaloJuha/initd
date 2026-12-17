@@ -1,0 +1,294 @@
+use super::*;
+use std::fs;
+
+fn project(dir: &Path, name: &str) -> Result<PathBuf> {
+    let root = dir.join(name);
+    fs::create_dir(&root)?;
+    fs::write(root.join("main.rs"), name)?;
+    model::normalise(&root)
+}
+
+fn check_editor(app: &mut App, ctx: &Context, root: &Path, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.messages(ctx);
+        let ex = &app.explorer[&app.desk.active];
+        if !ex.loading
+            && let Some(n) = ex.active
+        {
+            assert_eq!(ex.workspace.roots, [root]);
+            assert_eq!(ex.workspace.files, [root.join("main.rs")]);
+            assert_eq!(ex.docs.len(), 1);
+            assert_eq!(ex.docs[n].path, root.join("main.rs"));
+            assert_eq!(ex.docs[n].text(), text);
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Opening {root:?}: {}",
+            app.notice
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn empty_session_folder_actions_only_appear_in_the_workspace_sidebar() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let check = |app: &mut App, time, visible: bool| {
+        let out = render(app, &ctx, [1100, 720], time);
+        let count = |caption: &str| {
+            out.shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == caption))
+                .count()
+        };
+        for caption in ["Choose folders…", "Clone from GitHub…"] {
+            assert_eq!(count(caption), usize::from(visible), "{caption}");
+            if visible {
+                assert!(label_pos(&out, caption).x < 350.);
+            }
+        }
+        for caption in ["Session folders", "All sessions", "Choose session folders…"] {
+            assert_eq!(count(caption), 0, "{caption}");
+        }
+    };
+    assert!(app.sidebar && app.tab == Tab::Files);
+    check(&mut app, 0., true);
+    app.show_tab(&ctx, Tab::Changes);
+    check(&mut app, 0.1, true);
+    app.show_tab(&ctx, Tab::Files);
+    app.sidebar = false;
+    check(&mut app, 0.2, false);
+    app.show_tab(&ctx, Tab::Sessions);
+    check(&mut app, 0.3, false);
+    app.sidebar = false;
+    app.new_chat(&ctx, false);
+    assert!(app.sidebar && app.tab == Tab::Files);
+    check(&mut app, 0.4, true);
+    Ok(())
+}
+
+#[test]
+fn removing_a_folder_protects_edits_and_only_detaches_it_from_one_session() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "alpha")?;
+    let keep = project(dir.path(), "beta")?;
+    let file = root.join("main.rs");
+    app.add_folders(vec![root.clone(), keep.clone()], &ctx);
+    app.new_chat(&ctx, true);
+    let ex = app.explorer.get_mut(&1).unwrap();
+    ex.docs
+        .push(Document::open(file.clone(), &app.desk.session().folders)?);
+    ex.active = Some(0);
+    ex.docs[0].edit(|s| s.push('!'));
+    app.remove_folder(&ctx, &root);
+    assert_eq!(app.desk.session().folders.len(), 2);
+    let ex = app.explorer.get_mut(&1).unwrap();
+    assert_eq!(ex.docs[0].text(), "alpha!");
+    ex.docs[0].edit(|s| {
+        s.pop();
+    });
+    ex.saving.insert(file.clone());
+    app.remove_folder(&ctx, &root);
+    assert_eq!(app.desk.session().folders.len(), 2);
+    app.explorer.get_mut(&1).unwrap().saving.clear();
+    app.remove_folder(&ctx, &root);
+    assert_eq!(app.desk.session().folders, std::slice::from_ref(&keep));
+    assert!(app.explorer[&1].docs.is_empty() && app.explorer[&1].active.is_none());
+    app.remove_folder(&ctx, &keep);
+    assert!(app.desk.session().folders.is_empty());
+
+    app.activate(&ctx, 0);
+    app.desk
+        .session_mut()
+        .history
+        .push(Entry::output("Codex", "Done"));
+    app.remove_folder(&ctx, &root);
+    assert_eq!(app.desk.session().folders, [root, keep]);
+    assert_eq!(fs::read_to_string(file)?, "alpha");
+    Ok(())
+}
+
+#[test]
+fn switching_projects_isolates_inflight_opens_and_unsaved_edits() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let a = project(dir.path(), "alpha")?;
+    let b = project(dir.path(), "beta")?;
+    app.add_folders(vec![a.clone()], &ctx);
+    app.open_file(&ctx, "main.rs".into());
+    // Switch before processing any replies from the first project.
+    app.new_chat(&ctx, false);
+    assert!(app.desk.session().folders.is_empty());
+    app.add_folders(vec![b.clone()], &ctx);
+    app.open_file(&ctx, "main.rs".into());
+    check_editor(&mut app, &ctx, &b, "beta");
+    app.explorer.get_mut(&1).unwrap().docs[0].edit(|s| s.push_str(" draft"));
+    app.activate(&ctx, 0);
+    check_editor(&mut app, &ctx, &a, "alpha");
+    app.activate(&ctx, 1);
+    check_editor(&mut app, &ctx, &b, "beta draft");
+    assert_eq!(fs::read_to_string(b.join("main.rs"))?, "beta");
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn late_clone_and_parked_notes_belong_to_the_original_session() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let cloned = project(dir.path(), "cloned")?;
+    let current = project(dir.path(), "current")?;
+    let size = [1170, 730];
+    app.dock.launch(dock::Launch::Notes);
+    label_pos(&render(&mut app, &ctx, size, 0.), "Temporary note");
+    app.new_chat(&ctx, false);
+    assert!(!app.dock.open);
+    app.add_folders(vec![current.clone()], &ctx);
+    app.desk.session_mut().draft.text = "Keep this draft".into();
+    app.dialog = Dialog::Stats;
+    app.tx.send(Message::Cloned(0, Ok(cloned.clone())))?;
+    app.messages(&ctx);
+    assert_eq!(app.desk.active, 1);
+    assert_eq!(app.desk.open_tabs, [0, 1]);
+    assert_eq!(app.desk.session().folders, [current]);
+    assert_eq!(app.desk.session().draft.text, "Keep this draft");
+    assert!(app.dialog == Dialog::Stats && !app.dock.open);
+    app.dialog = Dialog::None;
+
+    app.activate(&ctx, 0);
+    assert_eq!(app.desk.session().folders, [cloned]);
+    assert!(app.dock.open);
+    label_pos(&render(&mut app, &ctx, size, 0.1), "Temporary note");
+    app.activate(&ctx, 1);
+    assert!(!app.dock.open);
+    Ok(())
+}
+
+#[test]
+fn top_tabs_switch_projects_and_reopen_closed_conversations() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [990, 650];
+    let a = project(dir.path(), "north")?;
+    let b = project(dir.path(), "south")?;
+    app.add_folders(vec![a.clone()], &ctx);
+    app.desk.session_mut().title = "Plan".into();
+    app.desk.session_mut().draft.text = "North draft".into();
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let north = label_pos(&out, "north  ·  Plan");
+    assert!(north.y < 36.);
+    let inset = 6.;
+    click(
+        &mut app,
+        &ctx,
+        size,
+        egui::pos2(inset + 218. + 21., north.y),
+    );
+    assert_eq!(app.desk.open_tabs, [0, 1]);
+    assert!(app.desk.session().folders.is_empty());
+    app.add_folders(vec![b.clone()], &ctx);
+    app.desk.session_mut().title = "Build".into();
+    let out = click(&mut app, &ctx, size, north);
+    assert_eq!(app.desk.session().folders, [a]);
+    assert_eq!(app.desk.session().draft.text, "North draft");
+    let south = label_pos(&out, "south  ·  Build");
+    let out = click(&mut app, &ctx, size, south);
+    assert!(label_pos(&out, "south  ·  Build").y < 36.);
+    assert_eq!(app.desk.session().folders, [b]);
+    click(
+        &mut app,
+        &ctx,
+        size,
+        egui::pos2(inset + 218. * 2. + 2. - 15., south.y),
+    );
+    assert_eq!(app.desk.open_tabs, [0]);
+    assert_eq!(app.desk.active, 0);
+    app.show_tab(&ctx, Tab::Sessions);
+    let out = render(&mut app, &ctx, size, 2.);
+    click(&mut app, &ctx, size, label_below(&out, "Build", 95.));
+    assert_eq!(app.desk.open_tabs, [0, 1]);
+    assert_eq!(app.desk.active, 1);
+    Ok(())
+}
+
+#[test]
+fn chat_activity_controls_follow_active_session() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1100, 720];
+    let root = project(dir.path(), "shop")?;
+    app.add_folders(vec![root.clone()], &ctx);
+    let s = app.desk.session_mut();
+    for n in 0..2 {
+        s.subsessions.push_back(model::Subsession {
+            provider: Provider::Codex,
+            id: n.to_string(),
+            description: "Review".into(),
+            status: "completed".into(),
+        });
+    }
+    let mut entry = Entry::output("Codex", "Three outputs");
+    entry.files = vec![root.join("main.rs"), root.join("a.md"), root.join("b.md")];
+    s.history.push(entry);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let a = label_pos(&out, "2");
+    let m = label_pos(&out, "3");
+    assert!(a.x > 900. && m.x > a.x);
+    let out = click(&mut app, &ctx, size, a);
+    assert!(app.tab == Tab::Agents && app.sidebar);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "3"));
+    assert!(app.tab == Tab::Media && app.sidebar);
+    label_pos(&out, "main.rs");
+    app.new_chat(&ctx, false);
+    let out = render(&mut app, &ctx, size, 1.);
+    assert!(!out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.pos.x>900. && matches!(t.galley.text(),"2"|"3"))));
+    Ok(())
+}
+
+#[test]
+fn distinct_project_queues_and_file_references_survive_restart() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let a = project(dir.path(), "alpha")?;
+    let b = project(dir.path(), "beta")?;
+    for (i, root) in [&a, &b].into_iter().enumerate() {
+        if i != 0 {
+            app.new_chat(&ctx, false);
+        }
+        app.add_folders(vec![root.clone()], &ctx);
+        let s = app.desk.session_mut();
+        s.draft.mention(&root.join("main.rs"), &s.folders)?;
+        s.push(Pending {
+            order: s.order.clone(),
+            draft: s.draft.clone(),
+        })?;
+    }
+    let path = a.join("main.rs");
+    app.explorer
+        .get_mut(&0)
+        .unwrap()
+        .saving
+        .insert(path.clone());
+    app.tx
+        .send(Message::Saved(0, path, Err("conflict".into())))?;
+    app.messages(&ctx);
+    assert!(app.desk.sessions[0].paused);
+    assert!(!app.desk.sessions[1].paused);
+    assert!(app.save_now(), "{}", app.notice);
+    drop(app);
+
+    let (store, desk) = Store::open(dir.path().join("store"))?;
+    assert_eq!(desk.active, 1);
+    assert_eq!(desk.open_tabs, [0, 1]);
+    let mut restored = App::new(store, desk);
+    for (i, root, text) in [(1, b, "beta"), (0, a, "alpha")] {
+        restored.activate(&ctx, i);
+        let s = restored.desk.session();
+        assert!(s.paused);
+        assert_eq!(s.folders, std::slice::from_ref(&root));
+        assert_eq!(s.draft.inputs(), [root.join("main.rs")]);
+        assert_eq!(s.queue[0].draft.inputs(), [root.join("main.rs")]);
+        restored.open_file(&ctx, "main.rs".into());
+        check_editor(&mut restored, &ctx, &root, text);
+    }
+    Ok(())
+}

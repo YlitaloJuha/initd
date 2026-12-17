@@ -1,0 +1,806 @@
+//! Each tab owns a native PTY and its shell. Terminal input and output stay
+//! local and never enter a provider conversation.
+use super::*;
+use egui::{Align2, Event, FontId, Id, Rect, Sense, Vec2, vec2};
+use portable_pty::{CommandBuilder, PtySize};
+use std::{
+    io::{Read, Write},
+    sync::{Arc, Mutex, mpsc::SyncSender},
+};
+
+type Cell = (u16, u16);
+type Selection = (Cell, Cell);
+type Screen = Arc<Mutex<vt100::Parser<Replies>>>;
+
+#[cfg(windows)]
+const SHELL: &str = "PowerShell";
+#[cfg(unix)]
+const SHELL: &str = "Shell";
+
+pub(super) struct Terminal {
+    cwd: PathBuf,
+    shell: Option<Shell>,
+    selection: Option<Selection>,
+    paste: Option<String>,
+    wheel: f32,
+    notice: String,
+}
+
+struct Shell {
+    screen: Screen,
+    input: SyncSender<Vec<u8>>,
+    resize: SyncSender<PtySize>,
+    finished: Receiver<String>,
+    size: PtySize,
+    exit: Option<String>,
+}
+
+// ConPTY asks the host for its cursor position during startup. Answer only
+// terminal status queries. In particular, do not implement OSC 52 clipboard I/O.
+struct Replies(SyncSender<Vec<u8>>);
+impl vt100::Callbacks for Replies {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        first: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        command: char,
+    ) {
+        let reply = match (first, command, params) {
+            (None, 'n', [[6]]) => {
+                let (r, c) = screen.cursor_position();
+                format!("\x1b[{};{}R", r + 1, c + 1)
+            }
+            (None, 'c', [[0]]) => "\x1b[?1;2c".into(),
+            _ => return,
+        };
+        let _ = self.0.try_send(reply.into_bytes());
+    }
+}
+
+impl Shell {
+    fn start(ctx: &Context, cwd: PathBuf, size: PtySize) -> Self {
+        let (input, keys) = mpsc::sync_channel(128);
+        let (resize, sizes) = mpsc::sync_channel(1);
+        let (done, finished) = mpsc::channel();
+        let screen = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+            size.rows,
+            size.cols,
+            2000,
+            Replies(input.clone()),
+        )));
+        let output = screen.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = run(&ctx, &cwd, size, keys, sizes, output);
+            let _ = done.send(result.unwrap_or_else(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        });
+        Self {
+            screen,
+            input,
+            resize,
+            finished,
+            size,
+            exit: None,
+        }
+    }
+
+    fn resize(&mut self, size: PtySize) {
+        if self.exit.is_none() && size != self.size && self.resize.try_send(size).is_ok() {
+            self.size = size;
+        }
+    }
+}
+
+// The default Unix program is the user's login shell ($SHELL or the account
+// database). With a controlling terminal and no commands it starts interactively.
+#[cfg(unix)]
+fn login_shell() -> CommandBuilder {
+    let mut command = CommandBuilder::new_default_prog();
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    command.env("TERM_PROGRAM", "initd");
+    command.env_remove("TERM_SESSION_ID");
+    command
+}
+
+// Use independent reader and writer threads. Waiting for the shell or closing
+// a PTY while its output pipe is full can otherwise block the window thread.
+fn run(
+    ctx: &Context,
+    cwd: &Path,
+    size: PtySize,
+    input: Receiver<Vec<u8>>,
+    sizes: Receiver<PtySize>,
+    screen: Screen,
+) -> Result<String> {
+    ensure!(cwd.is_dir(), "Working folder is unavailable");
+    let pair = portable_pty::native_pty_system().openpty(size)?;
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+    let display = screen.clone();
+    let repaint = ctx.clone();
+    thread::spawn(move || {
+        let mut bytes = [0; 8192];
+        while let Ok(n) = reader.read(&mut bytes) {
+            if n == 0 {
+                break;
+            }
+            display.lock().unwrap().process(&bytes[..n]);
+            repaint.request_repaint();
+        }
+    });
+    thread::spawn(move || {
+        while let Ok(bytes) = input.recv() {
+            if writer.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+    });
+    #[cfg(windows)]
+    let mut command = {
+        let windows = std::env::var_os("SystemRoot").context("Missing Windows folder")?;
+        let exe = PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let mut command = CommandBuilder::new(exe);
+        command.args(["-NoLogo", "-NoProfile"]);
+        command
+    };
+    #[cfg(unix)]
+    let mut command = login_shell();
+    command.cwd(cwd);
+    let mut child = pair.slave.spawn_command(command)?;
+    drop(pair.slave);
+    #[cfg(windows)]
+    let _job = own_tree(child.as_ref()).inspect_err(|_| {
+        let _ = child.kill();
+    })?;
+    let result = loop {
+        match child.try_wait() {
+            Ok(Some(exit)) => return Ok(format!("{SHELL} exited ({})", exit.exit_code())),
+            Ok(None) => {}
+            Err(error) => break Err(error.into()),
+        }
+        match sizes.recv_timeout(Duration::from_millis(100)) {
+            Ok(next) => {
+                screen
+                    .lock()
+                    .unwrap()
+                    .screen_mut()
+                    .set_size(next.rows, next.cols);
+                if let Err(error) = pair.master.resize(next) {
+                    break Err(error);
+                }
+                ctx.request_repaint();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Ok(String::new()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    #[cfg(unix)]
+    hang_up(child.as_mut(), pair.master.as_ref());
+    result
+}
+
+// A foreground command often runs in its own process group. Closing the
+// supervisor's master alone is insufficient while our I/O threads hold copies.
+#[cfg(unix)]
+fn hang_up(child: &mut dyn portable_pty::Child, master: &dyn portable_pty::MasterPty) {
+    if let Some(pid) = child.process_id().and_then(|id| i32::try_from(id).ok())
+        && pid > 1
+        && let Some(group) = master.process_group_leader()
+        && group > 1
+        && group != pid
+    {
+        // SAFETY: portable-pty made the child a session leader with setsid().
+        // Signal only the foreground group within that specific PTY session.
+        unsafe {
+            if libc::getsid(group) == pid {
+                libc::killpg(group, libc::SIGHUP);
+            }
+        }
+    }
+    // portable-pty first sends SIGHUP, then kills an unresponsive shell.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+// A long-lived command such as a dev server must exit with its terminal.
+// The supervisor owns this handle until the tab drops its resize sender.
+#[cfg(windows)]
+fn own_tree(child: &dyn portable_pty::Child) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    let process = child
+        .as_raw_handle()
+        .context("Missing PowerShell process handle")?;
+    // SAFETY: CreateJobObjectW returns a new owned handle. The process handle
+    // remains borrowed from child for the duration of this call.
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(raw, process) == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(job)
+    }
+}
+
+pub(super) fn focused(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<Id>(Id::new("focused terminal")))
+        .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+}
+
+impl Terminal {
+    pub(super) fn new(cwd: &Path) -> Self {
+        Self {
+            cwd: cwd.to_owned(),
+            shell: None,
+            selection: None,
+            paste: None,
+            wheel: 0.,
+            notice: String::new(),
+        }
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui) {
+        if let Some(shell) = self.shell.as_mut()
+            && let Ok(status) = shell.finished.try_recv()
+        {
+            shell.exit = Some(status);
+            self.paste = None;
+        }
+        let mut restart = false;
+        let mut focus = self.shell.is_none();
+        let mut input = String::new();
+        let mut approved_paste = None;
+        let mut copy = false;
+        let exit = self.shell.as_ref().and_then(|s| s.exit.as_ref());
+        ui.horizontal(|ui| {
+            ui.add_space(5.);
+            if let Some(status) = exit {
+                restart = ui.small_button("Restart").clicked();
+                ui.add(egui::Label::new(label(status)).truncate())
+                    .on_hover_text(status);
+            } else if let Some(paste) = &self.paste {
+                if ui
+                    .small_button("Paste")
+                    .on_hover_text(paste.chars().take(500).collect::<String>())
+                    .clicked()
+                {
+                    approved_paste = self.paste.take();
+                    focus = true;
+                }
+                if ui.small_button("Cancel").clicked() {
+                    self.paste = None;
+                    focus = true;
+                }
+                ui.add(
+                    egui::Label::new(label("Multiple lines may run commands").color(WARN))
+                        .truncate(),
+                );
+            } else {
+                ui.label(label(SHELL).color(FG));
+                ui.separator();
+                if ui
+                    .small_button("Ctrl+C")
+                    .on_hover_text("Interrupt running command")
+                    .clicked()
+                {
+                    input.push('\x03');
+                    focus = true;
+                }
+                copy = ui
+                    .small_button("Copy")
+                    .on_hover_text("Copy selection or visible screen")
+                    .clicked();
+                if !self.notice.is_empty() {
+                    ui.label(label(&self.notice).color(WARN));
+                } else {
+                    ui.add(egui::Label::new(label(file_name(&self.cwd))).truncate())
+                        .on_hover_text(format!("Started in {}", self.cwd.display()));
+                }
+            }
+        });
+        if restart {
+            *self = Self::new(&self.cwd);
+            focus = true;
+        }
+
+        let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let response = response.on_hover_cursor(egui::CursorIcon::Text);
+        let rect = area.shrink2(vec2(9., 5.));
+        if rect.width() < 30. || rect.height() < 25. {
+            return;
+        }
+        let font = FontId::monospace(14.);
+        let cell =
+            ui.fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font).ceil() + 2.));
+        let size = PtySize {
+            rows: ((rect.height() / cell.y) as u16).clamp(2, 200),
+            cols: ((rect.width() / cell.x) as u16).clamp(8, 400),
+            ..Default::default()
+        };
+        let shell = self
+            .shell
+            .get_or_insert_with(|| Shell::start(ui.ctx(), self.cwd.clone(), size));
+        if shell.size != size {
+            self.selection = None;
+        }
+        shell.resize(size);
+        if ui.is_enabled() && (focus || response.clicked() || response.drag_started()) {
+            response.request_focus();
+        }
+        let active = response.has_focus() && ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx());
+        if active {
+            ui.data_mut(|d| d.insert_temp(Id::new("focused terminal"), response.id));
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        tab: true,
+                        vertical_arrows: true,
+                        horizontal_arrows: true,
+                        escape: true,
+                    },
+                )
+            });
+        }
+        let mut parser = shell.screen.lock().unwrap();
+        let screen = parser.screen_mut();
+        if let Some(text) = approved_paste {
+            append_paste(&mut input, &text, screen.bracketed_paste());
+        }
+        let (rows, cols) = screen.size();
+        self.selection = self
+            .selection
+            .filter(|&(a, b)| a.0 < rows && b.0 < rows && a.1 < cols && b.1 < cols);
+        if response.hovered() {
+            self.wheel += ui.input(|i| i.raw_scroll_delta.y) / cell.y;
+            let lines = self.wheel.trunc() as isize;
+            if lines != 0 {
+                self.wheel -= lines as f32;
+                screen.set_scrollback(screen.scrollback().saturating_add_signed(lines));
+                self.selection = None;
+            }
+        }
+        if response.clicked() {
+            self.selection = None;
+        }
+        if (response.dragged() || response.drag_stopped())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let at = |p: egui::Pos2| {
+                (
+                    (((p.y - rect.top()) / cell.y) as u16).min(rows - 1),
+                    (((p.x - rect.left()) / cell.x) as u16).min(cols - 1),
+                )
+            };
+            let start = ui
+                .input(|i| i.pointer.press_origin())
+                .map(at)
+                .or_else(|| self.selection.map(|s| s.0))
+                .unwrap_or_else(|| at(pos));
+            self.selection = Some((start, at(pos)));
+        }
+        if active && self.paste.is_none() && !focus {
+            ui.input_mut(|i| {
+                i.events.retain(|event| {
+                    match event {
+                        // egui-winit maps ⌘C/⌘X on Mac and Ctrl+C/Ctrl+X on
+                        // Windows. On Mac Ctrl+C arrives as an ordinary key.
+                        Event::Copy | Event::Cut if cfg!(target_os = "macos") => {
+                            copy = self.selection.is_some();
+                        }
+                        Event::Copy if self.selection.is_some() => copy = true,
+                        Event::Copy => input.push('\x03'),
+                        Event::Cut => input.push('\x18'),
+                        Event::Text(s) | Event::Ime(egui::ImeEvent::Commit(s)) => input.push_str(s),
+                        Event::Paste(s) => {
+                            let text = paste_text(s);
+                            if text.contains('\n') {
+                                self.paste = Some(text);
+                            } else {
+                                append_paste(&mut input, &text, screen.bracketed_paste());
+                            }
+                        }
+                        Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } => {
+                            if self.paste.is_none() {
+                                input.push_str(&key_bytes(
+                                    *key,
+                                    *modifiers,
+                                    screen.application_cursor(),
+                                ));
+                            }
+                        }
+                        _ => return true,
+                    }
+                    false
+                })
+            });
+        }
+        let selection = self.selection.map(|(a, b)| (a.min(b), a.max(b)));
+        if copy {
+            let text = match selection {
+                Some(((r, c), (rr, cc))) => screen.contents_between(r, c, rr, cc + 1),
+                None => screen.contents(),
+            };
+            ui.ctx().copy_text(text);
+            self.selection = None;
+        }
+        if !input.is_empty() && shell.exit.is_none() {
+            screen.set_scrollback(0);
+            self.selection = None;
+            self.notice.clear();
+            if input.len() > 262144 || shell.input.try_send(input.into_bytes()).is_err() {
+                self.notice = "Input not sent".into();
+            }
+        }
+        draw(
+            ui,
+            rect,
+            cell,
+            &font,
+            screen,
+            selection,
+            active && shell.exit.is_none(),
+        );
+    }
+}
+
+fn paste_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_end_matches('\n')
+        .chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect()
+}
+
+// Shells such as zsh can accept pasted text as one editable block.
+fn append_paste(input: &mut String, text: &str, bracketed: bool) {
+    if bracketed {
+        input.push_str("\x1b[200~");
+        input.push_str(text);
+        input.push_str("\x1b[201~");
+    } else {
+        input.push_str(&text.replace('\n', "\r"));
+    }
+}
+
+fn key_bytes(key: Key, mods: egui::Modifiers, app_cursor: bool) -> String {
+    use Key::*;
+    if mods.mac_cmd {
+        return match key {
+            ArrowLeft => "\x01",
+            ArrowRight => "\x05",
+            _ => "",
+        }
+        .into();
+    }
+    if mods.ctrl && !mods.alt && (A..=Z).contains(&key) {
+        return char::from(key as u8 - A as u8 + 1).to_string();
+    }
+    match key {
+        ArrowLeft if cfg!(target_os = "macos") && mods.alt => "\x1bb",
+        ArrowRight if cfg!(target_os = "macos") && mods.alt => "\x1bf",
+        ArrowUp | ArrowDown | ArrowRight | ArrowLeft | Home | End => {
+            let end = match key {
+                ArrowUp => 'A',
+                ArrowDown => 'B',
+                ArrowRight => 'C',
+                ArrowLeft => 'D',
+                Home => 'H',
+                _ => 'F',
+            };
+            let modifier =
+                1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.ctrl);
+            if modifier > 1 {
+                return format!("\x1b[1;{modifier}{end}");
+            }
+            return format!("\x1b{}{end}", if app_cursor { "O" } else { "[" });
+        }
+        Enter => "\r",
+        Tab if mods.shift => "\x1b[Z",
+        Tab => "\t",
+        Backspace => "\x7f",
+        Escape => "\x1b",
+        Insert => "\x1b[2~",
+        Delete => "\x1b[3~",
+        PageUp => "\x1b[5~",
+        PageDown => "\x1b[6~",
+        F1 => "\x1bOP",
+        F2 => "\x1bOQ",
+        F3 => "\x1bOR",
+        F4 => "\x1bOS",
+        F5 => "\x1b[15~",
+        F6 => "\x1b[17~",
+        F7 => "\x1b[18~",
+        F8 => "\x1b[19~",
+        F9 => "\x1b[20~",
+        F10 => "\x1b[21~",
+        F11 => "\x1b[23~",
+        F12 => "\x1b[24~",
+        _ => "",
+    }
+    .into()
+}
+
+fn ansi(color: vt100::Color, default: Color32) -> Color32 {
+    const PALETTE: [[u8; 3]; 16] = [
+        [12, 12, 12],
+        [212, 74, 87],
+        [79, 193, 113],
+        [211, 168, 75],
+        [84, 140, 237],
+        [177, 120, 207],
+        [57, 169, 196],
+        [204, 204, 204],
+        [127, 127, 127],
+        [244, 105, 117],
+        [113, 221, 143],
+        [252, 220, 129],
+        [113, 175, 255],
+        [213, 158, 240],
+        [118, 215, 236],
+        [245, 245, 245],
+    ];
+    let [r, g, b] = match color {
+        vt100::Color::Default => return default,
+        vt100::Color::Rgb(r, g, b) => [r, g, b],
+        vt100::Color::Idx(i @ 0..=15) => PALETTE[i as usize],
+        vt100::Color::Idx(i @ 232..=255) => [8 + (i - 232) * 10; 3],
+        vt100::Color::Idx(i) => {
+            let index = i - 16;
+            let channel = |n: u8| if n == 0 { 0 } else { 55 + n * 40 };
+            [
+                channel(index / 36),
+                channel(index / 6 % 6),
+                channel(index % 6),
+            ]
+        }
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+fn draw(
+    ui: &Ui,
+    rect: Rect,
+    size: Vec2,
+    font: &FontId,
+    screen: &vt100::Screen,
+    selection: Option<Selection>,
+    active: bool,
+) {
+    let p = ui.painter_at(rect);
+    let (rows, cols) = screen.size();
+    let at = |r: u16, c: u16| rect.min + vec2(c as f32 * size.x, r as f32 * size.y);
+    for r in 0..rows {
+        for c in 0..cols {
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
+            let selected = selection.is_some_and(|(start, end)| start <= (r, c) && (r, c) <= end);
+            let mut bg = ansi(cell.bgcolor(), CANVAS);
+            let mut fg = ansi(cell.fgcolor(), FG);
+            if cell.inverse() {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if selected {
+                bg = TEXT_SELECT;
+            }
+            let tile = Rect::from_min_size(at(r, c), size);
+            if bg != CANVAS {
+                p.rect_filled(tile, 0, bg);
+            }
+            if cell.has_contents() && !cell.is_wide_continuation() {
+                if cell.dim() {
+                    fg = fg.gamma_multiply(0.7);
+                }
+                if cell.bold() {
+                    fg = fg.gamma_multiply(1.25);
+                }
+                p.text(
+                    tile.left_center(),
+                    Align2::LEFT_CENTER,
+                    cell.contents(),
+                    font.clone(),
+                    fg,
+                );
+                if cell.underline() {
+                    p.hline(tile.x_range(), tile.bottom() - 1., Stroke::new(1_f32, fg));
+                }
+            }
+        }
+    }
+    if active && !screen.hide_cursor() && screen.scrollback() == 0 {
+        let (r, c) = screen.cursor_position();
+        p.rect_filled(
+            Rect::from_min_size(at(r, c.min(cols - 1)), vec2(2., size.y)),
+            0,
+            BLUE,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keyboard_and_paste() {
+        use egui::Modifiers as M;
+        assert_eq!(key_bytes(Key::C, M::CTRL, false), "\x03");
+        assert_eq!(key_bytes(Key::ArrowUp, M::NONE, true), "\x1bOA");
+        assert_eq!(key_bytes(Key::ArrowLeft, M::CTRL, false), "\x1b[1;5D");
+        assert_eq!(key_bytes(Key::Enter, M::NONE, false), "\r");
+        assert_eq!(key_bytes(Key::C, M::MAC_CMD, false), "");
+        assert_eq!(paste_text("abc\x1b\r\nxyz\r\n"), "abc\nxyz");
+        assert_eq!(paste_text("éäö\r\n"), "éäö");
+        let mut bytes = String::new();
+        append_paste(&mut bytes, "a\nb", true);
+        assert_eq!(bytes, "\x1b[200~a\nb\x1b[201~");
+    }
+    #[test]
+    fn cursor_and_colour() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut parser = vt100::Parser::new_with_callbacks(4, 12, 100, Replies(tx));
+        parser.process(b"\x1b[4;6H\x1b[6n\x1b[38;5;202mhello");
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[4;6R");
+        assert_eq!(
+            ansi(parser.screen().cell(3, 5).unwrap().fgcolor(), FG),
+            Color32::from_rgb(255, 95, 0)
+        );
+    }
+
+    #[test]
+    fn focused_panel_keeps_keyboard_input_local() {
+        let ctx = Context::default();
+        let mut tab = Terminal::new(Path::new("."));
+        let (input, typed) = mpsc::sync_channel(4);
+        let (resize, _sizes) = mpsc::sync_channel(1);
+        let (_done, finished) = mpsc::channel();
+        let parser = vt100::Parser::new_with_callbacks(8, 36, 20, Replies(input.clone()));
+        tab.shell = Some(Shell {
+            screen: Arc::new(Mutex::new(parser)),
+            input,
+            resize,
+            finished,
+            size: PtySize::default(),
+            exit: None,
+        });
+        let mut draw = |events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(330., 177.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
+            });
+        };
+        draw(vec![]);
+        let pos = egui::pos2(105., 95.);
+        for pressed in [true, false] {
+            draw(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert!(focused(&ctx));
+        let interrupt = if cfg!(target_os = "macos") {
+            draw(vec![Event::Copy]);
+            assert!(typed.try_recv().is_err());
+            Event::Key {
+                key: Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }
+        } else {
+            Event::Copy
+        };
+        draw(vec![Event::Text("demo".into()), interrupt]);
+        assert_eq!(typed.try_recv().unwrap(), b"demo\x03");
+        draw(vec![Event::Paste("single line\n".into())]);
+        assert_eq!(typed.try_recv().unwrap(), b"single line");
+        draw(vec![Event::Paste("one\ntwo".into())]);
+        assert!(typed.try_recv().is_err());
+        assert_eq!(tab.paste.as_deref(), Some("one\ntwo"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn terminal_uses_native_login_shell() {
+        let command = login_shell();
+        assert!(command.is_default_prog());
+        assert_eq!(
+            command.get_env("TERM"),
+            Some(std::ffi::OsStr::new("xterm-256color"))
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn closing_a_pty_reaps_its_shell() -> Result<()> {
+        let pair = portable_pty::native_pty_system().openpty(PtySize::default())?;
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.env_remove("ENV");
+        command.cwd(std::env::temp_dir());
+        let mut child = pair.slave.spawn_command(command)?;
+        drop(pair.slave);
+        hang_up(child.as_mut(), pair.master.as_ref());
+        assert!(child.try_wait()?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Starts Windows PowerShell under ConPTY without loading any profile"]
+    fn powershell_round_trip() {
+        let mut size = PtySize::default();
+        let mut shell = Shell::start(&Context::default(), std::env::temp_dir(), size);
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut sent = false;
+        let mut interrupted = false;
+        while Instant::now() < until {
+            shell.exit = shell.finished.try_recv().ok();
+            let text = shell.screen.lock().unwrap().screen().contents();
+            if !sent && text.contains("PS ") {
+                size.cols = 60;
+                shell.resize(size);
+                shell
+                    .input
+                    .try_send(b"Write-Output (4321 + 1976); Start-Sleep -Seconds 30\r".to_vec())
+                    .unwrap();
+                sent = true;
+            }
+            if !interrupted && text.contains("6297") {
+                assert!(sent);
+                shell.input.try_send(vec![3]).unwrap();
+                interrupted = true;
+            }
+            if interrupted && text.matches("PS ").count() >= 2 {
+                drop(shell.resize);
+                assert_eq!(
+                    shell.finished.recv_timeout(Duration::from_secs(3)).unwrap(),
+                    ""
+                );
+                return;
+            }
+            assert!(
+                shell.exit.is_none(),
+                "PowerShell exited early {:?}",
+                shell.exit
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "PowerShell did not respond: {}",
+            shell.screen.lock().unwrap().screen().contents()
+        );
+    }
+}

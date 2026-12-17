@@ -22,6 +22,11 @@ pub fn locate(name: &str) -> Option<PathBuf> {
         {
             dirs.push(base.data_dir().join("npm"));
             dirs.push(base.data_local_dir().join("Microsoft/WinGet/Links"));
+            // Start menu launches can inherit a PATH from before Codex was
+            // installed. Use its stable launcher, never a pinned release path.
+            if name == "codex" {
+                dirs.push(base.data_local_dir().join("Programs/OpenAI/Codex/bin"));
+            }
         }
     }
     #[cfg(unix)]

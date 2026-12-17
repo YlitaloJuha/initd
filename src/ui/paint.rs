@@ -23,6 +23,7 @@ pub(super) struct Editor {
 }
 #[derive(Default)]
 pub(super) struct Images {
+    mascot: Option<TextureHandle>,
     pub busy: usize,
     pub editor: Option<Editor>,
     pub text_paste: bool,
@@ -31,6 +32,25 @@ pub(super) struct Images {
     failed: HashSet<PathBuf>,
 }
 impl Images {
+    pub fn mascot(&mut self, ui: &mut Ui) {
+        let texture = self.mascot.get_or_insert_with(|| {
+            let png = image::load_from_memory(include_bytes!("../../assets/flick.png"))
+                .expect("embedded Flick artwork")
+                .into_rgba8();
+            let pixels = ColorImage::from_rgba_unmultiplied(
+                [png.width() as usize, png.height() as usize],
+                png.as_raw(),
+            );
+            ui.ctx()
+                .load_texture("Flick", pixels, TextureOptions::LINEAR)
+        });
+        ui.add(
+            egui::Image::new(&*texture)
+                .fit_to_exact_size(egui::Vec2::splat(88.))
+                .alt_text("Flick, the initd fox"),
+        );
+    }
+
     fn fetch(&mut self, path: &Path, ctx: &Context, tx: &Sender<Message>) {
         if self.textures.contains_key(path)
             || self.failed.contains(path)
@@ -80,7 +100,7 @@ impl Images {
                         editor.texture = Some(texture);
                     }
                 } else {
-                    if self.textures.len() >= 24 {
+                    if self.textures.len() >= 64 {
                         self.textures.clear();
                     }
                     self.textures.insert(path, texture);
@@ -88,39 +108,103 @@ impl Images {
             }
             Err(e) => {
                 self.failed.insert(path);
-                *notice = e;
+                // A missing thumbnail says so in its own place.
                 if full {
+                    *notice = e;
                     self.editor = None;
                 }
             }
         }
     }
-    pub fn thumbnail(
+    // An image in the composer or the conversation. The slot has one size, so
+    // nothing moves when the picture arrives, and only pictures in view load.
+    // A draft's picture carries its own remove button in the corner.
+    pub fn tile(
         &mut self,
         path: &Path,
         ui: &mut Ui,
         ctx: &Context,
         tx: &Sender<Message>,
-    ) -> bool {
-        self.fetch(path, ctx, tx);
-        if let Some(texture) = self.textures.get(path) {
-            let image = egui::Image::new(texture)
-                .max_size(egui::vec2(80., 54.))
-                .corner_radius(4.)
-                .alt_text("Preview and annotate image");
-            ui.add(Button::image(image))
-                .on_hover_text("Preview and annotate")
-                .clicked()
+        draft: bool,
+    ) -> Tap {
+        let size = if draft {
+            egui::vec2(78., 56.)
         } else {
-            ui.label(label(if self.failed.contains(path) {
-                "Unavailable"
-            } else {
-                "Loading…"
-            }));
-            false
+            egui::vec2(104., 72.)
+        };
+        let (slot, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+        if !ui.is_rect_visible(slot) {
+            return Tap::None;
+        }
+        let corner = egui::Rect::from_center_size(
+            slot.right_top() + egui::vec2(-12., 12.),
+            egui::Vec2::splat(18.),
+        );
+        let remove =
+            draft.then(|| ui.interact(corner, resp.id.with("remove"), egui::Sense::click()));
+        self.fetch(path, ctx, tx);
+        ui.painter().rect_filled(slot, 8., SURFACE);
+        if let Some(texture) = self.textures.get(path) {
+            let size = texture.size_vec2();
+            let room = slot.shrink(3.).size();
+            let fit = size * (room.x / size.x).min(room.y / size.y).min(1.);
+            egui::Image::new(texture)
+                .corner_radius(5.)
+                .paint_at(ui, egui::Rect::from_center_size(slot.center(), fit));
+        } else {
+            ui.painter().text(
+                slot.center(),
+                egui::Align2::CENTER_CENTER,
+                if self.failed.contains(path) {
+                    "Unavailable"
+                } else {
+                    "Loading…"
+                },
+                egui::FontId::proportional(11.5),
+                FAINT,
+            );
+        }
+        if resp.hovered() || resp.has_focus() {
+            let edge = Stroke::new(1_f32, BORDER);
+            ui.painter()
+                .rect_stroke(slot, 8., edge, egui::StrokeKind::Inside);
+        }
+        if let Some(remove) = remove {
+            let hot = remove.hovered() || remove.has_focus();
+            let fill = if hot { BORDER } else { CANVAS };
+            ui.painter().circle_filled(corner.center(), 9., fill);
+            Icon::Close.draw(ui.painter(), corner.center(), 11., FG);
+            if art::named(remove, "Remove image").clicked() {
+                return Tap::Remove;
+            }
+        }
+        let hint = if draft {
+            "Preview and annotate"
+        } else {
+            "Preview image"
+        };
+        if art::named(resp, hint).clicked() {
+            Tap::Open
+        } else {
+            Tap::None
         }
     }
 }
+
+pub(super) enum Tap {
+    None,
+    Open,
+    Remove,
+}
+
+// Marks have to show on screenshots of any theme.
+const INKS: [(&str, [u8; 3]); 5] = [
+    ("Red", [255, 94, 83]),
+    ("Amber", [255, 196, 60]),
+    ("Green", [70, 200, 120]),
+    ("Blue", [52, 140, 255]),
+    ("White", [255, 255, 255]),
+];
 impl App {
     pub(super) fn attach(&mut self, ctx: &Context, path: Option<PathBuf>) {
         if self.desk.session().draft.images.len() + self.paint.busy >= 8 {
@@ -169,7 +253,7 @@ impl App {
         let Some(texture) = &editor.texture else {
             let modal = egui::Modal::new("image".into()).show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    Flick::busy(ui);
                     ui.label("Opening image…");
                 });
             });
@@ -180,42 +264,93 @@ impl App {
         };
         let mut close = false;
         let mut apply = false;
-        let modal = egui::Modal::new("image".into()).show(ctx, |ui| {
-            let area = ctx.content_rect().size() - egui::vec2(100., 220.);
+        // The picture floats on the dimmed window with its tools in one bar
+        // above it, as image viewers in chat apps do.
+        let viewer = egui::Modal::new("image".into())
+            .backdrop_color(Color32::from_black_alpha(224))
+            .frame(Frame::new());
+        let modal = viewer.show(ctx, |ui| {
+            let area = ctx.content_rect().size() - egui::vec2(72., 150.);
             let size = texture.size_vec2();
             let scale = (area.x / size.x).min(area.y / size.y).min(2.);
-            ui.set_width((size.x * scale).max(430.));
-            ui.horizontal(|ui| {
-                ui.label(title(if editor.editing {
-                    "Annotate image"
-                } else {
-                    "Preview"
-                }));
-                if !editor.editing && editor.index.is_some() && ui.button("Edit").clicked() {
-                    editor.editing = true;
-                }
-            });
-            if editor.editing {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut editor.ink, Ink::Marker, "Marker");
-                    ui.selectable_value(&mut editor.ink, Ink::Highlight, "Highlight");
-                    ui.color_edit_button_srgb(&mut editor.colour);
-                    ui.add(egui::Slider::new(&mut editor.width, 2.0..=32.).text("Width"));
-                    if ui
-                        .add_enabled(!editor.lines.is_empty(), Button::new("Undo"))
-                        .clicked()
-                        || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z))
-                    {
-                        editor.lines.pop();
+            ui.set_width((size.x * scale).max(470.).min(area.x.max(320.)));
+            ui.spacing_mut().item_spacing = egui::vec2(6., 8.);
+            let from_right = egui::Layout::right_to_left(egui::Align::Center);
+            // Opaque, so the dimmed window never shows through the tools.
+            let strip = Frame::new()
+                .fill(BAR)
+                .stroke(Stroke::new(1_f32, EDGE))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(6, 3));
+            strip.show(ui, |ui| {
+                let bar = egui::vec2(ui.available_width(), 28.);
+                ui.allocate_ui_with_layout(bar, from_right, |ui| {
+                    let hint = if editor.editing {
+                        "Discard marks and close"
+                    } else {
+                        "Close"
+                    };
+                    if Icon::Close.button(ui, 28., false, hint).clicked() {
+                        close = true;
                     }
+                    let tools =
+                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+                    ui.with_layout(tools, |ui| {
+                        if !editor.editing {
+                            if editor.index.is_some() && ui.button("Annotate").clicked() {
+                                editor.editing = true;
+                            }
+                            return;
+                        }
+                        ui.selectable_value(&mut editor.ink, Ink::Marker, "Marker");
+                        ui.selectable_value(&mut editor.ink, Ink::Highlight, "Highlight");
+                        ui.add_space(4.);
+                        for (name, ink) in INKS {
+                            let (dot, pick) = ui
+                                .allocate_exact_size(egui::Vec2::splat(20.), egui::Sense::click());
+                            let [r, g, b] = ink;
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                6.5,
+                                Color32::from_rgb(r, g, b),
+                            );
+                            if editor.colour == ink || pick.hovered() || pick.has_focus() {
+                                let ring = if editor.colour == ink { FG } else { FAINT };
+                                ui.painter().circle_stroke(
+                                    dot.center(),
+                                    9.,
+                                    Stroke::new(1.5_f32, ring),
+                                );
+                            }
+                            if art::named(pick, name).clicked() {
+                                editor.colour = ink;
+                            }
+                        }
+                        ui.add_space(12.);
+                        ui.spacing_mut().slider_width = 76.;
+                        ui.add(egui::Slider::new(&mut editor.width, 2.0..=32.).show_value(false))
+                            .on_hover_text("Width");
+                        if ui
+                            .add_enabled(!editor.lines.is_empty(), Button::new("Undo"))
+                            .clicked()
+                            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z))
+                        {
+                            editor.lines.pop();
+                        }
+                    });
                 });
-            }
+            });
+            let bar = egui::vec2(ui.available_width(), 28.);
             ui.vertical_centered(|ui| {
                 let response = ui.add(
                     egui::Image::new(texture)
                         .fit_to_exact_size(size * scale)
                         .sense(egui::Sense::click_and_drag()),
                 );
+                // Dark screenshots would otherwise melt into the backdrop.
+                let edge = Stroke::new(1_f32, BORDER);
+                ui.painter()
+                    .rect_stroke(response.rect, 0., edge, egui::StrokeKind::Outside);
                 if !editor.editing {
                     return;
                 }
@@ -274,18 +409,19 @@ impl App {
                     }
                 }
             });
-            ui.horizontal(|ui| {
-                if ui
-                    .button(if editor.editing { "Discard" } else { "Close" })
-                    .clicked()
-                {
-                    close = true;
-                }
-                if editor.editing && ui.add(primary("Apply")).clicked() {
-                    apply = true;
-                }
-            });
+            if editor.editing {
+                ui.allocate_ui_with_layout(bar, from_right, |ui| {
+                    if ui.add(primary("Apply")).clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Discard").clicked() {
+                        close = true;
+                    }
+                });
+            }
         });
+        // A stray click beside the picture must not throw away marks.
+        let marked = editor.editing && !editor.lines.is_empty();
         if apply {
             let session = editor.session;
             let index = editor.index.unwrap();
@@ -301,7 +437,7 @@ impl App {
             });
             close = true;
         }
-        if close || modal.should_close() {
+        if close || (modal.should_close() && !marked) {
             self.paint.editor = None;
         }
     }

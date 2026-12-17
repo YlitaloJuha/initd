@@ -2,6 +2,8 @@ use super::*;
 use crate::{locations::Location, model::Session};
 
 enum Action {
+    #[cfg(any(windows, target_os = "macos"))]
+    Browse(String),
     Open(PathBuf),
     Jump(Location),
     Share(Provider, String),
@@ -27,6 +29,8 @@ impl App {
                         ui,
                         session,
                         self.show_history.entry(index).or_insert(60),
+                        &mut self.paint,
+                        &self.tx,
                         &mut action,
                     );
                 }
@@ -53,21 +57,28 @@ impl App {
                             file_picker(ui, r, &mut job.compare_file);
                         }
                     }
+                    let mut tapped = None;
                     if duet && ui.available_width() >= 600. {
                         ui.columns(2, |cols| {
                             for p in BOTH {
-                                side(&mut cols[p as usize], p, job, &mut action);
+                                side(&mut cols[p as usize], p, job, &mut action, &mut tapped);
                             }
                         });
                     } else {
                         for &p in job.route.providers() {
-                            side(ui, p, job, &mut action);
+                            side(ui, p, job, &mut action, &mut tapped);
                         }
+                    }
+                    if let Some((p, n)) = tapped {
+                        let step = &mut job.sides[p as usize].steps[n];
+                        step.shown = !step.shown;
                     }
                 }
             });
         match action {
             None => {}
+            #[cfg(any(windows, target_os = "macos"))]
+            Some(Action::Browse(address)) => self.dock.open_url(address),
             Some(Action::Jump(loc)) => self.open_at(ctx, loc.path.clone(), Some(loc)),
             Some(Action::Open(p)) => self.open_file(ctx, p),
             Some(Action::Share(p, text)) => {
@@ -113,7 +124,20 @@ impl App {
     }
 }
 
-fn history(ui: &mut Ui, s: &Session, show: &mut usize, action: &mut Option<Action>) {
+// A small text button that stays out of the way of the conversation.
+fn quiet(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(Button::new(label(text)).frame_when_inactive(false))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn history(
+    ui: &mut Ui,
+    s: &Session,
+    show: &mut usize,
+    images: &mut paint::Images,
+    tx: &Sender<Message>,
+    action: &mut Option<Action>,
+) {
     if s.history.len() > *show && ui.button("Load earlier messages").clicked() {
         *show += 60;
     }
@@ -124,123 +148,208 @@ fn history(ui: &mut Ui, s: &Session, show: &mut usize, action: &mut Option<Actio
         .skip(s.history.len().saturating_sub(*show))
     {
         ui.push_id(n, |ui| {
-            ui.add_space(8.);
-            let line = if entry.input {
-                card().fill(PROMPT).stroke(Stroke::NONE)
+            let plain =
+                entry.files.is_empty() && entry.locations.is_empty() && entry.questions.is_empty();
+            if entry.input {
+                ui.add_space(14.);
+                prompt(ui, entry, images, tx, action);
+            } else if entry.author == "initd" && plain {
+                // initd's own remarks are a quiet line between the turns.
+                ui.add_space(4.);
+                Frame::new()
+                    .inner_margin(egui::Margin::symmetric(6, 0))
+                    .show(ui, |ui| {
+                        let ink = if entry.failed { WARN } else { MUTED };
+                        let text = RichText::new(&entry.body).size(12.5).color(ink);
+                        ui.add(egui::Label::new(text).wrap().selectable(true));
+                    });
             } else {
-                Frame::new().inner_margin(6)
-            };
-            line.show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let colour = if entry.failed {
-                        WARN
-                    } else if entry.input {
-                        MUTED
-                    } else {
-                        BLUE
-                    };
-                    ui.label(RichText::new(&entry.author).strong().color(colour));
-                    if !entry.body.is_empty() && ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(entry.body.clone());
+                ui.add_space(8.);
+                reply(ui, s, entry, action);
+            }
+        });
+    }
+}
+
+// Your own message: a filled block on the right that is only as wide as its text.
+fn prompt(
+    ui: &mut Ui,
+    entry: &Entry,
+    images: &mut paint::Images,
+    tx: &Sender<Message>,
+    action: &mut Option<Action>,
+) {
+    let (pictures, others): (Vec<_>, Vec<_>) = entry.files.iter().partition(|p| paint::is_image(p));
+    ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
+        if !pictures.is_empty() {
+            let ctx = ui.ctx().clone();
+            ui.horizontal_wrapped(|ui| {
+                for path in pictures.into_iter().rev() {
+                    if let paint::Tap::Open = images.tile(path, ui, &ctx, tx, false) {
+                        *action = Some(Action::Open(path.clone()));
                     }
-                    if !entry.failed
-                        && !entry.input
-                        && s.draft.text.is_empty()
-                        && s.draft.images.is_empty()
-                    {
-                        let other = match entry.author.as_str() {
-                            "Claude" => Some(Provider::Codex),
-                            "Codex" => Some(Provider::Claude),
-                            _ => None,
-                        };
-                        if let Some(other) = other
-                            && ui
-                                .small_button(format!("Ask {}", other.name()))
-                                .on_hover_text(
-                                    "Place this reply in an editable draft. Nothing is sent yet.",
-                                )
-                                .clicked()
+                }
+            });
+        }
+        if !entry.body.is_empty() {
+            let width = (ui.available_width() * 0.84).clamp(60., 680.) - 24.;
+            let text = egui::WidgetText::from(entry.body.as_str()).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Wrap),
+                width,
+                egui::TextStyle::Body,
+            );
+            Frame::new()
+                .fill(BUBBLE)
+                .corner_radius(14)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        text.size(),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| ui.add(egui::Label::new(text).selectable(true)),
+                    );
+                });
+        }
+        for path in others {
+            if ui
+                .link(file_name(path))
+                .on_hover_text(path.display().to_string())
+                .clicked()
+            {
+                *action = Some(Action::Open(path.clone()));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            if !entry.body.is_empty() && quiet(ui, "Copy").clicked() {
+                ui.ctx().copy_text(entry.body.clone());
+            }
+            // Whom it went to; the author already reads "You · Claude".
+            let to = entry.author.rsplit('·').next().unwrap_or_default().trim();
+            ui.label(label(to));
+        });
+    });
+    if !entry.macros.is_empty() {
+        macros(ui, entry);
+    }
+}
+
+// A provider's reply: plain text on the canvas under a small name.
+fn reply(ui: &mut Ui, s: &Session, entry: &Entry, action: &mut Option<Action>) {
+    Frame::new()
+        .inner_margin(egui::Margin::symmetric(6, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let ink = if entry.failed { WARN } else { MUTED };
+            ui.horizontal(|ui| {
+                ui.label(label(&entry.author).family(bold()).color(ink));
+                if let Some(work) = &entry.work {
+                    ui.label(label(format!("Worked for {}", model::span(work.secs))));
+                }
+            });
+            if let Some(work) = &entry.work {
+                worked(ui, work);
+            }
+            if !entry.body.is_empty() {
+                if entry.failed {
+                    ui.add(egui::Label::new(&entry.body).wrap().selectable(true));
+                } else {
+                    answer(ui, &entry.body);
+                    #[cfg(any(windows, target_os = "macos"))]
+                    for url in dock::reply_links(&entry.body) {
+                        let name = chrome::short(url.as_str(), 64);
+                        if ui
+                            .link(format!("Open in browser  ·  {name}"))
+                            .on_hover_text(url.as_str())
+                            .clicked()
                         {
-                            *action = Some(Action::Share(other, entry.body.clone()));
+                            *action = Some(Action::Browse(url.into()));
+                        }
+                    }
+                }
+            }
+            for question in &entry.questions {
+                if !entry.body.contains(&question.title) {
+                    ui.add(egui::Label::new(RichText::new(&question.title).strong()).wrap());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for option in &question.options {
+                        if ui
+                            .add_enabled(
+                                !entry.failed
+                                    && s.draft.text.is_empty()
+                                    && s.draft.images.is_empty(),
+                                Button::new(option),
+                            )
+                            .on_hover_text("Draft this answer for Codex")
+                            .clicked()
+                        {
+                            *action = Some(Action::Share(
+                                Provider::Codex,
+                                format!("{}\n{}", question.title, option),
+                            ));
                         }
                     }
                 });
-                macros(ui, entry);
-                if !entry.body.is_empty() {
-                    if entry.input || entry.failed {
-                        ui.add(egui::Label::new(&entry.body).wrap().selectable(true));
-                    } else {
-                        answer(ui, &entry.body);
-                    }
-                }
-                for question in &entry.questions {
-                    if !entry.body.contains(&question.title) {
-                        ui.add(egui::Label::new(RichText::new(&question.title).strong()).wrap());
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for option in &question.options {
-                            if ui
-                                .add_enabled(
-                                    !entry.failed
-                                        && s.draft.text.is_empty()
-                                        && s.draft.images.is_empty(),
-                                    Button::new(option),
-                                )
-                                .on_hover_text("Draft this answer for Codex")
-                                .clicked()
-                            {
-                                *action = Some(Action::Share(
-                                    Provider::Codex,
-                                    format!("{}\n{}", question.title, option),
-                                ));
-                            }
+            }
+            if !entry.locations.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for loc in &entry.locations {
+                        if ui
+                            .link(format!("{}:{}", file_name(&loc.path), loc.line))
+                            .on_hover_text(loc.path.display().to_string())
+                            .clicked()
+                        {
+                            *action = Some(Action::Jump(loc.clone()));
                         }
-                    });
-                }
-                if !entry.locations.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for loc in &entry.locations {
-                            if ui
-                                .link(format!("{}:{}", file_name(&loc.path), loc.line))
-                                .on_hover_text(loc.path.display().to_string())
-                                .clicked()
-                            {
-                                *action = Some(Action::Jump(loc.clone()));
-                            }
+                    }
+                });
+            }
+            if !entry.files.is_empty() {
+                let group = format!("Files and media   {}", entry.files.len());
+                egui::CollapsingHeader::new(group).show(ui, |ui| {
+                    for path in &entry.files {
+                        let name = file_name(path);
+                        let name = if name.len() == 68 && name.ends_with(".png") {
+                            format!("Image · {}", name.chars().take(8).collect::<String>())
+                        } else {
+                            name
+                        };
+                        if ui
+                            .link(name)
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            *action = Some(Action::Open(path.clone()));
                         }
-                    });
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                if !entry.body.is_empty() && quiet(ui, "Copy").clicked() {
+                    ui.ctx().copy_text(entry.body.clone());
                 }
-                if !entry.files.is_empty() {
-                    let group = if entry.input {
-                        "Attachments"
-                    } else {
-                        "Files and media"
-                    };
-                    egui::CollapsingHeader::new(format!("{group}   {}", entry.files.len())).show(
-                        ui,
-                        |ui| {
-                            for path in &entry.files {
-                                let name = file_name(path);
-                                let name = if name.len() == 68 && name.ends_with(".png") {
-                                    format!("Image · {}", name.chars().take(8).collect::<String>())
-                                } else {
-                                    name
-                                };
-                                if ui
-                                    .link(name)
-                                    .on_hover_text(path.display().to_string())
-                                    .clicked()
-                                {
-                                    *action = Some(Action::Open(path.clone()));
-                                }
-                            }
-                        },
-                    );
+                let other = match entry.author.as_str() {
+                    "Claude" => Some(Provider::Codex),
+                    "Codex" => Some(Provider::Claude),
+                    _ => None,
+                };
+                if let Some(other) = other
+                    && !entry.failed
+                    && s.draft.text.is_empty()
+                    && s.draft.images.is_empty()
+                    && quiet(ui, &format!("Ask {}", other.name()))
+                        .on_hover_text(
+                            "Place this reply in an editable draft. Nothing is sent yet.",
+                        )
+                        .clicked()
+                {
+                    *action = Some(Action::Share(other, entry.body.clone()));
                 }
             });
         });
-    }
 }
 fn macros(ui: &mut Ui, entry: &Entry) {
     for (p, prefix) in &entry.macros {
@@ -256,7 +365,9 @@ fn answer(ui: &mut Ui, text: &str) {
             continue;
         }
         if i % 2 == 0 {
-            ui.add(egui::Label::new(part.trim_end()).wrap().selectable(true));
+            // The blank lines around a code block are already its margin.
+            let prose = part.trim_start_matches(['\r', '\n']).trim_end();
+            ui.add(egui::Label::new(prose).wrap().selectable(true));
         } else {
             let (lang, code) = part.split_once('\n').unwrap_or(("", part));
             card().show(ui, |ui| {
@@ -346,17 +457,258 @@ fn file_picker(ui: &mut Ui, review: &crate::duet::Review, selected: &mut usize) 
     });
 }
 
-fn side(ui: &mut Ui, p: Provider, job: &Job, action: &mut Option<Action>) {
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Done,
+    Failed,
+    Running,
+}
+
+// One step on a line: its mark, its name and, on the right, how long it took.
+// `open` is given for a step whose details can be shown.
+fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>) -> egui::Response {
+    let sense = if open.is_some() {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), sense);
+    if ui.is_rect_visible(r) {
+        let paint = ui.painter();
+        if open.is_some() && (row.hovered() || row.has_focus()) {
+            paint.rect_filled(r, 4., SURFACE);
+        }
+        let at = r.left_center() + egui::vec2(9., 0.);
+        match mark {
+            Mark::Done => Icon::Check.draw(paint, at, 13., GOOD),
+            Mark::Failed => Icon::Close.draw(paint, at, 12., RED),
+            Mark::Running => {
+                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, BLUE));
+                paint.circle_filled(at, 1.8, BLUE);
+            }
+        }
+        let mut line = r;
+        line.min.x += 23.;
+        line.max.x -= 6.;
+        if let Some(open) = open {
+            let icon = if open { Icon::Down } else { Icon::Right };
+            icon.draw(paint, line.right_center() - egui::vec2(5., 0.), 11., FAINT);
+            line.max.x -= 16.;
+        }
+        if !time.is_empty() {
+            let time = paint.layout_no_wrap(time.into(), egui::FontId::proportional(12.), FAINT);
+            line.max.x -= time.size().x;
+            paint.galley(
+                line.right_center() - egui::vec2(0., 0.5 * time.size().y),
+                time,
+                FAINT,
+            );
+            line.max.x -= 8.;
+        }
+        let ink = if mark == Mark::Running { FG } else { MUTED };
+        chrome::line(paint, line, name, egui::FontId::proportional(13.), ink);
+    }
+    if open.is_some() {
+        art::named(row, name)
+    } else {
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+        row
+    }
+}
+
+// The steps a finished reply took. Only their names were kept.
+fn worked(ui: &mut Ui, work: &model::Work) {
+    if work.steps.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(model::count(work.steps.len(), "step"))
+        .id_salt("work")
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt("steps")
+                .min_scrolled_height(232.)
+                .max_height(232.)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    for (failed, name) in &work.steps {
+                        let mark = if *failed { Mark::Failed } else { Mark::Done };
+                        step_row(ui, mark, name, "", None);
+                    }
+                });
+        });
+}
+
+// How long the turn has run and when the provider was last heard, so a quiet
+// turn can be told from a stalled one. The flag is set after a long silence
+// with nothing running.
+fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bool)> {
+    if live.finished || job.background() || !live.requests.is_empty() {
+        return None;
+    }
+    let mut text = format!("Working {}", model::span(job.elapsed().as_secs()));
+    let silent = live.heard.map(|at| at.elapsed().as_secs());
+    match silent {
+        None => {}
+        Some(0..2) => text.push_str("  ·  last activity just now"),
+        Some(secs) => text.push_str(&format!("  ·  last activity {} ago", model::span(secs))),
+    }
+    let idle = !live.steps.iter().any(|step| step.open());
+    Some((text, idle && silent.is_some_and(|secs| secs >= 120)))
+}
+
+// What the running turn has done, oldest first, and what it is doing now.
+// Returns the step whose result was asked to open or close.
+fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
+    let status = if live.activity.is_empty() {
+        "Preparing…"
+    } else {
+        &live.activity
+    };
+    let running = !live.finished;
+    if live.steps.is_empty() {
+        if running {
+            step_row(ui, Mark::Running, status, "", None);
+        }
+        return None;
+    }
+    let mut tapped = None;
+    let current = live.steps.iter().rfind(|step| step.open());
+    // The same id the header below gives itself.
+    let id = ui.make_persistent_id(egui::Id::new("activity"));
+    let open = egui::collapsing_header::CollapsingState::load(ui.ctx(), id)
+        .is_none_or(|state| state.is_open());
+    let mut head = model::count(live.steps.len(), "step");
+    if running && !open {
+        let now = current.map_or(status, |step| step.title());
+        head = format!("{head}  ·  {}", chrome::short(now, 60));
+    }
+    egui::CollapsingHeader::new(head)
+        .id_salt("activity")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            let all = ui.id().with("all");
+            let hidden = if ui.data(|d| d.get_temp(all).unwrap_or(false)) {
+                0
+            } else {
+                live.steps.len().saturating_sub(8)
+            };
+            if hidden > 0 {
+                let more = format!("Show {}", model::count(hidden, "earlier step"));
+                if quiet(ui, &more).clicked() {
+                    ui.data_mut(|d| d.insert_temp(all, true));
+                }
+            }
+            for (n, step) in live.steps.iter().enumerate().skip(hidden) {
+                let mark = if step.open() {
+                    Mark::Running
+                } else if step.failed {
+                    Mark::Failed
+                } else {
+                    Mark::Done
+                };
+                let detailed = !step.detail.is_empty() || !step.output.is_empty();
+                let shown = detailed && step.shown;
+                let secs = step.time().as_secs();
+                let time = if secs == 0 {
+                    String::new()
+                } else {
+                    model::span(secs)
+                };
+                if step_row(ui, mark, step.title(), &time, detailed.then_some(shown)).clicked() {
+                    tapped = Some(n);
+                }
+                if shown {
+                    result(ui, n, step);
+                }
+            }
+            if running && current.is_none() {
+                step_row(ui, Mark::Running, status, "", None);
+            }
+        });
+    tapped
+}
+
+// What a step was given and what it returned.
+fn result(ui: &mut Ui, n: usize, step: &crate::engine::Step) {
+    let margin = egui::Margin {
+        left: 23,
+        right: 0,
+        top: 1,
+        bottom: 4,
+    };
+    Frame::new()
+        .fill(CODE_BG)
+        .corner_radius(5)
+        .inner_margin(8)
+        .outer_margin(margin)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ScrollArea::vertical()
+                .id_salt(("result", n))
+                // Near the end of the conversation little room is left, and
+                // the box would otherwise fall back to a few lines.
+                .min_scrolled_height(220.)
+                .max_height(220.)
+                .show(ui, |ui| {
+                    let mono =
+                        |text: &str, ink| RichText::new(text).monospace().size(12.).color(ink);
+                    if !step.detail.is_empty() {
+                        ui.add(
+                            egui::Label::new(mono(&step.detail, FG))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    }
+                    let output = step.output.trim_end();
+                    if !output.is_empty() {
+                        let ink = if step.failed { WARN } else { MUTED };
+                        ui.add(egui::Label::new(mono(output, ink)).wrap().selectable(true));
+                    } else if !step.open() {
+                        ui.label(label("No output."));
+                    }
+                });
+        });
+}
+
+fn side(
+    ui: &mut Ui,
+    p: Provider,
+    job: &Job,
+    action: &mut Option<Action>,
+    tapped: &mut Option<(Provider, usize)>,
+) {
     let i = p as usize;
     let live = &job.sides[i];
     if !live.requests.is_empty() && live.answer.is_empty() {
         return;
     }
+    // Duet compares two cards. A single provider's turn reads like its replies.
+    let duet = job.route == Route::Duet;
+    let frame = if duet {
+        card()
+    } else {
+        Frame::new().inner_margin(egui::Margin::symmetric(6, 0))
+    };
     ui.push_id(p, |ui| {
-        card().show(ui, |ui| {
+        if !duet {
+            ui.add_space(8.);
+        }
+        frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(title(p.name()));
+                if duet {
+                    ui.label(title(p.name()));
+                } else {
+                    ui.label(label(p.name()).family(bold()));
+                }
+                if let Some((text, stalled)) = pulse(job, live) {
+                    let ink = if stalled { WARN } else { MUTED };
+                    ui.label(label(text).color(ink));
+                    // The clock moves while the provider is silent.
+                    let second = std::time::Duration::from_secs(1);
+                    ui.ctx().request_repaint_after(second);
+                }
                 if let Some(r) = &job.review
                     && r.errors[i].is_none()
                 {
@@ -367,10 +719,15 @@ fn side(ui: &mut Ui, p: Provider, job: &Job, action: &mut Option<Action>) {
                         format!("{count} changed files")
                     }));
                 }
-                if !live.answer.is_empty() && ui.small_button("Copy").clicked() {
+                if !live.answer.is_empty() && quiet(ui, "Copy").clicked() {
                     ui.ctx().copy_text(live.answer.clone());
                 }
             });
+            if live.requests.is_empty()
+                && let Some(n) = activity(ui, live)
+            {
+                *tapped = Some((p, n));
+            }
             if let Some(r) = &job.review {
                 if let Some(err) = &r.errors[i] {
                     ui.colored_label(WARN, err);
@@ -422,12 +779,8 @@ fn side(ui: &mut Ui, p: Provider, job: &Job, action: &mut Option<Action>) {
                         ui.label(label("No changes to this file."));
                     }
                 }
-            } else if live.requests.is_empty() {
-                ui.label(label(if live.activity.is_empty() {
-                    "Preparing…"
-                } else {
-                    &live.activity
-                }));
+            } else if duet && live.finished && live.requests.is_empty() {
+                ui.label(label(&live.activity));
             }
             if !live.answer.is_empty() {
                 answer(ui, &live.answer);

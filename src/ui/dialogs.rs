@@ -9,6 +9,7 @@ impl App {
             Dialog::Macro(_, _) => "Model macro",
             Dialog::Setup => "Providers",
             Dialog::Stats => "Usage",
+            Dialog::Commit => "Commit details",
             Dialog::Schedule => "Automations",
             Dialog::Updates => "Provider updates",
             Dialog::GitHub => "Clone from GitHub",
@@ -23,15 +24,18 @@ impl App {
         let modal = egui::Modal::new(egui::Id::new(("dialog", name)))
             .frame(Frame::popup(ctx.style().as_ref()).inner_margin(16))
             .show(ctx, |ui| {
-                let wide = dialog == Dialog::Stats;
+                let wide = matches!(dialog, Dialog::Stats | Dialog::Commit);
                 ui.set_width((ctx.content_rect().width() - 80.).min(if wide {
                     875.
                 } else {
                     590.
                 }));
-                // An empty dialog may receive its results asynchronously. Give
-                // the scroll area room to grow after the first frame.
-                ui.set_max_height(ctx.content_rect().height() - 110.);
+                let room = ctx.content_rect().height() - 110.;
+                if wide {
+                    ui.set_height(room.min(580.));
+                } else {
+                    ui.set_max_height(room);
+                }
                 ui.horizontal(|ui| {
                     ui.label(title(name));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -39,13 +43,18 @@ impl App {
                     });
                 });
                 ui.separator();
-                ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() - if wide { 145. } else { 190. })
-                    .id_salt(name)
-                    .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
+                if wide {
+                    self.dialog_content(ui, ctx, &dialog);
+                } else {
+                    ScrollArea::vertical()
+                        .max_height(ctx.content_rect().height() - 190.)
+                        .id_salt(name)
+                        .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
+                }
             });
         if close || modal.should_close() {
             self.dialog = Dialog::None;
+            self.commit = None;
         }
     }
 
@@ -56,16 +65,30 @@ impl App {
             Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
             Dialog::Setup => self.providers(ui, ctx),
             Dialog::Stats => self.usage(ui, ctx),
+            Dialog::Commit => {
+                if let Some(commit) = &mut self.commit {
+                    commit.show(ui);
+                }
+            }
             Dialog::Schedule => self.schedules(ui, ctx),
             Dialog::Updates => self.updates(ui, ctx),
             Dialog::GitHub => self.github(ui, ctx),
             Dialog::Help => {
-                ui.label("Use the composer for model, effort, Fast and permission settings.");
+                ui.label("Type @ for workspace files. Use $ for Codex skills or / for Claude skills. Tab completes a suggestion. Escape dismisses it.");
                 for (cmd, action) in [
+                    ("/model", "Search models and adjust reasoning"),
+                    ("/permissions", "Choose a provider permission mode"),
+                    ("/skills", "Browse skills for the selected provider"),
                     ("/new", "Open a blank session"),
                     ("/same", "New session with the same folders"),
                     ("/sessions", "Browse your sessions"),
+                    ("/clear", "Start the context again; the transcript stays"),
                     ("/compact", "Compact the selected provider’s context"),
+                    ("/context", "Show context use and compaction"),
+                    ("/model name", "Choose a model, or default"),
+                    ("/effort level", "Choose a reasoning effort, or default"),
+                    ("/fast", "Turn Fast on or off"),
+                    ("/exit", "Close this tab; the session stays under Sessions"),
                     ("/settings", "Check providers"),
                     ("/usage", "Show token and cost statistics"),
                     ("/usage-limits", "Show subscription limits"),
@@ -100,6 +123,22 @@ impl App {
             Dialog::Update(p) => {
                 let p = *p;
                 let i = p as usize;
+                let info = &self.setup.info[i];
+                if !self.update_available(p) || info.bundled() {
+                    ui.label(
+                        "The update is no longer confirmed. Check the installed version again.",
+                    );
+                    if ui.button("Back to providers").clicked() {
+                        self.dialog = Dialog::Setup;
+                    }
+                    return;
+                }
+                ui.label(title(format!(
+                    "{}   ·   {} → {}",
+                    p.name(),
+                    info.version,
+                    self.desk.news.channels[i].latest
+                )));
                 ui.label("This runs the installed CLI’s updater. It may download and replace the CLI. The provider controls which release channel it uses.");
                 ui.label(label(self.setup.info[i].exe.display().to_string()));
                 copy(ui, ctx, &format!("{} update", p.cli()));
@@ -276,9 +315,19 @@ impl App {
     }
 
     fn providers(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(label("initd watches local CLI installations. Sign in through the provider’s own terminal command."));
+        ui.label(label(
+            "Installed CLI versions are compared with the latest releases on npm.",
+        ));
         for p in BOTH {
             let i = p as usize;
+            let check = &self.setup.versions[i];
+            if !self.setup.info[i].version.is_empty()
+                && !self.setup.updating[i]
+                && matches!(check, VersionCheck::Unchecked | VersionCheck::Checked(_))
+                && !check.fresh()
+            {
+                self.check_versions(p, ctx);
+            }
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let info = &self.setup.info[i];
@@ -286,6 +335,10 @@ impl App {
                 let installed = !info.version.is_empty();
                 let bundled = info.bundled();
                 let running = self.provider_busy(p);
+                let versions = &self.setup.versions[i];
+                let fetching = matches!(versions, VersionCheck::Checking);
+                let available = self.update_available(p);
+                let tags = &self.desk.news.channels[i];
                 ui.horizontal_wrapped(|ui| {
                     ui.label(title(p.name()));
                     if self.setup.updating[i] {
@@ -302,17 +355,29 @@ impl App {
                 });
                 if installed {
                     ui.label(format!(
-                        "{}    ·    {} models",
+                        "Installed {}    ·    {} models",
                         info.version,
                         info.models.len()
                     ))
                     .on_hover_text(info.exe.display().to_string());
-                    let tags = &self.desk.news.channels[i];
-                    if !tags.latest.is_empty() {
-                        if tags.newer(&info.version) {
-                            ui.colored_label(GOOD, "Newer CLI published on npm");
+                    if !self.setup.updating[i] {
+                        if fetching {
+                            ui.label(label("Checking for updates…"));
+                        } else if let VersionCheck::Failed(error) = versions {
+                            ui.colored_label(WARN, "Couldn’t check for updates. Try again.")
+                                .on_hover_text(error);
+                        } else if versions.fresh() && !checking {
+                            let (color, status) = match tags.compare_installed(&info.version) {
+                                Some(std::cmp::Ordering::Less) => (BLUE, "Update available"),
+                                Some(std::cmp::Ordering::Equal) => (GOOD, "Up to date"),
+                                Some(std::cmp::Ordering::Greater) => (GOOD, "Ahead of latest"),
+                                None => (WARN, "Can’t compare versions"),
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.colored_label(color, status);
+                                ui.label(label(format!("·   Latest {}", tags.latest)));
+                            });
                         }
-                        ui.label(label(tags.label()));
                     }
                     if !info.signed_in {
                         copy(
@@ -345,15 +410,26 @@ impl App {
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(!checking, Button::new("Check again"))
+                        .add_enabled(!checking && !fetching, Button::new("Check again"))
                         .clicked()
                     {
                         self.inspect(p, true, ctx);
+                        if installed {
+                            self.check_versions(p, ctx);
+                        }
                     }
-                    if installed
+                    if available
+                        && !checking
                         && !bundled
                         && ui
-                            .add_enabled(!checking && !running, Button::new("Update…"))
+                            .add_enabled(
+                                !running,
+                                primary(&format!(
+                                    "Update to {}…",
+                                    self.desk.news.channels[i].latest
+                                )),
+                            )
+                            .on_disabled_hover_text("Finish running tasks before updating.")
                             .clicked()
                     {
                         self.dialog = Dialog::Update(p);
@@ -486,7 +562,12 @@ impl App {
     fn updates(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.label("Check the Claude and Codex release feeds and CLI versions on npm.");
         ui.label(label("Pin ideas and add private notes. Only features reported by your installed CLIs appear in model menus."));
-        let busy = self.setup.feed_busy.iter().any(|b| *b);
+        let busy = self.setup.feed_busy.iter().any(|b| *b)
+            || self
+                .setup
+                .versions
+                .iter()
+                .any(|v| matches!(v, VersionCheck::Checking));
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!busy, primary(if busy { "Checking…" } else { "Check now" }))
@@ -543,13 +624,23 @@ impl App {
                 if tags.latest.is_empty() {
                     continue;
                 }
+                let available = self.update_available(p);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("{} CLI · {}", p.name(), tags.label()));
-                    let installed = &self.setup.info[i].version;
-                    if tags.newer(installed) && ui.small_button("Review update").clicked() {
+                    let cached = if self.setup.versions[i].fresh() {
+                        ""
+                    } else {
+                        "Cached · "
+                    };
+                    ui.label(format!("{cached}{} CLI · {}", p.name(), tags.label()));
+                    if available && ui.small_button("Review update").clicked() {
                         self.dialog = Dialog::Setup;
                     }
                 });
+            }
+        }
+        for p in BOTH {
+            if let VersionCheck::Failed(e) = &self.setup.versions[p as usize] {
+                ui.colored_label(WARN, format!("{} versions · {e}", p.name()));
             }
         }
         for s in &self.setup.updates_note {
@@ -666,7 +757,7 @@ impl App {
             ui.colored_label(WARN, &view.notice);
         }
         if view.busy {
-            ui.spinner();
+            Flick::busy(ui);
         }
         if scan || more {
             view.busy = true;
@@ -686,8 +777,12 @@ impl App {
         {
             view.busy = true;
             view.notice.clear();
+            let owner = self.desk.active;
             self.background(ctx, move || {
-                Message::Cloned(workspace::clone_repo(repo, dir).map_err(|e| format!("{e:#}")))
+                Message::Cloned(
+                    owner,
+                    workspace::clone_repo(repo, dir).map_err(|e| format!("{e:#}")),
+                )
             });
         }
     }

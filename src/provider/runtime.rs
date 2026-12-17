@@ -37,6 +37,8 @@ pub(super) enum Input {
 const SETTLE: Duration = Duration::from_secs(3);
 
 pub(super) struct Runtime {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub browser: Option<crate::browser_tools::Host>,
     commands: Option<Receiver<Control>>,
     waiting: Option<(Box<Turn>, process::Fingerprint)>,
     stop: Option<Target>,
@@ -49,6 +51,8 @@ pub(super) struct Runtime {
 impl Runtime {
     pub fn new(commands: Option<Receiver<Control>>) -> Self {
         Self {
+            #[cfg(any(windows, target_os = "macos"))]
+            browser: None,
             commands,
             waiting: None,
             stop: None,

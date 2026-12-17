@@ -1,6 +1,64 @@
 use super::*;
-// Shared by the original editor and this renderer. Imported at build time.
-include!(concat!(env!("OUT_DIR"), "/swatches.rs"));
+// Desktop palette and language tiles.
+pub const CANVAS: Color32 = Color32::from_rgb(0, 0, 0);
+pub const BAR: Color32 = Color32::from_rgb(17, 17, 17);
+pub const SURFACE: Color32 = Color32::from_rgb(23, 23, 23);
+pub const EDGE: Color32 = Color32::from_rgb(32, 32, 32);
+pub const BORDER: Color32 = Color32::from_rgb(48, 48, 48);
+pub const HOVER: Color32 = Color32::from_rgb(19, 19, 19);
+// Your own messages in the conversation: the accent, dimmed for long text.
+pub const BUBBLE: Color32 = Color32::from_rgb(28, 48, 98);
+pub const FG: Color32 = Color32::from_rgb(245, 245, 245);
+pub const MUTED: Color32 = Color32::from_rgb(163, 163, 163);
+pub const FAINT: Color32 = Color32::from_rgb(129, 129, 129);
+pub const BLUE: Color32 = Color32::from_rgb(76, 181, 217);
+pub const ACCENT: Color32 = Color32::from_rgb(52, 107, 241);
+pub const GOOD: Color32 = Color32::from_rgb(143, 201, 143);
+pub const WARN: Color32 = Color32::from_rgb(226, 192, 141);
+pub const RED: Color32 = Color32::from_rgb(232, 120, 128);
+pub const SELECT: Color32 = Color32::from_rgb(36, 36, 36);
+pub const CODE_BG: Color32 = Color32::from_rgb(16, 16, 16);
+pub const TEXT_SELECT: Color32 = Color32::from_rgb(52, 58, 71);
+pub const ICON_BLUE: Color32 = Color32::from_rgb(81, 154, 186);
+pub const ICON_YELLOW: Color32 = Color32::from_rgb(203, 203, 65);
+pub const ICON_AMBER: Color32 = Color32::from_rgb(221, 161, 94);
+pub const ICON_PURPLE: Color32 = Color32::from_rgb(160, 116, 196);
+pub const ICON_RED: Color32 = Color32::from_rgb(224, 108, 117);
+pub const ICON_GREEN: Color32 = Color32::from_rgb(141, 193, 73);
+pub const ICON_PINK: Color32 = Color32::from_rgb(245, 83, 133);
+pub const ICON_SLATE: Color32 = Color32::from_rgb(141, 163, 176);
+pub const ICON_NEUTRAL: Color32 = Color32::from_rgb(140, 140, 140);
+pub fn language_tile(ext: &str) -> Option<(&'static str, Color32, &'static str)> {
+    match ext {
+        "py" | "pyi" | "pyw" | "pyx" => Some(("Py", ICON_BLUE, "Python")),
+        "ts" | "mts" | "cts" => Some(("TS", ICON_BLUE, "TypeScript")),
+        "js" | "mjs" | "cjs" => Some(("JS", ICON_YELLOW, "JavaScript")),
+        "md" | "markdown" | "mdx" | "mdc" => Some(("MD", ICON_BLUE, "Markdown")),
+        "c" => Some(("C", ICON_BLUE, "C")),
+        "cpp" | "cc" | "cxx" | "c++" => Some(("C+", ICON_BLUE, "C++")),
+        "h" | "hpp" | "hh" | "hxx" => Some(("H", ICON_PURPLE, "C header")),
+        "m" | "mm" => Some(("M", ICON_YELLOW, "Objective-C")),
+        "cs" => Some(("C#", ICON_PURPLE, "C#")),
+        "go" => Some(("Go", ICON_BLUE, "Go")),
+        "rs" => Some(("Rs", ICON_AMBER, "Rust")),
+        "rb" | "erb" | "rake" | "gemspec" => Some(("Rb", ICON_RED, "Ruby")),
+        "kt" | "kts" => Some(("Kt", ICON_PURPLE, "Kotlin")),
+        "php" => Some(("P", ICON_PURPLE, "PHP")),
+        "lua" => Some(("Lu", ICON_BLUE, "Lua")),
+        "r" => Some(("R", ICON_BLUE, "R")),
+        "dart" => Some(("Dt", ICON_BLUE, "Dart")),
+        "scala" | "sc" => Some(("Sc", ICON_RED, "Scala")),
+        "ex" | "exs" => Some(("Ex", ICON_PURPLE, "Elixir")),
+        "hs" => Some(("Hs", ICON_PURPLE, "Haskell")),
+        "zig" => Some(("Zg", ICON_AMBER, "Zig")),
+        "vue" => Some(("V", ICON_GREEN, "Vue")),
+        "svelte" => Some(("S", ICON_RED, "Svelte")),
+        "tf" | "tfvars" => Some(("TF", ICON_PURPLE, "Terraform")),
+        "graphql" | "gql" => Some(("GQ", ICON_PINK, "GraphQL")),
+        "st" | "tcpou" => Some(("ST", ICON_RED, "Structured Text")),
+        _ => None,
+    }
+}
 
 pub fn bold() -> egui::FontFamily {
     egui::FontFamily::Name("title".into())
@@ -131,7 +189,8 @@ pub fn file_name(path: &Path) -> String {
 }
 pub fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") {
-        format!("⌘{key}")
+        key.strip_prefix("Shift+")
+            .map_or_else(|| format!("⌘{key}"), |k| format!("⇧⌘{k}"))
     } else {
         format!("Ctrl+{key}")
     }

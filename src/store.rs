@@ -16,10 +16,14 @@ use std::{
 pub struct Desk {
     pub sessions: Vec<Session>,
     pub active: usize,
+    #[serde(default)]
+    pub open_tabs: Vec<usize>,
     pub schedules: Vec<Schedule>,
     pub news: News,
     #[serde(default)]
     pub macros: [std::collections::BTreeMap<String, String>; 2],
+    #[serde(default)]
+    pub favorite_models: [std::collections::BTreeSet<String>; 2],
     #[serde(default)]
     pub prices: crate::usage::prices::Prices,
 }
@@ -28,14 +32,32 @@ impl Default for Desk {
         Self {
             sessions: vec![Session::new(vec![], Route::Single(Provider::Claude))],
             active: 0,
+            open_tabs: vec![0],
             schedules: vec![],
             news: News::default(),
             macros: Default::default(),
+            favorite_models: Default::default(),
             prices: Default::default(),
         }
     }
 }
 impl Desk {
+    pub fn show_session(&mut self, index: usize) {
+        self.active = index;
+        if !self.open_tabs.contains(&index) {
+            self.open_tabs.push(index);
+        }
+    }
+
+    pub fn folders_locked(&self, index: usize) -> bool {
+        let s = &self.sessions[index];
+        !s.history.is_empty()
+            || !s.queue.is_empty()
+            || s.interrupted
+            || s.background.contains(&true)
+            || s.threads.iter().any(|t| t.id.is_some())
+            || self.schedules.iter().any(|a| a.session == s.id)
+    }
     pub fn session(&self) -> &Session {
         &self.sessions[self.active]
     }
@@ -184,6 +206,10 @@ impl Store {
             }
         };
         ensure!(desk.active < desk.sessions.len(), "Invalid session index");
+        let mut seen = HashSet::new();
+        desk.open_tabs
+            .retain(|&i| i < desk.sessions.len() && seen.insert(i));
+        desk.show_session(desk.active);
         let mut ids = HashSet::new();
         for s in &mut desk.sessions {
             ensure!(ids.insert(s.id.clone()), "Duplicate session ID");

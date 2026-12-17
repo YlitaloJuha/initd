@@ -175,6 +175,70 @@ fn control(
     Ok(None)
 }
 
+// A tool call in a few words, as it runs and once it is done.
+fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
+    let text = |key: &str| input[key].as_str().unwrap_or_default();
+    let file = |key: &str| {
+        Path::new(text(key))
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (doing, done, what, detail) = match name {
+        "Read" => ("Reading", "Read", file("file_path"), text("file_path")),
+        "Edit" | "MultiEdit" => ("Editing", "Edited", file("file_path"), text("file_path")),
+        "NotebookEdit" => (
+            "Editing",
+            "Edited",
+            file("notebook_path"),
+            text("notebook_path"),
+        ),
+        "Write" => ("Writing", "Wrote", file("file_path"), text("file_path")),
+        "Bash" | "PowerShell" => {
+            let said = text("description");
+            let what = if said.is_empty() {
+                text("command")
+            } else {
+                said
+            };
+            ("Running", "Ran", brief(what), text("command"))
+        }
+        "Grep" => (
+            "Searching for",
+            "Searched for",
+            brief(text("pattern")),
+            text("path"),
+        ),
+        "Glob" => ("Listing", "Listed", brief(text("pattern")), text("path")),
+        "WebSearch" => (
+            "Searching the web for",
+            "Searched the web for",
+            brief(text("query")),
+            "",
+        ),
+        "WebFetch" => ("Fetching", "Fetched", brief(text("url")), text("prompt")),
+        "Agent" | "Task" => (
+            "Starting agent",
+            "Started agent",
+            brief(text("description")),
+            "",
+        ),
+        "TodoWrite" => ("Updating the plan", "Updated the plan", String::new(), ""),
+        _ => {
+            // mcp__server__tool reads as "server · tool".
+            let tool = name.trim_start_matches("mcp__").replace("__", " · ");
+            ("Using", "Used", tool, "")
+        }
+    };
+    StepUpdate {
+        id: id.into(),
+        doing: format!("{doing} {what}").trim().into(),
+        done: format!("{done} {what}").trim().into(),
+        detail: detail.into(),
+        result: None,
+    }
+}
+
 fn check_result(v: &Value) -> Result<()> {
     let reason = v["terminal_reason"].as_str().unwrap_or_default();
     match (reason, v["api_error_status"].as_u64()) {
@@ -419,10 +483,24 @@ impl Stream {
                         continue;
                     }
                     if let Some(id) = block["tool_use_id"].as_str() {
+                        let error = block["is_error"] == true;
                         if top {
                             self.running.remove(id);
+                            let output = match &block["content"] {
+                                Value::String(text) => text.clone(),
+                                Value::Array(parts) => parts
+                                    .iter()
+                                    .filter_map(|part| part["text"].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                                _ => String::new(),
+                            };
+                            events.emit(Signal::Step(StepUpdate {
+                                id: id.into(),
+                                result: Some((error, clip(&output, 4000))),
+                                ..Default::default()
+                            }));
                         }
-                        let error = block["is_error"] == true;
                         if let Some(file) = self.tools.remove(id)
                             && !error
                         {
@@ -530,6 +608,9 @@ impl Stream {
                                 self.tasks.hint(id);
                             }
                             events.emit(Signal::Activity(name.into()));
+                            if top && let Some(id) = part["id"].as_str() {
+                                events.emit(Signal::Step(step(id, name, &part["input"])));
+                            }
                             if matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
                                 && let Some(id) = part["id"].as_str()
                                 && let Some(path) = part["input"]["file_path"]
@@ -630,11 +711,53 @@ fn verify_duet(pipe: &mut Pipe, cancelled: impl Fn() -> bool) -> Result<()> {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn attach_browser(pipe: &mut Pipe, config: &Value, events: &Events) -> Result<()> {
+    // Send only a dynamic server entry. Nothing is written to the user's
+    // Claude settings or passed through process arguments.
+    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let mut server = config.clone();
+    server["type"] = json!("stdio");
+    for (id, request) in [
+        ("browser-init", json!({"subtype":"initialize"})),
+        (
+            "browser-tools",
+            json!({"subtype":"mcp_set_servers","servers":{"initd_browser":server}}),
+        ),
+    ] {
+        pipe.send_owned(json!({"type":"control_request","request_id":id,"request":request}))?;
+        loop {
+            let frame = pipe.next(deadline, || events.stopped())?;
+            let reply = &frame["response"];
+            if reply["request_id"] == id {
+                ensure!(
+                    reply["subtype"] == "success"
+                        && (id == "browser-init"
+                            || reply["response"]["added"]
+                                .as_array()
+                                .is_some_and(|names| names
+                                    .iter()
+                                    .any(|name| name == "initd_browser"))),
+                    "Claude could not enable the shared browser. Turn off agent access to use Claude without it."
+                );
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runtime) -> Result<()> {
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
     if t.duet {
         verify_duet(&mut pipe, || events.stopped())?;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if !t.duet
+        && let Some(host) = &runtime.browser
+    {
+        attach_browser(&mut pipe, &host.config, events)?;
     }
     let message = prompt(t)?;
     let mut stream = Stream {

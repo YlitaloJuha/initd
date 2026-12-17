@@ -1,43 +1,79 @@
 # initd
 
-A Rust desktop workspace for Claude Code and Codex. Open a few folders, work with either provider, or compare their solutions in Duet. The interface uses egui and native windows. The original [Swift editor for macOS](docs/macos-editor.md) has its own build and data. Its Xcode, browser and IDE tools remain separate.
+initd is a desktop workspace for Claude Code and Codex. Windows and macOS build the same Rust and egui app from `src/`. The editor, chat, shortcuts, split panel, annotations and browser tools share one implementation. Small native adapters host the system browser and shell. The default build uses the artwork in `assets/` and needs no Swift sources. The original [Swift editor](docs/macos-editor.md) remains available as a legacy project with separate data.
 
 ## Start
 
-1. Unzip the Windows ARM64 bundle and run `initd.exe` inside the VM, or unzip the Apple Silicon bundle and open `initd Rust.app`. These are local development builds. Windows is unsigned and the Mac bundle is ad hoc signed. Windows uses Direct3D 12. Install the CLI tools inside the same OS as initd.
+1. On Windows, run the setup EXE for your CPU (ARM64 or x64) and open **initd** from Start. On macOS, unzip the setup ZIP and open **initd Setup.app**. These local builds are unsigned on Windows and ad hoc signed on macOS. Windows uses Direct3D 12. Install the CLI tools inside the same OS as initd.
 2. Install [Claude Code](https://code.claude.com/docs/en/setup) or the [Codex CLI](https://developers.openai.com/codex/cli/). Use `claude auth login` or `codex login` in your terminal. Open **Providers → Check again** to refresh sign-in, versions and model options. Use both CLIs for Duet.
-3. Choose one or more distinct project folders. The first is the working directory. **New session → New session with same folders** starts fresh conversations using those folders. A new session resets elevated permissions.
+3. Use **+** in the top tab bar to start a new session. In the **Files** sidebar, choose one or more project folders or clone a repository. The first folder is the working directory. To reuse an existing project, open **Sessions** on the left and right-click a session to choose **New session with same folders**. A new session resets elevated permissions.
 4. Choose Claude, Codex or Duet. Enter sends and Shift+Enter inserts a newline. You can pick a different provider for each turn. Each provider has its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft. You decide what to send.
 
 initd adds no routing instructions or assigned roles. The only optional prefix is a model macro you write and enable yourself. Your CLI may load its own instructions, project settings and tools. Use trusted folders. A normal turn works directly on disk according to its selected permissions. Save any editor changes you want the provider to see first.
 
+## Update, repair or uninstall
+
+Save your work and quit initd first. Open setup again to **Update** an older installation or **Repair** the same version. Repair replaces the program files and restores the Windows shortcut. Setup refuses to install an older version over a newer one. Your sessions, settings, browser profile, projects and CLI sign-ins stay on disk, including after uninstall.
+
+- **Windows** installs for your account in `%LOCALAPPDATA%\Programs\initd`. To uninstall, choose **Settings → Apps → Installed apps → initd → Uninstall**.
+- **macOS 12 or later** installs in `~/Applications/initd Rust.app`. If your only installed copy is in `/Applications`, setup maintains it there and needs write access to that folder. Keep **initd Setup.app** and open it again to choose **Uninstall**.
+
+Portable builds still work from their extracted folders. Setup leaves independent copies elsewhere alone. Use the installed app after switching from a portable build.
+
 ## The workspace
 
-The black canvas, blue tab edge, slim tool strips and Glim status indicator follow the original initd editor. Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right. A finished Duet expands to use the whole workspace. Choose **Show workspace** to put it back beside the editor.
+Each top tab is a session with its own project folders, draft, files and side panel. Manage folders in the **Files** sidebar. Use **+** to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 
-Use Ctrl on Windows or Command on macOS with the keys below.
+Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
+
+Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right. The chat header shows **Agents** and **Files and media** with counts when the session has matching activity or attachments. Select either count to show or hide its list. A finished Duet expands to use the whole workspace. Choose **Show workspace** to put it back beside the editor.
+
+Hold **Ctrl** on Windows or **⌘** on macOS to see shortcut badges next to the controls. Release the key to hide them. Click the hint at the bottom left to keep the badges visible, then press **Esc** to dismiss them. The badges reflect what has focus. For example, the terminal keeps its shell commands.
+
+Use the same modifier with the keys below.
 
 | Key | Action |
 | --- | --- |
 | K | Search files, sessions and actions |
-| L | Focus the prompt |
-| O | Choose folders |
+| L | Focus the active browser address bar or the main prompt |
+| O | Show Files and choose session folders |
 | 1 | Show Files |
+| 2 | Show Git changes |
+| 3 | Show Sessions |
+| 4 | Start a side chat |
+| 5 | Open a terminal |
+| 6 | Open a browser |
+| 7 | Open notes |
 | B | Toggle the sidebar |
 | S | Save the current file |
 | N | New session |
 | U | Open Usage |
+| T | Open a side tab |
+| W | Close the current side tab |
+| Shift+B | Toggle the side panel |
+| Backtick | Open a terminal. On macOS, Control + backtick also works |
+
+## Side panel
+
+Press **Ctrl+T** or **⌘T** or click the split rectangle on the right rail. Enter a URL such as `localhost:5173`, find a workspace file, or choose **Browser**, **Terminal**, **Side chat** or **Notes**. Drag the left edge to resize. **Split below** opens a second launcher with its own tabs. Drag the horizontal divider to resize both panes. **Merge panes** keeps the tabs. Use **+** for another tab, **×** to close the selected tab, and **Ctrl+Shift+B** or **⇧⌘B** to hide or restore the panel.
+
+- **Browser** uses Microsoft Edge WebView2 on Windows and Apple WebKit on macOS. Each tab has back, forward, reload and an address bar (**Ctrl+L** or **⌘L**). HTTP and HTTPS links in replies open in a new tab when selected. Tabs share a persistent browser profile on the device. A site's pop-up links open in the current tab.
+- **Annotate** with the pen. Click an element or drag a rectangle on the captured viewport, add a comment, then select **Add to chat**. The main draft gets the marked screenshot, page address without the query or fragment, bounds, and a CSS selector when available. Review the full screenshot for private content before sending. Cancel leaves the draft unchanged.
+- **Agent off** is the default. To share one visible browser tab, turn on **Agent** before sending a prompt in the main chat. Ask Claude or Codex to use the `initd_browser` tools to navigate, inspect, capture, click, fill a text field or scroll. Check the site and action, then choose **Allow once** or **Deny**. Requests expire after 50 seconds. Handle sign-in and secrets yourself. Sharing stops when you hide or close that tab, hide the panel, switch sessions or turn the toggle off. Duet has no browser access. Finish any running background work before changing tools. The next provider process receives the new connection.
+- **Terminal** opens Windows PowerShell or your macOS shell in the first working folder, or your home directory when no folder is open. The shell runs locally. Hiding or changing tabs keeps it alive. Closing its tab stops the shell and its child processes.
+- **Side chat** starts a separate session in the same folders. Open it in the main chat to review approvals, attachments and settings. **Notes** is a temporary scratchpad. Copy a note into the main draft with **Add to chat** before closing its tab if you need to keep it.
 
 ## Sending and reviewing
 
-- **Sequential** runs one queued prompt after each successful turn. **Queue all** sends waiting prompts together on the next turn, separated by a blank line. Changes of destination, settings, slash commands, compaction and the eight-image limit split batches. Nothing interrupts a running turn. Stop or a failure pauses the queue. Old queues reopen paused.
+- **Sequential** runs one queued prompt after each successful turn. **Queue all** sends waiting prompts together on the next turn, separated by a blank line. Changes of destination, settings, slash commands, compaction and the eight-image limit split batches. Nothing interrupts a running turn. Stop or a failure pauses the queue. Old queues reopen paused. Waiting prompts are listed above the composer in order, each with its own remove button. Enter sends and Shift+Enter adds a line.
+- **Activity** lists what a running turn has done so far: each file read or edited, command, search and tool call, with a tick, a cross for a failure or a ring while it runs. Its current status comes last. The line above shows how long the turn has worked and when the provider was last heard, and turns amber after two minutes of silence with nothing running. Select a step to see what it ran and what came back. Collapse the list to keep only the count and the current step. The finished reply keeps **Worked for** and the step names. Step output is not saved.
 - **Context** shows usage and limits when the connector reports them. Queue a manual compact or set an automatic threshold in tokens. The provider controls compaction and may impose its own limit.
 - **Models** come from [Codex app-server](https://developers.openai.com/codex/app-server/) and [Claude Code](https://code.claude.com/docs/en/cli-reference) on this computer. Pick an explicit model to see the efforts it advertises, including Persistent where available. Fast only appears on a supporting model. Subscription limits and charges still apply.
 - **Macro** is optional for each provider and model. Choose an explicit model, write your text, preview it and enable it for this session. A new session or a change of model starts with it off. A macro is added once per turn after batching. Commands skip it. The queue and schedules keep the version you chose at the time. In Duet the main request stays the same and each side sees only its own optional prefix.
 - **Permissions** are per provider. Claude offers manual review, plan, accept edits, deny prompts, supported Auto mode and confirmed bypass. Codex offers untrusted or on-request workspace approvals, read only, workspace with approvals denied and confirmed full access. A request to broaden access can be declined. Duet has fixed limits.
 - **Questions and approvals** appear above the composer. Answer or skip a question without disturbing your next draft. Approvals show the requesting agent and the command, file paths or permission scope when available. A withdrawn request disappears. Some Codex replies offer follow-up choices. Choosing one prepares a draft for you to review and send.
-- **Commands** include `/new`, `/same`, `/sessions`, `/settings`, `/help` and `/compact`. Interactive menus such as `/plugins` stay local. initd keeps your draft and shows how to use the provider terminal, including a copyable plugin listing command. It never simulates keystrokes or opens a terminal for you. Unrecognised Claude commands may be skills and go through unchanged. Unknown Codex and Duet commands stay in the composer.
-- **Files and media** groups session inputs and outputs. Attach a file reference with **+ → Insert file path** or paste an image, open its thumbnail, and edit with Marker, Highlight and Undo. Apply saves a new attachment. Discard preserves the previous one. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
+- **Commands** include `/new`, `/same`, `/sessions`, `/settings`, `/help`, `/compact` and `/clear`. `/clear` waits its turn in the queue, then the selected provider starts a new conversation while the transcript stays. `/model name`, `/effort level` and `/fast` choose what the composer menus choose, `/context` opens the context readout and `/exit` closes the tab. Interactive menus such as `/plugins` stay local. initd keeps your draft and shows how to use the provider terminal, including a copyable plugin listing command. It never simulates keystrokes or opens a terminal for you. Unrecognised Claude commands may be skills and go through unchanged. Unknown Codex and Duet commands stay in the composer.
+- **Files and media** groups session inputs and outputs. Attach a file reference with **+ → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window; choose Annotate there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
 - **Automations** saves the current text prompt, destination and options for a local time, daily or on weekdays. initd must be open. It skips busy sessions and missed times. Unrestricted access is unavailable and scheduled Duets still need review.
 
 ## Background agents
@@ -61,6 +97,10 @@ Duet waits for earlier background work in the session. Both providers get the sa
 
 Install Git for **Git** status. **Files** and **Git** have separate trees for repositories, including nested repositories. The status bar shows changes and upstream counts for the selected repository. Saved, modified text files show changes against HEAD beside the line numbers. The editor wraps narrow panes automatically until you choose **Wrap** yourself.
 
+Select a repository in the vertical list under **Git changes**. The **Commit tree** below the working files shows branches, merges and the current checkout. Drag its upper divider to resize it, click its heading to collapse it, or switch between all locally known branches and the current branch. Select a commit to inspect its message and individual file diffs, or copy its SHA. Merge diffs use the first parent. History reads local objects only. Use **Refresh** to pick up new commits.
+
+Markdown files open in **Formatted** view. Switch to **Edit** for source text. Switching views preserves edits and renders the unsaved buffer. Use **Save** to write changes. Web links open in the built-in browser when clicked. Relative file links open within the workspace.
+
 The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
 
 **Clone from GitHub** uses the [GitHub CLI](https://cli.github.com/) after `gh auth login`. Nothing is listed until **Allow scan**. **Recent commits** is the default and uses [GitHub’s recent contribution history](https://docs.github.com/en/graphql/reference/users). **All accessible** includes personal, organisation and collaborator repositories. Results depend on the account’s access. Pages contain up to 50 names and visibility flags. Select a repository and parent folder to request a filtered clone into a new directory.
@@ -76,7 +116,11 @@ Open the chart icon, `/usage` or `/stats` for a dashboard inspired by [T3 Code�
 
 ## Keeping up with providers
 
-**Providers** watches the installed executables for changes once a minute. **Update** asks before running the provider’s updater. Update bundled CLIs through their supplying app. A successful discovery refreshes the menus and records newly available models, efforts and modes.
+**Providers** watches the installed executables for changes once a minute. On Windows, initd also checks `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` when the standalone Codex CLI is missing from PATH. A successful discovery refreshes the menus and records newly available models, efforts and modes.
+
+Open **Providers** to compare each installed CLI with its public `latest` version on npm. The panel reuses successful checks for one hour. **Check again** refreshes both the local installation and the published version. **Up to date** means the versions match. **Ahead of latest** can appear for a preview build. A failed check leaves the update status unknown.
+
+**Update to…** appears only when a newer release is confirmed for a standalone CLI. It asks for confirmation before running the provider’s updater, which follows its own configured release channel. Afterward initd checks both versions again. Update bundled CLIs through their supplying app.
 
 If a CLI changes after inspection, initd pauses the affected queue. Use **Providers → Check again** and review the prompt before retrying. An open Codex conversation may need to be closed in the other client. initd never takes over another writer or automatically resends a failed prompt. The [CLI compatibility review](docs/provider-compatibility.md) covers retries, permissions, usage accounting and which background events are visible.
 
@@ -88,6 +132,29 @@ The Rust app keeps drafts, folders, macros, queues, schedules, price overrides a
 
 ## Build and verify
 
+### Installers
+
+Use the pinned Rust toolchain and the platform build tools below. Both installers take their numeric `major.minor.patch` version from `Cargo.toml`. Bump it and refresh `Cargo.lock` before building an update. Keep the application IDs stable across releases.
+
+On Windows, install Inno Setup 6.7 and put `ISCC.exe` on PATH or pass its path with `-Compiler`. The packaging script builds the MSVC target for the host by default. To target another CPU, install its Rust standard library and Visual C++ toolset and pass `-Architecture arm64` or `-Architecture x64`.
+
+```powershell
+.\scripts\package-windows.ps1
+.\scripts\installer\test-windows.ps1
+```
+
+The installer is `build/rust/initd-<version>-windows-<arch>-setup.exe`. The test uses a temporary folder, a unique Start shortcut and a separate uninstall entry.
+
+On macOS, `sh scripts/build.sh release` builds the portable app and `build/rust/initd-<version>-macos-<arch>-setup.zip`. Only `sh scripts/build.sh install` opens setup. To test the packaged app in a temporary directory, quit initd and run these commands from the repository root after building.
+
+```sh
+INITD_VERSION=$(plutil -extract CFBundleShortVersionString raw -o - "build/rust/initd Setup.app/Contents/Info.plist") \
+  rustc --edition 2024 --test scripts/installer/macos.rs -o build/rust/test-setup
+build/rust/test-setup
+```
+
+### Platform tools and portable builds
+
 Use rustup with the pinned toolchain in `rust-toolchain.toml`. On a Windows ARM64 machine, install Visual Studio C++ Build Tools with the ARM64 toolset and Windows SDK.
 
 ```sh
@@ -95,11 +162,17 @@ rustup target add aarch64-pc-windows-msvc
 cargo build --locked --release --target aarch64-pc-windows-msvc
 ```
 
-On macOS, install the Xcode command line tools. To cross-build Windows ARM64, put the [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases) `bin` directory on PATH. The packaging scripts write to `build/rust/` and leave installed copies alone.
+The Windows MSVC build links the WebView2 loader into `initd.exe`. Install the current [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if missing. The native browser and terminal checks use a temporary profile, a loopback page and a local PowerShell child. They do not call a model.
+
+```sh
+cargo test --locked --release --target aarch64-pc-windows-msvc --lib -- --ignored native_webview_loopback powershell_round_trip
+```
+
+On macOS, install the Xcode command line tools. To cross-build Windows ARM64, put the [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases) `bin` directory and Python 3 on PATH. Keep the cross-built `WebView2Loader.dll` beside `initd.exe` after extraction. The packaging scripts write to `build/rust/` and leave installed copies alone.
 
 ```sh
 cargo run --locked -- /path/to/project /path/to/another
-sh scripts/package-rust.sh mac
+sh scripts/build.sh release
 rustup target add aarch64-pc-windows-gnullvm
 sh scripts/package-rust.sh windows-arm64
 ```

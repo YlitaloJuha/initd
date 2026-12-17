@@ -1,19 +1,25 @@
 # initd
 
-The cross-platform Rust app is in `src/`. Start with [README.md](README.md) for its build,
-tests, provider protocols and scope. Check it with `cargo fmt --check`, `cargo clippy --locked
+macOS and Windows build the same Rust app in `src/`. Start with [README.md](README.md)
+for setup, provider protocols and scope. Use `sh scripts/build.sh` for a debug build and
+`sh scripts/build.sh test` for the regular tests. On macOS, `sh scripts/build.sh release`
+packages `build/rust/initd Rust.app` and its ZIP. Only run `sh scripts/build.sh install`
+when the user requests installation to `/Applications/initd Rust.app`.
+
+Check the Rust code with `cargo fmt --check`, `cargo clippy --locked
 --all-targets -- -D warnings` and `cargo test --locked`. The offscreen Rust previews are a test
 target and never launch a window or contact a model. Keep the two providers equal, ordinary
 prompts literal except for macros the user writes and enables, and all Duet changes inside
-the temporary copies until explicit acceptance. `build.rs` reads the editor’s dark swatches,
-language tiles and Glim artwork from `Sources/Core`. Retain the black canvas, blue focus,
+the temporary copies until explicit acceptance. The dark swatches and language tiles live
+in `src/ui/theme.rs`, the Glim artwork in `src/ui/art.rs` and the shared icons in
+`assets/initd.iconset/`. Retain the black canvas, blue focus,
 compact tool strips, centre editor and chat composer when adding controls. Compare previews
 at small and large sizes using `sh scripts/check-rust.sh --previews`. See the Rust guide for
 the matching Swift demo, Windows checks and optional provider probes.
 
-## Swift editor
+## Legacy Swift editor
 
-The remaining map and Xcode commands describe the separate Swift target in `Sources/`.
+The following sections cover the [legacy Swift editor](docs/macos-editor.md) in `Sources/`.
 
 A native macOS editor built with AppKit and SwiftUI. The session root is a folder on disk and can
 contain zero or many Git repositories. Files, splits, unsaved text and the folder conversation survive
@@ -70,8 +76,8 @@ Conventions that keep parallel work from colliding:
 ## Commands
 
 ```bash
-scripts/build.sh            # Debug build (runs xcodegen first)
-scripts/build.sh test       # unit tests
+zsh scripts/build-swift-legacy.sh            # Debug build (runs xcodegen first)
+zsh scripts/build-swift-legacy.sh test       # unit tests
 scripts/shot.sh /tmp/x 4 -repo demo -sidebar files     # launch in the background on a fixture workspace, save /tmp/x-1.png, quit
 KEEP=1 scripts/shot.sh /tmp/x 4 -repo demo            # same, but leaves the app running and prints its pid
 swift scripts/press.swift <pid> "<label>"              # press a control by its accessibility label (--list shows them)
@@ -95,7 +101,7 @@ shares settings or saved conversations with an installed copy.
 - **Git:** commit your work on the current branch without asking, with clear messages and no attribution or co-author
   lines. Never push, open or change pull requests, force-push, `reset --hard` or delete branches unless the user asks.
 - **The installed app is the owner's working tool.** Never kill, replace or relaunch `/Applications/initd.app`.
-  `scripts/build.sh install` runs only when the user asks for it.
+  `zsh scripts/build-swift-legacy.sh install` runs only when the user asks for it.
 - **Launch the app only through `scripts/shot.sh`**: it stays in the background and never takes keyboard focus.
   Never post synthetic mouse or key events.
 - **Real Claude turns in tests cost money and can raise prompts:** keep them few, and always pass

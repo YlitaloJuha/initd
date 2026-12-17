@@ -1,4 +1,4 @@
-//! The window frame, project and branch pickers and the two tool strips.
+//! Window frame, branch indicator and tool strips.
 use super::*;
 use egui::{Align, Align2, FontId, Layout, Rect, Response, Sense, StrokeKind, vec2};
 
@@ -13,6 +13,20 @@ pub(super) fn short(text: &str, limit: usize) -> String {
     } else {
         text.to_owned()
     }
+}
+
+pub(super) fn line(p: &egui::Painter, rect: Rect, text: &str, font: FontId, color: Color32) {
+    if rect.width() < 5. {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let text = p.layout_job(job);
+    p.galley(
+        rect.left_center() - vec2(0., text.size().y * 0.5),
+        text,
+        color,
+    );
 }
 
 pub(super) fn control(
@@ -88,30 +102,36 @@ impl App {
         }
         self.sidebar = true;
         self.tab = tab;
+        #[cfg(any(windows, target_os = "macos"))]
+        if !self.dock.fits(595.) {
+            self.dock.toggle();
+        } else if !self.dock.fits(890.) && !self.hide_chat {
+            self.hide_editor = true;
+        }
         if ctx.content_rect().width() < 1060. && !self.hide_chat {
             self.hide_editor = true;
         }
     }
-    pub(super) fn keeper(&self) -> (Glim, &'static str) {
+    pub(super) fn keeper(&self) -> (Flick, &'static str) {
         if self
             .all_jobs()
             .any(|j| j.sides.iter().any(|s| !s.requests.is_empty()))
         {
-            (Glim::Waiting, "Waiting for you")
+            (Flick::Waiting, "Waiting for you")
         } else if self
             .jobs
             .values()
             .any(|j| j.review.is_some() && !j.applying)
         {
-            (Glim::Ready, "Ready for review")
+            (Flick::Ready, "Ready for review")
         } else if !self.jobs.is_empty() {
-            (Glim::Working, "Working")
+            (Flick::Working, "Working")
         } else if !self.background_jobs.is_empty() {
-            (Glim::Working, "Background work")
+            (Flick::Working, "Background work")
         } else if self.desk.session().history.last().is_some_and(|e| e.failed) {
-            (Glim::Failed, "Stopped with an error")
+            (Flick::Failed, "Stopped with an error")
         } else {
-            (Glim::Quiet, "Ready")
+            (Flick::Tail, "Ready")
         }
     }
     pub(super) fn toolbar(&mut self, ctx: &Context) {
@@ -125,16 +145,9 @@ impl App {
                 if drag.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                let start = if cfg!(target_os = "macos") && !cfg!(test) {
-                    86.
-                } else {
-                    8.
-                };
+                let start = 8.;
                 let search_width = (bar.width() * 0.25).clamp(182., 300.);
-                let mut search = Rect::from_center_size(bar.center(), vec2(search_width, 26.));
-                if bar.width() < 1000. {
-                    search = search.translate(vec2(47., 0.));
-                }
+                let search = Rect::from_center_size(bar.center(), vec2(search_width, 26.));
                 let left = Rect::from_min_max(
                     bar.min + vec2(start, 0.),
                     egui::pos2(search.left() - 10., bar.bottom()),
@@ -145,8 +158,7 @@ impl App {
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
                         ui.set_clip_rect(left);
-                        self.project_menu(ui, ctx);
-                        self.branch_menu(ui, ctx);
+                        self.branch_label(ui);
                     },
                 );
                 let button = ui.interact(search, ui.id().with("palette"), Sense::click());
@@ -170,7 +182,9 @@ impl App {
                     FontId::proportional(13.),
                     FAINT,
                 );
-                if search.width() > 225. {
+                if hints::workspace(ctx) {
+                    hints::badge(ctx, search.right_center() - vec2(15., 0.), "K");
+                } else if search.width() > 225. {
                     ui.painter().text(
                         search.right_center() - vec2(9., 0.),
                         Align2::RIGHT_CENTER,
@@ -182,140 +196,9 @@ impl App {
                 if art::named(button, "Search files, sessions and actions").clicked() {
                     self.open_palette();
                 }
-                let right = Rect::from_min_max(
-                    egui::pos2(search.right() + 15., bar.top()),
-                    bar.max - vec2(9., 0.),
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(right)
-                        .layout(Layout::right_to_left(Align::Center)),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 0.;
-                        let dropdown = Icon::Down.button(ui, 23., false, "More session options");
-                        egui::Popup::menu(&dropdown).show(|ui| {
-                            if ui
-                                .add_enabled(
-                                    !self.desk.session().folders.is_empty(),
-                                    Button::new("New session with same folders"),
-                                )
-                                .clicked()
-                            {
-                                self.new_chat(ctx, true);
-                                ui.close();
-                            }
-                        });
-                        if control(
-                            ui,
-                            Some(Icon::Add),
-                            "New session",
-                            FG,
-                            false,
-                            FontId::proportional(13.),
-                        )
-                        .on_hover_text(shortcut("N"))
-                        .clicked()
-                        {
-                            self.new_chat(ctx, false);
-                        }
-                    },
-                );
             });
     }
-    fn project_menu(&mut self, ui: &mut Ui, ctx: &Context) {
-        let s = self.desk.session();
-        let idx = self.desk.active;
-        let folders = &s.folders;
-        let locked = !s.history.is_empty()
-            || !s.queue.is_empty()
-            || s.interrupted
-            || self.desk.schedules.iter().any(|a| a.session == s.id);
-        let mut label = folders
-            .first()
-            .map_or_else(|| "Open folder".into(), |p| file_name(p));
-        if folders.len() > 1 {
-            label.push_str(&format!(" +{}", folders.len() - 1));
-        }
-        let mut add = false;
-        let mut remove = None;
-        let button = control(
-            ui,
-            Some(Icon::Folder),
-            &short(&label, if ui.available_width() > 375. { 23 } else { 14 }),
-            FG,
-            true,
-            FontId::new(13., bold()),
-        )
-        .on_hover_text(label);
-        egui::Popup::menu(&button).show(|ui| {
-            ui.set_min_width(210.);
-            for (n, d) in folders.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(file_name(d))
-                        .on_hover_text(d.display().to_string());
-                    if !locked && ui.small_button("Remove").clicked() {
-                        remove = Some(n);
-                        ui.close();
-                    }
-                });
-            }
-            if !folders.is_empty() {
-                ui.separator();
-            }
-            if ui
-                .button(if locked {
-                    "Open folders in a new session…"
-                } else {
-                    "Add folders…"
-                })
-                .clicked()
-            {
-                add = true;
-                ui.close();
-            }
-            if ui.button("Clone from GitHub…").clicked() {
-                self.dialog = Dialog::GitHub;
-                ui.close();
-            }
-        });
-        if let Some(n) = remove {
-            let root = &folders[n];
-            let ex = self.explorer.get_mut(&idx).unwrap();
-            if ex.saving.iter().any(|p| p.starts_with(root))
-                || ex
-                    .docs
-                    .iter()
-                    .any(|doc| doc.path.starts_with(root) && doc.dirty())
-            {
-                self.notice = "Save or close unsaved files before removing a folder.".into();
-                return;
-            }
-            let active = ex.active.map(|i| ex.docs[i].path.clone());
-            ex.docs.retain(|d| !d.path.starts_with(root));
-            ex.active = ex
-                .docs
-                .iter()
-                .position(|d| Some(&d.path) == active.as_ref())
-                .or_else(|| ex.docs.len().checked_sub(1));
-            ex.close_dirty = None;
-            ex.stale.retain(|p| !p.starts_with(root));
-            ex.pages.retain(|p, _| !p.starts_with(root));
-            ex.workspace = Workspace::default();
-            ex.repo = 0;
-            let session = self.desk.session_mut();
-            let removed = session.folders.remove(n);
-            session
-                .draft
-                .references
-                .retain(|(_, p)| !p.starts_with(&removed));
-            self.refresh(ctx, idx);
-            self.changed(ctx);
-        }
-        if add {
-            self.pick(ctx);
-        }
-    }
-    fn branch_menu(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn branch_label(&self, ui: &mut Ui) {
         let ex = &self.explorer[&self.desk.active];
         let ws = &ex.workspace;
         let roots = ws.tabs();
@@ -326,49 +209,23 @@ impl App {
         else {
             return;
         };
-        let branch = if repo.branch.is_empty() {
-            "Git"
-        } else {
-            repo.branch.as_str()
-        };
-        if ui.available_width() < 75. {
+        let branch = &repo.branch;
+        if branch.is_empty() || ui.available_width() < 75. {
             return;
         }
-        let max = ((ui.available_width() - 46.) / 7.6).floor() as usize;
-        let button = control(
+        let max = ((ui.available_width() - 34.) / 7.6).floor() as usize;
+        if control(
             ui,
             Some(Icon::Branch),
             &short(branch, max),
-            FG,
-            true,
+            MUTED,
+            false,
             FontId::monospace(11.5),
         )
-        .on_hover_text(branch);
-        let mut select = None;
-        egui::Popup::menu(&button).show(|ui| {
-            for r in &ws.repos {
-                if ui
-                    .button(format!(
-                        "{}    {}    {} changed",
-                        file_name(&r.root),
-                        r.branch,
-                        r.changes.count
-                    ))
-                    .clicked()
-                {
-                    select = roots.iter().position(|p| *p == r.root);
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if ui.button("Copy branch name").clicked() {
-                ctx.copy_text(branch.to_owned());
-                ui.close();
-            }
-        });
-        if let Some(i) = select {
-            self.explorer.get_mut(&self.desk.active).unwrap().repo = i;
-            self.show_tab(ctx, Tab::Changes);
+        .on_hover_text(format!("{branch}\nCopy branch name"))
+        .clicked()
+        {
+            ui.ctx().copy_text(branch.clone());
         }
     }
     pub(super) fn status(&mut self, ctx: &Context) {
@@ -380,18 +237,16 @@ impl App {
                 ui.spacing_mut().interact_size.y = 20.;
                 ui.horizontal_centered(|ui| {
                     ui.add_space(4.);
-                    let (glim, caption) = self.keeper();
-                    let (r, response) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
-                    glim.draw(ui, r.center(), 16.);
-                    if art::named(response, "Working agents and subsessions").clicked() {
-                        self.show_tab(ctx, Tab::Agents);
-                    }
-                    if !self.jobs.is_empty()
-                        || !self.background_jobs.is_empty()
-                        || matches!(glim, Glim::Failed)
-                    {
+                    let (flick, caption) = self.keeper();
+                    if flick != Flick::Tail {
+                        let (r, response) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
+                        flick.draw(ui.painter(), r.center(), 16.);
+                        if art::named(response, "Working agents and subsessions").clicked() {
+                            self.show_tab(ctx, Tab::Agents);
+                        }
                         ui.label(label(caption));
                     }
+                    hints::status(ui);
                     let ex = &self.explorer[&self.desk.active];
                     let doc = ex
                         .active
@@ -483,11 +338,29 @@ impl App {
                         }
                         self.tool(ui, ctx, Icon::Branch, Tab::Changes, "Git changes", sidebar);
                         self.tool(ui, ctx, Icon::Sessions, Tab::Sessions, "Sessions", sidebar);
+                        self.tool(ui, ctx, Icon::Tail, Tab::Agents, "Agents", sidebar);
                     } else {
-                        if Icon::Chat
-                            .button(ui, 30., !self.hide_chat || !editor, "Chat")
-                            .clicked()
-                        {
+                        let chat = Icon::Chat.button(
+                            ui,
+                            30.,
+                            !self.hide_chat || !editor,
+                            if !editor {
+                                "Focus chat"
+                            } else if self.hide_chat {
+                                "Show chat"
+                            } else {
+                                "Hide chat"
+                            },
+                        );
+                        #[cfg(any(windows, target_os = "macos"))]
+                        let chat = if !self.dock.browser_selected() {
+                            chat.hint("L")
+                        } else {
+                            chat
+                        };
+                        #[cfg(not(any(windows, target_os = "macos")))]
+                        let chat = chat.hint("L");
+                        if chat.clicked() {
                             if editor {
                                 self.hide_chat = !self.hide_chat;
                             } else {
@@ -495,22 +368,19 @@ impl App {
                                 self.focus_prompt = true;
                             }
                         }
-                        self.tool(
-                            ui,
-                            ctx,
-                            Icon::Agents,
-                            Tab::Agents,
-                            "Agents and subsessions",
-                            sidebar,
-                        );
-                        self.tool(
-                            ui,
-                            ctx,
-                            Icon::Media,
-                            Tab::Media,
-                            "Input and output files",
-                            sidebar,
-                        );
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if Icon::Split
+                            .button(
+                                ui,
+                                30.,
+                                self.dock.open,
+                                &format!("Toggle side panel · {}", shortcut("Shift+B")),
+                            )
+                            .panel_hint("Shift+B", true)
+                            .clicked()
+                        {
+                            self.dock.toggle();
+                        }
                     }
                     ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                         if left {
@@ -527,6 +397,7 @@ impl App {
                                     self.dialog == Dialog::Stats,
                                     &format!("Usage · {}", shortcut("U")),
                                 )
+                                .hint("U")
                                 .clicked()
                             {
                                 self.dialog = Dialog::Stats;
@@ -571,7 +442,14 @@ impl App {
         sidebar: bool,
     ) {
         let visible = sidebar && self.tab == tab;
-        if icon.button(ui, 30., visible, caption).clicked() {
+        let button = icon.button(ui, 30., visible, caption);
+        let button = match tab {
+            Tab::Files => button.hint("1"),
+            Tab::Changes => button.hint("2"),
+            Tab::Sessions => button.hint("3"),
+            _ => button,
+        };
+        if button.clicked() {
             if visible {
                 self.sidebar = false;
             } else {

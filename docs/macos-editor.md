@@ -1,6 +1,6 @@
-# initd · Swift editor for macOS
+# initd · Legacy Swift editor for macOS
 
-This page covers the original AppKit target in `Sources/`. For the Rust desktop app, see the [main README](../README.md).
+The [shared Rust desktop app](../README.md) is the default on macOS and Windows. This page covers the original AppKit target in `Sources/`, which keeps separate app data.
 
 A native macOS text editor for ordinary files and folders that span several Git repositories.
 
@@ -157,16 +157,16 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 | Remote and SSH development | — | ✅ | ✅ |
 | Windows and Linux | — | ✅ | ✅ |
 
-## Building
+## Building the legacy Swift editor
 
-The standard build uses macOS, Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+The AppKit build requires macOS, Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 Install and sign in to [Claude Code](https://docs.claude.com/en/docs/claude-code) to use the assistant.
 The editor works independently. See the [implementation checklist](../CHECKLIST.md) for scope and verification.
 
-```bash
-scripts/build.sh            # Debug build
-scripts/build.sh test       # unit tests
-scripts/build.sh release    # Release build
+```sh
+zsh scripts/build-swift-legacy.sh            # Debug build
+zsh scripts/build-swift-legacy.sh test       # Unit tests
+zsh scripts/build-swift-legacy.sh release    # Release build
 ```
 
 The Debug build is its own app (`dev.initd.app.debug`) with its own settings, so it never touches an installed copy.

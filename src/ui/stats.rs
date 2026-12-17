@@ -137,6 +137,14 @@ impl App {
             }
         });
         ui.separator();
+        // Keep the tabs anchored and let each report remember its own scroll offset.
+        ScrollArea::both()
+            .id_salt(("usage report", self.stats.section as u8))
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.usage_report(ui, ctx));
+    }
+
+    fn usage_report(&mut self, ui: &mut Ui, ctx: &Context) {
         match self.stats.section {
             Section::Limits => {
                 self.limits(ui, ctx);
@@ -363,7 +371,7 @@ impl App {
                 ui.colored_label(WARN, &src.error);
             }
             if src.busy {
-                ui.spinner();
+                Flick::busy(ui);
                 continue;
             }
             let mut clear = false;
@@ -399,7 +407,7 @@ impl App {
     }
 }
 
-fn number(n: u64) -> String {
+pub(super) fn number(n: u64) -> String {
     let s = n.to_string();
     let mut formatted = String::new();
     for (i, c) in s.chars().enumerate() {

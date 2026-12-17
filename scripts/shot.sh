@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Launches this checkout's Debug build in the background on the fixture workspace, takes a picture of its
+# Launches the legacy Swift Debug build in the background on the fixture workspace, takes a picture of its
 # windows, then quits it. Only ever touches the process it started: an installed copy keeps running.
 #
 #   scripts/shot.sh <output-prefix> <seconds-to-wait> [app arguments…]
@@ -13,7 +13,7 @@
 # press controls with scripts/press.swift, picture the result with scripts/snap.sh, then kill that pid yourself).
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app="$root/build/Build/Products/Debug/initd.app"
-[ -d "$app" ] || { echo "No Debug build yet: run scripts/build.sh"; exit 1; }
+[ -d "$app" ] || { echo "Build the legacy editor first with zsh scripts/build-swift-legacy.sh"; exit 1; }
 [ $# -ge 2 ] || { echo "usage: scripts/shot.sh <output-prefix> <seconds-to-wait> [app arguments…]"; exit 2; }
 out=$1; wait=$2; shift 2
 

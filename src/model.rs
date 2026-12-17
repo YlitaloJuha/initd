@@ -87,6 +87,67 @@ impl Profile {
             "danger-full-access" | "bypassPermissions"
         )
     }
+    // A model's efforts, Fast, macro and Auto do not carry over to another model.
+    pub fn model_changed(&mut self) {
+        self.effort.clear();
+        self.fast = false;
+        self.steering.clear();
+        if self.mode == "auto" {
+            self.mode = "manual".into();
+        }
+    }
+
+    // `/model`, `/effort` and `/fast` make the same choices as the composer menus.
+    pub fn set(&mut self, setting: Setting, value: &str, models: &[Model]) -> Result<()> {
+        let value = value.trim();
+        let same = |name: &str| name.eq_ignore_ascii_case(value);
+        let current = models.iter().find(|m| m.id == self.model);
+        match setting {
+            Setting::Model => {
+                ensure!(
+                    !value.is_empty(),
+                    "Add a model name, or use the model menu in the composer"
+                );
+                let id = match models.iter().find(|m| same(&m.id) || same(&m.name)) {
+                    Some(m) => m.id.as_str(),
+                    None if same("default") => "",
+                    None => bail!("Unknown model. Choose one from the model menu in the composer."),
+                };
+                if self.model != id {
+                    self.model = id.into();
+                    self.model_changed();
+                }
+            }
+            Setting::Effort => {
+                let Some(m) = current.filter(|m| !m.efforts.is_empty()) else {
+                    bail!("Choose a model with effort levels first")
+                };
+                self.effort = if same("default") {
+                    String::new()
+                } else if let Some(effort) = m.efforts.iter().find(|e| same(e)) {
+                    effort.clone()
+                } else {
+                    bail!("{} effort is one of: {}", m.name, m.efforts.join(", "))
+                };
+            }
+            Setting::Fast => {
+                let on = match value.to_ascii_lowercase().as_str() {
+                    "" => !self.fast,
+                    "on" => true,
+                    "off" => false,
+                    _ => bail!("Use /fast on or /fast off"),
+                };
+                ensure!(
+                    !on || current.is_some_and(|m| m.fast.is_some()),
+                    "Fast unavailable for {}",
+                    current.map_or("the CLI default model", |m| m.name.as_str())
+                );
+                self.fast = on;
+            }
+        }
+        Ok(())
+    }
+
     pub fn check(&self, p: Provider, models: &[Model], images: bool) -> Result<Option<String>> {
         ensure!(
             self.steering.is_empty()
@@ -203,6 +264,9 @@ pub struct Order {
     pub route: Route,
     pub profiles: [Profile; 2],
     pub compact: bool,
+    // `/clear` waits its turn in the queue and never reaches a provider.
+    #[serde(default)]
+    pub clear: bool,
 }
 impl Order {
     pub fn new(route: Route) -> Self {
@@ -210,6 +274,7 @@ impl Order {
             route,
             profiles: BOTH.map(Profile::new),
             compact: false,
+            clear: false,
         }
     }
 
@@ -217,6 +282,8 @@ impl Order {
         self.route == other.route
             && !self.compact
             && !other.compact
+            && !self.clear
+            && !other.clear
             && self.route.providers().iter().all(|p| {
                 let i = *p as usize;
                 self.profiles[i] == other.profiles[i]
@@ -336,6 +403,8 @@ pub struct Entry {
     pub macros: Vec<(Provider, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<FollowUp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
 }
 impl Entry {
     pub fn output(author: impl Into<String>, body: impl Into<String>) -> Self {
@@ -349,7 +418,32 @@ impl Entry {
             failed: false,
             macros: vec![],
             questions: vec![],
+            work: None,
         }
+    }
+}
+
+// What a turn did, kept with its reply: how long it took and each tool call
+// or command by name, with whether it failed. Tool output is not stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    pub secs: u64,
+    pub steps: Vec<(bool, String)>,
+}
+
+pub fn span(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+pub fn count(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
     }
 }
 
@@ -434,7 +528,7 @@ impl Session {
             "Enter a prompt"
         );
         ensure!(self.queue.len() < 100, "Queue full");
-        if self.title.is_empty() {
+        if self.title.is_empty() && !p.order.clear {
             self.title = p
                 .draft
                 .text
@@ -485,12 +579,41 @@ impl Session {
         line.failed = failed;
         self.history.push(line)
     }
+
+    pub fn has_context(&self, route: Route) -> bool {
+        let mut threads = route.providers().iter().map(|&p| &self.threads[p as usize]);
+        threads.any(|t| t.id.is_some())
+    }
+
+    // `/clear`: the providers start again from nothing. The transcript, the
+    // queue and the files stay as they are.
+    pub fn clear_context(&mut self, route: Route) {
+        for &p in route.providers() {
+            self.threads[p as usize] = Thread::default();
+        }
+        let names: Vec<_> = route.providers().iter().map(|p| p.name()).collect();
+        self.note(
+            format!(
+                "{} context cleared. The next prompt starts a new conversation.",
+                names.join(" and ")
+            ),
+            false,
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Model,
+    Effort,
+    Fast,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Prompt,
     Compact,
+    Clear,
     New,
     Same,
     Providers,
@@ -498,21 +621,23 @@ pub enum Command {
     Limits,
     Sessions,
     Help,
+    Context,
+    Close,
+    Set(Setting, String),
     Terminal(String),
     Unsupported,
 }
 
 pub fn command(text: &str, route: Route) -> Command {
-    let first = text
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let mut words = text.split_whitespace();
+    let first = words.next().unwrap_or("").to_ascii_lowercase();
     if !first.starts_with('/') || first[1..].contains('/') {
         return Command::Prompt;
     }
+    let set = |setting| Command::Set(setting, words.collect::<Vec<_>>().join(" "));
     match first.as_str() {
         "/compact" if text.trim() == first && route != Route::Duet => Command::Compact,
+        "/clear" | "/reset" => Command::Clear,
         "/new" => Command::New,
         "/same" => Command::Same,
         "/sessions" | "/resume" => Command::Sessions,
@@ -520,10 +645,15 @@ pub fn command(text: &str, route: Route) -> Command {
         "/help" | "/" => Command::Help,
         "/usage" | "/stats" => Command::Stats,
         "/usage-limits" => Command::Limits,
+        "/context" => Command::Context,
+        "/exit" | "/quit" => Command::Close,
+        "/model" => set(Setting::Model),
+        "/effort" => set(Setting::Effort),
+        "/fast" => set(Setting::Fast),
+        // Only the provider's own terminal interface can show these.
         "/plugin" | "/plugins" | "/skills" | "/mcp" | "/theme" | "/keys" | "/statusline"
-        | "/permissions" | "/model" | "/effort" | "/fast" | "/persistent" | "/agents"
-        | "/context" | "/status" | "/plan" | "/compact" | "/hooks" | "/quit" | "/exit"
-        | "/logout" | "/clear" | "/doctor" | "/ide" | "/vim" | "/terminal-setup" | "/rewind" => {
+        | "/permissions" | "/persistent" | "/agents" | "/status" | "/plan" | "/compact"
+        | "/hooks" | "/logout" | "/doctor" | "/ide" | "/vim" | "/terminal-setup" | "/rewind" => {
             Command::Terminal(first)
         }
         _ if route == Route::Single(Provider::Claude) => Command::Prompt,
@@ -645,6 +775,144 @@ mod tests {
             s.finish(true);
         }
         assert!(s.queue.is_empty());
+    }
+    #[test]
+    fn clear_is_a_queue_boundary_that_forgets_only_the_selected_provider() {
+        let mut s = session();
+        s.together = true;
+        for thread in &mut s.threads {
+            thread.id = Some("thread".into());
+            thread.usage.used = Some(42);
+        }
+        enqueue(&mut s, "one");
+        s.order.clear = true;
+        enqueue(&mut s, "/clear");
+        s.order.clear = false;
+        enqueue(&mut s, "two");
+        assert_eq!(s.take_turn().unwrap().draft.text, "one");
+        s.finish(true);
+        let clear = s.take_turn().unwrap();
+        assert!(clear.order.clear && s.has_context(clear.order.route));
+        s.clear_context(clear.order.route);
+        s.finish(true);
+        assert!(!s.has_context(Route::Single(Provider::Codex)));
+        assert_eq!(s.threads[1].usage.used, None);
+        assert_eq!(s.threads[0].id.as_deref(), Some("thread"));
+        assert!(s.history.last().unwrap().body.starts_with("Codex context"));
+        assert_eq!(s.take_turn().unwrap().draft.text, "two");
+        s.clear_context(Route::Duet);
+        assert!(!s.has_context(Route::Duet));
+        let mut fresh = session();
+        fresh.order.clear = true;
+        enqueue(&mut fresh, "/clear");
+        assert!(fresh.title.is_empty());
+        // Queues saved before `/clear` existed still load.
+        let mut saved = serde_json::to_value(&fresh.order).unwrap();
+        saved.as_object_mut().unwrap().remove("clear");
+        assert!(!serde_json::from_value::<Order>(saved).unwrap().clear);
+    }
+    #[test]
+    fn commands_without_a_terminal_menu_stay_in_initd() {
+        for route in [
+            Route::Duet,
+            Route::Single(Provider::Codex),
+            Route::Single(Provider::Claude),
+        ] {
+            for (text, expected) in [
+                ("/clear", Command::Clear),
+                (" /RESET now", Command::Clear),
+                ("/context", Command::Context),
+                ("/exit", Command::Close),
+                ("/quit", Command::Close),
+                ("/model", Command::Set(Setting::Model, String::new())),
+                (
+                    "/model  Large  Model ",
+                    Command::Set(Setting::Model, "Large Model".into()),
+                ),
+                ("/effort HIGH", Command::Set(Setting::Effort, "HIGH".into())),
+                ("/fast", Command::Set(Setting::Fast, String::new())),
+            ] {
+                assert_eq!(command(text, route), expected, "{text}");
+            }
+        }
+    }
+    #[test]
+    fn typed_settings_match_the_composer_menus() {
+        let models = [
+            Model {
+                id: "large".into(),
+                name: "Large Model".into(),
+                efforts: vec!["low".into(), "high".into()],
+                fast: Some("fastMode".into()),
+                auto: true,
+                ..Default::default()
+            },
+            Model {
+                id: "small".into(),
+                name: "Small".into(),
+                ..Default::default()
+            },
+        ];
+        let mut p = Profile::new(Provider::Claude);
+        assert!(p.set(Setting::Fast, "", &models).is_err());
+        assert!(p.set(Setting::Effort, "high", &models).is_err());
+        assert!(p.set(Setting::Model, "", &models).is_err());
+        assert!(p.set(Setting::Model, "missing", &models).is_err());
+        p.set(Setting::Model, "large model", &models).unwrap();
+        p.set(Setting::Effort, "HIGH", &models).unwrap();
+        p.set(Setting::Fast, "", &models).unwrap();
+        p.mode = "auto".into();
+        p.steering = "Be brief".into();
+        assert_eq!(
+            (p.model.as_str(), p.effort.as_str(), p.fast),
+            ("large", "high", true)
+        );
+        assert!(p.set(Setting::Effort, "extreme", &models).is_err());
+        assert!(p.set(Setting::Fast, "maybe", &models).is_err());
+        p.set(Setting::Model, "LARGE", &models).unwrap();
+        assert_eq!(
+            (p.effort.as_str(), p.fast, p.mode.as_str()),
+            ("high", true, "auto")
+        );
+        p.set(Setting::Fast, "off", &models).unwrap();
+        p.set(Setting::Effort, "default", &models).unwrap();
+        assert!(!p.fast && p.effort.is_empty());
+        p.set(Setting::Fast, "on", &models).unwrap();
+        p.set(Setting::Model, "small", &models).unwrap();
+        assert_eq!(
+            (p.model.as_str(), p.fast, p.mode.as_str()),
+            ("small", false, "manual")
+        );
+        assert!(p.steering.is_empty() && p.check(Provider::Claude, &models, false).is_ok());
+        assert!(p.set(Setting::Fast, "on", &models).is_err());
+        p.set(Setting::Model, "default", &models).unwrap();
+        assert!(p.model.is_empty());
+    }
+    #[test]
+    fn work_reads_as_a_duration_and_old_entries_load_without_it() {
+        for (secs, text) in [(0, "0s"), (37, "37s"), (218, "3m 38s"), (3725, "1h 02m")] {
+            assert_eq!(span(secs), text);
+        }
+        assert_eq!(
+            (count(1, "step"), count(4, "step")),
+            ("1 step".into(), "4 steps".into())
+        );
+        let mut entry = Entry::output("Claude", "Done.");
+        let old = serde_json::to_string(&entry).unwrap();
+        assert!(!old.contains("work"));
+        assert_eq!(serde_json::from_str::<Entry>(&old).unwrap().work, None);
+        entry.work = Some(Work {
+            secs: 37,
+            steps: vec![
+                (false, "Edited chat.rs".into()),
+                (true, "Ran cargo test".into()),
+            ],
+        });
+        let saved = serde_json::to_string(&entry).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Entry>(&saved).unwrap().work,
+            entry.work
+        );
     }
     #[test]
     fn tui_never_becomes_a_prompt() {

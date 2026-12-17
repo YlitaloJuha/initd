@@ -1,4 +1,6 @@
-# Launch options
+# Legacy Swift editor launch options
+
+Build the AppKit editor with `zsh scripts/build-swift-legacy.sh`. For the shared Rust app, see the [desktop guide](../README.md).
 
 Every `-open` launch action and launch option, by area, for screenshots and checks without a model. Chain actions with `;`. Launch only through `scripts/shot.sh` (see CLAUDE.md's Commands).
 

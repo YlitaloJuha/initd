@@ -30,6 +30,7 @@ pub struct Installation {
     pub fingerprint: Option<process::Fingerprint>,
     pub version: String,
     pub models: Vec<Model>,
+    pub commands: Vec<String>,
     pub signed_in: bool,
     pub notice: String,
 }
@@ -62,7 +63,8 @@ pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
             || serde_json::from_slice::<Value>(&bytes).is_ok_and(|s| s["loggedIn"] == true)
     });
     let mut notice = String::new();
-    let models = discover(p, &exe).unwrap_or_else(|e| {
+    let mut commands = vec![];
+    let models = discover(p, &exe, &mut commands).unwrap_or_else(|e| {
         notice = format!("Model list unavailable · {e}");
         vec![]
     });
@@ -76,6 +78,7 @@ pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
         fingerprint,
         version,
         models,
+        commands,
         signed_in,
         notice,
     })
@@ -98,7 +101,7 @@ fn cli(exe: &Path) -> Command {
     cmd
 }
 
-fn discover(p: Provider, exe: &Path) -> Result<Vec<Model>> {
+fn discover(p: Provider, exe: &Path, commands: &mut Vec<String>) -> Result<Vec<Model>> {
     let dir = tempfile::tempdir()?;
     let mut cmd = cli(exe);
     cmd.current_dir(dir.path());
@@ -120,7 +123,16 @@ fn discover(p: Provider, exe: &Path) -> Result<Vec<Model>> {
                         v["response"]["subtype"] == "success",
                         "Claude declined model discovery"
                     );
-                    models = claude::models(&v["response"]["response"]);
+                    let catalog = &v["response"]["response"];
+                    models = claude::models(catalog);
+                    commands.extend(
+                        catalog["commands"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|c| c["name"].as_str().or_else(|| c.as_str()))
+                            .map(str::to_owned),
+                    );
                     break;
                 }
             }
@@ -203,6 +215,7 @@ impl Turn {
         cancel: &AtomicBool,
         send: &dyn Fn(Signal),
         control: Option<mpsc::Receiver<runtime::Control>>,
+        #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         ensure!(
@@ -213,6 +226,16 @@ impl Turn {
         cmd.current_dir(cwd);
         let events = Events::new(send, cancel);
         let runtime = Runtime::new(control);
+        #[cfg(any(windows, target_os = "macos"))]
+        let runtime = {
+            let mut runtime = runtime;
+            if !self.duet
+                && let Some(grant) = browser
+            {
+                runtime.browser = Some(crate::browser_tools::Host::start(grant, self.provider)?);
+            }
+            runtime
+        };
         ensure!(!events.stopped(), "Stopped");
         let result = match self.provider {
             Provider::Claude => claude::run(self, cmd, &events, runtime),
@@ -223,8 +246,43 @@ impl Turn {
     }
 }
 
+// One tool call or command, reported when it starts and again with its
+// result. A result alone completes the step that has the same id.
+#[derive(Debug, Default)]
+pub struct StepUpdate {
+    pub id: String,
+    pub doing: String,
+    pub done: String,
+    pub detail: String,
+    // Whether it failed, and what it printed.
+    pub result: Option<(bool, String)>,
+}
+
+// Keep the start and the end: a command's last lines usually say how it went.
+pub(crate) fn clip(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    let total = text.chars().count();
+    if total <= limit {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(limit / 3).collect();
+    let tail: String = text.chars().skip(total - limit * 2 / 3).collect();
+    format!("{head}\n…\n{tail}")
+}
+
+// A command or pattern as a few words on one line.
+pub(crate) fn brief(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 72 {
+        format!("{}…", line.chars().take(71).collect::<String>())
+    } else {
+        line
+    }
+}
+
 #[derive(Debug)]
 pub enum Signal {
+    Step(StepUpdate),
     Thread(String),
     Usage(Usage),
     Model(String),
@@ -373,7 +431,7 @@ mod tests {
     fn installed_catalogues() -> Result<()> {
         for p in crate::model::BOTH {
             let exe = process::locate(p.cli()).context("CLI unavailable")?;
-            let models = discover(p, &exe)?;
+            let models = discover(p, &exe, &mut vec![])?;
             assert!(!models.is_empty());
             assert!(models.iter().all(|m| !m.id.is_empty()));
             println!("{} · {} models", p.name(), models.len());
