@@ -2,14 +2,18 @@
 
 initd is a desktop workspace for Claude Code and Codex. Windows and macOS build the same Rust and egui app from `src/`. The editor, chat, shortcuts, split panel, annotations and browser tools share one implementation. Small native adapters host the system browser and shell. The default build uses the artwork in `assets/` and needs no Swift sources. The original [Swift editor](docs/macos-editor.md) remains available as a legacy project with separate data.
 
+[Background agents](#background-agents) · [Duet](#duet) · [Build and verify](#build-and-verify) · [CLI compatibility](docs/provider-compatibility.md) · [Verification checklist](CHECKLIST.md)
+
 ## Start
 
-1. On Windows, run the setup EXE for your CPU (ARM64 or x64) and open **initd** from Start. On macOS, unzip the setup ZIP and open **initd Setup.app**. These local builds are unsigned on Windows and ad hoc signed on macOS. Windows uses Direct3D 12. Install the CLI tools inside the same OS as initd.
+1. On Windows, run the setup EXE for your CPU (ARM64 or x64) and open **initd** from Start. On macOS, unzip the setup ZIP and open **initd Setup.app**. These local builds are unsigned on Windows and ad hoc signed on macOS. Install the CLI tools inside the same OS as initd.
 2. Install [Claude Code](https://code.claude.com/docs/en/setup) or the [Codex CLI](https://developers.openai.com/codex/cli/). Use `claude auth login` or `codex login` in your terminal. Open **Providers → Check again** to refresh sign-in, versions and model options. Use both CLIs for Duet.
 3. Use **+** in the top tab bar to start a new session. In the **Files** sidebar, choose one or more project folders or clone a repository. The first folder is the working directory. To reuse an existing project, open **Sessions** on the left and right-click a session to choose **New session with same folders**. A new session resets elevated permissions.
 4. Choose Claude, Codex or Duet. Enter sends and Shift+Enter inserts a newline. You can pick a different provider for each turn. Each provider has its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft. You decide what to send.
 
 initd adds no routing instructions or assigned roles. The only optional prefix is a model macro you write and enable yourself. Your CLI may load its own instructions, project settings and tools. Use trusted folders. A normal turn works directly on disk according to its selected permissions. Save any editor changes you want the provider to see first.
+
+On Windows, initd uses OpenGL when the primary display adapter is Parallels so the VM can send drawing work to Metal. Other Windows systems use Direct3D 12. To override detection, set `INITD_RENDERER` to `dx12` or `glow` before launching initd.
 
 ## Update, repair or uninstall
 
@@ -21,6 +25,8 @@ Save your work and quit initd first. Open setup again to **Update** an older ins
 Portable builds still work from their extracted folders. Setup leaves independent copies elsewhere alone. Use the installed app after switching from a portable build.
 
 ## The workspace
+
+Flick is the welcome mascot and app icon. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
 
 Each top tab is a session with its own project folders, draft, files and side panel. Manage folders in the **Files** sidebar. Use **+** to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 
@@ -65,6 +71,12 @@ Press **Ctrl+T** or **⌘T** or click the split rectangle on the right rail. Ent
 
 ## Sending and reviewing
 
+The paperclip lets you reference files or folders in the project, attach an image or paste one. Use the model button to switch between Claude, Codex and Duet. Search by model name or ID, star favorites, and choose a reasoning level. Use the permission button next to the model to review each mode. The most permissive modes require confirmation.
+
+Type `@` at a word boundary to search indexed workspace files. Start a prompt with `/` for commands. With Codex, type `$` to look up [enabled skills](https://developers.openai.com/codex/app-server/) for the working directory. With Claude, use [slash skills](https://code.claude.com/docs/en/skills) such as `/review`. The app sends the visible skill name and arguments. Duet keeps the two providers isolated and offers only shared commands and file paths.
+
+Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss it. Enter completes a partial match. Enter on a complete command runs it. Use `/model`, `/effort`, `/permissions` and `/skills` without arguments for the corresponding controls. Commands marked **Terminal** show instructions for using the CLI.
+
 - **Sequential** runs one queued prompt after each successful turn. **Queue all** sends waiting prompts together on the next turn, separated by a blank line. Changes of destination, settings, slash commands, compaction and the eight-image limit split batches. Nothing interrupts a running turn. Stop or a failure pauses the queue. Old queues reopen paused. Waiting prompts are listed above the composer in order, each with its own remove button. Enter sends and Shift+Enter adds a line.
 - **Activity** lists what a running turn has done so far: each file read or edited, command, search and tool call, with a tick, a cross for a failure or a ring while it runs. Its current status comes last. The line above shows how long the turn has worked and when the provider was last heard, and turns amber after two minutes of silence with nothing running. Select a step to see what it ran and what came back. Collapse the list to keep only the count and the current step. The finished reply keeps **Worked for** and the step names. Step output is not saved.
 - **Context** shows usage and limits when the connector reports them. Queue a manual compact or set an automatic threshold in tokens. The provider controls compaction and may impose its own limit.
@@ -73,17 +85,29 @@ Press **Ctrl+T** or **⌘T** or click the split rectangle on the right rail. Ent
 - **Permissions** are per provider. Claude offers manual review, plan, accept edits, deny prompts, supported Auto mode and confirmed bypass. Codex offers untrusted or on-request workspace approvals, read only, workspace with approvals denied and confirmed full access. A request to broaden access can be declined. Duet has fixed limits.
 - **Questions and approvals** appear above the composer. Answer or skip a question without disturbing your next draft. Approvals show the requesting agent and the command, file paths or permission scope when available. A withdrawn request disappears. Some Codex replies offer follow-up choices. Choosing one prepares a draft for you to review and send.
 - **Commands** include `/new`, `/same`, `/sessions`, `/settings`, `/help`, `/compact` and `/clear`. `/clear` waits its turn in the queue, then the selected provider starts a new conversation while the transcript stays. `/model name`, `/effort level` and `/fast` choose what the composer menus choose, `/context` opens the context readout and `/exit` closes the tab. Interactive menus such as `/plugins` stay local. initd keeps your draft and shows how to use the provider terminal, including a copyable plugin listing command. It never simulates keystrokes or opens a terminal for you. Unrecognised Claude commands may be skills and go through unchanged. Unknown Codex and Duet commands stay in the composer.
-- **Files and media** groups session inputs and outputs. Attach a file reference with **+ → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window; choose Annotate there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
+- **Files and media** groups session inputs and outputs. Attach a file reference with **paperclip → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window; choose Annotate there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
 - **Automations** saves the current text prompt, destination and options for a local time, daily or on weekdays. initd must be open. It skips busy sessions and missed times. Unrestricted access is unavailable and scheduled Duets still need review.
 
 ## Background agents
 
 Ask Claude or Codex to run a task in the background. When the CLI reports ongoing work, initd keeps that process open after the reply. Switch sessions or keep chatting. Late answers, file changes and permission requests stay with the original session. **Needs you** marks a request waiting for an answer.
 
-- Open **Agents** or click the **Background** indicator to see active work and recent subsessions. **Stop** beside an agent targets that run when the CLI supplies a usable ID. **Stop Claude** or **Stop Codex** ends that provider’s background work in the selected session. The main Stop button during a turn also stops its agents.
-- Codex can leave commands running after an agent stops. While initd checks and closes that agent’s remaining terminals, the row shows **stopping**. If a command survives, use **Stop** on the terminal in **Agents**. If the CLI cannot verify the result, initd reports that in the conversation.
-- A compatible follow-up reuses the live conversation. A change to the model, effort, speed or permissions waits for that provider’s work to finish. Both providers can work in the same session at once. They share its files, so take care with overlapping edits.
-- Keep initd open. You can stop background work from the close dialogue. After an unexpected exit, initd marks interrupted work, pauses the queue and leaves it for you to review. It never silently restarts an agent. The [compatibility notes](docs/provider-compatibility.md#background-work) cover which events each CLI supplies.
+Open **Agents** or click the **Background** indicator to see active work across sessions and recent subsessions for the current session.
+
+| Control | What it stops |
+| --- | --- |
+| **Stop** beside an agent or terminal | That run only. Outside Duet, the button appears when the CLI supplies a usable ID. |
+| **Stop Claude** or **Stop Codex** | That provider’s background work in the session shown above the button. |
+| **Stop** during a foreground turn | The active provider and its agents in this session. In Duet, both providers stop and the copies are discarded. |
+| **Stop background work** when closing | Background jobs across sessions. Affected queues with waiting prompts pause. |
+
+Stopping an agent leaves changes it has already written on disk. In Duet those writes stay in the temporary copies.
+
+Codex can leave commands running after an interrupt. The agent shows **stopping** while initd checks and closes its remaining terminals. If a command survives, use **Stop** on that terminal in **Agents**. If the CLI cannot verify the result, initd reports that in the conversation.
+
+A follow-up can reuse a live provider while its agents work. Answer any pending request from that provider first. A change to model, effort, Fast, permissions or the automatic compaction threshold waits for the provider to finish. A macro can change between turns. Both providers can work in the same session at once and share its files, so take care with overlapping edits.
+
+Keep initd open. After an unexpected exit, initd marks interrupted work and pauses the queue for review. It never silently restarts an agent. See [CLI lifetimes and event handling](docs/provider-compatibility.md#background-work) and the [signed-in test results](docs/provider-compatibility.md#signed-in-checks-on-macos).
 
 ## Duet
 
@@ -124,11 +148,15 @@ Open **Providers** to compare each installed CLI with its public `latest` versio
 
 If a CLI changes after inspection, initd pauses the affected queue. Use **Providers → Check again** and review the prompt before retrying. An open Codex conversation may need to be closed in the other client. initd never takes over another writer or automatically resends a failed prompt. The [CLI compatibility review](docs/provider-compatibility.md) covers retries, permissions, usage accounting and which background events are visible.
 
-**Updates → Check now** reads [Claude releases](https://claude.com/changelog), [Codex releases](https://developers.openai.com/codex/changelog/) and public [npm release tags](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag/) for the two CLIs. Filter **Desktop mentions**, pin ideas, add notes and copy your shortlist. You can opt into a daily check while open. Feed coverage depends on the publishers. Release notes never install code or turn on settings. A desktop announcement can appear before the local CLI supports it.
+**Provider updates → Check now** reads [Claude releases](https://claude.com/changelog), [Codex releases](https://developers.openai.com/codex/changelog/) and public [npm release tags](https://docs.npmjs.com/cli/v11/commands/npm-dist-tag/) for the two CLIs. Filter **Desktop mentions**, pin ideas, add notes and copy your shortlist. You can opt into a daily check while open. Feed coverage depends on the publishers. Release notes never install code or turn on settings. A desktop announcement can appear before the local CLI supports it.
 
 The UI communicates directly with CLI processes over standard input and output. It sends the current turn and resumes using the provider’s thread ID. Images use local paths for Codex and inline PNG data for Claude. Feed requests use curl with compression and conditional requests where available. The providers control network transport and billing. Local message sizes do not measure internet traffic.
 
-The Rust app keeps drafts, folders, macros, queues, schedules, price overrides and release notes in `sessions.json` under its per-user local application data directory. It appends completed transcript entries and usage records to per-session JSONL files under `history`. Images are stored under `media`. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
+## Local data
+
+The Rust app allows one instance per data directory. Its default locations are `%LOCALAPPDATA%\initd\initd-rust\data` on Windows and `~/Library/Application Support/dev.initd.initd-rust` on macOS.
+
+`sessions.json` stores drafts, folders, macros, queues, schedules, price overrides, release notes and the indexes for the session logs. Completed transcript entries and usage records go into separate JSONL files under `history`. Images are stored under `media`. Close initd before backing up the whole directory. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
 
 ## Build and verify
 

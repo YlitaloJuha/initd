@@ -11,11 +11,25 @@ Check the Rust code with `cargo fmt --check`, `cargo clippy --locked
 target and never launch a window or contact a model. Keep the two providers equal, ordinary
 prompts literal except for macros the user writes and enables, and all Duet changes inside
 the temporary copies until explicit acceptance. The dark swatches and language tiles live
-in `src/ui/theme.rs`, the Glim artwork in `src/ui/art.rs` and the shared icons in
+in `src/ui/theme.rs`, Flick in `assets/flick.png`, its pixel variants in `src/ui/art.rs` and the shared icons in
 `assets/initd.iconset/`. Retain the black canvas, blue focus,
 compact tool strips, centre editor and chat composer when adding controls. Compare previews
 at small and large sizes using `sh scripts/check-rust.sh --previews`. See the Rust guide for
 the matching Swift demo, Windows checks and optional provider probes.
+
+## Rust source map
+
+| Area | Start here |
+| --- | --- |
+| Sessions and prompts | [Profiles and queue batching](src/model.rs), [saved state and recovery](src/store.rs), [composer](src/ui/chat.rs) |
+| Background agents | [Turn scheduling](src/engine.rs), [background jobs](src/engine/background.rs), [provider processes](src/provider/runtime.rs), [Agents panel](src/ui/agents.rs) |
+| Provider events | [Claude task IDs](src/provider/claude/tasks.rs), [Codex agent turns](src/provider/codex/agents.rs), [Codex terminals](src/provider/codex/terminals.rs) |
+| Duet | [Temporary copies, comparison and acceptance](src/duet.rs) |
+| Tests | [Fake CLI processes](scripts/fixtures/rust-providers.py), [engine tests](src/engine/tests.rs), [T3 recording replay](docs/provider-compatibility.md#replay-the-recordings) |
+
+`sh scripts/check-rust.sh --providers` probes installed CLIs with isolated profiles and sends no prompts.
+The [signed-in background agent tests](README.md#signed-in-background-agent-tests) use real accounts
+and consume usage. Run them only when requested.
 
 ## Legacy Swift editor
 
@@ -26,7 +40,7 @@ contain zero or many Git repositories. Files, splits, unsaved text and the folde
 a change of active repository. Git commands use the nearest owning repository. Keep editing responsive
 on large files. See [CHECKLIST.md](CHECKLIST.md) for the current pass.
 
-## Principles: decide by these
+### Principles
 
 1. Each piece of information lives in one place.
 2. Summaries before detail.
@@ -37,12 +51,14 @@ on large files. See [CHECKLIST.md](CHECKLIST.md) for the current pass.
    appearance. The frame is opaque and focus uses blue. Respect Reduce Motion.
 6. Deterministic where it can be: rules that must hold are code (for example `GitPolicy`), not prompt text.
 
-## Map
+### Map
 
 | Path | What lives there |
 | --- | --- |
-| `Sources/App` | Window, menus, settings, Cmd-K palette, launch options. The IDE frame: `MainToolbar.swift` (repo, branch, search everywhere, run widgets), `ToolWindows.swift` (strips, panel hosts, run output), `MainWindowController+ToolWindows.swift` (which tool window shows, ⇧⇧, the run widget; the rules are `Core/ToolWindowLayout.swift`), `MainAreaViewController.swift` (the centre island with the session tabs and the conversation, the editor tool window, and the window's root). Design values: `Tokens.swift` (spacing, sizes, type, motion; read the guide at its top), `Theme.swift` (colours), `Components.swift` (flat buttons, badges, headers, rows, empty states), `Icons.swift` (our line icons; drawings in `Core/IconArt.swift`), `Tooltip.swift` (`.tip(text, action:)`: tooltips with the shortcut as keycaps), `BlockLayoutManager.swift` (bands and blocks in text views). Settings ▸ Keymap: `KeymapPane.swift`, and `KeymapStore.swift`, which reads every main-menu command at launch and lays the user's shortcuts over the menu bar (rules, conflicts and saving in `Core/Keymap.swift`) |
-| `Sources/Claude` | `ClaudeSession`: the long-lived CLI process. Every line it prints is parsed by `StreamParser` (in `Sources/Core`) into a `StreamEvent`; `Shell.run`. Every session also gets initd's own tools over MCP (`mcp__initd__*`: open files with unsaved edits, scripts, runs in the Run window, repo checks): the server is `App/InitdToolServer.swift` (localhost, a token per session), the answers `App/MainWindowController+InitdTools.swift`, the tools, what asks first and the protocol `Core/InitdTools.swift` and `Core/MCPServing.swift` |
+| `Sources/App` | `MainAreaViewController.swift` keeps the editor in the centre and hosts chat and session tabs on the right. `MainToolbar.swift`, `ToolWindows.swift` and `MainWindowController+ToolWindows.swift` handle the toolbar and panels using `Core/ToolWindowLayout.swift`. See `MainWindowController+Sessions.swift` and `MainWindowController+SessionTree.swift` for session actions. |
+| Swift controls | `Tokens.swift` for spacing, sizes, type and motion, `Theme.swift` for colours, `Components.swift` for common views, `Icons.swift` and `Core/IconArt.swift` for line icons, `Tooltip.swift` for shortcuts and `BlockLayoutManager.swift` for text blocks. `KeymapPane.swift` and `KeymapStore.swift` apply the rules in `Core/Keymap.swift` to the main menu. |
+| `Sources/Claude` | `ProviderAccounts.swift` and `Chat/ProviderSetup.swift` handle both accounts. `ClaudeSession.swift` keeps a CLI process open and parses events with `Core/StreamParser.swift`. `CodexSession.swift` launches app-server per turn using `Core/CodexProtocol.swift`. See `Core/ChatProvider.swift`, `Core/ChatGuidance.swift` and `CouncilReview.swift` for provider choice, folder rules and second opinions. |
+| Swift editor tools | `App/InitdToolServer.swift` serves MCP on localhost with a session token. `App/MainWindowController+InitdTools.swift` checks what the user shared for this message before exposing editor content. `Core/InitdTools.swift` and `Core/MCPServing.swift` define the tools and protocol. Codex receives the read-only tool set. |
 | `Sources/Chat` | Conversation view, composer, markdown rendering, permission bar, sessions (`SessionIndex`; their tabs above the conversation, `SessionTabStrip`, the reader's tab strip with a state mark per tab; which sessions are tabs, their order, marks and tooltips in `Core/SessionTabs.swift`; records and storage in `Core/SessionRecord.swift`, `SessionStore.swift`). The Agent Sessions tool window (`SessionsPanel`; actions in `MainWindowController+SessionTree.swift`) is the overview of every session by project; its grouping, order, age and cost text and each session's changed files (`SessionChanges`, kept on the record after each turn) are `Core/SessionTree.swift` |
 | `Sources/Files` | File tree, changes list, file and diff viewer. Runs: `Runner.swift` (a Run tab per run; Stop ends its child processes, `Core/ProcessTree.swift`). Editing: `EditBuffer` (a tab's text, undo, unsaved state), `ReaderViewController+Editing` (save, unsaved prompts, changed-on-disk bar), `CodeTextView` (carets, brackets, line commands; menu items `App/MainWindowController+CodeEditing.swift`), syntax colours. Find in Files: `FindInFilesPanel`, `FindInFilesModel`, `Core/FindInFiles.swift`; Replace and Rename write through `MultiFileEdit`. Blame: `ReaderBlame`, `BlameGutter.swift`, `Core/FileBlame.swift`. Split editor: `EditorGroups.swift` (one `EditBuffer` per file, `SharedEditing`). Output links: `OutputLinks.swift`, `Core/FileLocations.swift`; run problems in the editor: `…+Problems`. Edit with Claude (⌘I): `FileViewController+InlineEdit.swift`, `InlineEditBar.swift`, `Core/InlineEdit.swift`. Change peek and per-hunk Accept / Revert: `HunkPeek.swift`, `ReaderViewController+Hunks.swift`, `Core/LineHunks.swift`, `Core/HunkRevert.swift`; room between lines `TextZones.swift`. Folding: `CodeFolding.swift` (display only, `FoldingLayoutManager`), `Core/FoldRegions.swift`, `App/MainWindowController+Folding.swift`; folds kept between launches by `Core/SavedFolds.swift` (re-found by their lines, or dropped) |
 | Code navigation | No language server: a ctags-style index. `Core/CodeSymbols.swift` (a scanner per language; raise `CodeSymbols.version` when it reads differently), `Core/SymbolIndex.swift` (per repo, background, changed files only; `DefinitionRanking`), `Core/SymbolIndexArchive.swift` (saved between launches, checked against each file's size and date), `Core/Usages.swift`, `Core/RecentPlaces.swift`. Commands and index wiring `App/MainWindowController+Navigation.swift`; `Files/DefinitionLinks.swift`, `App/UsagesPanel.swift`, `App/QuickList.swift`, `App/PaletteSymbols.swift`. Rename (⇧F6): `Core/Rename.swift` (`RenameScope` settles it without Claude when it can; `RenameJudge`, one cached one-shot call, otherwise), `App/RenameModel.swift`, `App/RenameField.swift`, `App/RenamePanel.swift`, `App/MainWindowController+Rename.swift` |
@@ -65,7 +81,7 @@ Conventions that keep parallel work from colliding:
 - **`MainWindowController` is split by area**: `MainWindowController+Chat.swift`, `+Files.swift`, `+Reader.swift`, `+Git.swift`,
   `+Overview.swift`, `+Palette.swift`, `+Problems.swift`, `+ToolWindows.swift`. Put an area's actions and its launch actions in its own file.
 - **Interface values come from `Tokens`, colours from `Theme`, controls from `Components`.** No literal sizes, colours
-  or one-off button styles in views. The blue accent is only for Claude and for what needs the user.
+  or one-off button styles in views. Use the theme’s blue accent for focus, active tabs and requests for attention.
 - **Menu item enabling** is decided in one place: `validateMenuItem` in `MainWindowController+Git.swift`. Extend it.
   A disabled menu item still swallows its key, so a shortcut that also means something in text fields (⌘⌫, ⌥⇧↑) is
   attached only while the code editor has the keyboard (see `MainMenu`). Settings ▸ Keymap shows every shortcut; check
@@ -73,25 +89,26 @@ Conventions that keep parallel work from colliding:
 - **Launch actions** (`-open "name:argument;name"`) are how a state gets shown for a screenshot. Add a `case` to your
   area's `…LaunchAction` function; several can be chained with `;`. `-windowSize 1100x720` sets the window size.
 
-## Commands
+### Commands
 
 ```bash
 zsh scripts/build-swift-legacy.sh            # Debug build (runs xcodegen first)
 zsh scripts/build-swift-legacy.sh test       # unit tests
-scripts/shot.sh /tmp/x 4 -repo demo -sidebar files     # launch in the background on a fixture workspace, save /tmp/x-1.png, quit
-KEEP=1 scripts/shot.sh /tmp/x 4 -repo demo            # same, but leaves the app running and prints its pid
-swift scripts/press.swift <pid> "<label>"              # press a control by its accessibility label (--list shows them)
-scripts/snap.sh <pid> /tmp/y                           # picture the running app again (windows and floating panels)
-scripts/fixture.sh <dir>    # (re)create the fixture workspace: a demo repo with branches and changes, and a plc-line repo
-
-# A conversation without a model: the fake CLI plays a recorded stream (scripts/fixtures/stream/*.jsonl)
-scripts/shot.sh /tmp/x 6 -repo demo -claudeExecutable "$PWD/scripts/fake-claude.sh" \
-  -fakeStream "$PWD/scripts/fixtures/stream/tool-error.jsonl" -initialPrompt "Run the tests"
+mkdir -p build
+sample=$(mktemp -d "$PWD/build/sample-XXXXXX")
+export INITD_WS="$sample/workspace"   # shot.sh creates a disposable workspace here
+scripts/shot.sh "$sample/window" 4 -repo demo -sidebar files -freshConversation YES
+KEEP=1 scripts/shot.sh "$sample/again" 4 -repo demo -freshConversation YES  # prints the Debug pid
 ```
 
-Every other launch option and `-open` action (conversations, sessions, pull requests, branches, diffs, Find in Files, blame,
-keymap, run problems, editor groups, history, local history, navigation, folding, merge, rename) is in
-`scripts/LAUNCH_OPTIONS.md`. Search it for your area before taking a screenshot of it.
+With Accessibility permission, use `swift scripts/press.swift <pid> --list` to list accessible controls and
+`swift scripts/press.swift <pid> "<label>"` to press one. `scripts/snap.sh <pid> <output-prefix>`
+captures the running Debug windows. Quit that Debug process when done.
+
+See the [Swift launch reference](scripts/LAUNCH_OPTIONS.md) for a [recorded conversation](scripts/LAUNCH_OPTIONS.md#recorded-conversations),
+session tabs, tool windows, editing and Git actions. `scripts/fixture.sh` replaces its destination.
+Use a fresh disposable path for checks that change files. `-initialPrompt` can use a real account
+unless the selected provider is bound to a fake executable.
 
 The Debug build is its own app (`dev.initd.app.debug`, data in `~/Library/Application Support/initd-debug`), so it never
 shares settings or saved conversations with an installed copy.

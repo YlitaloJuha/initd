@@ -2,7 +2,9 @@
 
 The [shared Rust desktop app](../README.md) is the default on macOS and Windows. This page covers the original AppKit target in `Sources/`, which keeps separate app data.
 
-A native macOS text editor for ordinary files and folders that span several Git repositories.
+The original [AppKit editor](../Sources/) opens ordinary files and folders that span several Git repositories. For the Rust desktop app, Windows ARM64, [Duet](../README.md#duet) and [persistent background agents](../README.md#background-agents), see the [main README](../README.md).
+
+In the Swift editor, each chat tab belongs to one provider. **Council** asks the other provider to review an existing answer. In the Rust app, each session can hold a thread for each provider, **Ask** prepares a draft and **Duet** sends one request to two independent project copies.
 
 Open a file or folder with ⌘O. Files live in the centre, with the folder tree on the left.
 Click a file to keep it open. When you close the last tab, type in the untitled note and press ⌘S to save it.
@@ -17,20 +19,12 @@ Open Chat with ⌘3 or the embedded browser with ⌘5. Both use the right panel.
 - **Black appearance.** The dark palette follows [T3 Code](https://github.com/pingdotgg/t3code).
   Light and Match System remain available in Settings.
 - **Optional chat.** A conversation can span sibling repositories. Earlier repository conversations remain in Agent Sessions.
-- **Review what changed.** Inspect the diff, accept or revert a hunk, or rewind a turn’s files.
+- **Review what changed.** Inspect the diff, accept or revert a hunk, or rewind files when Claude has a checkpoint.
 - **Edit with Claude (⌘I).** Select lines, say what to change, and the proposal appears in place as a diff you accept
   or reject.
-- **A real editor:**
-  - several carets (⌥-click, ⌃G, ⌥-drag);
-  - line commands (⌘/, ⌘D, ⌘⌫, ⌥⇧↑ ↓);
-  - auto-closed brackets and quotes;
-  - find and replace in files (⇧⌘F, ⇧⌘R);
-  - go to declaration (⌘B), find usages (⌥F7), symbols (⌥⌘O), recent files (⌘E);
-  - rename (⇧F6): every place with the name is found, Claude says which ones are really the same symbol, and you
-    tick through them as changes before anything is written;
-  - a split editor (⌘\);
-  - blame in the gutter;
-  - change marks you can revert.
+- **Editing.** Use several carets (⌥-click, ⌃G, ⌥-drag), line commands (⌘/, ⌘D, ⌘⌫, ⌥⇧↑ ↓) and a split editor (⌘\). The gutter shows blame and change marks you can revert.
+- **Navigation.** Find or replace in files (⇧⌘F, ⇧⌘R), go to a declaration (⌘B), find usages (⌥F7), search symbols (⌥⌘O) or open recent files (⌘E).
+- **Rename (⇧F6).** Review matches and choose which ones to change before writing. Some local names can be resolved directly. Other matches can be checked with Claude.
 - **Runs and problems.** Scripts run in the Run window, a tab per run, and Stop ends that run's whole process tree.
   `file:line` in output and in the conversation is a link. Errors from a run show in the editor and in Problems (F2).
   A run's localhost server opens in the side browser.
@@ -49,7 +43,7 @@ Editing works before setup. Each CLI has its own status, so you can use one whil
 3. Choose **Use Codex** or **Use Claude** in a blank chat. The draft stays in place. In a conversation with history, **New chat** opens the other provider in its own tab. Return to the original tab to pick up that thread.
 4. Choose the model and effort below the message box. The default comes from each CLI. Codex models come from the installed CLI’s catalogue. **Plan first** uses a read-only Codex turn. Turn it off to allow implementation.
 
-Each conversation keeps its provider and thread ID. Codex runs through the local app-server and resumes the thread for each follow-up. Its normal turns use the workspace-write sandbox and request command approvals under the untrusted policy. ⌘I remains Claude-specific. Switching providers does not copy the transcript.
+Each conversation keeps its provider and thread ID. [Claude](../Sources/Claude/ClaudeSession.swift) keeps its CLI process open. [Codex](../Sources/Claude/CodexSession.swift) starts a local app-server for each active turn and resumes the thread for follow-ups. Its normal turns use the workspace-write sandbox and request command approvals under the untrusted policy. ⌘I remains Claude-specific. Switching providers does not copy the transcript.
 
 ## Chat in a folder session
 
@@ -72,7 +66,7 @@ With no selection, this action shares the file by path. **+ → Share editor sna
 tabs, the active cursor and the focused selection for that message’s MCP request. Ordinary prompts omit
 that snapshot. The CLI keeps its usual access to the folder on disk.
 
-**Get a second opinion.** Click **Ask Codex** after a Claude answer or **Ask Claude** after a Codex answer.
+**Get a second opinion with Council.** Click **Ask Codex** after a Claude answer or **Ask Claude** after a Codex answer.
 Check the editable brief before confirming. It starts with the latest question, final answer and active folder rules.
 Add any evidence you want checked. The reviewer runs separately and uses its own subscription allowance.
 Continue editing, stop the review or open the verdict to see agreement, concerns or a request for more context.
@@ -81,9 +75,9 @@ An earlier review stays tied to the original question. Dismiss it to review a ne
 
 ## initd, VS Code and JetBrains IDEs
 
-✅ built in · 🟡 partly · ❌ not yet · — not planned (on purpose)
+This is the historical design comparison retained with the Swift editor on 16 December 2026. The initd column describes the macOS editor only. See the [Swift checklist](../CHECKLIST.md#swift-editor) for implementation and verification status. The other columns reflect the original comparison of default installations and may differ in newer releases.
 
-VS Code and JetBrains are compared out of the box, without extensions. Many gaps in VS Code are filled by extensions.
+✅ built in · 🟡 partly · ❌ unavailable · — outside the Swift editor’s scope
 
 ### Agent
 
@@ -91,14 +85,14 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 |---|---|---|---|
 | Agent conversation as the main view | Optional right panel | 🟡 chat side panel | 🟡 AI chat tool window (Air: ✅) |
 | Several agent sessions as tabs, across repos | ✅ | 🟡 | 🟡 |
-| A session on its own branch (worktree) | ✅ | 🟡 | 🟡 |
+| A session on its own branch (worktree) | ✅ When the session folder is a repository | 🟡 | 🟡 |
 | Sessions from other apps, watched | Parked | ❌ | ❌ |
 | Inline edit on a selection, shown as a diff | ✅ ⌘I | ✅ ⌘I | ✅ |
 | Accept or revert each change Claude made | ✅ | ✅ | ✅ |
-| Rewind a turn's file changes | ✅ | ✅ | 🟡 |
+| Rewind a turn's file changes | ✅ Claude checkpoints | ✅ | 🟡 |
 | Agent sees open files, unsaved edits and selection | ✅ Explicit sharing | ✅ | ✅ |
-| Agent runs scripts in a visible Run window | ✅ | 🟡 terminal | 🟡 |
-| Git rules enforced in code, not prompt | ✅ | ❌ | ❌ |
+| Agent runs scripts in a visible Run window | ✅ Claude with permission | 🟡 terminal | 🟡 |
+| Automatic Git approval policy | ✅ Claude Git rules. Codex approval requests go to the user. | ❌ | ❌ |
 | Inline completions as you type | — Claude writes | ✅ | ✅ |
 
 ### Editing
@@ -159,15 +153,14 @@ VS Code and JetBrains are compared out of the box, without extensions. Many gaps
 
 ## Building the legacy Swift editor
 
-The AppKit build requires macOS, Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
-Install and sign in to [Claude Code](https://docs.claude.com/en/docs/claude-code) to use the assistant.
-The editor works independently. See the [implementation checklist](../CHECKLIST.md) for scope and verification.
+The [Swift project](../project.yml) targets macOS 14.4 or newer. The build script requires Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`). Editing works without a provider. Connect [Claude Code](https://code.claude.com/docs/en/setup) or [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) for chat and both for Council.
 
-```sh
+```bash
 zsh scripts/build-swift-legacy.sh            # Debug build
-zsh scripts/build-swift-legacy.sh test       # Unit tests
+zsh scripts/build-swift-legacy.sh test       # unit tests
 zsh scripts/build-swift-legacy.sh release    # Release build
 ```
 
-The Debug build is its own app (`dev.initd.app.debug`) with its own settings, so it never touches an installed copy.
-`CLAUDE.md` describes how the code is laid out and the rules for working on it.
+The Debug build (`dev.initd.app.debug`) keeps its data in `~/Library/Application Support/initd-debug`. The Swift Release build uses `~/Library/Application Support/initd`. Both are separate from the [Rust data directory](../README.md#local-data).
+
+See the [source map](../CLAUDE.md#legacy-swift-editor) and [Swift launch options](../scripts/LAUNCH_OPTIONS.md) for background screenshots and recorded conversations.
