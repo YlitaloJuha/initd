@@ -70,7 +70,7 @@ fn token(input: &str, lang: &str) -> (usize, Color32) {
             }
             escape = !escape && ch == '\\';
         }
-        return (1, FG);
+        return (1, colors().fg);
     }
     if c.is_ascii_digit() {
         return (
@@ -100,31 +100,35 @@ fn token(input: &str, lang: &str) -> (usize, Color32) {
             }
             _ if input[n..].starts_with(['(', '!']) => FUNCTION,
             _ if c.is_uppercase() && word.chars().any(|c| c.is_lowercase()) => TYPE,
-            _ => FG,
+            _ => colors().fg,
         };
         return (n, color);
     }
-    (c.len_utf8(), FG)
+    (c.len_utf8(), colors().fg)
 }
 
 #[derive(Default)]
 struct Syntax;
-impl egui::cache::ComputerMut<(&str, &str), LayoutJob> for Syntax {
-    fn compute(&mut self, (text, lang): (&str, &str)) -> LayoutJob {
+impl egui::cache::ComputerMut<(&str, &str, u8, bool), LayoutJob> for Syntax {
+    fn compute(&mut self, (text, lang, size, light): (&str, &str, u8, bool)) -> LayoutJob {
         let mut job = LayoutJob::default();
         let fmt = |color| TextFormat {
-            font_id: FontId::monospace(12.5),
-            line_height: Some(18.),
-            color,
+            font_id: FontId::monospace(size as f32),
+            line_height: Some((size as f32 * 1.5).round()),
+            color: if light && color != colors().fg {
+                mix(color, Color32::BLACK, 0.38)
+            } else {
+                color
+            },
             ..Default::default()
         };
         if text.is_empty() || text.len() > 256 * 1024 || matches!(lang, "Plain text" | "Markdown") {
-            job.append(text, 0., fmt(FG));
+            job.append(text, 0., fmt(colors().fg));
             return job;
         }
         let mut start = 0;
         let mut i = 0;
-        let mut last = FG;
+        let mut last = colors().fg;
         while i < text.len() {
             let (n, ink) = token(&text[i..], lang);
             if ink != last {
@@ -322,7 +326,7 @@ impl App {
                     ui,
                     None,
                     "Ask in Chat",
-                    MUTED,
+                    colors().muted,
                     false,
                     FontId::proportional(12.),
                 )
@@ -348,7 +352,7 @@ impl App {
         }
         if ex.stale.contains(&doc.path) {
             ui.colored_label(
-                WARN,
+                colors().warn,
                 "File changed on disk. Copy unsaved edits before reloading.",
             );
         }
@@ -416,19 +420,23 @@ impl App {
                 for (j, part) in parts.iter().rev().take(visible).rev().enumerate() {
                     if j > 0 {
                         let (r, _) = ui.allocate_exact_size(vec2(6., 12.), egui::Sense::hover());
-                        Icon::Right.draw(ui.painter(), r.center(), 11., FAINT);
+                        Icon::Right.draw(ui.painter(), r.center(), 11., colors().faint);
                     }
                     let last = j + 1 == visible;
                     if last {
                         let (r, _) = ui.allocate_exact_size(vec2(13., 13.), egui::Sense::hover());
-                        Icon::File.draw(ui.painter(), r.center(), 14., MUTED);
+                        Icon::File.draw(ui.painter(), r.center(), 14., colors().muted);
                     }
                     ui.label(
                         label(chrome::short(
                             part,
                             if ui.max_rect().width() < 400. { 14 } else { 30 },
                         ))
-                        .color(if last { FG } else { MUTED }),
+                        .color(if last {
+                            colors().fg
+                        } else {
+                            colors().muted
+                        }),
                     )
                     .on_hover_text(doc.path.display().to_string());
                 }
@@ -440,7 +448,11 @@ impl App {
                 {
                     ui.label(
                         label(if status == "??" { "U" } else { status })
-                            .color(if status == "??" { GOOD } else { WARN })
+                            .color(if status == "??" {
+                                colors().good
+                            } else {
+                                colors().warn
+                            })
                             .monospace(),
                     );
                 }
@@ -484,7 +496,7 @@ impl App {
         }
         if ex.close_dirty == Some(i) {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(WARN, "Unsaved changes");
+                ui.colored_label(colors().warn, "Unsaved changes");
                 if ui.button("Discard").clicked() {
                     close = true;
                 }
@@ -511,7 +523,12 @@ impl App {
                 let mut job = ui.memory_mut(|m| {
                     m.caches
                         .cache::<egui::cache::FrameCache<LayoutJob, Syntax>>()
-                        .get((buf.as_str(), lang))
+                        .get((
+                            buf.as_str(),
+                            lang,
+                            self.desk.appearance.code_size,
+                            colors().light,
+                        ))
                 });
                 if wrap {
                     job.wrap.max_width = width;
@@ -577,14 +594,14 @@ impl App {
                                 Align2::RIGHT_CENTER,
                                 line.to_string(),
                                 FontId::monospace(11.5),
-                                FAINT,
+                                colors().faint,
                             );
                         }
                         if visible && let Some(mark) = marks.and_then(|m| m.at(line)) {
                             let ink = match mark {
-                                workspace::Mark::Added => GOOD,
-                                workspace::Mark::Modified => WARN,
-                                workspace::Mark::Removed => RED,
+                                workspace::Mark::Added => colors().good,
+                                workspace::Mark::Modified => colors().warn,
+                                workspace::Mark::Removed => colors().red,
                             };
                             let x = edge + gutter - 15.;
                             if mark == workspace::Mark::Removed {
@@ -688,7 +705,7 @@ mod tests {
             "/* unterminated",
             "let x: &'a str",
         ] {
-            let job = Syntax.compute((text, "Rust"));
+            let job = Syntax.compute((text, "Rust", 12, false));
             assert_eq!(job.text, text);
             assert_eq!(
                 job.sections

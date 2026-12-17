@@ -135,13 +135,13 @@ impl Page {
             FontId::proportional(size)
         };
         let color = if linked {
-            BLUE
+            colors().blue
         } else if mono {
-            WARN
+            colors().warn
         } else if self.quote > 0 {
-            MUTED
+            colors().muted
         } else {
-            FG
+            colors().fg
         };
         self.line.job.append(
             text,
@@ -151,14 +151,18 @@ impl Page {
                 color,
                 line_height: Some((size * 1.48).round()),
                 italics: self.italic > 0,
-                background: if mono { SURFACE } else { Color32::TRANSPARENT },
+                background: if mono {
+                    colors().surface
+                } else {
+                    Color32::TRANSPARENT
+                },
                 underline: if linked {
-                    Stroke::new(0.75_f32, BLUE)
+                    Stroke::new(0.75_f32, colors().blue)
                 } else {
                     Stroke::NONE
                 },
                 strikethrough: if self.strike > 0 {
-                    Stroke::new(1_f32, MUTED)
+                    Stroke::new(1_f32, colors().muted)
                 } else {
                     Stroke::NONE
                 },
@@ -286,8 +290,8 @@ impl Page {
                 ui.set_width(ui.available_width());
                 if let Some(language) = self.code.take() {
                     Frame::new()
-                        .fill(CODE_BG)
-                        .stroke(Stroke::new(1_f32, EDGE))
+                        .fill(colors().code_bg)
+                        .stroke(Stroke::new(1_f32, colors().edge))
                         .corner_radius(7)
                         .inner_margin(10)
                         .show(ui, |ui| {
@@ -308,7 +312,7 @@ impl Page {
                                 egui::Label::new(
                                     RichText::new(line.job.text.trim_end_matches('\n'))
                                         .monospace()
-                                        .color(FG),
+                                        .color(colors().fg),
                                 )
                                 .wrap()
                                 .selectable(true),
@@ -328,8 +332,11 @@ impl Page {
             }
         }
         if self.quote > 0 {
-            ui.painter()
-                .vline(r.left() + 2., r.y_range(), Stroke::new(2.5f32, BLUE));
+            ui.painter().vline(
+                r.left() + 2.,
+                r.y_range(),
+                Stroke::new(2.5f32, colors().blue),
+            );
         }
         if !marker.is_empty() {
             ui.painter().text(
@@ -337,7 +344,7 @@ impl Page {
                 Align2::RIGHT_CENTER,
                 marker,
                 FontId::proportional(14.),
-                BLUE,
+                colors().blue,
             );
         }
         ui.add_space(if self.lists.is_empty() { 10. } else { 4. });
@@ -349,7 +356,7 @@ impl Page {
         let width = (ui.available_width() / n as f32 - 18.).clamp(90., 320.);
         let id = ui.next_auto_id();
         Frame::new()
-            .stroke(Stroke::new(1_f32, BORDER))
+            .stroke(Stroke::new(1_f32, colors().border))
             .inner_margin(8)
             .corner_radius(6)
             .show(ui, |ui| {

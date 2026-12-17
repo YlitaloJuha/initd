@@ -1,6 +1,6 @@
 //! Window frame, branch indicator and tool strips.
 use super::*;
-use egui::{Align, Align2, FontId, Layout, Rect, Response, Sense, StrokeKind, vec2};
+use egui::{Align, FontId, Layout, Rect, Response, Sense, vec2};
 
 pub(super) fn short(text: &str, limit: usize) -> String {
     if text.chars().count() > limit {
@@ -37,18 +37,42 @@ pub(super) fn control(
     arrow: bool,
     font: FontId,
 ) -> Response {
+    tinted(
+        ui,
+        icon.map(|i| (i, colors().muted)),
+        label,
+        ink,
+        arrow,
+        font,
+    )
+}
+
+/// A control whose icon keeps its own colour, such as a provider mark.
+pub(super) fn tinted(
+    ui: &mut Ui,
+    icon: Option<(Icon, Color32)>,
+    label: &str,
+    ink: Color32,
+    arrow: bool,
+    font: FontId,
+) -> Response {
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, ink);
     let offset = if icon.is_some() { 19. } else { 0. };
     let width = 10. + offset + galley.size().x + if arrow { 16. } else { 0. };
     let (r, resp) = ui.allocate_exact_size(vec2(width, 23.), Sense::click());
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(r, 5., HOVER);
+        ui.painter().rect_filled(r, 5., colors().hover);
     }
-    if let Some(icon) = icon {
-        icon.draw(ui.painter(), r.left_center() + vec2(12., 0.), 15., MUTED);
+    if let Some((icon, tint)) = icon {
+        icon.draw(ui.painter(), r.left_center() + vec2(12., 0.), 15., tint);
     }
     if arrow {
-        Icon::Down.draw(ui.painter(), r.right_center() - vec2(10., 0.), 11., MUTED);
+        Icon::Down.draw(
+            ui.painter(),
+            r.right_center() - vec2(10., 0.),
+            11.,
+            colors().muted,
+        );
     }
     let pos = r.left_center() + vec2(5. + offset, -0.5 * galley.size().y);
     ui.painter().galley(pos, galley, ink);
@@ -57,7 +81,11 @@ pub(super) fn control(
 }
 
 pub(super) fn tab(ui: &mut Ui, icon: Icon, name: &str, selected: bool, max: f32) -> Response {
-    let color = if selected { FG } else { MUTED };
+    let color = if selected {
+        colors().fg
+    } else {
+        colors().muted
+    };
     let text = ui
         .painter()
         .layout_no_wrap(name.into(), FontId::proportional(13.), color);
@@ -67,11 +95,19 @@ pub(super) fn tab(ui: &mut Ui, icon: Icon, name: &str, selected: bool, max: f32)
     );
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     if selected {
-        p.rect_filled(r, 0, CANVAS);
-        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 2.)), 0, ACCENT);
-        p.vline(r.right() - 0.5, r.y_range(), Stroke::new(1_f32, EDGE));
+        p.rect_filled(r, 0, colors().canvas);
+        p.rect_filled(
+            Rect::from_min_size(r.min, vec2(r.width(), 2.)),
+            0,
+            colors().accent,
+        );
+        p.vline(
+            r.right() - 0.5,
+            r.y_range(),
+            Stroke::new(1_f32, colors().edge),
+        );
     } else if response.hovered() {
-        p.rect_filled(r.shrink(1.), 0, HOVER);
+        p.rect_filled(r.shrink(1.), 0, colors().hover);
     }
     icon.draw(&p, r.left_center() + vec2(16., 0.), 15., color);
     let origin = r.left_center() + vec2(29., -0.5 * text.size().y);
@@ -81,8 +117,11 @@ pub(super) fn tab(ui: &mut Ui, icon: Icon, name: &str, selected: bool, max: f32)
 
 pub(super) fn strip(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
     let r = ui.available_rect_before_wrap();
-    ui.painter()
-        .hline(r.x_range(), r.top() + 31.5, Stroke::new(1_f32, EDGE));
+    ui.painter().hline(
+        r.x_range(),
+        r.top() + 31.5,
+        Stroke::new(1_f32, colors().edge),
+    );
     ui.allocate_ui_with_layout(
         vec2(r.width(), 32.),
         Layout::left_to_right(Align::Center),
@@ -134,104 +173,20 @@ impl App {
             (Flick::Tail, "Ready")
         }
     }
-    pub(super) fn toolbar(&mut self, ctx: &Context) {
-        egui::TopBottomPanel::top("bar")
-            .frame(Frame::new().fill(CANVAS))
-            .show_separator_line(false)
-            .exact_height(40.)
-            .show(ctx, |ui| {
-                let bar = ui.max_rect();
-                let drag = ui.interact(bar, ui.id().with("drag"), Sense::drag());
-                if drag.drag_started() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                let start = 8.;
-                let search_width = (bar.width() * 0.25).clamp(182., 300.);
-                let search = Rect::from_center_size(bar.center(), vec2(search_width, 26.));
-                let left = Rect::from_min_max(
-                    bar.min + vec2(start, 0.),
-                    egui::pos2(search.left() - 10., bar.bottom()),
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(left)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
-                        ui.set_clip_rect(left);
-                        self.branch_label(ui);
-                    },
-                );
-                let button = ui.interact(search, ui.id().with("palette"), Sense::click());
-                let hot = button.hovered() || button.has_focus();
-                ui.painter().rect_stroke(
-                    search,
-                    7.,
-                    Stroke::new(1_f32, if hot { ACCENT } else { EDGE }),
-                    StrokeKind::Inside,
-                );
-                Icon::Search.draw(
-                    ui.painter(),
-                    search.left_center() + vec2(15., 0.),
-                    15.,
-                    FAINT,
-                );
-                ui.painter().text(
-                    search.left_center() + vec2(28., 0.),
-                    Align2::LEFT_CENTER,
-                    "Search everywhere",
-                    FontId::proportional(13.),
-                    FAINT,
-                );
-                if hints::workspace(ctx) {
-                    hints::badge(ctx, search.right_center() - vec2(15., 0.), "K");
-                } else if search.width() > 225. {
-                    ui.painter().text(
-                        search.right_center() - vec2(9., 0.),
-                        Align2::RIGHT_CENTER,
-                        shortcut("K"),
-                        FontId::proportional(11.),
-                        FAINT,
-                    );
-                }
-                if art::named(button, "Search files, sessions and actions").clicked() {
-                    self.open_palette();
-                }
-            });
-    }
-    fn branch_label(&self, ui: &mut Ui) {
+    pub(super) fn current_branch(&self) -> Option<&str> {
         let ex = &self.explorer[&self.desk.active];
         let ws = &ex.workspace;
-        let roots = ws.tabs();
-        let Some(repo) = roots
+        let repo = ws
+            .tabs()
             .get(ex.repo)
             .and_then(|d| ws.repo_for(d))
-            .or_else(|| ws.repos.first())
-        else {
-            return;
-        };
-        let branch = &repo.branch;
-        if branch.is_empty() || ui.available_width() < 75. {
-            return;
-        }
-        let max = ((ui.available_width() - 34.) / 7.6).floor() as usize;
-        if control(
-            ui,
-            Some(Icon::Branch),
-            &short(branch, max),
-            MUTED,
-            false,
-            FontId::monospace(11.5),
-        )
-        .on_hover_text(format!("{branch}\nCopy branch name"))
-        .clicked()
-        {
-            ui.ctx().copy_text(branch.clone());
-        }
+            .or_else(|| ws.repos.first())?;
+        (!repo.branch.is_empty()).then_some(repo.branch.as_str())
     }
     pub(super) fn status(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("status")
             .exact_height(22.)
-            .frame(Frame::new().fill(CANVAS))
+            .frame(Frame::new())
             .show_separator_line(false)
             .show(ctx, |ui| {
                 ui.spacing_mut().interact_size.y = 20.;
@@ -299,7 +254,7 @@ impl App {
                             }
                             if changed > 0 {
                                 let (r, _) = ui.allocate_exact_size(vec2(4., 4.), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 2.6, WARN);
+                                ui.painter().circle_filled(r.center(), 2.6, colors().warn);
                             }
                             if behind > 0 {
                                 ui.label(label(format!("↓{behind}")))
@@ -324,14 +279,20 @@ impl App {
             strip
                 .resizable(false)
                 .exact_width(40.)
-                .frame(Frame::new().fill(CANVAS).inner_margin(5))
+                .frame(Frame::new().inner_margin(5))
                 .show_separator_line(false)
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
                     if left {
                         self.tool(ui, ctx, Icon::Folder, Tab::Files, "Files", sidebar);
                         if Icon::Search
-                            .button(ui, 30., self.dialog == Dialog::Palette, "Search everywhere")
+                            .button(
+                                ui,
+                                30.,
+                                self.dialog == Dialog::Palette,
+                                &format!("Search everywhere · {}", shortcut("K")),
+                            )
+                            .hint("K")
                             .clicked()
                         {
                             self.open_palette();
@@ -404,10 +365,15 @@ impl App {
                             }
                         } else {
                             if Icon::Settings
-                                .button(ui, 30., self.dialog == Dialog::Setup, "Providers")
+                                .button(
+                                    ui,
+                                    30.,
+                                    matches!(self.dialog, Dialog::Appearance | Dialog::Setup),
+                                    "Settings",
+                                )
                                 .clicked()
                             {
-                                self.dialog = Dialog::Setup;
+                                self.dialog = Dialog::Appearance;
                             }
                             let news = Icon::Globe.button(
                                 ui,
@@ -421,7 +387,7 @@ impl App {
                                 ui.painter().circle_filled(
                                     news.rect.right_top() + vec2(-5., 5.),
                                     3.,
-                                    ACCENT,
+                                    colors().accent,
                                 );
                             }
                             if news.clicked() {

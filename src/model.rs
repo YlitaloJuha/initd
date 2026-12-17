@@ -87,6 +87,9 @@ impl Profile {
             "danger-full-access" | "bypassPermissions"
         )
     }
+    pub fn safe_default(&self, p: Provider) -> bool {
+        !self.unrestricted() && p.modes().iter().any(|(mode, _)| *mode == self.mode)
+    }
     // A model's efforts, Fast, macro and Auto do not carry over to another model.
     pub fn model_changed(&mut self) {
         self.effort.clear();
@@ -276,18 +279,6 @@ impl Order {
             compact: false,
             clear: false,
         }
-    }
-
-    fn compatible(&self, other: &Self) -> bool {
-        self.route == other.route
-            && !self.compact
-            && !other.compact
-            && !self.clear
-            && !other.clear
-            && self.route.providers().iter().all(|p| {
-                let i = *p as usize;
-                self.profiles[i] == other.profiles[i]
-            })
     }
 
     pub fn describe(&self) -> String {
@@ -483,7 +474,10 @@ pub struct Session {
     #[serde(default, skip_serializing)]
     pub history: Vec<Entry>,
     pub queue: VecDeque<Pending>,
-    pub together: bool,
+    // An idle Ctrl+Enter holds prompts for a deliberate start. Legacy
+    // "together" flags are ignored so every prompt retains its own turn.
+    #[serde(default)]
+    pub staged: bool,
     pub paused: bool,
     pub interrupted: bool,
     /// Recovery markers only. A CLI process is owned by this app instance.
@@ -505,7 +499,7 @@ impl Session {
             threads: Default::default(),
             history: vec![],
             queue: VecDeque::new(),
-            together: false,
+            staged: false,
             paused: false,
             interrupted: false,
             background: [false; 2],
@@ -543,28 +537,11 @@ impl Session {
         Ok(())
     }
 
-    // Only batch adjacent compatible requests. Never silently change who receives a draft,
-    // its permission level, or the boundary around a compact command.
     pub fn take_turn(&mut self) -> Option<Pending> {
-        if self.paused || self.interrupted {
+        if self.paused || self.staged || self.interrupted {
             return None;
         }
-        let mut next = self.queue.pop_front()?;
-        if self.together && !next.order.compact && !next.draft.text.trim_start().starts_with('/') {
-            while self.queue.front().is_some_and(|p| {
-                p.order.compatible(&next.order)
-                    && !p.draft.text.trim_start().starts_with('/')
-                    && p.draft.images.len() + next.draft.images.len() <= 8
-            }) {
-                let more = self.queue.pop_front().unwrap();
-                if !next.draft.text.is_empty() && !more.draft.text.is_empty() {
-                    next.draft.text.push_str("\n\n");
-                }
-                next.draft.text.push_str(&more.draft.text);
-                next.draft.images.extend(more.draft.images);
-                next.draft.references.extend(more.draft.references);
-            }
-        }
+        let next = self.queue.pop_front()?;
         self.interrupted = true;
         Some(next)
     }
@@ -616,6 +593,7 @@ pub enum Command {
     Clear,
     New,
     Same,
+    Settings,
     Providers,
     Stats,
     Limits,
@@ -641,7 +619,8 @@ pub fn command(text: &str, route: Route) -> Command {
         "/new" => Command::New,
         "/same" => Command::Same,
         "/sessions" | "/resume" => Command::Sessions,
-        "/settings" | "/config" | "/login" => Command::Providers,
+        "/settings" => Command::Settings,
+        "/config" | "/login" => Command::Providers,
         "/help" | "/" => Command::Help,
         "/usage" | "/stats" => Command::Stats,
         "/usage-limits" => Command::Limits,
@@ -746,21 +725,21 @@ mod tests {
         assert_eq!(s.queue.len(), 1);
     }
     #[test]
-    fn queue_all_is_literal_and_respects_the_destination() {
+    fn queued_prompts_are_literal_and_separate() {
         let mut s = session();
-        s.together = true;
         enqueue(&mut s, "  one");
         enqueue(&mut s, "two\n");
         s.order.route = Route::Duet;
         enqueue(&mut s, "three");
-        assert_eq!(s.take_turn().unwrap().draft.text, "  one\n\ntwo\n");
+        assert_eq!(s.take_turn().unwrap().draft.text, "  one");
+        s.finish(true);
+        assert_eq!(s.take_turn().unwrap().draft.text, "two\n");
         s.finish(true);
         assert_eq!(s.take_turn().unwrap().draft.text, "three");
     }
     #[test]
-    fn batches_keep_active_model_and_compaction_boundaries() {
+    fn turns_keep_active_model_and_compaction_boundaries() {
         let mut s = session();
-        s.together = true;
         enqueue(&mut s, "one");
         s.order.profiles[0].model = "other provider".into();
         enqueue(&mut s, "two");
@@ -770,7 +749,7 @@ mod tests {
         enqueue(&mut s, "/compact");
         s.order.compact = false;
         enqueue(&mut s, "four");
-        for expected in ["one\n\ntwo", "three", "/compact", "four"] {
+        for expected in ["one", "two", "three", "/compact", "four"] {
             assert_eq!(s.take_turn().unwrap().draft.text, expected);
             s.finish(true);
         }
@@ -779,7 +758,6 @@ mod tests {
     #[test]
     fn clear_is_a_queue_boundary_that_forgets_only_the_selected_provider() {
         let mut s = session();
-        s.together = true;
         for thread in &mut s.threads {
             thread.id = Some("thread".into());
             thread.usage.used = Some(42);

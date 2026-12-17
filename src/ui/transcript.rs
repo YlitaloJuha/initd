@@ -12,26 +12,64 @@ enum Action {
 }
 
 impl App {
-    pub(super) fn transcript(&mut self, ui: &mut Ui, ctx: &Context, duet: bool) {
+    pub(super) fn transcript(&mut self, ui: &mut Ui, ctx: &Context, duet: bool, margin: f32) {
         let index = self.desk.active;
         let mut action = None;
-        ScrollArea::vertical()
+        let prefs = self.desk.appearance;
+        let content_width = ui.available_width();
+        let wide = margin >= 98. && ui.available_height() >= 175.;
+        let mut area = ui.available_rect_before_wrap();
+        if wide {
+            // The gutter is inside the same scroll area as the messages.
+            area.max.x += margin - 2.;
+        } else if self.stack_counts() != (0, 0) && area.height() > 100. {
+            let width = area.width().min(470.);
+            let region = egui::Rect::from_min_size(
+                area.right_top() + egui::vec2(-width, 4.),
+                egui::vec2(width, 44.),
+            );
+            self.stack_cards(ui, region, false);
+            area.min.y += 52.;
+        }
+        let mut viewport = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        viewport.set_clip_rect(area.intersect(ui.clip_rect()));
+        let jump = self.stacks.jump.take();
+        if let Some(n) = jump {
+            let count = self.desk.session().history.len().saturating_sub(n);
+            let show = self.show_history.entry(index).or_insert(60);
+            *show = (*show).max(count);
+        }
+        let output = ScrollArea::vertical()
             .id_salt(("chat", index, duet))
-            .stick_to_bottom(!duet)
+            // A jump to a file can also load many earlier turns. Override
+            // bottom-follow for this frame so it cannot undo the destination.
+            .stick_to_bottom(!duet && jump.is_none())
+            .animated(jump.is_none() && !prefs.reduce_motion)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show(&mut viewport, |ui| {
+                ui.set_width(content_width.min(ui.available_width()));
+                let style = ui.style_mut();
+                style.text_styles.insert(
+                    egui::TextStyle::Body,
+                    egui::FontId::proportional(prefs.chat_size as f32),
+                );
+                style.text_styles.insert(
+                    egui::TextStyle::Monospace,
+                    egui::FontId::monospace(prefs.code_size as f32),
+                );
                 if !duet && self.desk.session().history.is_empty() {
                     self.welcome(ui, ctx);
                 }
                 let session = self.desk.session();
                 if !duet {
-                    history(
+                    self.stacks.reading = history(
                         ui,
                         session,
                         self.show_history.entry(index).or_insert(60),
                         &mut self.paint,
                         &self.tx,
                         &mut action,
+                        jump,
                     );
                 }
                 if let Some(job) = self.jobs.get_mut(&index) {
@@ -44,7 +82,7 @@ impl App {
                         ui.add_space(6.);
                         if let Some(r) = &job.review {
                             if let Some(msg) = &job.conflict {
-                                ui.colored_label(WARN, msg);
+                                ui.colored_label(colors().warn, msg);
                             }
                             ui.horizontal_wrapped(|ui| {
                                 if ui.button("Discard both").clicked() {
@@ -74,7 +112,22 @@ impl App {
                         step.shown = !step.shown;
                     }
                 }
+                if jump == Some(session.history.len()) {
+                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                }
             });
+        self.stacks.at_bottom = duet
+            || output.state.offset.y + output.inner_rect.height() + 2. >= output.content_size.y;
+        if self.stacks.at_bottom {
+            self.stacks.new_file = false;
+        }
+        if wide && self.stack_counts() != (0, 0) {
+            let mut gutter = area;
+            gutter.min.x = (gutter.min.x + content_width + 8.).max(gutter.max.x - 122.);
+            gutter.max.x -= 10.;
+            gutter = gutter.shrink2(egui::vec2(0., 9.));
+            self.stack_cards(&mut viewport, gutter, true);
+        }
         match action {
             None => {}
             #[cfg(any(windows, target_os = "macos"))]
@@ -137,7 +190,10 @@ fn history(
     images: &mut paint::Images,
     tx: &Sender<Message>,
     action: &mut Option<Action>,
-) {
+    jump: Option<usize>,
+) -> Option<usize> {
+    let anchor = ui.clip_rect().top() + ui.clip_rect().height() * 0.4;
+    let mut reading = None;
     if s.history.len() > *show && ui.button("Load earlier messages").clicked() {
         *show += 60;
     }
@@ -147,28 +203,46 @@ fn history(
         .enumerate()
         .skip(s.history.len().saturating_sub(*show))
     {
-        ui.push_id(n, |ui| {
-            let plain =
-                entry.files.is_empty() && entry.locations.is_empty() && entry.questions.is_empty();
-            if entry.input {
-                ui.add_space(14.);
-                prompt(ui, entry, images, tx, action);
-            } else if entry.author == "initd" && plain {
-                // initd's own remarks are a quiet line between the turns.
-                ui.add_space(4.);
-                Frame::new()
-                    .inner_margin(egui::Margin::symmetric(6, 0))
-                    .show(ui, |ui| {
-                        let ink = if entry.failed { WARN } else { MUTED };
-                        let text = RichText::new(&entry.body).size(12.5).color(ink);
-                        ui.add(egui::Label::new(text).wrap().selectable(true));
-                    });
-            } else {
-                ui.add_space(8.);
-                reply(ui, s, entry, action);
-            }
-        });
+        let row = ui
+            .push_id(n, |ui| {
+                let plain = entry.files.is_empty()
+                    && entry.locations.is_empty()
+                    && entry.questions.is_empty();
+                if entry.input {
+                    ui.add_space(14.);
+                    prompt(ui, entry, images, tx, action);
+                } else if entry.author == "initd" && plain {
+                    // initd's own remarks are a quiet line between the turns.
+                    ui.add_space(4.);
+                    Frame::new()
+                        .inner_margin(egui::Margin::symmetric(6, 0))
+                        .show(ui, |ui| {
+                            let ink = if entry.failed {
+                                colors().warn
+                            } else {
+                                colors().muted
+                            };
+                            let text = RichText::new(&entry.body).size(12.5).color(ink);
+                            ui.add(egui::Label::new(text).wrap().selectable(true));
+                        });
+                } else {
+                    ui.add_space(8.);
+                    reply(ui, s, entry, action);
+                }
+            })
+            .response
+            .rect;
+        if row.top() <= anchor || reading.is_none() {
+            reading = Some(n);
+        }
+        if jump == Some(n) {
+            ui.scroll_to_rect(
+                egui::Rect::from_min_size(row.min, egui::Vec2::splat(1.)),
+                Some(egui::Align::TOP),
+            );
+        }
     }
+    reading
 }
 
 // Your own message: a filled block on the right that is only as wide as its text.
@@ -193,15 +267,15 @@ fn prompt(
         }
         if !entry.body.is_empty() {
             let width = (ui.available_width() * 0.84).clamp(60., 680.) - 24.;
-            let text = egui::WidgetText::from(entry.body.as_str()).into_galley(
+            let text = egui::WidgetText::from(chat_text(ui, &entry.body, false)).into_galley(
                 ui,
                 Some(egui::TextWrapMode::Wrap),
                 width,
                 egui::TextStyle::Body,
             );
             Frame::new()
-                .fill(BUBBLE)
-                .corner_radius(14)
+                .fill(colors().bubble)
+                .corner_radius(17)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.allocate_ui_with_layout(
@@ -241,7 +315,11 @@ fn reply(ui: &mut Ui, s: &Session, entry: &Entry, action: &mut Option<Action>) {
         .inner_margin(egui::Margin::symmetric(6, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let ink = if entry.failed { WARN } else { MUTED };
+            let ink = if entry.failed {
+                colors().warn
+            } else {
+                colors().muted
+            };
             ui.horizontal(|ui| {
                 ui.label(label(&entry.author).family(bold()).color(ink));
                 if let Some(work) = &entry.work {
@@ -358,6 +436,72 @@ fn macros(ui: &mut Ui, entry: &Entry) {
         });
     }
 }
+fn chat_text(ui: &Ui, text: &str, markup: bool) -> egui::text::LayoutJob {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let code = egui::TextStyle::Monospace.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    let mut append = |s: &str, strong: bool, mono: bool| {
+        if s.is_empty() {
+            return;
+        }
+        job.append(
+            s,
+            0.,
+            egui::TextFormat {
+                font_id: if mono {
+                    code.clone()
+                } else if strong {
+                    egui::FontId::new(body.size, bold())
+                } else {
+                    body.clone()
+                },
+                color: colors().fg,
+                line_height: Some((body.size * 1.625).round().max(if mono {
+                    code.size * 1.4
+                } else {
+                    0.
+                })),
+                background: if mono {
+                    colors().surface
+                } else {
+                    Color32::TRANSPARENT
+                },
+                valign: egui::Align::Center,
+                ..Default::default()
+            },
+        );
+    };
+    // Keep source whitespace, paths and lists intact. Only interpret actual
+    // inline code and bold spans in a reply. User text and Copy stay literal.
+    let mut offset = 0;
+    let mut depth = 0usize;
+    if markup && (text.contains('`') || text.contains("**") || text.contains("__")) {
+        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+        for (event, r) in Parser::new(text).into_offset_iter() {
+            match event {
+                Event::Code(code) if r.start >= offset => {
+                    append(&text[offset..r.start], depth > 0, false);
+                    append(&code, false, true);
+                    offset = r.end;
+                }
+                Event::Start(Tag::Strong) if r.start >= offset => {
+                    append(&text[offset..r.start], depth > 0, false);
+                    offset = r.start + 2;
+                    depth += 1;
+                }
+                Event::End(TagEnd::Strong) if depth > 0 && r.end >= offset + 2 => {
+                    append(&text[offset..r.end - 2], true, false);
+                    depth -= 1;
+                    offset = r.end;
+                }
+                _ => {}
+            }
+        }
+    }
+    append(&text[offset..], depth > 0, false);
+    job
+}
+
 fn answer(ui: &mut Ui, text: &str) {
     // Split fenced code only. No HTML, URL previews or remote image requests.
     for (i, part) in text.split("\x60\x60\x60").enumerate() {
@@ -367,7 +511,11 @@ fn answer(ui: &mut Ui, text: &str) {
         if i % 2 == 0 {
             // The blank lines around a code block are already its margin.
             let prose = part.trim_start_matches(['\r', '\n']).trim_end();
-            ui.add(egui::Label::new(prose).wrap().selectable(true));
+            ui.add(
+                egui::Label::new(chat_text(ui, prose, true))
+                    .wrap()
+                    .selectable(true),
+            );
         } else {
             let (lang, code) = part.split_once('\n').unwrap_or(("", part));
             card().show(ui, |ui| {
@@ -427,7 +575,7 @@ fn file_picker(ui: &mut Ui, review: &crate::duet::Review, selected: &mut usize) 
             ui,
             Some(Icon::File),
             &name,
-            FG,
+            colors().fg,
             total > 1,
             egui::FontId::monospace(12.),
         )
@@ -476,15 +624,15 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
     if ui.is_rect_visible(r) {
         let paint = ui.painter();
         if open.is_some() && (row.hovered() || row.has_focus()) {
-            paint.rect_filled(r, 4., SURFACE);
+            paint.rect_filled(r, 4., colors().surface);
         }
         let at = r.left_center() + egui::vec2(9., 0.);
         match mark {
-            Mark::Done => Icon::Check.draw(paint, at, 13., GOOD),
-            Mark::Failed => Icon::Close.draw(paint, at, 12., RED),
+            Mark::Done => Icon::Check.draw(paint, at, 13., colors().good),
+            Mark::Failed => Icon::Close.draw(paint, at, 12., colors().red),
             Mark::Running => {
-                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, BLUE));
-                paint.circle_filled(at, 1.8, BLUE);
+                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().blue));
+                paint.circle_filled(at, 1.8, colors().blue);
             }
         }
         let mut line = r;
@@ -492,20 +640,30 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
         line.max.x -= 6.;
         if let Some(open) = open {
             let icon = if open { Icon::Down } else { Icon::Right };
-            icon.draw(paint, line.right_center() - egui::vec2(5., 0.), 11., FAINT);
+            icon.draw(
+                paint,
+                line.right_center() - egui::vec2(5., 0.),
+                11.,
+                colors().faint,
+            );
             line.max.x -= 16.;
         }
         if !time.is_empty() {
-            let time = paint.layout_no_wrap(time.into(), egui::FontId::proportional(12.), FAINT);
+            let time =
+                paint.layout_no_wrap(time.into(), egui::FontId::proportional(12.), colors().faint);
             line.max.x -= time.size().x;
             paint.galley(
                 line.right_center() - egui::vec2(0., 0.5 * time.size().y),
                 time,
-                FAINT,
+                colors().faint,
             );
             line.max.x -= 8.;
         }
-        let ink = if mark == Mark::Running { FG } else { MUTED };
+        let ink = if mark == Mark::Running {
+            colors().fg
+        } else {
+            colors().muted
+        };
         chrome::line(paint, line, name, egui::FontId::proportional(13.), ink);
     }
     if open.is_some() {
@@ -638,7 +796,7 @@ fn result(ui: &mut Ui, n: usize, step: &crate::engine::Step) {
         bottom: 4,
     };
     Frame::new()
-        .fill(CODE_BG)
+        .fill(colors().code_bg)
         .corner_radius(5)
         .inner_margin(8)
         .outer_margin(margin)
@@ -651,18 +809,21 @@ fn result(ui: &mut Ui, n: usize, step: &crate::engine::Step) {
                 .min_scrolled_height(220.)
                 .max_height(220.)
                 .show(ui, |ui| {
-                    let mono =
-                        |text: &str, ink| RichText::new(text).monospace().size(12.).color(ink);
+                    let mono = |text: &str, ink| RichText::new(text).monospace().color(ink);
                     if !step.detail.is_empty() {
                         ui.add(
-                            egui::Label::new(mono(&step.detail, FG))
+                            egui::Label::new(mono(&step.detail, colors().fg))
                                 .wrap()
                                 .selectable(true),
                         );
                     }
                     let output = step.output.trim_end();
                     if !output.is_empty() {
-                        let ink = if step.failed { WARN } else { MUTED };
+                        let ink = if step.failed {
+                            colors().warn
+                        } else {
+                            colors().muted
+                        };
                         ui.add(egui::Label::new(mono(output, ink)).wrap().selectable(true));
                     } else if !step.open() {
                         ui.label(label("No output."));
@@ -703,7 +864,11 @@ fn side(
                     ui.label(label(p.name()).family(bold()));
                 }
                 if let Some((text, stalled)) = pulse(job, live) {
-                    let ink = if stalled { WARN } else { MUTED };
+                    let ink = if stalled {
+                        colors().warn
+                    } else {
+                        colors().muted
+                    };
                     ui.label(label(text).color(ink));
                     // The clock moves while the provider is silent.
                     let second = std::time::Duration::from_secs(1);
@@ -730,7 +895,7 @@ fn side(
             }
             if let Some(r) = &job.review {
                 if let Some(err) = &r.errors[i] {
-                    ui.colored_label(WARN, err);
+                    ui.colored_label(colors().warn, err);
                 } else if let Some(file) = r.files.get(job.compare_file) {
                     if let Some(n) = file.sides[i] {
                         let item = &r.changes[i][n];
@@ -739,25 +904,27 @@ fn side(
                         let mut layout = egui::text::LayoutJob::default();
                         for line in item.diff.split_inclusive('\n') {
                             let ink = if line.starts_with('+') {
-                                GOOD
+                                colors().good
                             } else if line.starts_with('-') {
-                                RED
+                                colors().red
                             } else {
-                                MUTED
+                                colors().muted
                             };
                             layout.append(
                                 line,
                                 0.,
                                 egui::TextFormat {
-                                    font_id: egui::FontId::monospace(12.5),
+                                    font_id: egui::TextStyle::Monospace.resolve(ui.style()),
                                     color: ink,
-                                    line_height: Some(18.),
+                                    line_height: Some(
+                                        egui::TextStyle::Monospace.resolve(ui.style()).size * 1.5,
+                                    ),
                                     ..Default::default()
                                 },
                             );
                         }
                         Frame::new()
-                            .fill(CANVAS)
+                            .fill(colors().canvas)
                             .corner_radius(5)
                             .inner_margin(8)
                             .show(ui, |ui| {

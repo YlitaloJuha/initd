@@ -101,7 +101,7 @@ impl View {
                 .height_range(114.0..=(room - 68.).max(114.))
         };
         panel
-            .frame(Frame::new().fill(CANVAS))
+            .frame(Frame::new().fill(colors().canvas))
             .show_separator_line(true)
             .show_inside(ui, |ui| {
                 ui.set_min_height(ui.available_height());
@@ -119,7 +119,7 @@ impl View {
                         ui,
                         Some(icon),
                         "Commit tree",
-                        FG,
+                        colors().fg,
                         false,
                         FontId::new(12.5, bold()),
                     )
@@ -140,7 +140,7 @@ impl View {
                             ui,
                             None,
                             scope,
-                            MUTED,
+                            colors().muted,
                             true,
                             FontId::proportional(11.5),
                         );
@@ -185,7 +185,7 @@ impl View {
             }
         }
         if !self.error.is_empty() {
-            ui.add(egui::Label::new(label(&self.error).color(WARN)).truncate())
+            ui.add(egui::Label::new(label(&self.error).color(colors().warn)).truncate())
                 .on_hover_text(&self.error);
             if ui.small_button("Retry").clicked() {
                 self.fetch(ui.ctx(), self.limit);
@@ -239,7 +239,7 @@ impl View {
                             self.selected == commit.id || resp.hovered() || resp.has_focus();
                         let p = ui.painter_at(r);
                         if active {
-                            p.rect_filled(r, 5., SELECT);
+                            p.rect_filled(r, 5., colors().select);
                         }
                         graph.rows[i].draw(
                             &p,
@@ -293,7 +293,7 @@ fn summary(p: &egui::Painter, rect: Rect, commit: &Commit) {
     } else {
         &commit.subject
     };
-    chrome::line(p, top, subject, FontId::proportional(13.), FG);
+    chrome::line(p, top, subject, FontId::proportional(13.), colors().fg);
     let mut meta = rect;
     meta.min.y = rect.center().y - 3.;
     let hash = p.text(
@@ -301,7 +301,7 @@ fn summary(p: &egui::Painter, rect: Rect, commit: &Commit) {
         Align2::RIGHT_CENTER,
         &commit.id[..7],
         FontId::monospace(11.),
-        FAINT,
+        colors().faint,
     );
     meta.max.x = hash.left() - 5.;
     if commit.head || !commit.refs.is_empty() {
@@ -309,12 +309,18 @@ fn summary(p: &egui::Painter, rect: Rect, commit: &Commit) {
         let color = if commit.head {
             Color32::from_rgb(127, 174, 255)
         } else {
-            GOOD
+            colors().good
         };
         Icon::Branch.draw(p, meta.left_center() + vec2(6., 0.), 12., color);
         meta.min.x += 16.;
         chrome::line(p, meta, name, FontId::new(11.5, bold()), color);
     } else {
-        chrome::line(p, meta, &commit.author, FontId::proportional(11.5), MUTED);
+        chrome::line(
+            p,
+            meta,
+            &commit.author,
+            FontId::proportional(11.5),
+            colors().muted,
+        );
     }
 }

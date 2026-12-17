@@ -315,13 +315,16 @@ impl Browser {
         let mut answer = None;
         Frame::new()
             .inner_margin(7)
-            .fill(BAR)
-            .stroke(Stroke::new(1_f32, WARN))
+            .fill(colors().bar)
+            .stroke(Stroke::new(1_f32, colors().warn))
             .corner_radius(6)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(label(format!("{} request", request.provider().name())).color(WARN));
+                    ui.label(
+                        label(format!("{} request", request.provider().name()))
+                            .color(colors().warn),
+                    );
                     if ui.button("Deny").clicked() {
                         answer = Some(false);
                     }
@@ -495,7 +498,7 @@ impl Browser {
                         }
                         self.error.clear();
                     }
-                    ui.add(egui::Label::new(label(&self.error).color(WARN)).truncate())
+                    ui.add(egui::Label::new(label(&self.error).color(colors().warn)).truncate())
                         .on_hover_text(&self.error);
                 });
             }
@@ -504,7 +507,8 @@ impl Browser {
                 .filter(|g| g.tab == id && !editing && self.capture.is_none())
             {
                 if self.pending.is_none() && self.running.is_none() {
-                    let tip = label("Main chat · approval required for each action").color(GOOD);
+                    let tip =
+                        label("Main chat · approval required for each action").color(colors().good);
                     ui.add(egui::Label::new(tip).truncate());
                 }
                 self.approvals(ui, g);
@@ -539,7 +543,7 @@ impl Browser {
             let r = ui.available_rect_before_wrap().intersect(ui.clip_rect());
             if self.source.is_empty() {
                 let center = r.center();
-                Icon::Globe.draw(ui.painter(), center - vec2(0., 22.), 28., MUTED);
+                Icon::Globe.draw(ui.painter(), center - vec2(0., 22.), 28., colors().muted);
                 ui.painter().text(
                     center + vec2(0., 14.),
                     egui::Align2::CENTER_CENTER,
@@ -549,7 +553,7 @@ impl Browser {
                         "Starting browser…"
                     },
                     FontId::proportional(14.),
-                    MUTED,
+                    colors().muted,
                 );
             }
             self.area = Some(r);

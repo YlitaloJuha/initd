@@ -1,61 +1,136 @@
 use super::*;
-// Desktop palette and language tiles.
-pub const CANVAS: Color32 = Color32::from_rgb(0, 0, 0);
-pub const BAR: Color32 = Color32::from_rgb(17, 17, 17);
-pub const SURFACE: Color32 = Color32::from_rgb(23, 23, 23);
-pub const EDGE: Color32 = Color32::from_rgb(32, 32, 32);
-pub const BORDER: Color32 = Color32::from_rgb(48, 48, 48);
-pub const HOVER: Color32 = Color32::from_rgb(19, 19, 19);
-// Your own messages in the conversation: the accent, dimmed for long text.
-pub const BUBBLE: Color32 = Color32::from_rgb(28, 48, 98);
-pub const FG: Color32 = Color32::from_rgb(245, 245, 245);
-pub const MUTED: Color32 = Color32::from_rgb(163, 163, 163);
-pub const FAINT: Color32 = Color32::from_rgb(129, 129, 129);
-pub const BLUE: Color32 = Color32::from_rgb(76, 181, 217);
-pub const ACCENT: Color32 = Color32::from_rgb(52, 107, 241);
-pub const GOOD: Color32 = Color32::from_rgb(143, 201, 143);
-pub const WARN: Color32 = Color32::from_rgb(226, 192, 141);
-pub const RED: Color32 = Color32::from_rgb(232, 120, 128);
-pub const SELECT: Color32 = Color32::from_rgb(36, 36, 36);
-pub const CODE_BG: Color32 = Color32::from_rgb(16, 16, 16);
-pub const TEXT_SELECT: Color32 = Color32::from_rgb(52, 58, 71);
-pub const ICON_BLUE: Color32 = Color32::from_rgb(81, 154, 186);
-pub const ICON_YELLOW: Color32 = Color32::from_rgb(203, 203, 65);
-pub const ICON_AMBER: Color32 = Color32::from_rgb(221, 161, 94);
-pub const ICON_PURPLE: Color32 = Color32::from_rgb(160, 116, 196);
-pub const ICON_RED: Color32 = Color32::from_rgb(224, 108, 117);
-pub const ICON_GREEN: Color32 = Color32::from_rgb(141, 193, 73);
-pub const ICON_PINK: Color32 = Color32::from_rgb(245, 83, 133);
-pub const ICON_SLATE: Color32 = Color32::from_rgb(141, 163, 176);
-pub const ICON_NEUTRAL: Color32 = Color32::from_rgb(140, 140, 140);
+use crate::store::{Appearance, Scheme, ThemePair};
+use std::cell::Cell;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Colors {
+    pub light: bool,
+    pub canvas: Color32,
+    pub bar: Color32,
+    pub surface: Color32,
+    pub edge: Color32,
+    pub border: Color32,
+    pub hover: Color32,
+    pub bubble: Color32,
+    pub fg: Color32,
+    pub muted: Color32,
+    pub faint: Color32,
+    pub blue: Color32,
+    pub accent: Color32,
+    pub good: Color32,
+    pub warn: Color32,
+    pub red: Color32,
+    pub select: Color32,
+    pub code_bg: Color32,
+    pub text_select: Color32,
+    pub icon_blue: Color32,
+    pub icon_yellow: Color32,
+    pub icon_amber: Color32,
+    pub icon_purple: Color32,
+    pub icon_red: Color32,
+    pub icon_green: Color32,
+    pub icon_pink: Color32,
+    pub icon_slate: Color32,
+    pub icon_neutral: Color32,
+}
+const DARK: Colors = Colors {
+    light: false,
+    canvas: Color32::from_rgb(0, 0, 0),
+    bar: Color32::from_rgb(17, 17, 17),
+    surface: Color32::from_rgb(23, 23, 23),
+    edge: Color32::from_rgb(32, 32, 32),
+    border: Color32::from_rgb(48, 48, 48),
+    hover: Color32::from_rgb(19, 19, 19),
+    bubble: Color32::from_rgb(28, 48, 98),
+    fg: Color32::from_rgb(245, 245, 245),
+    muted: Color32::from_rgb(163, 163, 163),
+    faint: Color32::from_rgb(129, 129, 129),
+    blue: Color32::from_rgb(76, 181, 217),
+    accent: Color32::from_rgb(52, 107, 241),
+    good: Color32::from_rgb(143, 201, 143),
+    warn: Color32::from_rgb(226, 192, 141),
+    red: Color32::from_rgb(232, 120, 128),
+    select: Color32::from_rgb(36, 36, 36),
+    code_bg: Color32::from_rgb(16, 16, 16),
+    text_select: Color32::from_rgb(52, 58, 71),
+    icon_blue: Color32::from_rgb(81, 154, 186),
+    icon_yellow: Color32::from_rgb(203, 203, 65),
+    icon_amber: Color32::from_rgb(221, 161, 94),
+    icon_purple: Color32::from_rgb(160, 116, 196),
+    icon_red: Color32::from_rgb(224, 108, 117),
+    icon_green: Color32::from_rgb(141, 193, 73),
+    icon_pink: Color32::from_rgb(245, 83, 133),
+    icon_slate: Color32::from_rgb(141, 163, 176),
+    icon_neutral: Color32::from_rgb(140, 140, 140),
+};
+const LIGHT: Colors = Colors {
+    light: true,
+    canvas: Color32::from_rgb(252, 252, 253),
+    bar: Color32::from_rgb(255, 255, 255),
+    surface: Color32::from_rgb(241, 242, 245),
+    edge: Color32::from_rgb(228, 230, 235),
+    border: Color32::from_rgb(198, 202, 209),
+    hover: Color32::from_rgb(235, 237, 241),
+    bubble: Color32::from_rgb(223, 235, 255),
+    fg: Color32::from_rgb(25, 27, 33),
+    muted: Color32::from_rgb(89, 94, 104),
+    faint: Color32::from_rgb(104, 109, 119),
+    blue: Color32::from_rgb(8, 104, 153),
+    accent: Color32::from_rgb(36, 90, 220),
+    good: Color32::from_rgb(35, 116, 71),
+    warn: Color32::from_rgb(137, 84, 9),
+    red: Color32::from_rgb(177, 33, 50),
+    select: Color32::from_rgb(227, 231, 237),
+    code_bg: Color32::from_rgb(243, 244, 247),
+    text_select: Color32::from_rgb(195, 216, 251),
+    icon_blue: Color32::from_rgb(20, 97, 148),
+    icon_yellow: Color32::from_rgb(117, 98, 8),
+    icon_amber: Color32::from_rgb(172, 75, 7),
+    icon_purple: Color32::from_rgb(120, 68, 175),
+    icon_red: Color32::from_rgb(176, 33, 44),
+    icon_green: Color32::from_rgb(55, 112, 38),
+    icon_pink: Color32::from_rgb(179, 41, 103),
+    icon_slate: Color32::from_rgb(65, 94, 113),
+    icon_neutral: Color32::from_rgb(94, 98, 106),
+};
+
+// A render pass uses one palette across egui widgets and custom painters.
+// Each render installs its own colors, including in parallel offscreen tests.
+thread_local! { static CURRENT:Cell<Colors>=const {Cell::new(DARK)}; }
+
+#[inline]
+pub(super) fn colors() -> Colors {
+    CURRENT.get()
+}
+
 pub fn language_tile(ext: &str) -> Option<(&'static str, Color32, &'static str)> {
     match ext {
-        "py" | "pyi" | "pyw" | "pyx" => Some(("Py", ICON_BLUE, "Python")),
-        "ts" | "mts" | "cts" => Some(("TS", ICON_BLUE, "TypeScript")),
-        "js" | "mjs" | "cjs" => Some(("JS", ICON_YELLOW, "JavaScript")),
-        "md" | "markdown" | "mdx" | "mdc" => Some(("MD", ICON_BLUE, "Markdown")),
-        "c" => Some(("C", ICON_BLUE, "C")),
-        "cpp" | "cc" | "cxx" | "c++" => Some(("C+", ICON_BLUE, "C++")),
-        "h" | "hpp" | "hh" | "hxx" => Some(("H", ICON_PURPLE, "C header")),
-        "m" | "mm" => Some(("M", ICON_YELLOW, "Objective-C")),
-        "cs" => Some(("C#", ICON_PURPLE, "C#")),
-        "go" => Some(("Go", ICON_BLUE, "Go")),
-        "rs" => Some(("Rs", ICON_AMBER, "Rust")),
-        "rb" | "erb" | "rake" | "gemspec" => Some(("Rb", ICON_RED, "Ruby")),
-        "kt" | "kts" => Some(("Kt", ICON_PURPLE, "Kotlin")),
-        "php" => Some(("P", ICON_PURPLE, "PHP")),
-        "lua" => Some(("Lu", ICON_BLUE, "Lua")),
-        "r" => Some(("R", ICON_BLUE, "R")),
-        "dart" => Some(("Dt", ICON_BLUE, "Dart")),
-        "scala" | "sc" => Some(("Sc", ICON_RED, "Scala")),
-        "ex" | "exs" => Some(("Ex", ICON_PURPLE, "Elixir")),
-        "hs" => Some(("Hs", ICON_PURPLE, "Haskell")),
-        "zig" => Some(("Zg", ICON_AMBER, "Zig")),
-        "vue" => Some(("V", ICON_GREEN, "Vue")),
-        "svelte" => Some(("S", ICON_RED, "Svelte")),
-        "tf" | "tfvars" => Some(("TF", ICON_PURPLE, "Terraform")),
-        "graphql" | "gql" => Some(("GQ", ICON_PINK, "GraphQL")),
-        "st" | "tcpou" => Some(("ST", ICON_RED, "Structured Text")),
+        "py" | "pyi" | "pyw" | "pyx" => Some(("Py", colors().icon_blue, "Python")),
+        "ts" | "mts" | "cts" => Some(("TS", colors().icon_blue, "TypeScript")),
+        "js" | "mjs" | "cjs" => Some(("JS", colors().icon_yellow, "JavaScript")),
+        "md" | "markdown" | "mdx" | "mdc" => Some(("MD", colors().icon_blue, "Markdown")),
+        "c" => Some(("C", colors().icon_blue, "C")),
+        "cpp" | "cc" | "cxx" | "c++" => Some(("C+", colors().icon_blue, "C++")),
+        "h" | "hpp" | "hh" | "hxx" => Some(("H", colors().icon_purple, "C header")),
+        "m" | "mm" => Some(("M", colors().icon_yellow, "Objective-C")),
+        "cs" => Some(("C#", colors().icon_purple, "C#")),
+        "go" => Some(("Go", colors().icon_blue, "Go")),
+        "rs" => Some(("Rs", colors().icon_amber, "Rust")),
+        "rb" | "erb" | "rake" | "gemspec" => Some(("Rb", colors().icon_red, "Ruby")),
+        "kt" | "kts" => Some(("Kt", colors().icon_purple, "Kotlin")),
+        "php" => Some(("P", colors().icon_purple, "PHP")),
+        "lua" => Some(("Lu", colors().icon_blue, "Lua")),
+        "r" => Some(("R", colors().icon_blue, "R")),
+        "dart" => Some(("Dt", colors().icon_blue, "Dart")),
+        "scala" | "sc" => Some(("Sc", colors().icon_red, "Scala")),
+        "ex" | "exs" => Some(("Ex", colors().icon_purple, "Elixir")),
+        "hs" => Some(("Hs", colors().icon_purple, "Haskell")),
+        "zig" => Some(("Zg", colors().icon_amber, "Zig")),
+        "vue" => Some(("V", colors().icon_green, "Vue")),
+        "svelte" => Some(("S", colors().icon_red, "Svelte")),
+        "tf" | "tfvars" => Some(("TF", colors().icon_purple, "Terraform")),
+        "graphql" | "gql" => Some(("GQ", colors().icon_pink, "GraphQL")),
+        "st" | "tcpou" => Some(("ST", colors().icon_red, "Structured Text")),
         _ => None,
     }
 }
@@ -91,8 +166,7 @@ fn fonts(ctx: &Context) {
             ("Menlo.ttc", 0, Monospace),
         ]
     };
-    // Load only local system fonts. Keep the existing fallback stack for
-    // missing faces, symbols and environments without desktop fonts.
+    // Keep local fallbacks for symbols missing from the primary fonts.
     for (name, index, family) in faces {
         if let Ok(bytes) = std::fs::read(path.join(name)) {
             let mut font = FontData::from_owned(bytes);
@@ -104,40 +178,138 @@ fn fonts(ctx: &Context) {
                 .insert(0, name.into());
         }
     }
+    let mono = "JetBrains Mono";
+    defs.font_data.insert(
+        mono.into(),
+        FontData::from_static(include_bytes!(
+            "../../assets/fonts/JetBrainsMono-Regular.ttf"
+        ))
+        .into(),
+    );
+    defs.families
+        .get_mut(&Monospace)
+        .unwrap()
+        .insert(0, mono.into());
     ctx.set_fonts(defs);
 }
 
 pub fn configure(ctx: &Context) {
     fonts(ctx);
+    apply(ctx, &Appearance::default(), &[]);
+}
+
+pub(super) fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+// Each palette pairs two glow colors with a high-contrast button accent.
+type Preset = (&'static str, [u8; 3], [u8; 3], [u8; 3]);
+pub(super) const PRESETS: [Preset; 8] = [
+    ("initd blue", [67, 134, 255], [67, 134, 255], [52, 107, 241]),
+    ("Mint", [47, 191, 149], [63, 217, 174], [24, 125, 108]),
+    ("Iris", [148, 154, 255], [125, 140, 251], [74, 79, 220]),
+    ("Rose", [240, 86, 149], [220, 46, 130], [181, 43, 105]),
+    ("Ocean", [58, 163, 216], [41, 158, 231], [21, 109, 188]),
+    ("Amber", [234, 149, 66], [255, 144, 72], [173, 76, 15]),
+    ("Ember", [252, 100, 67], [253, 107, 78], [187, 61, 34]),
+    ("Graphite", [127, 140, 162], [152, 170, 193], [73, 89, 116]),
+];
+
+pub(super) fn theme_at(index: usize, custom: &[ThemePair]) -> ThemePair {
+    if let Some(theme) = index.checked_sub(PRESETS.len()).and_then(|i| custom.get(i)) {
+        return theme.clone();
+    }
+    let (name, light, dark, accent) = *PRESETS.get(index).unwrap_or(&PRESETS[0]);
+    ThemePair {
+        name: name.to_owned(),
+        light,
+        dark,
+        accent,
+    }
+}
+
+pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let lerp = |x: u8, y: u8| (x as f32 * (1. - t) + y as f32 * t).round() as u8;
+    Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
+}
+
+pub(super) fn apply(ctx: &Context, prefs: &Appearance, custom: &[ThemePair]) {
+    let light = match prefs.scheme {
+        Scheme::Light => true,
+        Scheme::Dark => false,
+        Scheme::System => ctx.system_theme() == Some(egui::Theme::Light),
+    };
+    let mut c = if light { LIGHT } else { DARK };
+    let selected = theme_at(prefs.theme, custom);
+    let tone = rgb(if light { selected.light } else { selected.dark });
+    let mut accent = rgb(selected.accent);
+    // Keep white control text legible even with a very bright custom color.
+    let brightness = |v: Color32| v.r() as u32 * 3 + v.g() as u32 * 6 + v.b() as u32;
+    while brightness(accent) > 1260 {
+        accent = mix(accent, Color32::BLACK, 0.12);
+    }
+    if !light {
+        while brightness(accent) < 760 {
+            accent = mix(accent, Color32::WHITE, 0.12);
+        }
+    }
+    c.accent = accent;
+    if prefs.theme != 0 {
+        c.bubble = mix(c.canvas, tone, if light { 0.19 } else { 0.29 });
+    }
+    c.blue = if light {
+        mix(accent, Color32::BLACK, 0.12)
+    } else {
+        mix(tone, Color32::WHITE, 0.42)
+    };
+    c.text_select = mix(c.surface, tone, 0.27);
+    CURRENT.set(c);
+    let state = (c, prefs.reduce_motion, prefs.code_size);
+    let changed = ctx.data_mut(|d| {
+        let id = egui::Id::new("initd palette");
+        if d.get_temp(id) == Some(state) {
+            false
+        } else {
+            d.insert_temp(id, state);
+            true
+        }
+    });
+    if !changed {
+        return;
+    }
     let mut style = egui::Style::default();
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = CANVAS;
-    v.window_fill = BAR;
-    v.window_stroke = Stroke::new(1_f32, EDGE);
-    v.extreme_bg_color = CANVAS;
-    v.faint_bg_color = BAR;
-    v.selection.bg_fill = TEXT_SELECT;
-    v.weak_text_color = Some(MUTED);
-    v.code_bg_color = CODE_BG;
+    let mut v = if light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    v.panel_fill = colors().canvas;
+    v.window_fill = colors().bar;
+    v.window_stroke = Stroke::new(1_f32, colors().edge);
+    v.extreme_bg_color = colors().canvas;
+    v.faint_bg_color = colors().bar;
+    v.selection.bg_fill = colors().text_select;
+    v.weak_text_color = Some(colors().muted);
+    v.code_bg_color = colors().code_bg;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.noninteractive.bg_fill = CANVAS;
-    v.selection.stroke = Stroke::new(1_f32, FG);
-    v.hyperlink_color = BLUE;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, EDGE);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1_f32, FG);
-    v.widgets.inactive.weak_bg_fill = SURFACE;
-    v.widgets.inactive.bg_fill = BORDER;
-    v.widgets.inactive.fg_stroke = Stroke::new(1_f32, FG);
-    v.widgets.hovered.weak_bg_fill = EDGE;
-    v.widgets.hovered.bg_stroke = Stroke::new(1_f32, EDGE);
-    v.widgets.active.weak_bg_fill = SELECT;
-    v.widgets.active.bg_stroke = Stroke::new(1_f32, ACCENT);
+    v.widgets.noninteractive.bg_fill = colors().canvas;
+    v.selection.stroke = Stroke::new(1_f32, colors().fg);
+    v.hyperlink_color = colors().blue;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, colors().edge);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1_f32, colors().fg);
+    v.widgets.inactive.weak_bg_fill = colors().surface;
+    v.widgets.inactive.bg_fill = colors().border;
+    v.widgets.inactive.fg_stroke = Stroke::new(1_f32, colors().fg);
+    v.widgets.hovered.weak_bg_fill = colors().edge;
+    v.widgets.hovered.bg_stroke = Stroke::new(1_f32, colors().edge);
+    v.widgets.active.weak_bg_fill = colors().select;
+    v.widgets.active.bg_stroke = Stroke::new(1_f32, colors().accent);
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(6., 6.);
     style.spacing.interact_size.y = 24.;
     style.spacing.button_padding = egui::vec2(8., 4.);
     style.spacing.window_margin = egui::Margin::same(16);
-    style.animation_time = 0.07;
+    style.animation_time = if prefs.reduce_motion { 0. } else { 0.07 };
     style
         .text_styles
         .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
@@ -147,38 +319,92 @@ pub fn configure(ctx: &Context) {
     style
         .text_styles
         .insert(egui::TextStyle::Small, egui::FontId::proportional(12.));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.5));
-    ctx.set_style(style);
+    style.text_styles.insert(
+        egui::TextStyle::Monospace,
+        egui::FontId::monospace(prefs.code_size as f32),
+    );
+    let style = std::sync::Arc::new(style);
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style);
+}
+
+// A single background behind the entire window keeps the Swift gradient
+// continuous through the tab strip, toolbar, side rails and rounded corners.
+pub(super) fn frame_glow(ctx: &Context, desk: &Desk) {
+    let window = ctx.content_rect();
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let base = mix(colors().canvas, colors().edge, 0.32);
+    painter.rect_filled(window, 0., base);
+    let prefs = desk.appearance;
+    if prefs.glow == 0 {
+        return;
+    }
+    let origin = window.left_top();
+    let radius = window.width().max(790.) * 0.55;
+    let pair = theme_at(prefs.theme, &desk.themes);
+    let tint = rgb(if colors().light {
+        pair.light
+    } else {
+        pair.dark
+    });
+    let strength = if colors().light { 0.26 } else { 0.32 } * prefs.glow as f32 / 100.;
+    let mut mesh = egui::Mesh::default();
+    let steps = 24;
+    for i in 0..=steps {
+        let dir = egui::Vec2::angled(std::f32::consts::FRAC_PI_2 * i as f32 / steps as f32);
+        for (r, opacity) in [(0., 1.), (0.45, 0.35), (1., 0.)] {
+            mesh.colored_vertex(
+                origin + dir * (radius * r),
+                mix(base, tint, strength * opacity),
+            );
+        }
+        if i > 0 {
+            let j = (i - 1) * 3;
+            mesh.add_triangle(j, j + 1, j + 4);
+            mesh.add_triangle(j + 1, j + 2, j + 4);
+            mesh.add_triangle(j + 2, j + 4, j + 5);
+        }
+    }
+    painter.add(mesh);
+}
+
+pub(super) fn chat_frame() -> Frame {
+    Frame::new()
+        .fill(colors().canvas)
+        .corner_radius(18)
+        .stroke(Stroke::new(1_f32, colors().edge))
 }
 pub fn label(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(MUTED).size(12.)
+    RichText::new(text).color(colors().muted).size(12.)
 }
 pub fn title(text: impl Into<String>) -> RichText {
-    RichText::new(text).family(bold()).size(16.).color(FG)
+    RichText::new(text)
+        .family(bold())
+        .size(16.)
+        .color(colors().fg)
 }
 pub fn card() -> Frame {
     Frame::new()
         .inner_margin(12)
         .corner_radius(9)
-        .fill(BAR)
-        .stroke(Stroke::new(1_f32, EDGE))
+        .fill(colors().bar)
+        .stroke(Stroke::new(1_f32, colors().edge))
 }
 pub fn primary(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).color(Color32::WHITE))
-        .fill(ACCENT)
+        .fill(colors().accent)
         .corner_radius(6)
 }
 pub fn row(ui: &mut Ui, name: impl Into<String>, selected: bool) -> egui::Response {
-    let b = Button::new(RichText::new(name).color(if selected { BLUE } else { FG }))
-        .frame(selected)
-        .fill(if selected {
-            SELECT
-        } else {
-            Color32::TRANSPARENT
-        })
-        .truncate();
+    let b =
+        Button::new(RichText::new(name).color(if selected { colors().blue } else { colors().fg }))
+            .frame(selected)
+            .fill(if selected {
+                colors().select
+            } else {
+                Color32::TRANSPARENT
+            })
+            .truncate();
     ui.add_sized([ui.available_width(), 27.], b)
 }
 pub fn file_name(path: &Path) -> String {

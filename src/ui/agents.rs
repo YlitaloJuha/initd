@@ -83,9 +83,12 @@ impl App {
                     "Background"
                 };
                 let name = format!("{} · {state}", p.name());
-                let button =
-                    Button::new(RichText::new(name).color(if waiting { WARN } else { BLUE }))
-                        .small();
+                let button = Button::new(RichText::new(name).color(if waiting {
+                    colors().warn
+                } else {
+                    colors().blue
+                }))
+                .small();
                 if ui
                     .add(button)
                     .on_hover_text("Show agents and stop controls")
@@ -105,7 +108,14 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
     let live = &job.sides[p as usize];
     let waiting = !live.requests.is_empty();
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(if waiting { WARN } else { BLUE }, p.name());
+        ui.colored_label(
+            if waiting {
+                colors().warn
+            } else {
+                colors().blue
+            },
+            p.name(),
+        );
         if job.background() && !job.stopping() {
             let stop = ui.small_button(format!("Stop {}", p.name()));
             if stop

@@ -42,14 +42,14 @@ impl Launcher {
         let mut action = None;
         let ctx = ui.ctx().clone();
         let edit = Frame::new()
-            .fill(Color32::from_gray(52))
+            .fill(colors().border)
             .corner_radius(26)
             .inner_margin(egui::Margin::symmetric(16, if compact { 6 } else { 13 }))
             .show(ui, |ui| {
                 ui.set_width(width - 32.);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(21., 22.), Sense::hover());
-                    Icon::Search.draw(ui.painter(), r.center(), 17., MUTED);
+                    Icon::Search.draw(ui.painter(), r.center(), 17., colors().muted);
                     ui.add(
                         TextEdit::singleline(&mut self.query)
                             .id(edit_id(id))
@@ -108,7 +108,7 @@ impl Launcher {
                         }
                     }
                     if !self.error.is_empty() {
-                        ui.colored_label(WARN, &self.error);
+                        ui.colored_label(colors().warn, &self.error);
                     }
                 });
             if enter && !text.contains("://") {
@@ -135,7 +135,12 @@ impl Launcher {
         }
         ui.add_space(if compact { 4. } else { 26. });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Open").family(bold()).color(MUTED).size(13.));
+            ui.label(
+                RichText::new("Open")
+                    .family(bold())
+                    .color(colors().muted)
+                    .size(13.),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let options = Icon::More.button(ui, 22., false, "More actions");
                 egui::Popup::menu(&options).show(|ui| {
@@ -158,13 +163,20 @@ impl Launcher {
                     .allocate_exact_size(vec2(w, if compact { 62. } else { 94. }), Sense::click());
                 let hot = response.hovered() || response.has_focus();
                 let pad = if w < 96. { 8. } else { 21. };
-                ui.painter()
-                    .rect_filled(r, 15., Color32::from_gray(if hot { 48 } else { 35 }));
+                ui.painter().rect_filled(
+                    r,
+                    15.,
+                    if hot {
+                        colors().border
+                    } else {
+                        colors().select
+                    },
+                );
                 if response.has_focus() {
                     ui.painter().rect_stroke(
                         r,
                         15.,
-                        Stroke::new(1_f32, ACCENT),
+                        Stroke::new(1_f32, colors().accent),
                         StrokeKind::Inside,
                     );
                 }
@@ -172,14 +184,14 @@ impl Launcher {
                     ui.painter(),
                     r.min + vec2(pad + 8., r.height() * 0.33),
                     16.,
-                    FG,
+                    colors().fg,
                 );
                 ui.painter().text(
                     r.left_bottom() + vec2(pad, -r.height() * 0.33),
                     Align2::LEFT_CENTER,
                     name,
                     FontId::new(if w < 85. { 11.5 } else { 13. }, bold()),
-                    FG,
+                    colors().fg,
                 );
                 if active_pane && hints::workspace(&ctx) {
                     hints::badge(&ctx, r.right_top() + vec2(-17., 17.), key.name());
@@ -269,7 +281,12 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
             ));
         } else {
             egui::TopBottomPanel::bottom(egui::Id::new(("side composer", id)))
-                .frame(Frame::new().fill(BAR).inner_margin(6).corner_radius(8))
+                .frame(
+                    Frame::new()
+                        .fill(colors().bar)
+                        .inner_margin(6)
+                        .corner_radius(8),
+                )
                 .show_inside(ui, |ui| {
                     let edit = edit_id(id);
                     if ui.memory(|m| m.has_focus(edit)) {
@@ -310,7 +327,11 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
                 ui.label(label("A separate conversation in the same folders."));
             }
             for e in s.history.iter().skip(s.history.len().saturating_sub(50)) {
-                ui.label(label(&e.author).color(if e.failed { RED } else { BLUE }));
+                ui.label(label(&e.author).color(if e.failed {
+                    colors().red
+                } else {
+                    colors().blue
+                }));
                 ui.add(egui::Label::new(&e.body).wrap());
                 ui.add_space(6.);
             }

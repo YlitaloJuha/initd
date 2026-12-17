@@ -15,10 +15,14 @@ pub(super) struct Editor {
     texture: Option<TextureHandle>,
     path: PathBuf,
     index: Option<usize>,
+    /// A tool is chosen, so the pointer marks the picture instead of only viewing it.
     pub(super) editing: bool,
     ink: Ink,
+    erase: bool,
     colour: [u8; 3],
-    lines: Vec<Mark>,
+    pub(super) lines: Vec<Mark>,
+    /// The marks before each change, so Undo also brings back erased marks.
+    undo: Vec<Vec<Mark>>,
     width: f32,
 }
 #[derive(Default)]
@@ -27,7 +31,10 @@ pub(super) struct Images {
     pub busy: usize,
     pub editor: Option<Editor>,
     pub text_paste: bool,
-    textures: HashMap<PathBuf, TextureHandle>,
+    textures: HashMap<PathBuf, (TextureHandle, u64)>,
+    roots: Vec<PathBuf>,
+    media: PathBuf,
+    clock: u64,
     loading: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
 }
@@ -51,6 +58,34 @@ impl Images {
         );
     }
 
+    pub fn scope(&mut self, roots: &[PathBuf], media: &Path) {
+        if self.roots != roots || self.media != media {
+            self.roots = roots.to_vec();
+            self.media = media.into();
+            self.failed.clear();
+        }
+    }
+
+    pub fn thumbnail(
+        &mut self,
+        path: &Path,
+        ctx: &Context,
+        tx: &Sender<Message>,
+    ) -> Result<Option<&TextureHandle>, ()> {
+        if !path.starts_with(&self.media) && !self.roots.iter().any(|r| path.starts_with(r)) {
+            return Err(());
+        }
+        self.fetch(path, ctx, tx);
+        if self.failed.contains(path) {
+            return Err(());
+        }
+        self.clock += 1;
+        Ok(self.textures.get_mut(path).map(|(tex, age)| {
+            *age = self.clock;
+            &*tex
+        }))
+    }
+
     fn fetch(&mut self, path: &Path, ctx: &Context, tx: &Sender<Message>) {
         if self.textures.contains_key(path)
             || self.failed.contains(path)
@@ -60,10 +95,13 @@ impl Images {
             return;
         }
         let p = path.to_owned();
+        let roots = self.roots.clone();
+        let media = self.media.clone();
         let ctx = ctx.clone();
         let tx = tx.clone();
         thread::spawn(move || {
-            let result = media::load(&p)
+            let result = checked_image(&p, &roots, &media)
+                .and_then(|safe| media::load(&safe))
                 .map(|img| {
                     image::DynamicImage::ImageRgba8(img)
                         .thumbnail(160, 108)
@@ -100,10 +138,17 @@ impl Images {
                         editor.texture = Some(texture);
                     }
                 } else {
-                    if self.textures.len() >= 64 {
-                        self.textures.clear();
+                    if self.textures.len() >= 64
+                        && let Some(old) = self
+                            .textures
+                            .iter()
+                            .min_by_key(|(_, (_, age))| age)
+                            .map(|(k, _)| k.clone())
+                    {
+                        self.textures.remove(&old);
                     }
-                    self.textures.insert(path, texture);
+                    self.clock += 1;
+                    self.textures.insert(path, (texture, self.clock));
                 }
             }
             Err(e) => {
@@ -142,9 +187,9 @@ impl Images {
         );
         let remove =
             draft.then(|| ui.interact(corner, resp.id.with("remove"), egui::Sense::click()));
-        self.fetch(path, ctx, tx);
-        ui.painter().rect_filled(slot, 8., SURFACE);
-        if let Some(texture) = self.textures.get(path) {
+        ui.painter().rect_filled(slot, 8., colors().surface);
+        let thumb = self.thumbnail(path, ctx, tx);
+        if let Ok(Some(texture)) = thumb {
             let size = texture.size_vec2();
             let room = slot.shrink(3.).size();
             let fit = size * (room.x / size.x).min(room.y / size.y).min(1.);
@@ -155,25 +200,29 @@ impl Images {
             ui.painter().text(
                 slot.center(),
                 egui::Align2::CENTER_CENTER,
-                if self.failed.contains(path) {
+                if thumb.is_err() {
                     "Unavailable"
                 } else {
                     "Loading…"
                 },
                 egui::FontId::proportional(11.5),
-                FAINT,
+                colors().faint,
             );
         }
         if resp.hovered() || resp.has_focus() {
-            let edge = Stroke::new(1_f32, BORDER);
+            let edge = Stroke::new(1_f32, colors().border);
             ui.painter()
                 .rect_stroke(slot, 8., edge, egui::StrokeKind::Inside);
         }
         if let Some(remove) = remove {
             let hot = remove.hovered() || remove.has_focus();
-            let fill = if hot { BORDER } else { CANVAS };
+            let fill = if hot {
+                colors().border
+            } else {
+                colors().canvas
+            };
             ui.painter().circle_filled(corner.center(), 9., fill);
-            Icon::Close.draw(ui.painter(), corner.center(), 11., FG);
+            Icon::Close.draw(ui.painter(), corner.center(), 11., colors().fg);
             if art::named(remove, "Remove image").clicked() {
                 return Tap::Remove;
             }
@@ -191,6 +240,19 @@ impl Images {
     }
 }
 
+pub(super) fn checked_image(path: &Path, roots: &[PathBuf], media: &Path) -> Result<PathBuf> {
+    ensure!(
+        path.starts_with(media) || roots.iter().any(|r| path.starts_with(r)),
+        "Outside the session folders"
+    );
+    let safe = model::normalise(path)?;
+    ensure!(
+        safe.starts_with(media) || roots.iter().any(|r| safe.starts_with(r)),
+        "Outside the session folders"
+    );
+    Ok(safe)
+}
+
 pub(super) enum Tap {
     None,
     Open,
@@ -205,6 +267,151 @@ const INKS: [(&str, [u8; 3]); 5] = [
     ("Blue", [52, 140, 255]),
     ("White", [255, 255, 255]),
 ];
+/// The eraser's radius in screen points.
+const ERASER: f32 = 9.;
+
+/// A labelled tool. The active one is blue, as focus is elsewhere.
+fn tool(ui: &mut Ui, icon: Icon, name: &str, on: bool, enabled: bool) -> egui::Response {
+    let text = ui.painter().layout_no_wrap(
+        name.to_owned(),
+        egui::FontId::proportional(13.),
+        if enabled { colors().fg } else { colors().faint },
+    );
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(text.size().x + 40., 30.), sense);
+    let hot = enabled && (resp.hovered() || resp.has_focus());
+    if on || hot {
+        ui.painter()
+            .rect_filled(r, 7., if on { colors().bubble } else { colors().border });
+    }
+    let ink = if !enabled {
+        colors().faint
+    } else if on || hot {
+        colors().fg
+    } else {
+        colors().muted
+    };
+    icon.draw(
+        ui.painter(),
+        r.left_center() + egui::vec2(17., 0.),
+        15.,
+        ink,
+    );
+    let at = r.left_center() + egui::vec2(30., -0.5 * text.size().y);
+    ui.painter().galley(at, text, colors().fg);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, on, name)
+    });
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+fn divider(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(9., 22.), egui::Sense::hover());
+    ui.painter().vline(
+        r.center().x,
+        r.y_range(),
+        Stroke::new(1_f32, colors().border),
+    );
+}
+
+/// Every tool at once, centred under the picture. Colours and width only
+/// show for the marker and highlighter, and Apply only once there is a mark.
+fn tools(ui: &mut Ui, editor: &mut Editor, apply: &mut bool, close: &mut bool) {
+    let id = ui.id().with("image tools");
+    let last = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - last) / 2.).max(0.));
+        let bar = Frame::new()
+            .fill(colors().bar)
+            .stroke(Stroke::new(1_f32, colors().border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(5));
+        let shown = bar.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                for (name, icon, ink) in [
+                    ("Marker", Icon::Pencil, Some(Ink::Marker)),
+                    ("Highlight", Icon::Highlighter, Some(Ink::Highlight)),
+                    ("Erase", Icon::Eraser, None),
+                ] {
+                    let on = editor.editing
+                        && match ink {
+                            Some(ink) => !editor.erase && editor.ink == ink,
+                            None => editor.erase,
+                        };
+                    if tool(ui, icon, name, on, true).clicked() {
+                        // Choosing the active tool again goes back to viewing.
+                        editor.editing = !on;
+                        editor.erase = ink.is_none();
+                        if let Some(ink) = ink {
+                            editor.ink = ink;
+                        }
+                    }
+                }
+                divider(ui);
+                if !(editor.editing && editor.erase) {
+                    for (name, ink) in INKS {
+                        let (dot, pick) =
+                            ui.allocate_exact_size(egui::Vec2::splat(18.), egui::Sense::click());
+                        let [r, g, b] = ink;
+                        ui.painter()
+                            .circle_filled(dot.center(), 6., Color32::from_rgb(r, g, b));
+                        if editor.colour == ink || pick.hovered() || pick.has_focus() {
+                            let ring = if editor.colour == ink {
+                                colors().fg
+                            } else {
+                                colors().faint
+                            };
+                            ui.painter().circle_stroke(
+                                dot.center(),
+                                8.5,
+                                Stroke::new(1.5_f32, ring),
+                            );
+                        }
+                        if art::named(pick, name).clicked() {
+                            editor.colour = ink;
+                        }
+                    }
+                    ui.add_space(4.);
+                    ui.spacing_mut().slider_width = 64.;
+                    ui.add(egui::Slider::new(&mut editor.width, 2.0..=32.).show_value(false))
+                        .on_hover_text("Width");
+                    divider(ui);
+                }
+                let undo = !editor.undo.is_empty();
+                if (tool(ui, Icon::Undo, "Undo", false, undo).clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z)))
+                    && let Some(before) = editor.undo.pop()
+                {
+                    editor.lines = before;
+                }
+                if !editor.lines.is_empty() {
+                    divider(ui);
+                    if ui.button("Discard").clicked() {
+                        *close = true;
+                    }
+                    if ui.add(primary("Apply")).clicked() {
+                        *apply = true;
+                    }
+                }
+            });
+        });
+        let width = shown.response.rect.width();
+        if (width - last).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(id, width));
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
 impl App {
     pub(super) fn attach(&mut self, ctx: &Context, path: Option<PathBuf>) {
         if self.desk.session().draft.images.len() + self.paint.busy >= 8 {
@@ -236,8 +443,10 @@ impl App {
                 index,
                 editing: false,
                 ink: Ink::Marker,
+                erase: false,
                 colour: [255, 94, 83],
                 lines: vec![],
+                undo: vec![],
                 width: 5.,
             });
             self.background(ctx, move || {
@@ -250,7 +459,8 @@ impl App {
         let Some(editor) = &mut self.paint.editor else {
             return;
         };
-        let Some(texture) = &editor.texture else {
+        // A handle of its own leaves the editor free for the tool bar to change.
+        let Some(texture) = editor.texture.clone() else {
             let modal = egui::Modal::new("image".into()).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     Flick::busy(ui);
@@ -264,128 +474,111 @@ impl App {
         };
         let mut close = false;
         let mut apply = false;
-        // The picture floats on the dimmed window with its tools in one bar
-        // above it, as image viewers in chat apps do.
+        // The picture floats on the dimmed window. A title strip sits above it
+        // and every tool is labelled in one bar below it, so nothing hides
+        // behind a mode switch.
         let viewer = egui::Modal::new("image".into())
             .backdrop_color(Color32::from_black_alpha(224))
             .frame(Frame::new());
         let modal = viewer.show(ctx, |ui| {
-            let area = ctx.content_rect().size() - egui::vec2(72., 150.);
+            let editable = editor.index.is_some();
+            let area = ctx.content_rect().size() - egui::vec2(72., 160.);
             let size = texture.size_vec2();
             let scale = (area.x / size.x).min(area.y / size.y).min(2.);
-            ui.set_width((size.x * scale).max(470.).min(area.x.max(320.)));
+            // Wide enough for the whole tool bar, even under a small picture.
+            let least = if editable { 720. } else { 470. };
+            ui.set_width((size.x * scale).max(least).min(area.x.max(320.)));
             ui.spacing_mut().item_spacing = egui::vec2(6., 8.);
             let from_right = egui::Layout::right_to_left(egui::Align::Center);
             // Opaque, so the dimmed window never shows through the tools.
             let strip = Frame::new()
-                .fill(BAR)
-                .stroke(Stroke::new(1_f32, EDGE))
+                .fill(colors().bar)
+                .stroke(Stroke::new(1_f32, colors().edge))
                 .corner_radius(8)
                 .inner_margin(egui::Margin::symmetric(6, 3));
             strip.show(ui, |ui| {
                 let bar = egui::vec2(ui.available_width(), 28.);
                 ui.allocate_ui_with_layout(bar, from_right, |ui| {
-                    let hint = if editor.editing {
-                        "Discard marks and close"
-                    } else {
+                    let hint = if editor.lines.is_empty() {
                         "Close"
+                    } else {
+                        "Discard marks and close"
                     };
                     if Icon::Close.button(ui, 28., false, hint).clicked() {
                         close = true;
                     }
-                    let tools =
-                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
-                    ui.with_layout(tools, |ui| {
-                        if !editor.editing {
-                            if editor.index.is_some() && ui.button("Annotate").clicked() {
-                                editor.editing = true;
-                            }
-                            return;
-                        }
-                        ui.selectable_value(&mut editor.ink, Ink::Marker, "Marker");
-                        ui.selectable_value(&mut editor.ink, Ink::Highlight, "Highlight");
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(4.);
-                        for (name, ink) in INKS {
-                            let (dot, pick) = ui
-                                .allocate_exact_size(egui::Vec2::splat(20.), egui::Sense::click());
-                            let [r, g, b] = ink;
-                            ui.painter().circle_filled(
-                                dot.center(),
-                                6.5,
-                                Color32::from_rgb(r, g, b),
-                            );
-                            if editor.colour == ink || pick.hovered() || pick.has_focus() {
-                                let ring = if editor.colour == ink { FG } else { FAINT };
-                                ui.painter().circle_stroke(
-                                    dot.center(),
-                                    9.,
-                                    Stroke::new(1.5_f32, ring),
-                                );
-                            }
-                            if art::named(pick, name).clicked() {
-                                editor.colour = ink;
-                            }
-                        }
-                        ui.add_space(12.);
-                        ui.spacing_mut().slider_width = 76.;
-                        ui.add(egui::Slider::new(&mut editor.width, 2.0..=32.).show_value(false))
-                            .on_hover_text("Width");
-                        if ui
-                            .add_enabled(!editor.lines.is_empty(), Button::new("Undo"))
-                            .clicked()
-                            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z))
-                        {
-                            editor.lines.pop();
-                        }
+                        let title = if editable { "Annotate" } else { "Image" };
+                        ui.label(RichText::new(title).size(13.).color(colors().fg));
                     });
                 });
             });
-            let bar = egui::vec2(ui.available_width(), 28.);
             ui.vertical_centered(|ui| {
                 let response = ui.add(
-                    egui::Image::new(texture)
+                    egui::Image::new(&texture)
                         .fit_to_exact_size(size * scale)
                         .sense(egui::Sense::click_and_drag()),
                 );
                 // Dark screenshots would otherwise melt into the backdrop.
-                let edge = Stroke::new(1_f32, BORDER);
+                let edge = Stroke::new(1_f32, colors().border);
                 ui.painter()
                     .rect_stroke(response.rect, 0., edge, egui::StrokeKind::Outside);
-                if !editor.editing {
-                    return;
-                }
                 let rect = response.rect;
                 let local = |p: egui::Pos2| {
                     let v = (rect.clamp(p) - rect.min) / scale;
                     [v.x, v.y]
                 };
-                if (response.drag_started() || response.clicked())
-                    && let Some(p) = ui
-                        .input(|i| i.pointer.press_origin())
-                        .or_else(|| response.interact_pointer_pos())
-                {
-                    editor.lines.push(Mark {
-                        ink: editor.ink,
-                        colour: editor.colour,
-                        radius: editor.width
-                            * if editor.ink == Ink::Highlight {
-                                2.0
-                            } else {
-                                0.5
-                            },
-                        points: vec![local(p)],
-                    });
-                }
-                if (response.dragged() || response.drag_stopped())
-                    && let Some(p) = response.interact_pointer_pos()
-                    && let Some(line) = editor.lines.last_mut()
-                {
-                    let pos = local(p);
-                    if line.points.last() != Some(&pos) {
-                        line.points.push(pos);
+                let pen = ui.painter().with_clip_rect(rect);
+                if editor.editing && editor.erase {
+                    // The eraser reaches the same few screen points at any zoom.
+                    let reach = ERASER / scale;
+                    if (response.clicked() || response.dragged())
+                        && let Some(p) = response.interact_pointer_pos()
+                    {
+                        let [x, y] = local(p);
+                        let hit = |line: &Mark| {
+                            line.points
+                                .iter()
+                                .any(|[a, b]| (a - x).hypot(b - y) <= line.radius + reach)
+                        };
+                        if editor.lines.iter().any(hit) {
+                            editor.undo.push(editor.lines.clone());
+                            editor.lines.retain(|line| !hit(line));
+                        }
+                    }
+                } else if editor.editing {
+                    if (response.drag_started() || response.clicked())
+                        && let Some(p) = ui
+                            .input(|i| i.pointer.press_origin())
+                            .or_else(|| response.interact_pointer_pos())
+                    {
+                        editor.undo.push(editor.lines.clone());
+                        editor.lines.push(Mark {
+                            ink: editor.ink,
+                            colour: editor.colour,
+                            radius: editor.width
+                                * if editor.ink == Ink::Highlight {
+                                    2.0
+                                } else {
+                                    0.5
+                                },
+                            points: vec![local(p)],
+                        });
+                    }
+                    if (response.dragged() || response.drag_stopped())
+                        && let Some(p) = response.interact_pointer_pos()
+                        && let Some(line) = editor.lines.last_mut()
+                    {
+                        let pos = local(p);
+                        if line.points.last() != Some(&pos) {
+                            line.points.push(pos);
+                        }
                     }
                 }
-                let pen = ui.painter().with_clip_rect(rect);
+                if editor.editing && response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
                 for line in &editor.lines {
                     let [r, g, b] = line.colour;
                     let colour = Color32::from_rgba_unmultiplied(
@@ -408,20 +601,20 @@ impl App {
                         pen.circle_filled(*p, line.radius * scale, colour);
                     }
                 }
+                // The ring shows what the eraser will reach, above the marks.
+                if editor.editing
+                    && editor.erase
+                    && let Some(p) = response.hover_pos()
+                {
+                    pen.circle_stroke(p, ERASER, Stroke::new(1_f32, colors().fg));
+                }
             });
-            if editor.editing {
-                ui.allocate_ui_with_layout(bar, from_right, |ui| {
-                    if ui.add(primary("Apply")).clicked() {
-                        apply = true;
-                    }
-                    if ui.button("Discard").clicked() {
-                        close = true;
-                    }
-                });
+            if editable {
+                tools(ui, editor, &mut apply, &mut close);
             }
         });
         // A stray click beside the picture must not throw away marks.
-        let marked = editor.editing && !editor.lines.is_empty();
+        let marked = !editor.lines.is_empty();
         if apply {
             let session = editor.session;
             let index = editor.index.unwrap();

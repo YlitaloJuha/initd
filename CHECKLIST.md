@@ -11,7 +11,9 @@ The [Rust guide](README.md) explains how to build and use this target. See [Wind
 - [x] Keep native background tasks and nested agents alive after a reply. Exercise same-process follow-ups, late files and approvals, single-agent and group cancellation, terminal discovery, separate usage, shutdown and recovery.
 - [x] Wait for background work in Duet copies. Check that the originals stay unchanged until acceptance and a disconnected side cannot be applied.
 - [x] Answer and skip provider questions, withdraw resolved requests and preserve the next draft. Check that Duet declines new permissions on both sides.
-- [x] Preserve prompt text, resume independent threads, keep interactive commands local and queue follow-ups in batches or one at a time.
+- [x] Preserve prompt text, resume independent threads, keep interactive commands local and send each queued follow-up in its own turn. Check Enter, Ctrl+Enter, Shift+Enter and old saved queues.
+- [x] Render thumbnail and agent stacks in chat. Check finished provider activity, restored attachments, narrow layouts and a jump into earlier history while new files arrive.
+- [x] Save appearance and per-provider defaults. Verify initd blue, light and dark modes, JetBrains Mono and explicit confirmation for unrestricted access.
 - [x] Keep macros optional and specific to the provider and model. Preview the prefix, preserve queued settings, reset on model changes and skip commands.
 - [x] Run Duet in independent copies and check the selected result against the saved baseline. Exercise both choices, discard, failure, links and conflicts.
 - [x] Reuse folders in a fresh session. Show repository trees, changed files, active agents, recent subsessions and input/output files.
@@ -25,7 +27,13 @@ The [Rust guide](README.md) explains how to build and use this target. See [Wind
 - [x] Reopen append-only histories and recover after an interrupted save. Measure local layout with 5,000 synthetic turns and a 1.8 MB document.
 - [x] On macOS, run [signed-in tests](README.md#signed-in-background-agent-tests) with Claude and Codex. Start two agents, switch sessions, check follow-ups before and after stopping one agent, verify only the survivor writes its result and confirm the session closes. Answer Claude’s live shell requests.
 
-### Rust verification on 17 December 2026
+### Rust 0.2.5 verification on 17 December 2026
+
+On Windows ARM64, 118 library tests passed in both debug and release builds. Formatting and Clippy passed. An isolated run with simulated providers exercised 12 additional cases, including queued turns, errors and session switches. The offscreen chat checks covered both stacks at 790 × 570 and 4076 × 2400. They do not measure display refresh or input latency.
+
+The ARM64 and x64 Windows installers passed isolated install, repair, upgrade, downgrade protection, locked-file and uninstall checks. Both macOS Universal executables passed architecture, resource and code-page hash checks on Windows. The ad hoc Mac build still needs native verification with Apple's tools and an install on macOS.
+
+### Earlier Rust verification on 17 December 2026
 
 The checks for `c84c364` covered 121 distinct tests across separate runs. The 109 standard tests passed in both debug and release builds. The 12 optional tests included four T3 replays, three isolated CLI checks, previews, public feed parsing, a local performance benchmark and [two signed-in checks](docs/provider-compatibility.md#signed-in-checks-on-macos). Only the last two sent model prompts.
 

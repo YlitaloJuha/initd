@@ -3,7 +3,9 @@
 use super::*;
 #[cfg(unix)]
 mod background;
+mod chat_stacks;
 mod commits;
+mod preferences;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
@@ -210,14 +212,7 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
         Route::Single(Provider::Codex)
     );
     let out = click(&mut app, &ctx, size, label_pos(&out, "Done"));
-    let menu = click(&mut app, &ctx, size, label_pos(&out, "Sequential"));
-    let out = click(
-        &mut app,
-        &ctx,
-        size,
-        label_pos(&menu, "Queue all · combine waiting prompts"),
-    );
-    assert!(app.desk.session().together);
+    label_pos(&out, "Queue");
     let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
     let out = click(&mut app, &ctx, size, label_pos(&menu, "Duet"));
     assert_eq!(app.desk.session().order.route, Route::Duet);
@@ -230,7 +225,7 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
         &mut app,
         &ctx,
         size,
-        label_below(&out, "New session", 90.),
+        label_below(&out, "New session", 36.),
         egui::PointerButton::Secondary,
     );
     let out = click(
@@ -243,7 +238,11 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     assert_eq!(app.desk.session().folders, [project]);
     assert!(app.desk.session().draft.text.is_empty());
     assert!(app.desk.session().history.is_empty());
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Search everywhere"));
+    assert!(!out.shapes.iter().any(
+        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Search everywhere")
+    ));
+    // The second icon on the left rail opens the same palette as Ctrl+K.
+    let out = click(&mut app, &ctx, size, egui::pos2(20., 90.));
     assert!(app.dialog == Dialog::Palette);
     click(
         &mut app,
@@ -258,9 +257,15 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
 #[test]
 fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
-    assert_eq!(CANVAS, Color32::BLACK);
-    assert_eq!(language_tile("rs"), Some(("Rs", ICON_AMBER, "Rust")));
-    assert_eq!(language_tile("mts"), Some(("TS", ICON_BLUE, "TypeScript")));
+    assert_eq!(colors().canvas, Color32::BLACK);
+    assert_eq!(
+        language_tile("rs"),
+        Some(("Rs", colors().icon_amber, "Rust"))
+    );
+    assert_eq!(
+        language_tile("mts"),
+        Some(("TS", colors().icon_blue, "TypeScript"))
+    );
     for (n, size) in [[790, 570], [1100, 720], [1640, 910]]
         .into_iter()
         .enumerate()
@@ -276,7 +281,7 @@ fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
             .iter()
             .find_map(|s| {
                 if let egui::Shape::Rect(r) = &s.shape
-                    && r.fill == ACCENT
+                    && r.fill == colors().accent
                     && r.rect.size() == egui::vec2(32., 32.)
                 {
                     assert!(s.clip_rect.contains_rect(r.rect));
@@ -313,16 +318,26 @@ fn preview_marker_highlight_undo_discard_and_apply_preserve_the_source() -> Resu
         let now = ctx.input(|i| i.time);
         render(&mut app, &ctx, size, now + 0.1);
         let out = render(&mut app, &ctx, size, now + 0.25);
-        let out = click(&mut app, &ctx, size, label_pos(&out, "Annotate"));
-        assert!(app.paint.editor.as_ref().unwrap().editing);
+        // Every tool shows as soon as the picture opens.
+        for name in ["Marker", "Highlight", "Erase", "Undo"] {
+            label_pos(&out, name);
+        }
+        assert!(!app.paint.editor.as_ref().unwrap().editing);
         let centre = egui::pos2(395., 300.);
         click(&mut app, &ctx, size, label_pos(&out, "Marker"));
+        assert!(app.paint.editor.as_ref().unwrap().editing);
         let out = click(&mut app, &ctx, size, centre);
+        // Erasing a mark can be undone like drawing one.
+        click(&mut app, &ctx, size, label_pos(&out, "Erase"));
+        let out = click(&mut app, &ctx, size, centre);
+        assert!(app.paint.editor.as_ref().unwrap().lines.is_empty());
         let out = click(&mut app, &ctx, size, label_pos(&out, "Undo"));
-        let out = click(&mut app, &ctx, size, label_pos(&out, "Highlight"));
+        assert_eq!(app.paint.editor.as_ref().unwrap().lines.len(), 1);
+        let out = click(&mut app, &ctx, size, label_pos(&out, "Undo"));
+        click(&mut app, &ctx, size, label_pos(&out, "Highlight"));
         let mark = centre + egui::vec2(80., 0.);
-        assert!(label_pos(&out, "Apply").y > mark.y);
         let out = click(&mut app, &ctx, size, mark);
+        assert!(label_pos(&out, "Apply").y > mark.y);
         click(&mut app, &ctx, size, label_pos(&out, finish));
         let deadline = Instant::now() + Duration::from_secs(3);
         while app.paint.busy > 0 {
@@ -603,7 +618,7 @@ fn commands_do_not_spend_a_turn() -> Result<()> {
         let session = app.desk.session_mut();
         session.draft.text = "/plugins".into();
         session.order.route = route;
-        app.queue(&ctx)?;
+        app.submit(&ctx, false)?;
         assert!(matches!(app.dialog, Dialog::Terminal(_)));
         assert!(app.desk.session().queue.is_empty());
         assert_eq!(app.desk.session().draft.text, "/plugins");
@@ -616,7 +631,7 @@ fn clear_and_typed_settings_need_no_terminal_or_provider() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let submit = |app: &mut App, text: &str| {
         app.desk.session_mut().draft.text = text.into();
-        app.queue(&ctx)
+        app.submit(&ctx, false)
     };
     app.desk.session_mut().folders = vec![dir.path().to_owned()];
     submit(&mut app, "/clear")?;
@@ -729,7 +744,7 @@ fn completions_edit_the_draft_without_submitting_or_changing_permissions() -> Re
     assert_eq!(app.desk.session().draft.inputs(), [file]);
     assert!(app.notice.is_empty() && app.desk.session().queue.is_empty());
     app.desk.session_mut().draft.text = "/permissions".into();
-    app.queue(&ctx)?;
+    app.submit(&ctx, false)?;
     let mode = app.desk.session().order.profiles[0].mode.clone();
     render(&mut app, &ctx, size, 0.3);
     let out = render(&mut app, &ctx, size, 0.4);
@@ -788,7 +803,9 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.fill == SURFACE && r.rect.height() == 26. => Some(r.rect),
+            egui::Shape::Rect(r) if r.fill == colors().surface && r.rect.height() == 26. => {
+                Some(r.rect)
+            }
             _ => None,
         })
         .expect("a row for the first waiting prompt");
@@ -971,7 +988,6 @@ fn macro_is_an_explicit_provider_model_snapshot_and_commands_skip_it() -> Result
     };
     app.save_macro(&ctx, Provider::Codex, "chosen");
     let s = app.desk.session_mut();
-    s.together = true;
     for text in ["  a", "b\n"] {
         s.push(Pending {
             order: s.order.clone(),
@@ -982,10 +998,11 @@ fn macro_is_an_explicit_provider_model_snapshot_and_commands_skip_it() -> Result
         })?;
     }
     let mut batch = s.take_turn().unwrap();
-    assert_eq!(batch.for_provider(Provider::Claude).text, "  a\n\nb\n");
+    assert_eq!(batch.for_provider(Provider::Claude).text, "  a");
+    assert_eq!(s.queue.front().unwrap().draft.text, "b\n");
     assert_eq!(
         batch.for_provider(Provider::Codex).text,
-        "Check the examples.\n\n  a\n\nb\n"
+        "Check the examples.\n\n  a"
     );
     assert_eq!(
         batch.macros(),
@@ -1034,7 +1051,7 @@ fn duet_review_protects_other_sessions_edits_only_on_affected_files() -> Result<
     let s = app.desk.session_mut();
     s.order.route = Route::Duet;
     s.draft.text = "Implement the change.\n".into();
-    app.queue(&ctx)?;
+    app.submit(&ctx, false)?;
     app.dispatch(&ctx);
     let deadline = Instant::now() + Duration::from_secs(8);
     while !app.jobs.get(&1).is_some_and(|j| j.review.is_some()) {
@@ -1065,24 +1082,23 @@ fn duet_review_protects_other_sessions_edits_only_on_affected_files() -> Result<
 }
 #[test]
 #[cfg(unix)]
-fn queue_mode_is_applied_after_a_running_turn_in_the_selected_session() -> Result<()> {
+fn waiting_prompts_run_separately_after_a_running_turn_in_the_selected_session() -> Result<()> {
     let fixture = crate::engine::tests::Fixture::new()?;
-    for (p, together) in [(Provider::Claude, true), (Provider::Codex, false)] {
+    for p in BOTH {
         let (_dir, mut app, ctx) = app()?;
         app.setup.info = fixture.providers.clone();
         let s = app.desk.session_mut();
         s.folders = vec![fixture.root.clone()];
         s.order.route = Route::Single(p);
         s.draft.text = "initial".into();
-        app.queue(&ctx)?;
+        app.submit(&ctx, false)?;
         app.dispatch(&ctx);
         assert!(app.jobs.contains_key(&0));
         for text in ["  two", "three\n"] {
             app.desk.session_mut().draft.text = text.into();
-            app.queue(&ctx)?;
+            app.submit(&ctx, true)?;
         }
         assert_eq!(app.desk.session().queue.len(), 2);
-        app.desk.session_mut().together = together;
         app.desk.new_session(true);
         let timeout = Instant::now() + Duration::from_secs(8);
         while !app.jobs.is_empty() || !app.desk.sessions[0].queue.is_empty() {
@@ -1097,11 +1113,7 @@ fn queue_mode_is_applied_after_a_running_turn_in_the_selected_session() -> Resul
             .filter(|e| !e.input)
             .map(|e| e.body.as_str())
             .collect::<Vec<_>>();
-        if together {
-            assert_eq!(answers, ["initial", "  two\n\nthree\n"]);
-        } else {
-            assert_eq!(answers, ["initial", "  two", "three\n"]);
-        }
+        assert_eq!(answers, ["initial", "  two", "three\n"]);
         assert_eq!(app.desk.active, 1);
         assert!(app.desk.session().history.is_empty());
         assert_eq!(app.desk.session().folders, old.folders);
@@ -1220,7 +1232,11 @@ fn previews() -> Result<()> {
     let mut textures = HashMap::new();
     let mut time = 0.;
     let mut draw = |app: &mut App, name: &str, size: [u32; 2]| -> Result<()> {
-        let scale = if name == "demo" { 2. } else { 1. };
+        let scale = if name == "demo" || name == "stacks-retina" {
+            2.
+        } else {
+            1.
+        };
         let expected = match name {
             "commit-tree" => Some("Merge cart totals"),
             "commit-details" => Some("diff --git a/src/cart.ts b/src/cart.ts"),
@@ -1247,6 +1263,10 @@ fn previews() -> Result<()> {
                 } else {
                     textures.insert(id, (*img).clone());
                 }
+            }
+            if name.starts_with("stacks") && pass < 12 {
+                thread::sleep(Duration::from_millis(12));
+                continue;
             }
             if pass < 3 {
                 continue;
@@ -1275,6 +1295,24 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
+    if std::env::var_os("INITD_STACK_PREVIEW").is_some() {
+        chat_stacks::example(&mut app, &ctx, dir.path())?;
+        draw(&mut app, "stacks", [1440, 900])?;
+        draw(&mut app, "stacks-small", [790, 570])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut app, "stacks-light", [1440, 900])?;
+        draw(&mut app, "stacks-retina", [2038, 1200])?;
+        app.dialog = Dialog::Appearance;
+        draw(&mut app, "appearance", [1240, 880])?;
+        app.dialog = Dialog::Setup;
+        provider_versions(&mut app);
+        draw(&mut app, "defaults", [1240, 880])?;
+        app.show_stack(&ctx, stacks::Kind::Files);
+        draw(&mut app, "stacks-preview", [1240, 880])?;
+        app.show_stack(&ctx, stacks::Kind::Agents);
+        draw(&mut app, "stacks-agent", [1240, 880])?;
+        return Ok(());
+    }
     draw(&mut app, "welcome", [1100, 720])?;
     if std::env::var_os("INITD_COMPOSER_PREVIEW").is_some() {
         let size = [1240, 800];

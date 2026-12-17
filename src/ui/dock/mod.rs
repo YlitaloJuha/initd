@@ -312,9 +312,9 @@ impl Dock {
                 y = whole.top() + whole.height() * self.split;
             }
             let ink = if drag.hovered() || drag.dragged() {
-                ACCENT
+                colors().accent
             } else {
-                BORDER
+                colors().border
             };
             ui.painter()
                 .hline(whole.x_range(), y, Stroke::new(1_f32, ink));
@@ -563,7 +563,7 @@ impl App {
             .resizable(true)
             .width_range(330.0..=max)
             .default_width((room * 0.49).clamp(330., max))
-            .frame(Frame::new().fill(Color32::from_gray(23)))
+            .frame(Frame::new().fill(colors().surface))
             .show(ctx, |ui| dock.draw(self, ctx, ui));
         dock.main_width = ctx.available_rect().width();
         self.dock = dock;

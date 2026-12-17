@@ -75,6 +75,7 @@ pub enum Ink {
     Marker,
     Highlight,
 }
+#[derive(Clone)]
 pub struct Stroke {
     pub points: Vec<[f32; 2]>,
     pub ink: Ink,

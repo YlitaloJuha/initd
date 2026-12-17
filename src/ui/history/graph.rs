@@ -1,6 +1,7 @@
 //! Topological history, newest first. Each live rail names exactly one
 //! waiting parent. The extra column can show a commit when all rails are
 //! occupied, but never stands in for several unrelated branches.
+use crate::ui::colors;
 use crate::workspace::history::Commit;
 use eframe::egui::{Color32, Painter, Rect, Stroke, epaint::CubicBezierShape, pos2};
 use std::collections::HashMap;
@@ -113,9 +114,9 @@ impl Row {
         let y = rect.center().y;
         let dot = pos2(x(self.node), y);
         let bg = if selected {
-            Color32::from_gray(36)
+            colors().select
         } else {
-            Color32::from_gray(12)
+            colors().bar
         };
         for (lane, &ink) in INK.iter().enumerate().take(LANES) {
             let up = self.above & (1 << lane) != 0;

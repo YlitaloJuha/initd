@@ -32,7 +32,19 @@ Each top tab is a session with its own project folders, draft, files and side pa
 
 Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
 
-Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right. The chat header shows **Agents** and **Files and media** with counts when the session has matching activity or attachments. Select either count to show or hide its list. A finished Duet expands to use the whole workspace. Choose **Show workspace** to put it back beside the editor.
+Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right. A finished Duet expands to use the whole workspace. Choose **Show workspace** to put it back beside the editor.
+
+The [thumbnail and agent stacks](docs/chat-thumbnail-stack.md) sit inside chat. They appear on the right when there’s space and form a compact row on narrow screens. Select a thumbnail to preview a file or return to its message. Select an agent to see its status and recent steps. The counts in the chat header toggle the two stacks independently. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
+
+### Settings
+
+Open the gear at the bottom right or type `/settings`.
+
+- **Appearance** lets you follow the system, select Light or Dark, pick a theme, adjust the frame glow and reduce motion. The default is **initd blue** in Dark mode. **Mint** uses the former Swift frame colors. Create a theme using your own light glow, dark glow and accent. Copy and import theme JSON to share it.
+- **Typography and layout** starts with 14 px chat, 12 px [JetBrains Mono](assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Both stacks can be hidden. Restore defaults keeps your custom themes.
+- **Providers → New chats** starts with your last provider or a fixed choice of Claude, Codex or Duet. Expand a provider to select a default model, supported reasoning, Fast mode and permissions. Existing chats keep their settings. Unrestricted access always requires confirmation in the session.
+
+### Shortcuts
 
 Hold **Ctrl** on Windows or **⌘** on macOS to see shortcut badges next to the controls. Release the key to hide them. Click the hint at the bottom left to keep the badges visible, then press **Esc** to dismiss them. The badges reflect what has focus. For example, the terminal keeps its shell commands.
 
@@ -41,6 +53,7 @@ Use the same modifier with the keys below.
 | Key | Action |
 | --- | --- |
 | K | Search files, sessions and actions |
+| Enter | Queue the current prompt in the composer |
 | L | Focus the active browser address bar or the main prompt |
 | O | Show Files and choose session folders |
 | 1 | Show Files |
@@ -77,15 +90,15 @@ Type `@` at a word boundary to search indexed workspace files. Start a prompt wi
 
 Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss it. Enter completes a partial match. Enter on a complete command runs it. Use `/model`, `/effort`, `/permissions` and `/skills` without arguments for the corresponding controls. Commands marked **Terminal** show instructions for using the CLI.
 
-- **Sequential** runs one queued prompt after each successful turn. **Queue all** sends waiting prompts together on the next turn, separated by a blank line. Changes of destination, settings, slash commands, compaction and the eight-image limit split batches. Nothing interrupts a running turn. Stop or a failure pauses the queue. Old queues reopen paused. Waiting prompts are listed above the composer in order, each with its own remove button. Enter sends and Shift+Enter adds a line.
+- **Enter** sends. **Shift+Enter** adds a line. **Ctrl+Enter** (**⌘Enter** on macOS) or **Queue** adds one waiting prompt. If chat is idle, choose **Start queue** or send a new prompt to run it first. During a turn, both Send and Queue wait for the current work. Each prompt keeps its own text, attachments, model and settings. Waiting prompts run separately in order. Remove individual prompts above the composer. Stopping, a failure or reopening initd pauses the queue.
 - **Activity** lists what a running turn has done so far: each file read or edited, command, search and tool call, with a tick, a cross for a failure or a ring while it runs. Its current status comes last. The line above shows how long the turn has worked and when the provider was last heard, and turns amber after two minutes of silence with nothing running. Select a step to see what it ran and what came back. Collapse the list to keep only the count and the current step. The finished reply keeps **Worked for** and the step names. Step output is not saved.
 - **Context** shows usage and limits when the connector reports them. Queue a manual compact or set an automatic threshold in tokens. The provider controls compaction and may impose its own limit.
 - **Models** come from [Codex app-server](https://developers.openai.com/codex/app-server/) and [Claude Code](https://code.claude.com/docs/en/cli-reference) on this computer. Pick an explicit model to see the efforts it advertises, including Persistent where available. Fast only appears on a supporting model. Subscription limits and charges still apply.
-- **Macro** is optional for each provider and model. Choose an explicit model, write your text, preview it and enable it for this session. A new session or a change of model starts with it off. A macro is added once per turn after batching. Commands skip it. The queue and schedules keep the version you chose at the time. In Duet the main request stays the same and each side sees only its own optional prefix.
+- **Macro** is optional for each provider and model. Choose an explicit model, write your text, preview it and enable it for this session. A new session or a change of model starts with it off. A macro is added once per prompt. Commands skip it. The queue and schedules keep the version you chose at the time. In Duet the main request stays the same and each side sees only its own optional prefix.
 - **Permissions** are per provider. Claude offers manual review, plan, accept edits, deny prompts, supported Auto mode and confirmed bypass. Codex offers untrusted or on-request workspace approvals, read only, workspace with approvals denied and confirmed full access. A request to broaden access can be declined. Duet has fixed limits.
 - **Questions and approvals** appear above the composer. Answer or skip a question without disturbing your next draft. Approvals show the requesting agent and the command, file paths or permission scope when available. A withdrawn request disappears. Some Codex replies offer follow-up choices. Choosing one prepares a draft for you to review and send.
 - **Commands** include `/new`, `/same`, `/sessions`, `/settings`, `/help`, `/compact` and `/clear`. `/clear` waits its turn in the queue, then the selected provider starts a new conversation while the transcript stays. `/model name`, `/effort level` and `/fast` choose what the composer menus choose, `/context` opens the context readout and `/exit` closes the tab. Interactive menus such as `/plugins` stay local. initd keeps your draft and shows how to use the provider terminal, including a copyable plugin listing command. It never simulates keystrokes or opens a terminal for you. Unrecognised Claude commands may be skills and go through unchanged. Unknown Codex and Duet commands stay in the composer.
-- **Files and media** groups session inputs and outputs. Attach a file reference with **paperclip → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window; choose Annotate there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
+- The **thumbnail stack** follows the files in the conversation. Attach a file reference with **paperclip → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window. Choose **Annotate** there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
 - **Automations** saves the current text prompt, destination and options for a local time, daily or on weekdays. initd must be open. It skips busy sessions and missed times. Unrestricted access is unavailable and scheduled Duets still need review.
 
 ## Background agents
@@ -173,7 +186,14 @@ On Windows, install Inno Setup 6.7 and put `ISCC.exe` on PATH or pass its path w
 
 The installer is `build/rust/initd-<version>-windows-<arch>-setup.exe`. The test uses a temporary folder, a unique Start shortcut and a separate uninstall entry.
 
-On macOS, `sh scripts/build.sh release` builds the portable app and `build/rust/initd-<version>-macos-<arch>-setup.zip`. Only `sh scripts/build.sh install` opens setup. To test the packaged app in a temporary directory, quit initd and run these commands from the repository root after building.
+On macOS, `sh scripts/build.sh release` builds the portable app and `build/rust/initd-<version>-macos-<arch>-setup.zip`. Only `sh scripts/build.sh install` opens setup. For a single installer that runs natively on both Apple Silicon and Intel, use the universal build.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+sh scripts/package-rust.sh mac-universal
+```
+
+To test the packaged app in a temporary directory, quit initd and run these commands from the repository root after building.
 
 ```sh
 INITD_VERSION=$(plutil -extract CFBundleShortVersionString raw -o - "build/rust/initd Setup.app/Contents/Info.plist") \

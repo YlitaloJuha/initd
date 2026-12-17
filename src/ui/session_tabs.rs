@@ -60,7 +60,7 @@ impl App {
         let mut new = false;
         egui::TopBottomPanel::top("session tabs")
             .exact_height(36.)
-            .frame(Frame::new().fill(BAR))
+            .frame(Frame::new())
             .show_separator_line(false)
             .show(ctx, |ui| {
                 let r = ui.max_rect();
@@ -75,7 +75,15 @@ impl App {
                     } else {
                         6.
                     });
-                    let space = ui.available_width() - 88.;
+                    let branch = self
+                        .current_branch()
+                        .map(|name| (name, chrome::short(name, 19)));
+                    // Keep the new-tab button and a draggable gap available
+                    // even when the session tabs overflow.
+                    let branch_width = branch
+                        .as_ref()
+                        .map_or(0., |(_, text)| 42. + 7.6 * text.chars().count() as f32);
+                    let space = ui.available_width() - 88. - branch_width;
                     let width = ((space - 4.) / self.desk.open_tabs.len().max(1) as f32 - 2.)
                         .clamp(142., 218.);
                     ScrollArea::horizontal()
@@ -100,7 +108,7 @@ impl App {
                                     }
                                     let (area, _) =
                                         ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
-                                    let r = Rect::from_min_max(area.min + vec2(0., 4.), area.max);
+                                    let r = area.shrink2(vec2(0., 3.));
                                     let id = ui.id().with(("session", &s.id));
                                     let mut target = r;
                                     target.max.x -= 27.;
@@ -119,7 +127,8 @@ impl App {
                                     }
                                     if ui.is_rect_visible(r) {
                                         let p = ui.painter_at(r);
-                                        let color = if active { FG } else { MUTED };
+                                        let color =
+                                            if active { colors().fg } else { colors().muted };
                                         if active
                                             || tab.hovered()
                                             || tab.has_focus()
@@ -127,19 +136,18 @@ impl App {
                                         {
                                             p.rect_filled(
                                                 r,
-                                                egui::CornerRadius {
-                                                    nw: 7,
-                                                    ne: 7,
-                                                    sw: 0,
-                                                    se: 0,
+                                                10.,
+                                                if active {
+                                                    colors().bar.gamma_multiply(0.82)
+                                                } else {
+                                                    colors().select.gamma_multiply(0.6)
                                                 },
-                                                if active { CANVAS } else { SELECT },
                                             );
                                         } else {
                                             p.vline(
                                                 r.right() - 1.,
                                                 (r.top() + 7.)..=(r.bottom() - 7.),
-                                                Stroke::new(1_f32, BORDER),
+                                                Stroke::new(1_f32, colors().border),
                                             );
                                         }
                                         let icon = if s.folders.is_empty() {
@@ -151,7 +159,11 @@ impl App {
                                             &p,
                                             r.left_center() + vec2(17., 0.),
                                             15.,
-                                            if active { BLUE } else { MUTED },
+                                            if active {
+                                                colors().blue
+                                            } else {
+                                                colors().muted
+                                            },
                                         );
                                         let mut label = target;
                                         label.min.x += 31.;
@@ -169,9 +181,9 @@ impl App {
                                                 if self.jobs.contains_key(&i)
                                                     || s.background.contains(&true)
                                                 {
-                                                    GOOD
+                                                    colors().good
                                                 } else {
-                                                    WARN
+                                                    colors().warn
                                                 },
                                             );
                                             label.max.x -= 9.;
@@ -191,7 +203,7 @@ impl App {
                                             color,
                                         );
                                         if dismiss.hovered() || dismiss.has_focus() {
-                                            p.rect_filled(x, 4., BORDER);
+                                            p.rect_filled(x, 4., colors().border);
                                         }
                                         Icon::Close.draw(&p, x.center(), 13., color);
                                     }
@@ -234,6 +246,24 @@ impl App {
                         hints::badge(ctx, plus.rect.right_bottom() - vec2(1., 3.), "N");
                     }
                     new = plus.clicked();
+                    if let Some((name, text)) = branch {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(10.);
+                            if chrome::control(
+                                ui,
+                                Some(Icon::Branch),
+                                &text,
+                                colors().muted,
+                                false,
+                                FontId::monospace(11.5),
+                            )
+                            .on_hover_text(format!("{name}\nCopy branch name"))
+                            .clicked()
+                            {
+                                ctx.copy_text(name.to_owned());
+                            }
+                        });
+                    }
                 });
             });
         if new {

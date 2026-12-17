@@ -49,18 +49,21 @@ impl App {
             self.dialog == Dialog::None && self.paint.editor.is_none(),
             keys,
         );
+        frame_glow(ctx, &self.desk);
         self.session_tabs(ctx);
-        self.toolbar(ctx);
         self.status(ctx);
         if !self.notice.is_empty() {
             egui::TopBottomPanel::bottom("notice")
-                .frame(Frame::new().fill(BAR).inner_margin(8))
+                .frame(Frame::new().fill(colors().bar).inner_margin(8))
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button("Dismiss").clicked() {
                             self.notice.clear();
                         }
-                        ui.colored_label(WARN, self.notice.chars().take(500).collect::<String>());
+                        ui.colored_label(
+                            colors().warn,
+                            self.notice.chars().take(500).collect::<String>(),
+                        );
                     });
                 });
         }
@@ -96,7 +99,7 @@ impl App {
                 .default_width(264.)
                 .frame(
                     Frame::new()
-                        .fill(CANVAS)
+                        .fill(colors().canvas)
                         .inner_margin(egui::Margin::symmetric(5, 0)),
                 )
                 .show(ctx, |ui| self.sidebar(ui, ctx));
@@ -112,16 +115,17 @@ impl App {
                 egui::SidePanel::right("chat")
                     .width_range(335.0..=(room - 290.).max(335.))
                     .default_width(width)
-                    .frame(Frame::new().fill(CANVAS))
-                    .show(ctx, |ui| self.chat(ui, ctx, sidebar));
+                    .frame(chat_frame())
+                    .show_separator_line(false)
+                    .show(ctx, |ui| self.chat(ui, ctx));
             }
             egui::CentralPanel::default()
-                .frame(Frame::new().fill(CANVAS))
+                .frame(Frame::new().fill(colors().canvas))
                 .show(ctx, |ui| self.editor(ui, keys));
         } else {
             egui::CentralPanel::default()
-                .frame(Frame::new().fill(CANVAS))
-                .show(ctx, |ui| self.chat(ui, ctx, sidebar));
+                .frame(chat_frame())
+                .show(ctx, |ui| self.chat(ui, ctx));
         }
     }
     fn toggle_workspace(&mut self, ctx: &Context) {
@@ -218,7 +222,6 @@ impl App {
             Tab::Files => "Files",
             Tab::Changes => "Git changes",
             Tab::Agents => "Agents",
-            Tab::Media => "Files and media",
         };
         let project_view = matches!(self.tab, Tab::Files | Tab::Changes);
         let empty = self.desk.session().folders.is_empty();
@@ -341,19 +344,19 @@ impl App {
                             .session_jobs(i)
                             .any(|job| job.sides.iter().any(|side| !side.requests.is_empty()))
                         {
-                            ("Needs you", WARN)
+                            ("Needs you", colors().warn)
                         } else if let Some(job) = self.jobs.get(&i) {
                             if job.review.is_some() {
-                                ("Review", WARN)
+                                ("Review", colors().warn)
                             } else {
-                                ("Working", GOOD)
+                                ("Working", colors().good)
                             }
                         } else if s.background.contains(&true) {
-                            ("Background", GOOD)
+                            ("Background", colors().good)
                         } else if s.paused {
-                            ("Paused", MUTED)
+                            ("Paused", colors().muted)
                         } else {
-                            (s.order.route.name(), MUTED)
+                            (s.order.route.name(), colors().muted)
                         };
                         let names = match s.folders.as_slice() {
                             [] => "No folders".into(),
@@ -383,7 +386,15 @@ impl App {
                         if ui.is_rect_visible(r) {
                             let p = ui.painter();
                             if selected || response.hovered() || response.has_focus() {
-                                p.rect_filled(r, 7., if selected { SELECT } else { HOVER });
+                                p.rect_filled(
+                                    r,
+                                    7.,
+                                    if selected {
+                                        colors().select
+                                    } else {
+                                        colors().hover
+                                    },
+                                );
                             }
                             let mut top = r.shrink2(vec2(8., 5.));
                             let mut bottom = top;
@@ -398,8 +409,12 @@ impl App {
                                 status_ink,
                             );
                             top.max.x = badge.left() - 8.;
-                            chrome::line(p, top, s.name(), FontId::new(13., bold()), FG);
-                            let ink = if selected { BLUE } else { MUTED };
+                            chrome::line(p, top, s.name(), FontId::new(13., bold()), colors().fg);
+                            let ink = if selected {
+                                colors().blue
+                            } else {
+                                colors().muted
+                            };
                             Icon::Folder.draw(p, bottom.left_center() + vec2(6., 0.), 13., ink);
                             bottom.min.x += 17.;
                             if s.folders.len() > 1 {
@@ -409,7 +424,7 @@ impl App {
                                     Align2::RIGHT_CENTER,
                                     count,
                                     small,
-                                    MUTED,
+                                    colors().muted,
                                 );
                                 bottom.max.x = badge.left() - 8.;
                             }
@@ -447,7 +462,7 @@ impl App {
                         tree.folder(ui, dir, 0);
                     } else if let Some(repo) = ws.repos.iter().find(|r| r.root == *dir) {
                         if let Some(msg) = &repo.error {
-                            ui.colored_label(WARN, msg);
+                            ui.colored_label(colors().warn, msg);
                         } else if repo.changes.count == 0 {
                             ui.label(label("Working tree clean"));
                         } else {
@@ -458,60 +473,6 @@ impl App {
                     }
                 }
                 Tab::Agents => switch = self.agents(ui, index),
-                Tab::Media => {
-                    let s = self.desk.session();
-                    let draft = s.draft.inputs();
-                    if !draft.is_empty() {
-                        egui::CollapsingHeader::new(format!("Draft   {}", draft.len()))
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                for path in &draft {
-                                    if ui
-                                        .button(file_name(path))
-                                        .on_hover_text(path.display().to_string())
-                                        .clicked()
-                                    {
-                                        open = Some(path.clone());
-                                    }
-                                }
-                            });
-                    }
-                    for input in [true, false] {
-                        let files = s
-                            .history
-                            .iter()
-                            .filter(|e| e.input == input)
-                            .rev()
-                            .flat_map(|e| &e.files)
-                            .collect::<Vec<_>>();
-                        let heading = if input { "Input" } else { "Output" };
-                        egui::CollapsingHeader::new(format!("{heading}   {}", files.len()))
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                if files.is_empty() {
-                                    ui.label(label("No files yet."));
-                                }
-                                for path in files {
-                                    let name = file_name(path);
-                                    let display = if path.starts_with(&self.store.media) {
-                                        format!(
-                                            "Image · {}",
-                                            name.chars().take(8).collect::<String>()
-                                        )
-                                    } else {
-                                        name
-                                    };
-                                    if ui
-                                        .button(display)
-                                        .on_hover_text(path.display().to_string())
-                                        .clicked()
-                                    {
-                                        open = Some(path.clone());
-                                    }
-                                }
-                            });
-                    }
-                }
             });
         if let Some(i) = switch {
             self.activate(ctx, i);
@@ -595,7 +556,10 @@ fn workspace_root(
         ui.label(label("Reading folders…"));
     }
     if ws.truncated {
-        ui.colored_label(WARN, "Partial scan. Open a smaller folder to see more.");
+        ui.colored_label(
+            colors().warn,
+            "Partial scan. Open a smaller folder to see more.",
+        );
     }
     let roots = ws.tabs();
     if roots.is_empty() {
@@ -648,20 +612,24 @@ fn workspace_root(
                         state.repo = i;
                     }
                     let active = state.repo == i;
-                    let color = if active { FG } else { MUTED };
+                    let color = if active { colors().fg } else { colors().muted };
                     let p = ui.painter();
                     if active || resp.hovered() || resp.has_focus() {
                         p.rect_filled(
                             r.shrink2(vec2(0., 1.)),
                             4.,
-                            if active { SELECT } else { HOVER },
+                            if active {
+                                colors().select
+                            } else {
+                                colors().hover
+                            },
                         );
                     }
                     if active {
                         p.rect_filled(
                             Rect::from_min_size(r.min + vec2(0., 4.), vec2(2., 17.)),
                             1.,
-                            ACCENT,
+                            colors().accent,
                         );
                     }
                     Icon::Folder.draw(p, r.left_center() + vec2(16., 0.), 15., color);
@@ -672,13 +640,17 @@ fn workspace_root(
                         );
                         let dismiss = ui.interact(close, resp.id.with("remove"), Sense::click());
                         if dismiss.hovered() || dismiss.has_focus() {
-                            p.rect_filled(close, 4., BORDER);
+                            p.rect_filled(close, 4., colors().border);
                         }
                         Icon::Close.draw(
                             p,
                             close.center(),
                             12.,
-                            if dismiss.hovered() { FG } else { FAINT },
+                            if dismiss.hovered() {
+                                colors().fg
+                            } else {
+                                colors().faint
+                            },
                         );
                         if art::named(dismiss, "Remove folder from this session").clicked() {
                             *remove = Some(dir.clone());
@@ -752,8 +724,11 @@ impl Tree<'_> {
             if let Some(guide) = self.item(ui, path, depth, node.folder, false, state) {
                 let top = ui.cursor().min.y;
                 self.folder(ui, path, depth + 1);
-                ui.painter()
-                    .vline(guide, top..=ui.cursor().min.y, Stroke::new(1_f32, BORDER));
+                ui.painter().vline(
+                    guide,
+                    top..=ui.cursor().min.y,
+                    Stroke::new(1_f32, colors().border),
+                );
             }
         }
         more_rows(ui, key, shown, nodes.len());
@@ -781,8 +756,11 @@ impl Tree<'_> {
             ) {
                 let top = ui.cursor().min.y;
                 self.changed(ui, child, root, &path, depth + 1);
-                ui.painter()
-                    .vline(guide, top..=ui.cursor().min.y, Stroke::new(1_f32, BORDER));
+                ui.painter().vline(
+                    guide,
+                    top..=ui.cursor().min.y,
+                    Stroke::new(1_f32, colors().border),
+                );
             }
         }
         for (name, status) in changes
@@ -820,30 +798,43 @@ impl Tree<'_> {
         if ui.is_rect_visible(r) {
             let p = ui.painter();
             if active || resp.hovered() || resp.has_focus() {
-                p.rect_filled(r, 6., if active { SELECT } else { HOVER });
+                p.rect_filled(
+                    r,
+                    6.,
+                    if active {
+                        colors().select
+                    } else {
+                        colors().hover
+                    },
+                );
                 if active || resp.has_focus() {
-                    p.rect_stroke(r, 6., Stroke::new(1_f32, ACCENT), StrokeKind::Inside);
+                    p.rect_stroke(
+                        r,
+                        6.,
+                        Stroke::new(1_f32, colors().accent),
+                        StrokeKind::Inside,
+                    );
                 }
             }
             let base = r.left_center() + vec2(x, 0.);
             let repo = self.ws.repo_for(path);
 
             let ink = match state {
-                _ if folder => FG,
-                _ if deleted => RED,
-                Some("??" | "A") => GOOD,
+                _ if folder => colors().fg,
+                _ if deleted => colors().red,
+                Some("??" | "A") => colors().good,
 
-                Some("•") | None => FG,
-                _ => WARN,
+                Some("•") | None => colors().fg,
+                _ => colors().warn,
             };
             if folder {
                 (if expanded { Icon::Down } else { Icon::Right }).draw(
                     p,
                     base + vec2(8., 0.),
                     12.,
-                    MUTED,
+                    colors().muted,
                 );
-                Icon::Folder.draw(p, base + vec2(23., 0.), 15., MUTED);
+                Icon::Folder.draw(p, base + vec2(23., 0.), 15., colors().muted);
             } else {
                 art::file_icon(p, base + vec2(23., 0.), path);
             }
@@ -864,7 +855,7 @@ impl Tree<'_> {
             );
             if let Some(state) = state {
                 if state == "•" {
-                    p.circle_filled(r.right_center() - vec2(10., 0.), 2.7, WARN);
+                    p.circle_filled(r.right_center() - vec2(10., 0.), 2.7, colors().warn);
                 } else {
                     p.text(
                         r.right_center() - vec2(7., 0.),

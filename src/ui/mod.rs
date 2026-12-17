@@ -13,7 +13,9 @@ mod history;
 use hints::KeyHint;
 mod paint;
 mod panels;
+mod preferences;
 mod session_tabs;
+mod stacks;
 mod stats;
 mod suggest;
 #[cfg(any(windows, target_os = "macos"))]
@@ -76,13 +78,14 @@ enum Tab {
     Changes,
     Sessions,
     Agents,
-    Media,
 }
 #[derive(Clone, PartialEq, Eq)]
 enum Dialog {
     None,
     Palette,
     Macro(Provider, String),
+    Appearance,
+    Stack,
     Setup,
     Stats,
     Commit,
@@ -196,6 +199,8 @@ pub struct App {
     macro_form: MacroForm,
     dialog: Dialog,
     paint: paint::Images,
+    stacks: stacks::Stacks,
+    theme_editor: preferences::ThemeEditor,
     notice: String,
     save_at: Option<Instant>,
     tick: i64,
@@ -211,6 +216,13 @@ pub struct App {
 impl App {
     pub fn new(store: Store, mut desk: Desk) -> Self {
         desk.show_session(desk.active);
+        desk.appearance.chat_size = desk.appearance.chat_size.clamp(11, 24);
+        desk.appearance.code_size = desk.appearance.code_size.clamp(10, 22);
+        desk.appearance.width = desk.appearance.width.clamp(640, 1160);
+        desk.appearance.glow = desk.appearance.glow.min(140);
+        if desk.appearance.theme >= theme::PRESETS.len() + desk.themes.len() {
+            desk.appearance.theme = 0;
+        }
         let (tx, rx) = mpsc::channel();
         Self {
             #[cfg(any(windows, target_os = "macos"))]
@@ -240,6 +252,8 @@ impl App {
             },
             dialog: Dialog::None,
             paint: Default::default(),
+            stacks: Default::default(),
+            theme_editor: Default::default(),
             notice: String::new(),
             save_at: None,
             tick: 0,
@@ -744,7 +758,7 @@ impl App {
             }
         }
     }
-    fn queue(&mut self, ctx: &Context) -> Result<()> {
+    fn submit(&mut self, ctx: &Context, enqueue: bool) -> Result<()> {
         let s = self.desk.session();
         let mut order = s.order.clone();
         if let Route::Single(p) = order.route {
@@ -829,6 +843,7 @@ impl App {
             action => {
                 self.desk.session_mut().draft.text.clear();
                 match action {
+                    Command::Settings => self.dialog = Dialog::Appearance,
                     Command::Providers => self.dialog = Dialog::Setup,
                     Command::Stats | Command::Limits => {
                         self.stats.section = if action == Command::Limits {
@@ -855,8 +870,20 @@ impl App {
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
         }
-        self.desk.session_mut().push(pending)?;
-        self.desk.session_mut().draft = Draft::default();
+        let idle = !self.jobs.contains_key(&self.desk.active)
+            && s.queue.is_empty()
+            && !s.interrupted
+            && !s.paused;
+        let s = self.desk.session_mut();
+        s.push(pending)?;
+        if enqueue && idle {
+            s.staged = true;
+        } else if !enqueue && s.staged && !s.paused {
+            // Send now, followed by the prompts staged with Ctrl+Enter.
+            s.queue.rotate_right(1);
+            s.staged = false;
+        }
+        s.draft = Draft::default();
         self.focus_prompt = true;
         self.notice.clear();
         ctx.request_repaint();
@@ -959,7 +986,7 @@ impl App {
                 }
                 continue;
             }
-            if closing || s.paused || s.interrupted || self.waiting_for_background(i) {
+            if closing || s.paused || s.staged || s.interrupted || self.waiting_for_background(i) {
                 continue;
             }
             let s = &mut self.desk.sessions[i];
@@ -1115,6 +1142,7 @@ impl App {
         );
     }
     fn render(&mut self, ctx: &Context) {
+        theme::apply(ctx, &self.desk.appearance, &self.desk.themes);
         if self.ready_to_close {
             return;
         }

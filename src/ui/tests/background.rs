@@ -7,7 +7,7 @@ fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str) -> Result<
     let s = app.desk.session_mut();
     s.order.route = Route::Single(provider);
     s.draft.text = text.into();
-    app.queue(ctx)?;
+    app.submit(ctx, false)?;
     app.dispatch(ctx);
     Ok(())
 }
@@ -77,7 +77,7 @@ fn queued_follow_up_uses_the_same_process_after_switching_sessions() -> Result<(
 }
 
 #[test]
-fn queue_all_reuses_a_background_session_with_one_opt_in_macro() -> Result<()> {
+fn separate_turns_reuse_a_background_session_with_their_own_macro() -> Result<()> {
     for p in BOTH {
         let f = Fixture::new()?;
         let (_dir, mut app, ctx) = app()?;
@@ -91,21 +91,22 @@ fn queue_all_reuses_a_background_session_with_one_opt_in_macro() -> Result<()> {
         let s = app.desk.session_mut();
         s.folders = vec![f.root.clone()];
         s.order.profiles[i].model = "fixture".into();
-        s.together = true;
         send(&mut app, &ctx, p, "bg-batch")?;
         app.desk.session_mut().order.profiles[i].steering = "Stay brief.".into();
         for text in ["First.", "Second."] {
             app.desk.session_mut().draft.text = text.into();
-            app.queue(&ctx)?;
+            app.submit(&ctx, false)?;
         }
         app.desk.session_mut().order.profiles[i].steering.clear();
         until(&mut app, &ctx, idle);
         let s = app.desk.session();
         assert!(!s.paused && s.history.iter().all(|e| !e.failed));
-        assert_eq!(s.history[2].body, "First.\n\nSecond.");
+        assert_eq!(s.history[2].body, "First.");
+        assert_eq!(s.history[4].body, "Second.");
+        assert_eq!(s.history[4].macros, [(p, "Stay brief.".to_owned())]);
         assert_eq!(s.history[2].macros, [(p, "Stay brief.".to_owned())]);
         assert_eq!(s.history[3].body, "Same conversation.");
-        assert_eq!(s.ledger.records.len(), 3);
+        assert_eq!(s.ledger.records.len(), 4);
     }
     Ok(())
 }
@@ -214,7 +215,7 @@ fn simultaneous_background_providers_only_stop_the_selected_session() -> Result<
     assert_eq!(app.desk.session().background, [false, true]);
     app.dialog = Dialog::Closing;
     app.desk.session_mut().draft.text = "Wait until I return.".into();
-    app.queue(&ctx)?;
+    app.submit(&ctx, false)?;
     render(&mut app, &ctx, size, 1.);
     let out = render(&mut app, &ctx, size, 1.3);
     click(

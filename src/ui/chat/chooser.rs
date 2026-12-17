@@ -5,8 +5,8 @@ fn popover(ui: &Ui) -> Frame {
     Frame::popup(ui.style())
         .corner_radius(13)
         .inner_margin(10)
-        .stroke(Stroke::new(1_f32, BORDER))
-        .fill(Color32::from_rgb(19, 19, 21))
+        .stroke(Stroke::new(1_f32, colors().border))
+        .fill(colors().bar)
 }
 
 fn mode(id: &str) -> (Icon, &'static str) {
@@ -60,7 +60,11 @@ pub(super) fn permissions(
         .unwrap_or(0);
     let (id, name) = modes[current];
     let icon = mode(id).0;
-    let ink = if profile.unrestricted() { WARN } else { MUTED };
+    let ink = if profile.unrestricted() {
+        colors().warn
+    } else {
+        colors().muted
+    };
     let button = if full {
         chrome::control(
             ui,
@@ -78,7 +82,7 @@ pub(super) fn permissions(
     } else {
         let r = icon.button(ui, 28., false, &format!("Permissions · {name}"));
         if profile.unrestricted() {
-            icon.draw(ui.painter(), r.rect.center(), 16., WARN);
+            icon.draw(ui.painter(), r.rect.center(), 16., colors().warn);
         }
         r
     };
@@ -92,7 +96,7 @@ pub(super) fn permissions(
             let mut show = current;
             let mut chosen = None;
             Frame::new()
-                .fill(SELECT)
+                .fill(colors().select)
                 .corner_radius(9)
                 .inner_margin(3)
                 .show(ui, |ui| {
@@ -110,9 +114,9 @@ pub(super) fn permissions(
                                     r,
                                     7.,
                                     if i == current {
-                                        Color32::from_gray(62)
+                                        colors().text_select
                                     } else {
-                                        BORDER
+                                        colors().border
                                     },
                                 );
                             }
@@ -121,9 +125,9 @@ pub(super) fn permissions(
                                 r.center(),
                                 17.,
                                 if i == current || resp.hovered() {
-                                    FG
+                                    colors().fg
                                 } else {
-                                    MUTED
+                                    colors().muted
                                 },
                             );
                             if art::named(resp, title).clicked() {
@@ -138,13 +142,16 @@ pub(super) fn permissions(
                 RichText::new(name)
                     .size(15.)
                     .color(if mode(id).0 == Icon::Unlocked {
-                        WARN
+                        colors().warn
                     } else {
-                        FG
+                        colors().fg
                     }),
             );
             ui.allocate_ui(vec2(296., 35.), |ui| {
-                ui.add(egui::Label::new(RichText::new(mode(id).1).size(13.).color(MUTED)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(mode(id).1).size(13.).color(colors().muted))
+                        .wrap(),
+                );
             });
             if let Some(id) = chosen {
                 if matches!(id, "danger-full-access" | "bypassPermissions") {
@@ -155,6 +162,46 @@ pub(super) fn permissions(
                 ui.close();
             }
         });
+}
+
+/// A selectable row with a provider mark. Without a width it fits its text, as a tab.
+fn choice(
+    ui: &mut Ui,
+    (icon, ink): (Icon, Color32),
+    text: &str,
+    selected: bool,
+    width: Option<f32>,
+) -> Response {
+    let font = FontId::proportional(13.5);
+    let width = width.unwrap_or_else(|| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), colors().fg)
+            .size()
+            .x
+            + 36.
+    });
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 26.), egui::Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    if selected || hot {
+        let fill = if selected {
+            ui.visuals().selection.bg_fill
+        } else {
+            colors().select
+        };
+        ui.painter().rect_filled(r, 5., fill);
+    }
+    icon.draw(ui.painter(), r.left_center() + vec2(14., 0.), 14., ink);
+    chrome::line(
+        ui.painter(),
+        egui::Rect::from_min_max(r.min + vec2(28., 0.), r.max - vec2(6., 0.)),
+        text,
+        font,
+        colors().fg,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
+    });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[derive(Default, Clone)]
@@ -201,10 +248,11 @@ impl Picker<'_> {
         };
         let mut name = caption.clone();
         let font = FontId::proportional(13.5);
-        let max = (available - 30.).max(40.);
+        let mark = Icon::route(self.order.route);
+        let max = (available - 49.).max(40.);
         while ui
             .painter()
-            .layout_no_wrap(name.clone(), font.clone(), FG)
+            .layout_no_wrap(name.clone(), font.clone(), colors().fg)
             .size()
             .x
             > max
@@ -212,10 +260,11 @@ impl Picker<'_> {
         {
             name = chrome::short(&name, name.chars().count() - 1);
         }
-        let button = chrome::control(ui, None, &name, FG, true, font).on_hover_text(format!(
-            "{} · {caption}\nModel and reasoning",
-            self.order.route.name()
-        ));
+        let button =
+            chrome::tinted(ui, Some(mark), &name, colors().fg, true, font).on_hover_text(format!(
+                "{} · {caption}\nModel and reasoning",
+                self.order.route.name()
+            ));
         let mut changed = false;
         let id = button.id.with("filter");
         let mut filter = if button.clicked() {
@@ -237,10 +286,9 @@ impl Picker<'_> {
                         Route::Single(Provider::Codex),
                         Route::Duet,
                     ] {
-                        if ui
-                            .selectable_value(&mut self.order.route, route, route.name())
-                            .changed()
-                        {
+                        let on = self.order.route == route;
+                        if choice(ui, Icon::route(route), route.name(), on, None).clicked() && !on {
+                            self.order.route = route;
                             filter = Filter::default();
                         }
                     }
@@ -259,7 +307,11 @@ impl Picker<'_> {
                         ui.horizontal(|ui| {
                             ui.label(label("Configure"));
                             for p in BOTH {
-                                ui.selectable_value(&mut filter.side, p as usize, p.name());
+                                let on = filter.side == p as usize;
+                                let mark = Icon::route(Route::Single(p));
+                                if choice(ui, mark, p.name(), on, None).clicked() {
+                                    filter.side = p as usize;
+                                }
                             }
                         });
                         BOTH[filter.side]
@@ -269,6 +321,7 @@ impl Picker<'_> {
                 let info = &self.info[i];
                 let profile = &mut self.order.profiles[i];
                 let stars = &mut self.stars[i];
+                let mark = Icon::route(Route::Single(p));
                 ui.separator();
                 ui.add(
                     TextEdit::singleline(&mut filter.query)
@@ -293,16 +346,20 @@ impl Picker<'_> {
                                 .max_height(height)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    let row = (ui.available_width() - 35.).max(45.);
                                     if query.is_empty()
                                         && !filter.starred
-                                        && ui
-                                            .selectable_value(
-                                                &mut profile.model,
-                                                String::new(),
-                                                "CLI default",
-                                            )
-                                            .changed()
+                                        && choice(
+                                            ui,
+                                            mark,
+                                            "CLI default",
+                                            profile.model.is_empty(),
+                                            Some(row),
+                                        )
+                                        .clicked()
+                                        && !profile.model.is_empty()
                                     {
+                                        profile.model.clear();
                                         profile.model_changed();
                                     }
                                     let mut found = false;
@@ -316,16 +373,8 @@ impl Picker<'_> {
                                         }
                                         found = true;
                                         ui.horizontal(|ui| {
-                                            let width = (ui.available_width() - 35.).max(45.);
-                                            if ui
-                                                .add_sized(
-                                                    [width, 26.],
-                                                    Button::selectable(
-                                                        profile.model == m.id,
-                                                        &m.name,
-                                                    )
-                                                    .truncate(),
-                                                )
+                                            let on = profile.model == m.id;
+                                            if choice(ui, mark, &m.name, on, Some(row))
                                                 .on_hover_text(&m.id)
                                                 .clicked()
                                                 && profile.model != m.id
@@ -344,7 +393,7 @@ impl Picker<'_> {
                                                     ui.painter(),
                                                     star.rect.center(),
                                                     14.,
-                                                    WARN,
+                                                    colors().warn,
                                                 );
                                             }
                                             if star.clicked() {

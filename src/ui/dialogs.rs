@@ -5,9 +5,10 @@ impl App {
         let dialog = self.dialog.clone();
         let name = match &dialog {
             Dialog::None => return,
+            Dialog::Stack => return self.stack_dialog(ctx),
             Dialog::Palette => "Search everywhere",
             Dialog::Macro(_, _) => "Model macro",
-            Dialog::Setup => "Providers",
+            Dialog::Setup | Dialog::Appearance => "Settings",
             Dialog::Stats => "Usage",
             Dialog::Commit => "Commit details",
             Dialog::Schedule => "Automations",
@@ -38,6 +39,11 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.label(title(name));
+                    if matches!(dialog, Dialog::Appearance | Dialog::Setup) {
+                        ui.add_space(12.);
+                        ui.selectable_value(&mut self.dialog, Dialog::Appearance, "Appearance");
+                        ui.selectable_value(&mut self.dialog, Dialog::Setup, "Providers");
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui.button("Close").clicked();
                     });
@@ -48,7 +54,7 @@ impl App {
                 } else {
                     ScrollArea::vertical()
                         .max_height(ctx.content_rect().height() - 190.)
-                        .id_salt(name)
+                        .id_salt((name, dialog == Dialog::Appearance))
                         .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                 }
             });
@@ -61,9 +67,11 @@ impl App {
     fn dialog_content(&mut self, ui: &mut Ui, ctx: &Context, dialog: &Dialog) {
         match dialog {
             Dialog::None => {}
+            Dialog::Stack => unreachable!(),
             Dialog::Palette => self.palette(ui, ctx),
             Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
             Dialog::Setup => self.providers(ui, ctx),
+            Dialog::Appearance => self.appearance(ui, ctx),
             Dialog::Stats => self.usage(ui, ctx),
             Dialog::Commit => {
                 if let Some(commit) = &mut self.commit {
@@ -89,7 +97,7 @@ impl App {
                     ("/effort level", "Choose a reasoning effort, or default"),
                     ("/fast", "Turn Fast on or off"),
                     ("/exit", "Close this tab; the session stays under Sessions"),
-                    ("/settings", "Check providers"),
+                    ("/settings", "Appearance and providers"),
                     ("/usage", "Show token and cost statistics"),
                     ("/usage-limits", "Show subscription limits"),
                     ("/plugins", "Show the provider’s terminal instructions"),
@@ -157,7 +165,7 @@ impl App {
                 }
             }
             Dialog::Unsafe(p, mode) => {
-                ui.colored_label(WARN,format!("{} can change files outside your working folders and run commands without asking. Only use this in a trusted, isolated environment.",p.name()));
+                ui.colored_label(colors().warn,format!("{} can change files outside your working folders and run commands without asking. Only use this in a trusted, isolated environment.",p.name()));
                 ui.label("Duet and scheduled prompts cannot use this permission.");
                 if ui.button("Allow in this session").clicked() {
                     self.desk.session_mut().order.profiles[*p as usize].mode = mode.clone();
@@ -272,7 +280,7 @@ impl App {
         );
         let valid = !self.macro_form.text.trim_start().starts_with('/');
         if !valid {
-            ui.colored_label(WARN, "Use text instead of a slash command.");
+            ui.colored_label(colors().warn, "Use text instead of a slash command.");
         }
         ui.checkbox(
             &mut self.macro_form.enabled,
@@ -314,6 +322,50 @@ impl App {
         });
     }
 
+    fn appearance(&mut self, ui: &mut Ui, ctx: &Context) {
+        let before = self.desk.appearance;
+        let changed = self.theme_choices(ui);
+        let prefs = &mut self.desk.appearance;
+        ui.add_space(4.);
+        egui::Grid::new("text sizes")
+            .spacing([18., 10.])
+            .show(ui, |ui| {
+                ui.label("Chat text");
+                ui.add(egui::Slider::new(&mut prefs.chat_size, 11..=24).suffix(" px"));
+                ui.end_row();
+                ui.label("Code and editor");
+                ui.add(egui::Slider::new(&mut prefs.code_size, 10..=22).suffix(" px"));
+                ui.end_row();
+                ui.label("Chat width");
+                ui.add(
+                    egui::Slider::new(&mut prefs.width, 640..=1160)
+                        .step_by(20.)
+                        .suffix(" px"),
+                );
+                ui.end_row();
+            });
+        ui.add_space(5.);
+        ui.label(RichText::new("In chat").family(bold()));
+        ui.checkbox(&mut prefs.thumbnails, "Show thumbnail stack");
+        ui.checkbox(&mut prefs.agents, "Show agent stack");
+        ui.label(label(
+            "Use the counts in the chat header to toggle either stack.",
+        ));
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Restore defaults").clicked() {
+                *prefs = Default::default();
+            }
+            ui.label(label(format!("initd {}", env!("CARGO_PKG_VERSION"))));
+        });
+        ui.collapsing("JetBrains Mono license", |ui| {
+            ui.add(egui::Label::new(label(include_str!("../../assets/fonts/OFL.txt"))).wrap());
+        });
+        if changed || before != *prefs {
+            self.changed(ctx);
+        }
+    }
+
     fn providers(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.label(label(
             "Installed CLI versions are compared with the latest releases on npm.",
@@ -346,11 +398,11 @@ impl App {
                     } else if checking {
                         ui.label("Checking…");
                     } else if !installed {
-                        ui.colored_label(WARN, "Not found");
+                        ui.colored_label(colors().warn, "Not found");
                     } else if info.signed_in {
-                        ui.colored_label(GOOD, "Signed in");
+                        ui.colored_label(colors().good, "Signed in");
                     } else {
-                        ui.colored_label(WARN, "Check sign-in");
+                        ui.colored_label(colors().warn, "Check sign-in");
                     }
                 });
                 if installed {
@@ -364,14 +416,21 @@ impl App {
                         if fetching {
                             ui.label(label("Checking for updates…"));
                         } else if let VersionCheck::Failed(error) = versions {
-                            ui.colored_label(WARN, "Couldn’t check for updates. Try again.")
-                                .on_hover_text(error);
+                            ui.colored_label(
+                                colors().warn,
+                                "Couldn’t check for updates. Try again.",
+                            )
+                            .on_hover_text(error);
                         } else if versions.fresh() && !checking {
                             let (color, status) = match tags.compare_installed(&info.version) {
-                                Some(std::cmp::Ordering::Less) => (BLUE, "Update available"),
-                                Some(std::cmp::Ordering::Equal) => (GOOD, "Up to date"),
-                                Some(std::cmp::Ordering::Greater) => (GOOD, "Ahead of latest"),
-                                None => (WARN, "Can’t compare versions"),
+                                Some(std::cmp::Ordering::Less) => {
+                                    (colors().blue, "Update available")
+                                }
+                                Some(std::cmp::Ordering::Equal) => (colors().good, "Up to date"),
+                                Some(std::cmp::Ordering::Greater) => {
+                                    (colors().good, "Ahead of latest")
+                                }
+                                None => (colors().warn, "Can’t compare versions"),
                             };
                             ui.horizontal_wrapped(|ui| {
                                 ui.colored_label(color, status);
@@ -406,7 +465,7 @@ impl App {
                     );
                 }
                 if !info.notice.is_empty() {
-                    ui.colored_label(WARN, &info.notice);
+                    ui.colored_label(colors().warn, &info.notice);
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -440,6 +499,8 @@ impl App {
         if ui.button("View provider releases").clicked() {
             self.dialog = Dialog::Updates;
         }
+        ui.separator();
+        self.provider_defaults(ui, ctx);
     }
 
     fn schedules(&mut self, ui: &mut Ui, ctx: &Context) {
@@ -500,7 +561,7 @@ impl App {
                 Ok(())
             })();
             if let Err(e) = &valid {
-                ui.colored_label(WARN, e.to_string());
+                ui.colored_label(colors().warn, e.to_string());
             }
             if ui
                 .add_enabled(valid.is_ok(), primary("Schedule draft"))
@@ -640,19 +701,19 @@ impl App {
         }
         for p in BOTH {
             if let VersionCheck::Failed(e) = &self.setup.versions[p as usize] {
-                ui.colored_label(WARN, format!("{} versions · {e}", p.name()));
+                ui.colored_label(colors().warn, format!("{} versions · {e}", p.name()));
             }
         }
         for s in &self.setup.updates_note {
             if !s.is_empty() {
-                ui.colored_label(WARN, s);
+                ui.colored_label(colors().warn, s);
             }
         }
         if !self.setup.pins_only && !self.setup.desktop_only && !self.desk.news.changes.is_empty() {
             ui.separator();
             ui.label(title("CLI changes"));
             for item in &self.desk.news.changes {
-                ui.colored_label(GOOD, item);
+                ui.colored_label(colors().good, item);
             }
         }
         let mut changed = false;
@@ -679,7 +740,7 @@ impl App {
                     item.date
                 )));
                 if item.unread {
-                    ui.colored_label(GOOD, "New");
+                    ui.colored_label(colors().good, "New");
                 }
             });
             if ui.hyperlink_to(&item.title, &item.url).clicked() {
@@ -754,7 +815,7 @@ impl App {
             }
         });
         if !view.notice.is_empty() {
-            ui.colored_label(WARN, &view.notice);
+            ui.colored_label(colors().warn, &view.notice);
         }
         if view.busy {
             Flick::busy(ui);

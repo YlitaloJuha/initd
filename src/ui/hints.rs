@@ -49,11 +49,11 @@ fn keycap(p: &egui::Painter, center: Pos2, key: &str, active: bool) {
     let (bg, rim, ink) = if active {
         (FILL, RIM, INK)
     } else {
-        (SURFACE, Color32::from_gray(69), MUTED)
+        (colors().surface, Color32::from_gray(69), colors().muted)
     };
     let text = p.layout_no_wrap(key.to_owned(), font, ink);
     let rect = Rect::from_center_size(center, vec2((text.size().x + 9.).max(17.), 16.));
-    p.rect_filled(rect.expand(1.), 5., CANVAS);
+    p.rect_filled(rect.expand(1.), 5., colors().canvas);
     p.rect(rect, 4., bg, Stroke::new(1_f32, rim), StrokeKind::Inside);
     p.galley(rect.center() - text.size() * 0.5, text, ink);
 }
@@ -118,7 +118,7 @@ pub(super) fn status(ui: &mut Ui) {
     let ink = if response.hovered() || current.visible {
         INK
     } else {
-        MUTED
+        colors().muted
     };
     let font = FontId::proportional(11.5);
     let start = r.left_center();

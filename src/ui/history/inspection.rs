@@ -21,7 +21,7 @@ impl<T: Send + 'static> Reading<T> {
                 ui.label(label("Reading commit…"));
             }
             Some(Err(message)) => {
-                ui.colored_label(WARN, message);
+                ui.colored_label(colors().warn, message);
             }
             Some(Ok(data)) => return Some(data),
         }
@@ -79,7 +79,7 @@ impl Inspection {
                     ui.label(&details.message);
                 }
                 if !c.refs.is_empty() {
-                    ui.colored_label(BLUE, c.refs.join("   ·   "));
+                    ui.colored_label(colors().blue, c.refs.join("   ·   "));
                 }
                 if c.parents.len() > 1 {
                     ui.label(label(format!(
@@ -98,7 +98,7 @@ impl Inspection {
         let mut files = area;
         files.max.x = split - 6.;
         ui.painter()
-            .vline(split, area.y_range(), Stroke::new(1_f32, BORDER));
+            .vline(split, area.y_range(), Stroke::new(1_f32, colors().border));
         let mut selected = self.patch.as_ref().map_or(0, |p| p.0);
         ui.scope_builder(egui::UiBuilder::new().max_rect(files), |ui| {
             ui.label(label(format!("Changed files   {}", details.files.len())));
@@ -120,13 +120,17 @@ impl Inspection {
                             ui.painter().rect_filled(
                                 r,
                                 4.,
-                                if selected == i { SELECT } else { HOVER },
+                                if selected == i {
+                                    colors().select
+                                } else {
+                                    colors().hover
+                                },
                             );
                         }
                         let color = match status.as_str() {
-                            "A" => GOOD,
-                            "D" => RED,
-                            _ => WARN,
+                            "A" => colors().good,
+                            "D" => colors().red,
+                            _ => colors().warn,
                         };
                         ui.painter().text(
                             r.left_center() + vec2(12., 0.),
@@ -138,7 +142,13 @@ impl Inspection {
                         let mut text = r;
                         text.min.x += 25.;
                         text.max.x -= 5.;
-                        chrome::line(ui.painter(), text, path, FontId::proportional(12.5), FG);
+                        chrome::line(
+                            ui.painter(),
+                            text,
+                            path,
+                            FontId::proportional(12.5),
+                            colors().fg,
+                        );
                     }
                 },
             );
@@ -174,11 +184,11 @@ impl Inspection {
                 .show_rows(ui, 18., lines.len(), |ui, rows| {
                     for line in &lines[rows] {
                         let ink = match line.as_bytes().first() {
-                            Some(b'+') => GOOD,
-                            Some(b'-') => RED,
-                            Some(b'@') => BLUE,
-                            Some(b' ') => FG,
-                            _ => MUTED,
+                            Some(b'+') => colors().good,
+                            Some(b'-') => colors().red,
+                            Some(b'@') => colors().blue,
+                            Some(b' ') => colors().fg,
+                            _ => colors().muted,
                         };
                         // Keep the original indentation on a common left margin.
                         ui.allocate_ui_with_layout(

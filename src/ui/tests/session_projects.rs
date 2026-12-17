@@ -205,7 +205,7 @@ fn top_tabs_switch_projects_and_reopen_closed_conversations() -> Result<()> {
     assert_eq!(app.desk.active, 0);
     app.show_tab(&ctx, Tab::Sessions);
     let out = render(&mut app, &ctx, size, 2.);
-    click(&mut app, &ctx, size, label_below(&out, "Build", 95.));
+    click(&mut app, &ctx, size, label_below(&out, "Build", 36.));
     assert_eq!(app.desk.open_tabs, [0, 1]);
     assert_eq!(app.desk.active, 1);
     Ok(())
@@ -235,10 +235,11 @@ fn chat_activity_controls_follow_active_session() -> Result<()> {
     let m = label_pos(&out, "3");
     assert!(a.x > 900. && m.x > a.x);
     let out = click(&mut app, &ctx, size, a);
-    assert!(app.tab == Tab::Agents && app.sidebar);
+    assert!(!app.desk.appearance.agents && app.tab == Tab::Files);
     let out = click(&mut app, &ctx, size, label_pos(&out, "3"));
-    assert!(app.tab == Tab::Media && app.sidebar);
-    label_pos(&out, "main.rs");
+    assert!(!app.desk.appearance.thumbnails && app.tab == Tab::Files);
+    click(&mut app, &ctx, size, label_pos(&out, "3"));
+    assert!(app.desk.appearance.thumbnails);
     app.new_chat(&ctx, false);
     let out = render(&mut app, &ctx, size, 1.);
     assert!(!out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.pos.x>900. && matches!(t.galley.text(),"2"|"3"))));

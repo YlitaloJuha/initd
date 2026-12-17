@@ -9,7 +9,7 @@ const COMMON: &[(&str, &str)] = &[
     ("/usage", "View usage"),
     ("/usage-limits", "Account limits"),
     ("/help", "All commands"),
-    ("/settings", "Providers"),
+    ("/settings", "Appearance and providers"),
     ("/exit", "Close tab"),
     ("/reset", "Clear context"),
     ("/resume", "Sessions"),
@@ -389,7 +389,7 @@ impl Suggestions {
                 Frame::popup(ui.style())
                     .corner_radius(12)
                     .inner_margin(8)
-                    .fill(BAR)
+                    .fill(colors().bar)
                     .show(ui, |ui| {
                         ui.set_width(width - 16.);
                         ui.spacing_mut().item_spacing.y = 2.;
@@ -430,7 +430,11 @@ impl Suggestions {
                                         ui.painter().rect_filled(
                                             r,
                                             6.,
-                                            if active { SELECT } else { SURFACE },
+                                            if active {
+                                                colors().select
+                                            } else {
+                                                colors().surface
+                                            },
                                         );
                                     }
                                     let text = chrome::short(
@@ -444,7 +448,7 @@ impl Suggestions {
                                             egui::Align2::LEFT_CENTER,
                                             text,
                                             egui::FontId::proportional(13.5),
-                                            FG,
+                                            colors().fg,
                                         );
                                     ui.painter().text(
                                         r.right_center() - egui::vec2(7., 0.),
@@ -454,7 +458,7 @@ impl Suggestions {
                                             if width > 350. { 27 } else { 14 },
                                         ),
                                         egui::FontId::proportional(11.5),
-                                        MUTED,
+                                        colors().muted,
                                     );
                                     if art::named(response, &item.value)
                                         .on_hover_text(&item.value)

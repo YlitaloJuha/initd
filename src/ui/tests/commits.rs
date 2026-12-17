@@ -188,7 +188,7 @@ fn repository_rows_open_an_inspectable_merge_and_file_diffs() -> Result<()> {
             .iter()
             .find_map(|s| match &s.shape {
                 egui::Shape::Text(t)
-                    if t.pos.x < 260. && t.pos.y > 95. && t.galley.text() == name =>
+                    if t.pos.x < 260. && t.pos.y > 36. && t.galley.text() == name =>
                 {
                     Some(t.pos + t.galley.size() * 0.5)
                 }

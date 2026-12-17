@@ -16,7 +16,7 @@ fn provider_request(
         "requests permission"
     };
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(WARN, format!("{} {title}", provider.name()));
+        ui.colored_label(colors().warn, format!("{} {title}", provider.name()));
         if count > 1 {
             ui.label(label(format!("1 of {count}")));
         }
@@ -62,9 +62,9 @@ fn provider_request(
                         };
                         if Frame::new()
                             .inner_margin(5)
-                            .fill(BAR)
+                            .fill(colors().bar)
                             .corner_radius(5)
-                            .stroke(Stroke::new(1_f32, EDGE))
+                            .stroke(Stroke::new(1_f32, colors().edge))
                             .show(ui, |ui| {
                                 ui.add(
                                     TextEdit::singleline(&mut q.other)
@@ -104,10 +104,6 @@ fn provider_request(
     .inner
 }
 
-fn picker(ui: &mut Ui, name: &str, color: Color32) -> Response {
-    chrome::control(ui, None, name, color, true, FontId::proportional(12.5))
-}
-
 fn macro_button(ui: &mut Ui, profile: &model::Profile, full: bool) -> bool {
     let active = !profile.steering.is_empty();
     let available = !profile.model.is_empty() && profile.model != "default";
@@ -123,11 +119,11 @@ fn macro_button(ui: &mut Ui, profile: &model::Profile, full: bool) -> bool {
             Some(Icon::Rules),
             name,
             if active {
-                BLUE
+                colors().blue
             } else if available {
-                MUTED
+                colors().muted
             } else {
-                FAINT
+                colors().faint
             },
             false,
             FontId::proportional(12.),
@@ -145,7 +141,11 @@ fn speed_button(ui: &mut Ui, profile: &mut model::Profile, info: &Installation, 
         .any(|m| m.id == profile.model && m.fast.is_some())
     {
         let hint = "Fast mode · Additional usage or charges may apply";
-        let color = if profile.fast { WARN } else { MUTED };
+        let color = if profile.fast {
+            colors().warn
+        } else {
+            colors().muted
+        };
         let resp = if full {
             chrome::control(
                 ui,
@@ -159,7 +159,7 @@ fn speed_button(ui: &mut Ui, profile: &mut model::Profile, info: &Installation, 
         } else {
             let r = Icon::Speed.button(ui, 22., profile.fast, hint);
             if profile.fast {
-                Icon::Speed.draw(ui.painter(), r.rect.center(), 14., WARN);
+                Icon::Speed.draw(ui.painter(), r.rect.center(), 14., colors().warn);
             }
             r
         };
@@ -178,13 +178,20 @@ fn context_button(ui: &mut Ui, u: &model::Usage) -> Response {
         egui::Sense::click(),
     );
     if resp.hovered() {
-        ui.painter().rect_filled(r, 4., HOVER);
+        ui.painter().rect_filled(r, 4., colors().hover);
     }
     let center = r.left_center() + vec2(11., 0.);
     ui.painter().circle_stroke(
         center,
         6.,
-        Stroke::new(2_f32, if fraction.is_some() { BORDER } else { FAINT }),
+        Stroke::new(
+            2_f32,
+            if fraction.is_some() {
+                colors().border
+            } else {
+                colors().faint
+            },
+        ),
     );
     if let Some(f) = fraction {
         let arc = (0..=30)
@@ -196,7 +203,14 @@ fn context_button(ui: &mut Ui, u: &model::Usage) -> Response {
         if f > 0. {
             ui.painter().add(egui::Shape::line(
                 arc,
-                Stroke::new(2_f32, if f > 0.8 { WARN } else { MUTED }),
+                Stroke::new(
+                    2_f32,
+                    if f > 0.8 {
+                        colors().warn
+                    } else {
+                        colors().muted
+                    },
+                ),
             ));
         }
         ui.painter().text(
@@ -204,7 +218,7 @@ fn context_button(ui: &mut Ui, u: &model::Usage) -> Response {
             egui::Align2::LEFT_CENTER,
             format!("{:.0}%", f * 100.),
             FontId::proportional(11.5),
-            MUTED,
+            colors().muted,
         );
     }
     art::named(resp, "Context use and compaction")
@@ -333,21 +347,25 @@ fn queue_rows(ui: &mut Ui, queue: &std::collections::VecDeque<Pending>) -> Optio
                 };
                 if ui.is_rect_visible(r) {
                     let paint = ui.painter();
-                    paint.rect_filled(r, 6., SURFACE);
+                    paint.rect_filled(r, 6., colors().surface);
                     let mut to = p.order.route.name().to_owned();
                     if !p.draft.images.is_empty() {
                         to.push_str(&format!(" · Images {}", p.draft.images.len()));
                     }
-                    let to = paint.layout_no_wrap(to, FontId::proportional(12.), MUTED);
+                    let to = paint.layout_no_wrap(to, FontId::proportional(12.), colors().muted);
                     let mut line = r.shrink2(vec2(9., 0.));
                     line.max.x = x.left() - 4.;
                     line.min.x += to.size().x + 9.;
-                    paint.galley(r.left_center() + vec2(9., -0.5 * to.size().y), to, MUTED);
-                    chrome::line(paint, line, &text, FontId::proportional(13.), FG);
+                    paint.galley(
+                        r.left_center() + vec2(9., -0.5 * to.size().y),
+                        to,
+                        colors().muted,
+                    );
+                    chrome::line(paint, line, &text, FontId::proportional(13.), colors().fg);
                     if dismiss.hovered() || dismiss.has_focus() {
-                        paint.rect_filled(x, 4., BORDER);
+                        paint.rect_filled(x, 4., colors().border);
                     }
-                    Icon::Close.draw(paint, x.center(), 13., MUTED);
+                    Icon::Close.draw(paint, x.center(), 13., colors().muted);
                 }
                 row.on_hover_text(format!(
                     "{}\n\n{}",
@@ -368,10 +386,21 @@ fn chat_tool(ui: &mut Ui, icon: Icon, name: &str, count: usize, active: bool) ->
     let (r, response) = ui.allocate_exact_size(vec2(CHAT_TOOL_WIDTH, 25.), egui::Sense::click());
     let hot = response.hovered() || response.has_focus();
     if active || hot {
-        ui.painter()
-            .rect_filled(r, 6., if active { SURFACE } else { HOVER });
+        ui.painter().rect_filled(
+            r,
+            6.,
+            if active {
+                colors().surface
+            } else {
+                colors().hover
+            },
+        );
     }
-    let ink = if active || hot { FG } else { MUTED };
+    let ink = if active || hot {
+        colors().fg
+    } else {
+        colors().muted
+    };
     icon.draw(ui.painter(), r.left_center() + vec2(12., 0.), 15., ink);
     ui.painter().text(
         r.center() + vec2(10., 0.),
@@ -382,40 +411,32 @@ fn chat_tool(ui: &mut Ui, icon: Icon, name: &str, count: usize, active: bool) ->
             count.to_string()
         },
         FontId::proportional(11.5),
-        if active { BLUE } else { ink },
+        if active { colors().blue } else { ink },
     );
     art::named(response, &format!("{name} · {count} in this session"))
 }
 
 impl App {
-    fn chat_agent_count(&self) -> usize {
-        let index = self.desk.active;
-        // Match the provider groups and recent subsessions in the Agents panel.
-        let mut count = 0;
-        for job in self.session_jobs(index) {
-            for &p in job.route.providers() {
-                count += 1 + job.sides[p as usize].agents.len();
-            }
-        }
-        for child in &self.desk.session().subsessions {
-            if !self.session_jobs(index).any(|job| {
-                job.sides[child.provider as usize]
-                    .agents
-                    .contains_key(&child.id)
-            }) {
-                count += 1;
-            }
-        }
-        count
-    }
-
-    pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context, sidebar: bool) {
+    pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context) {
+        use stacks::Kind;
+        self.sync_stacks();
         let index = self.desk.active;
         let s = self.desk.session();
-        let media = s.draft.inputs().len() + s.history.iter().map(|e| e.files.len()).sum::<usize>();
         let tools = [
-            (Tab::Media, Icon::Media, "Files and media", media),
-            (Tab::Agents, Icon::Agents, "Agents", self.chat_agent_count()),
+            (
+                Kind::Files,
+                Icon::Media,
+                "Thumbnail stack",
+                self.stacks.files.len(),
+                self.desk.appearance.thumbnails,
+            ),
+            (
+                Kind::Agents,
+                Icon::Agents,
+                "Agent stack",
+                self.stacks.agents.len(),
+                self.desk.appearance.agents,
+            ),
         ];
         let show_file = self.explorer[&index].active.is_some()
             && !self
@@ -425,11 +446,11 @@ impl App {
         let mut show = None;
         chrome::strip(ui, |ui| {
             ui.set_height(32.);
-            ui.add_space(12.);
+            ui.add_space(16.);
             ui.add(egui::Label::new(label("Chat").family(bold()).size(12.5)).selectable(false))
                 .on_hover_text(s.name());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(4.);
+                ui.add_space(9.);
                 let more = Icon::More.button(ui, 25., false, "Session actions");
                 egui::Popup::menu(&more).show(|ui| {
                     if ui.button("Usage").clicked() {
@@ -465,23 +486,15 @@ impl App {
                 {
                     self.hide_editor = !self.hide_editor;
                 }
-                for (tab, icon, name, count) in tools {
-                    if count == 0 {
-                        continue;
-                    }
-                    let active = sidebar && self.tab == tab;
-                    if chat_tool(ui, icon, name, count, active).clicked() {
-                        if active {
-                            self.sidebar = false;
-                        } else {
-                            show = Some(tab);
-                        }
+                for (kind, icon, name, count, active) in tools {
+                    if count > 0 && chat_tool(ui, icon, name, count, active).clicked() {
+                        show = Some(kind);
                     }
                 }
             });
         });
-        if let Some(tab) = show {
-            self.show_tab(ctx, tab);
+        if let Some(kind) = show {
+            self.toggle_stack(ctx, kind);
         }
         let review = self
             .jobs
@@ -498,97 +511,96 @@ impl App {
         let margin = if review {
             inset
         } else {
-            inset.max((width - 840.) * 0.5)
+            inset.max((width - self.desk.appearance.width as f32) * 0.5)
         };
-        let margin = margin.clamp(0., 126.) as i8;
-        Frame::new()
-            .inner_margin(egui::Margin {
-                left: margin,
-                right: margin,
-                bottom: 9,
-                top: 2,
-            })
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                if BOTH
-                    .iter()
-                    .any(|p| self.background_jobs.contains_key(&(index, *p)))
-                {
-                    self.background_bar(ui, index, ctx);
-                }
-                if let Some(j) = self.jobs.get_mut(&index) {
-                    ui.horizontal_wrapped(|ui| {
-                        if j.review.is_some() {
-                            if ui
-                                .button(if j.focus_review {
-                                    "Show workspace"
-                                } else {
-                                    "Expand comparison"
-                                })
-                                .clicked()
-                            {
-                                j.focus_review = !j.focus_review;
-                                self.hide_chat = false;
-                            }
-                            ui.colored_label(GOOD, "Ready for review");
-                        }
-                        if j.route == Route::Duet {
-                            ui.toggle_value(&mut self.duet_composer, "Queue prompt");
-                        }
-                        let waiting = j.sides.iter().any(|side| !side.requests.is_empty());
-                        if j.applying || (j.review.is_none() && !waiting) {
-                            Flick::busy(ui);
-                        }
-                        if j.applying {
-                            ui.colored_label(BLUE, "Applying…");
-                        } else if j.review.is_none() {
-                            ui.label(label(if waiting {
-                                "Waiting for you"
-                            } else if j.route == Route::Duet {
-                                "Duet running"
+        let mut content = ui.available_rect_before_wrap().shrink2(vec2(margin, 0.));
+        content.min.y += 2.;
+        content.max.y -= 9.;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+            ui.set_min_size(ui.available_size());
+            if BOTH
+                .iter()
+                .any(|p| self.background_jobs.contains_key(&(index, *p)))
+            {
+                self.background_bar(ui, index, ctx);
+            }
+            if let Some(j) = self.jobs.get_mut(&index) {
+                ui.horizontal_wrapped(|ui| {
+                    if j.review.is_some() {
+                        if ui
+                            .button(if j.focus_review {
+                                "Show workspace"
                             } else {
-                                "Working"
-                            }));
-                            let hint = if j.route == Route::Duet {
-                                "Stop both providers and discard the copies".to_owned()
-                            } else {
-                                format!("Stop {} and its agents in this session", j.route.name())
-                            };
-                            if ui.button("Stop").on_hover_text(hint).clicked() {
-                                j.stop();
-                            }
+                                "Expand comparison"
+                            })
+                            .clicked()
+                        {
+                            j.focus_review = !j.focus_review;
+                            self.hide_chat = false;
+                        }
+                        ui.colored_label(colors().good, "Ready for review");
+                    }
+                    if j.route == Route::Duet {
+                        ui.toggle_value(&mut self.duet_composer, "Queue prompt");
+                    }
+                    let waiting = j.sides.iter().any(|side| !side.requests.is_empty());
+                    if j.applying || (j.review.is_none() && !waiting) {
+                        Flick::busy(ui);
+                    }
+                    if j.applying {
+                        ui.colored_label(colors().blue, "Applying…");
+                    } else if j.review.is_none() {
+                        ui.label(label(if waiting {
+                            "Waiting for you"
+                        } else if j.route == Route::Duet {
+                            "Duet running"
+                        } else {
+                            "Working"
+                        }));
+                        let hint = if j.route == Route::Duet {
+                            "Stop both providers and discard the copies".to_owned()
+                        } else {
+                            format!("Stop {} and its agents in this session", j.route.name())
+                        };
+                        if ui.button("Stop").on_hover_text(hint).clicked() {
+                            j.stop();
+                        }
+                    }
+                });
+            }
+            if self.explorer[&index].docs.iter().any(Document::dirty) {
+                ui.colored_label(colors().warn, "Unsaved edits stay local");
+            }
+            if !review || self.duet_composer {
+                let size_id = egui::Id::new(("composer height", index));
+                let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(120.);
+                let height = desired.min((ui.available_height() - 72.).max(170.));
+                egui::TopBottomPanel::bottom("compose")
+                    .exact_height(height)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(
+                        Frame::new()
+                            .fill(colors().canvas)
+                            .inner_margin(egui::Margin {
+                                top: 7,
+                                ..Default::default()
+                            }),
+                    )
+                    .show_inside(ui, |ui| {
+                        let controls = ScrollArea::vertical()
+                            .id_salt("controls")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| self.composer(ui, ctx));
+                        let measured = controls.content_size.y.ceil() + 10.;
+                        if (desired - measured).abs() > 1. {
+                            ctx.data_mut(|d| d.insert_temp(size_id, measured));
+                            ctx.request_discard("composer resized");
                         }
                     });
-                }
-                if self.explorer[&index].docs.iter().any(Document::dirty) {
-                    ui.colored_label(WARN, "Unsaved edits stay local");
-                }
-                if !review || self.duet_composer {
-                    let size_id = egui::Id::new(("composer height", index));
-                    let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(120.);
-                    let height = desired.min((ui.available_height() - 72.).max(170.));
-                    egui::TopBottomPanel::bottom("compose")
-                        .exact_height(height)
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(Frame::new().fill(CANVAS).inner_margin(egui::Margin {
-                            top: 7,
-                            ..Default::default()
-                        }))
-                        .show_inside(ui, |ui| {
-                            let controls = ScrollArea::vertical()
-                                .id_salt("controls")
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| self.composer(ui, ctx));
-                            let measured = controls.content_size.y.ceil() + 10.;
-                            if (desired - measured).abs() > 1. {
-                                ctx.data_mut(|d| d.insert_temp(size_id, measured));
-                                ctx.request_discard("composer resized");
-                            }
-                        });
-                }
-                self.transcript(ui, ctx, review);
-            });
+            }
+            self.transcript(ui, ctx, review, margin);
+        });
     }
 
     pub(super) fn welcome(&mut self, ui: &mut Ui, ctx: &Context) {
@@ -666,11 +678,23 @@ impl App {
                 };
                 let (r, resp) = ui.allocate_exact_size(vec2(width, 31.), Sense::click());
                 let painter = ui.painter();
-                painter.rect_filled(r, 6., if resp.hovered() { SURFACE } else { BAR });
+                painter.rect_filled(
+                    r,
+                    6.,
+                    if resp.hovered() {
+                        colors().surface
+                    } else {
+                        colors().bar
+                    },
+                );
                 let mark = r.left_center() + vec2(16., 0.);
-                painter.circle_filled(mark, 6.3, if ready { GOOD } else { FAINT });
+                painter.circle_filled(
+                    mark,
+                    6.3,
+                    if ready { colors().good } else { colors().faint },
+                );
                 if ready {
-                    Icon::Check.draw(painter, mark, 11., CANVAS);
+                    Icon::Check.draw(painter, mark, 11., colors().canvas);
                 }
                 painter.text(
                     r.left_center() + vec2(30., 0.),
@@ -681,16 +705,21 @@ impl App {
                         "Codex"
                     },
                     FontId::proportional(13.),
-                    FG,
+                    colors().fg,
                 );
                 painter.text(
                     r.right_center() - vec2(24., 0.),
                     Align2::RIGHT_CENTER,
                     state,
                     FontId::proportional(12.),
-                    MUTED,
+                    colors().muted,
                 );
-                Icon::Right.draw(painter, r.right_center() - vec2(12., 0.), 13., MUTED);
+                Icon::Right.draw(
+                    painter,
+                    r.right_center() - vec2(12., 0.),
+                    13.,
+                    colors().muted,
+                );
                 if art::named(resp, &format!("{} · {state}", p.name())).clicked() {
                     self.dialog = Dialog::Setup;
                 }
@@ -704,15 +733,20 @@ impl App {
                 ] {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, 24.), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 5., HOVER);
+                        ui.painter().rect_filled(r, 5., colors().hover);
                     }
-                    Icon::Right.draw(ui.painter(), r.left_center() + vec2(16., 0.), 12., MUTED);
+                    Icon::Right.draw(
+                        ui.painter(),
+                        r.left_center() + vec2(16., 0.),
+                        12.,
+                        colors().muted,
+                    );
                     ui.painter().text(
                         r.left_center() + vec2(30., 0.),
                         Align2::LEFT_CENTER,
                         prompt,
                         FontId::proportional(13.5),
-                        FG,
+                        colors().fg,
                     );
                     if art::named(resp, "Use this draft").clicked() {
                         example = Some(prompt);
@@ -728,7 +762,7 @@ impl App {
                     shortcut("1")
                 ))
                 .size(11.5)
-                .color(FAINT),
+                .color(colors().faint),
             );
         });
         if let Some(prompt) = example {
@@ -738,6 +772,7 @@ impl App {
         }
     }
     fn composer(&mut self, ui: &mut Ui, ctx: &Context) {
+        let chat_size = self.desk.appearance.chat_size as f32;
         let idx = self.desk.active;
         let mut changed = false;
         for p in BOTH {
@@ -770,15 +805,25 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(label(format!("{} waiting", s.queue.len())));
                 if ui
-                    .button(if s.paused { "Resume queue" } else { "Pause" })
+                    .button(if s.paused {
+                        "Resume queue"
+                    } else if s.staged {
+                        "Start queue"
+                    } else {
+                        "Pause"
+                    })
                     .clicked()
                 {
-                    s.paused = !s.paused;
+                    s.paused = !s.paused && !s.staged;
+                    s.staged = false;
                     changed = true;
                 }
             });
             if let Some(i) = queue_rows(ui, &s.queue) {
                 s.queue.remove(i);
+                if s.queue.is_empty() {
+                    s.staged = false;
+                }
                 changed = true;
             }
         }
@@ -787,6 +832,7 @@ impl App {
         let before = s.order.clone();
         let pending = self.jobs.contains_key(&idx);
         let mut submit = false;
+        let mut enqueue = false;
         let mut preview = None;
         let mut attach = false;
         let mut paste = false;
@@ -802,11 +848,15 @@ impl App {
                 &self.setup.info,
             );
             // Shift+Enter stays with the text box, which adds a line.
-            submit = ctx.input_mut(|i| {
+            enqueue = ctx.input_mut(|i| {
                 !i.modifiers.shift
-                    && (i.consume_key(egui::Modifiers::NONE, Key::Enter)
+                    && (i.consume_key(egui::Modifiers::CTRL, Key::Enter)
                         || i.consume_key(egui::Modifiers::COMMAND, Key::Enter))
             });
+            submit = !enqueue
+                && ctx.input_mut(|i| {
+                    !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, Key::Enter)
+                });
             // egui-winit consumes the paste key press to read text. Its release
             // still arrives for image-only clipboards on both desktop platforms.
             if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
@@ -818,14 +868,14 @@ impl App {
             }
         }
         let outline = if selected {
-            Color32::from_gray(69)
+            mix(colors().border, colors().muted, 0.28)
         } else {
-            Color32::from_gray(39)
+            colors().border
         };
         Frame::new()
             .inner_margin(egui::Margin::symmetric(13, 10))
-            .corner_radius(17)
-            .fill(Color32::from_gray(14))
+            .corner_radius(20)
+            .fill(colors().bar)
             .stroke(Stroke::new(1_f32, outline))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -884,7 +934,7 @@ impl App {
                                 .id(session_id)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(3)
-                                .font(FontId::proportional(15.))
+                                .font(FontId::proportional(chat_size))
                                 .frame(false)
                                 .hint_text(
                                     RichText::new(match s.order.route {
@@ -896,7 +946,7 @@ impl App {
                                             "Ask anything. @ files, $ skills, / commands"
                                         }
                                     })
-                                    .color(FAINT),
+                                    .color(colors().faint),
                                 ),
                         );
                         if self.focus_prompt {
@@ -956,36 +1006,21 @@ impl App {
                                 self.dialog = Dialog::Help;
                                 ui.close();
                             }
-                            if width < 340. {
-                                for (together, title) in
-                                    [(false, "Sequential"), (true, "Queue all")]
-                                {
-                                    changed |= ui
-                                        .selectable_value(&mut s.together, together, title)
-                                        .changed();
-                                }
+                            if width < 340. && ui.button("Queue prompt").clicked() {
+                                enqueue = true;
+                                ui.close();
                             }
                         });
                         if width >= 340. {
-                            let queue = picker(
-                                ui,
-                                if s.together {
-                                    "Queue all"
-                                } else {
-                                    "Sequential"
-                                },
-                                MUTED,
+                            let ready =
+                                !s.draft.text.trim().is_empty() || !s.draft.images.is_empty();
+                            let queue = ui.add_enabled(
+                                ready,
+                                Button::new(label("Queue")).frame_when_inactive(false),
                             );
-                            egui::Popup::menu(&queue).show(|ui| {
-                                for (together, title) in [
-                                    (false, "Sequential · one prompt per turn"),
-                                    (true, "Queue all · combine waiting prompts"),
-                                ] {
-                                    changed |= ui
-                                        .selectable_value(&mut s.together, together, title)
-                                        .changed();
-                                }
-                            });
+                            enqueue |= queue
+                                .on_hover_text("Queue separately · Ctrl+Enter")
+                                .clicked();
                         }
                         if let Route::Single(p) = s.order.route
                             && width >= 450.
@@ -1027,7 +1062,7 @@ impl App {
                     let hint = if local {
                         "Open command"
                     } else if pending || s.paused || s.interrupted {
-                        "Queue prompt"
+                        "Send after earlier turns · Enter"
                     } else if duet {
                         "Start Duet"
                     } else {
@@ -1036,15 +1071,19 @@ impl App {
                     let r = send;
                     let resp = ui.interact(r, session_id.with("send"), egui::Sense::click());
                     if enabled {
-                        ui.painter().rect_filled(r, 16., ACCENT);
+                        ui.painter().rect_filled(r, 16., colors().accent);
                     } else {
-                        ui.painter().rect_filled(r, 16., SELECT);
+                        ui.painter().rect_filled(r, 16., colors().select);
                     }
                     Icon::Send.draw(
                         ui.painter(),
                         r.center(),
                         17.,
-                        if enabled { Color32::WHITE } else { FAINT },
+                        if enabled {
+                            Color32::WHITE
+                        } else {
+                            colors().faint
+                        },
                     );
                     if art::named(resp, hint).clicked() && enabled {
                         submit = true;
@@ -1074,9 +1113,9 @@ impl App {
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();
         }
-        if submit
+        if (submit || enqueue)
             && self.paint.busy == 0
-            && let Err(e) = self.queue(ctx)
+            && let Err(e) = self.submit(ctx, enqueue)
         {
             self.notice = e.to_string();
         }

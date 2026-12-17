@@ -1,0 +1,140 @@
+use super::*;
+use crate::{
+    model::{Profile, Session},
+    store::Scheme,
+};
+
+fn prepare(dir: &Path, app: &mut App, ctx: &Context) {
+    // Let the composer validate each prompt while keeping dispatch offline.
+    app.setup.info[0].exe = dir.join("absent");
+    app.setup.info[0].signed_in = true;
+    app.setup.checking[0] = true;
+    app.desk.session_mut().folders = vec![dir.to_owned()];
+    app.focus_prompt = true;
+    render(app, ctx, [1240, 800], 0.);
+    render(app, ctx, [1240, 800], 0.1);
+}
+
+fn enter(app: &mut App, ctx: &Context, text: &str, modifiers: egui::Modifiers) {
+    let time = ctx.input(|i| i.time);
+    app.desk.session_mut().draft.text = text.into();
+    for (i, pressed) in [true, false].into_iter().enumerate() {
+        let key = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        frame_at_scale(
+            app,
+            ctx,
+            [1240, 800],
+            time + 0.1 * (i + 1) as f64,
+            vec![key],
+            1.,
+            modifiers,
+        );
+    }
+    assert!(app.notice.is_empty(), "{}", app.notice);
+    assert!(app.desk.session().draft.text.is_empty());
+    assert!(app.jobs.is_empty());
+}
+
+#[test]
+fn send_and_queue_shortcuts_keep_prompts_distinct() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    prepare(dir.path(), &mut app, &ctx);
+    enter(&mut app, &ctx, "queued first", command());
+    enter(&mut app, &ctx, "  queued second\n", egui::Modifiers::CTRL);
+    assert!(app.desk.session().staged);
+    assert!(app.desk.session_mut().take_turn().is_none());
+    enter(&mut app, &ctx, "send now", egui::Modifiers::NONE);
+    let s = app.desk.session_mut();
+    for expected in ["send now", "queued first", "  queued second\n"] {
+        assert_eq!(s.take_turn().unwrap().draft.text, expected);
+        assert!(s.take_turn().is_none());
+        s.finish(true);
+    }
+    assert!(s.queue.is_empty() && !s.staged);
+    enter(&mut app, &ctx, "plain send", egui::Modifiers::NONE);
+    assert_eq!(
+        app.desk.session_mut().take_turn().unwrap().draft.text,
+        "plain send"
+    );
+    Ok(())
+}
+
+#[test]
+fn start_queue_runs_one_turn_at_a_time_even_for_an_old_batch_session() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    prepare(dir.path(), &mut app, &ctx);
+    for text in ["first", "second"] {
+        enter(&mut app, &ctx, text, command());
+    }
+    let out = render(&mut app, &ctx, [1240, 800], 1.);
+    click(&mut app, &ctx, [1240, 800], label_pos(&out, "Start queue"));
+    assert!(!app.desk.session().staged);
+    let mut legacy = serde_json::to_value(app.desk.session())?;
+    legacy.as_object_mut().unwrap().remove("staged");
+    legacy["together"] = true.into();
+    let mut restored: Session = serde_json::from_value(legacy)?;
+    assert_eq!(restored.take_turn().unwrap().draft.text, "first");
+    assert_eq!(restored.queue.front().unwrap().draft.text, "second");
+    restored.finish(false);
+    assert!(restored.take_turn().is_none());
+    Ok(())
+}
+
+#[test]
+fn saved_provider_choices_are_for_new_chats_and_never_grant_full_access() -> Result<()> {
+    let (dir, mut app, _ctx) = app()?;
+    let mut profile = Profile::new(Provider::Claude);
+    profile.mode = "plan".into();
+    profile.model = "selected".into();
+    profile.effort = "high".into();
+    profile.fast = true;
+    profile.steering = "Only in this chat".into();
+    app.desk.defaults[0] = Some(profile);
+    let mut profile = Profile::new(Provider::Codex);
+    profile.mode = "danger-full-access".into();
+    app.desk.defaults[1] = Some(profile);
+    app.desk.default_route = Some(Route::Single(Provider::Codex));
+    assert!(app.save_now());
+    drop(app);
+    let (_store, mut desk) = Store::open(dir.path().join("store"))?;
+    desk.new_session(false);
+    let new = &desk.session().order;
+    assert_eq!(new.route, Route::Single(Provider::Codex));
+    let claude = &new.profiles[0];
+    assert_eq!(claude.model, "selected");
+    assert_eq!(claude.effort, "high");
+    assert!(claude.fast && claude.steering.is_empty());
+    assert_eq!(claude.mode, "plan");
+    assert_eq!(new.profiles[1].mode, "untrusted");
+    assert_eq!(
+        desk.sessions[0].order.route,
+        Route::Single(Provider::Claude)
+    );
+    assert_eq!(desk.sessions[0].order.profiles[0].mode, "manual");
+    Ok(())
+}
+
+#[test]
+fn appearance_changes_are_live_and_restore_initd_blue() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1240, 920];
+    assert_eq!(theme_at(app.desk.appearance.theme, &[]).name, "initd blue");
+    app.dialog = Dialog::Appearance;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Light"));
+    assert_eq!(app.desk.appearance.scheme, Scheme::Light);
+    assert!(colors().light);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Mint"));
+    assert_eq!(theme_at(app.desk.appearance.theme, &[]).name, "Mint");
+    click(&mut app, &ctx, size, label_pos(&out, "Restore defaults"));
+    assert!(app.desk.appearance == crate::store::Appearance::default());
+    assert!(!colors().light);
+    Ok(())
+}

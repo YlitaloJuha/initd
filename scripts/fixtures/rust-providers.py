@@ -117,11 +117,17 @@ def claude_background(content, req):
         return
     if content in ("bg-reuse", "bg-batch"):
         follow = read()
-        expected = "Stay brief.\n\nFirst.\n\nSecond." if content == "bg-batch" else "Follow up now."
+        expected = "Stay brief.\n\nFirst." if content == "bg-batch" else "Follow up now."
         assert follow["type"] == "user" and follow["message"]["content"] == expected
         assert follow["uuid"] != req["uuid"]
         send(type="command_lifecycle", command_uuid=follow["uuid"], state="started")
         finish("Same conversation.", 2, user_message_uuid=follow["uuid"])
+        if content == "bg-batch":
+            third = read()
+            assert third["type"] == "user" and third["message"]["content"] == "Stay brief.\n\nSecond."
+            assert third["uuid"] != follow["uuid"]
+            send(type="command_lifecycle", command_uuid=third["uuid"], state="started")
+            finish("Another turn.", 3, user_message_uuid=third["uuid"])
     if content == "bg-snapshot":
         send(type="system", subtype="background_tasks_changed", tasks=[])
     else:
@@ -138,7 +144,7 @@ def claude_background(content, req):
         send(type="system",subtype="task_progress",task_id="worker",run_id="run-worker")
     send(type="system",subtype="init",session_id="claude-thread",claude_code_version="2.1.332")
     send(type="assistant",message=dict(id="late",content=[dict(type="text",text="Review complete.")]))
-    finish("Review complete.", 3 if content in ("bg-reuse", "bg-batch") else 2, origin=dict(kind="task-notification"))
+    finish("Review complete.", {"bg-reuse": 3, "bg-batch": 4}.get(content, 2), origin=dict(kind="task-notification"))
     if content == "bg-standby":
         assert not sys.stdin.readline()
         Path("released").write_text("Claude")
@@ -459,7 +465,7 @@ def codex_background(content, info):
     if content in ("bg-reuse", "bg-batch"):
         follow = read()
         assert follow["method"] == "turn/start" and follow["params"]["threadId"] == thread
-        expected = "Stay brief.\n\nFirst.\n\nSecond." if content == "bg-batch" else "Follow up now."
+        expected = "Stay brief.\n\nFirst." if content == "bg-batch" else "Follow up now."
         assert follow["params"]["input"] == [dict(type="text",text=expected)]
         assert follow["id"] != 4
         send(id=follow["id"], result=dict(turn=dict(id="second")))
@@ -473,6 +479,15 @@ def codex_background(content, info):
              kind="completed",id="stale",agentThreadId="worker")))
         send(method="turn/started", params=dict(threadId="worker",turn=dict(id="turn-worker")))
         finish("second", "Same conversation.", 2)
+        if content == "bg-batch":
+            third = read()
+            assert third["method"] == "turn/start" and third["params"]["threadId"] == thread
+            assert third["params"]["input"] == [dict(type="text",text="Stay brief.\n\nSecond.")]
+            assert third["id"] != follow["id"]
+            owner = dict(threadId=thread, turnId="third")
+            send(id=third["id"], result=dict(turn=dict(id="third")))
+            send(method="turn/started", params=dict(threadId=thread,turn=dict(id="third")))
+            finish("third", "Another turn.", 3)
     # In v2 item/started can describe a completion before the native child turn settles.
     done = dict(**owner, item=dict(type="subAgentActivity", kind="completed", id="done",
                 agentThreadId="worker", agentPath="Check the cart totals"))
@@ -484,7 +499,7 @@ def codex_background(content, info):
     send(method="item/completed", params=done)
     send(method="thread/closed", params=dict(threadId="worker"))
     send(method="turn/started",params=dict(threadId=thread,turn=dict(id="wake")))
-    finish("wake", "Review complete.", 3 if content in ("bg-reuse", "bg-batch") else 2)
+    finish("wake", "Review complete.", {"bg-reuse": 3, "bg-batch": 4}.get(content, 2))
     if content == "bg-standby":
         assert not sys.stdin.readline()
         Path("released").write_text("Codex")

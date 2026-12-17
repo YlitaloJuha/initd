@@ -80,9 +80,9 @@ impl Flick {
             _ => TAIL,
         };
         let accent = match self {
-            Self::Waiting => WARN,
-            Self::Ready => GOOD,
-            Self::Failed => RED,
+            Self::Waiting => colors().warn,
+            Self::Ready => colors().good,
+            Self::Failed => colors().red,
             _ => Color32::from_rgb(67, 134, 255),
         };
         let blink = self == Self::Working && p.ctx().style().animation_time > 0.;
@@ -101,6 +101,14 @@ impl Flick {
                 snap(center.y + (y as f32 - 8.) * unit),
             )
         };
+        // Keep Flick's white ears and tail visible on a light frame.
+        if colors().light && size <= 22. {
+            p.rect_filled(
+                Rect::from_center_size(center, egui::Vec2::splat(size + 2.)),
+                4.,
+                Color32::from_rgb(25, 34, 51),
+            );
+        }
         // One rectangle per run of ink prevents seams on HiDPI screens.
         for (y, row) in pixels.as_chunks::<16>().0.iter().enumerate() {
             let mut x = 0;
@@ -171,9 +179,24 @@ pub(super) enum Icon {
     Lock,
     Package,
     Sparkle,
+    Claude,
+    Codex,
+    Duet,
+    Highlighter,
+    Eraser,
+    Undo,
 }
 
 impl Icon {
+    /// The provider mark and its tint, so a route reads the same in every chooser.
+    pub fn route(route: Route) -> (Self, Color32) {
+        match route {
+            Route::Single(Provider::Claude) => (Self::Claude, colors().icon_amber),
+            Route::Single(Provider::Codex) => (Self::Codex, colors().icon_slate),
+            Route::Duet => (Self::Duet, colors().icon_purple),
+        }
+    }
+
     pub fn draw(self, p: &Painter, center: Pos2, size: f32, color: Color32) {
         let s = size / 16.;
         let point = |x: f32, y: f32| center + vec2((x - 8.) * s, (y - 8.) * s);
@@ -507,20 +530,93 @@ impl Icon {
                     ));
                 }
             }
+            Self::Claude => {
+                // Alternating long and short rays keep the spark readable at 14 points.
+                for i in 0..8 {
+                    let a = i as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+                    let reach = if i % 2 == 0 { 6.8 } else { 5. };
+                    path(&[
+                        (8. + 1.8 * a.cos(), 8. + 1.8 * a.sin()),
+                        (8. + reach * a.cos(), 8. + reach * a.sin()),
+                    ]);
+                }
+            }
+            Self::Codex => {
+                rect(1.5, 2.5, 13., 11.);
+                path(&[(4.5, 6.), (7., 8.), (4.5, 10.)]);
+                path(&[(8.5, 10.5), (11.5, 10.5)]);
+            }
+            Self::Duet => {
+                circle(5.6, 8., 4.1);
+                circle(10.4, 8., 4.1);
+            }
+            Self::Highlighter => {
+                path(&[
+                    (3.5, 10.5),
+                    (10., 4.),
+                    (13., 7.),
+                    (6.5, 13.5),
+                    (3.5, 13.5),
+                    (3.5, 10.5),
+                ]);
+                path(&[(10., 4.), (11.5, 2.5), (14.5, 5.5), (13., 7.)]);
+                // The broad stripe tells it apart from the marker's pencil.
+                p.line_segment(
+                    [point(8.5, 14.6), point(15., 14.6)],
+                    Stroke::new(2.4 * s, color),
+                );
+            }
+            Self::Eraser => {
+                path(&[
+                    (2.5, 10.5),
+                    (9., 4.),
+                    (14., 9.),
+                    (9.5, 13.5),
+                    (5.5, 13.5),
+                    (2.5, 10.5),
+                ]);
+                path(&[(5.8, 7.2), (11.3, 12.7)]);
+                path(&[(9.5, 13.5), (14.5, 13.5)]);
+            }
+            Self::Undo => {
+                path(&[(5., 2.5), (2., 5.5), (5., 8.5)]);
+                path(&[
+                    (2.2, 5.5),
+                    (10., 5.5),
+                    (12., 6.1),
+                    (13.3, 7.6),
+                    (13.6, 9.5),
+                    (13.1, 11.3),
+                    (11.7, 12.7),
+                    (10., 13.3),
+                    (5., 13.3),
+                ]);
+            }
         }
     }
     pub fn button(self, ui: &mut Ui, size: f32, active: bool, hint: &str) -> Response {
         let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         let hot = resp.hovered() || resp.has_focus();
         if active || hot {
-            ui.painter()
-                .rect_filled(r, 6., if active { SURFACE } else { HOVER });
+            ui.painter().rect_filled(
+                r,
+                6.,
+                if active {
+                    colors().surface
+                } else {
+                    colors().hover
+                },
+            );
         }
         self.draw(
             ui.painter(),
             r.center(),
             if size >= 28. { 16. } else { 14. },
-            if hot || active { FG } else { MUTED },
+            if hot || active {
+                colors().fg
+            } else {
+                colors().muted
+            },
         );
         named(resp, hint)
     }
@@ -539,32 +635,34 @@ pub(super) fn file_icon(p: &Painter, center: Pos2, path: &Path) {
         .to_ascii_lowercase();
     let symbol = |icon: Icon, ink| icon.draw(p, center, 15., ink);
     match name.as_str() {
-        "claude.md" | "agents.md" | "skill.md" => return symbol(Icon::Sparkle, ACCENT),
-        "readme" | "readme.md" | "readme.txt" => return symbol(Icon::Info, ICON_BLUE),
-        "cargo.toml" | "package.swift" => return symbol(Icon::Package, ICON_AMBER),
-        "package.json" => return symbol(Icon::Package, ICON_YELLOW),
-        "go.mod" | "pyproject.toml" | "setup.py" => return symbol(Icon::Package, ICON_BLUE),
-        "package-lock.json" | "pnpm-lock.yaml" | "go.sum" => {
-            return symbol(Icon::Lock, ICON_NEUTRAL);
+        "claude.md" | "agents.md" | "skill.md" => return symbol(Icon::Sparkle, colors().accent),
+        "readme" | "readme.md" | "readme.txt" => return symbol(Icon::Info, colors().icon_blue),
+        "cargo.toml" | "package.swift" => return symbol(Icon::Package, colors().icon_amber),
+        "package.json" => return symbol(Icon::Package, colors().icon_yellow),
+        "go.mod" | "pyproject.toml" | "setup.py" => {
+            return symbol(Icon::Package, colors().icon_blue);
         }
-        _ if name.starts_with(".git") => return symbol(Icon::Branch, ICON_SLATE),
+        "package-lock.json" | "pnpm-lock.yaml" | "go.sum" => {
+            return symbol(Icon::Lock, colors().icon_neutral);
+        }
+        _ if name.starts_with(".git") => return symbol(Icon::Branch, colors().icon_slate),
         _ => {}
     }
     let ext = name.rsplit_once('.').map_or("", |(_, x)| x);
     let (text, color) = match ext {
-        "lock" => return symbol(Icon::Lock, ICON_NEUTRAL),
-        "toml" | "ini" | "cfg" => return symbol(Icon::Settings, ICON_SLATE),
-        "tsx" => ("TS", ICON_BLUE),
-        "jsx" => ("JS", ICON_YELLOW),
-        "swift" => ("S", ICON_AMBER),
-        "css" => ("#", ICON_BLUE),
-        "scss" | "sass" | "less" => ("#", ICON_PINK),
-        "yaml" | "yml" => ("Y", ICON_PURPLE),
-        "json" | "jsonc" | "json5" | "jsonl" => ("{ }", ICON_YELLOW),
-        "png" | "jpeg" | "jpg" | "webp" | "svg" => return symbol(Icon::Media, ICON_GREEN),
+        "lock" => return symbol(Icon::Lock, colors().icon_neutral),
+        "toml" | "ini" | "cfg" => return symbol(Icon::Settings, colors().icon_slate),
+        "tsx" => ("TS", colors().icon_blue),
+        "jsx" => ("JS", colors().icon_yellow),
+        "swift" => ("S", colors().icon_amber),
+        "css" => ("#", colors().icon_blue),
+        "scss" | "sass" | "less" => ("#", colors().icon_pink),
+        "yaml" | "yml" => ("Y", colors().icon_purple),
+        "json" | "jsonc" | "json5" | "jsonl" => ("{ }", colors().icon_yellow),
+        "png" | "jpeg" | "jpg" | "webp" | "svg" => return symbol(Icon::Media, colors().icon_green),
         _ => match language_tile(ext) {
             Some((tag, ink, _)) => (tag, ink),
-            None => return symbol(Icon::File, ICON_NEUTRAL),
+            None => return symbol(Icon::File, colors().icon_neutral),
         },
     };
     p.rect_filled(Rect::from_center_size(center, vec2(14., 14.)), 3, color);
@@ -573,6 +671,6 @@ pub(super) fn file_icon(p: &Painter, center: Pos2, path: &Path) {
         Align2::CENTER_CENTER,
         text,
         FontId::new(if text.len() == 1 { 10.5 } else { 8.5 }, bold()),
-        CANVAS,
+        colors().canvas,
     );
 }

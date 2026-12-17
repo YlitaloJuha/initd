@@ -7,6 +7,7 @@ enum Target {
     File(PathBuf),
     Session(usize),
     Panel(Tab),
+    Stack(stacks::Kind),
     Window(Dialog),
     New,
     Prompt,
@@ -45,7 +46,11 @@ impl App {
             ("Git changes", Target::Panel(Tab::Changes)),
             ("Sessions", Target::Panel(Tab::Sessions)),
             ("Working agents and subsessions", Target::Panel(Tab::Agents)),
-            ("Input and output files", Target::Panel(Tab::Media)),
+            (
+                "Chat thumbnails · Input and output files",
+                Target::Stack(stacks::Kind::Files),
+            ),
+            ("Chat agent stack", Target::Stack(stacks::Kind::Agents)),
             (
                 "Usage · Tokens, cost and limits",
                 Target::Window(Dialog::Stats),
@@ -53,6 +58,10 @@ impl App {
             ("Automations", Target::Window(Dialog::Schedule)),
             ("Provider updates", Target::Window(Dialog::Updates)),
             ("Providers", Target::Window(Dialog::Setup)),
+            (
+                "Settings · Appearance, fonts and chat stacks",
+                Target::Window(Dialog::Appearance),
+            ),
             ("Commands", Target::Window(Dialog::Help)),
             #[cfg(any(windows, target_os = "macos"))]
             ("New side tab", Target::Side(dock::Launch::New)),
@@ -149,6 +158,7 @@ impl App {
                 Target::File(path) => self.open_file(ctx, path),
                 Target::Session(i) => self.activate(ctx, i),
                 Target::Panel(t) => self.show_tab(ctx, t),
+                Target::Stack(kind) => self.show_stack(ctx, kind),
                 Target::Window(d) => self.dialog = d,
                 Target::New => self.new_chat(ctx, false),
                 Target::Prompt => {

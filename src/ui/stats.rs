@@ -316,7 +316,7 @@ impl App {
             if p == Provider::Codex {
                 usage::merge_windows(&mut windows, self.stats.windows.iter().cloned());
                 if !self.stats.quota_error.is_empty() {
-                    ui.colored_label(WARN, &self.stats.quota_error);
+                    ui.colored_label(colors().warn, &self.stats.quota_error);
                 }
             }
             if windows.is_empty() {
@@ -362,13 +362,13 @@ impl App {
                 ));
                 if data.limited {
                     ui.colored_label(
-                        WARN,
+                        colors().warn,
                         "Partial scan · reached the local size or record limit",
                     );
                 }
             }
             if !src.error.is_empty() {
-                ui.colored_label(WARN, &src.error);
+                ui.colored_label(colors().warn, &src.error);
             }
             if src.busy {
                 Flick::busy(ui);
@@ -478,7 +478,11 @@ fn limit_bar(ui: &mut Ui, w: &Window, now: i64) {
     if let Some(n) = w.used {
         let remaining = (100. - n).clamp(0., 100.);
         ui.horizontal(|ui| {
-            let colour = if remaining < 15. { WARN } else { BLUE };
+            let colour = if remaining < 15. {
+                colors().warn
+            } else {
+                colors().blue
+            };
             ui.colored_label(colour, format!("{remaining:.0}% remaining"));
             ui.add(
                 egui::ProgressBar::new((remaining / 100.) as f32)
@@ -540,7 +544,7 @@ fn overview(ui: &mut Ui, r: &Report, cost: bool) -> Option<(Provider, String)> {
         return None;
     }
     if cost && t.cost.missing > 0 {
-        ui.colored_label(WARN,"Partial total · some records have no price. Set a rate for models with reported tokens.");
+        ui.colored_label(colors().warn,"Partial total · some records have no price. Set a rate for models with reported tokens.");
     }
     if !cost && t.missing > 0 {
         ui.label(label(format!(
@@ -654,7 +658,11 @@ fn overview(ui: &mut Ui, r: &Report, cost: bool) -> Option<(Provider, String)> {
     edit
 }
 fn colour(p: Provider) -> Color32 {
-    if p == Provider::Claude { GOOD } else { BLUE }
+    if p == Provider::Claude {
+        colors().good
+    } else {
+        colors().blue
+    }
 }
 fn amount(s: &Sum, cost: bool) -> f64 {
     if cost {
@@ -680,7 +688,7 @@ fn chart(ui: &mut Ui, report: &Report, cost: bool) {
     let font = FontId::proportional(11.);
     for n in 0..=3 {
         let y = bounds.bottom() - bounds.height() * (n as f32) / 3.;
-        pen.hline(bounds.x_range(), y, Stroke::new(1_f32, EDGE));
+        pen.hline(bounds.x_range(), y, Stroke::new(1_f32, colors().edge));
         let v = max * n as f64 / 3.;
         let text = if cost {
             dollars(v)
@@ -692,7 +700,7 @@ fn chart(ui: &mut Ui, report: &Report, cost: bool) {
             Align2::RIGHT_CENTER,
             text,
             font.clone(),
-            MUTED,
+            colors().muted,
         );
     }
     let hour = report.interval == 3600;
@@ -721,14 +729,14 @@ fn chart(ui: &mut Ui, report: &Report, cost: bool) {
                 Align2::CENTER_BOTTOM,
                 time_label(start + report.interval, hour),
                 font.clone(),
-                MUTED,
+                colors().muted,
             );
         }
         if response
             .hover_pos()
             .is_some_and(|p| (p.x - x).abs() <= step / 2.)
         {
-            pen.vline(x, bounds.y_range(), Stroke::new(1_f32, FG));
+            pen.vline(x, bounds.y_range(), Stroke::new(1_f32, colors().fg));
             response.clone().on_hover_ui(|ui| {
                 ui.label(format!(
                     "{} {} – {} {}",

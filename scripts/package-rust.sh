@@ -6,7 +6,7 @@ dest="$PWD/build/rust"
 mkdir -p "$dest"
 
 case "${1:-mac}" in
-  mac)
+  mac|mac-universal)
     export MACOSX_DEPLOYMENT_TARGET=12.0
     package=$(cargo pkgid --locked)
     version="${package##*#}"
@@ -15,10 +15,33 @@ case "${1:-mac}" in
         echo "Expected a numeric major.minor.patch version, got $version" >&2
         exit 1
     }
-    cargo build --locked --release
     app="$dest/initd Rust.app"
-    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dest/initd.iconset"
-    cp target/release/initd "$app/Contents/MacOS/initd"
+    setup="$dest/initd Setup.app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dest/initd.iconset" \
+        "$setup/Contents/MacOS" "$setup/Contents/Resources"
+    app_bin="$app/Contents/MacOS/initd"
+    setup_bin="$setup/Contents/MacOS/setup"
+    target_dir="${CARGO_TARGET_DIR:-target}"
+    if [ "${1:-mac}" = mac-universal ]; then
+        arch=universal
+        for cpu in aarch64 x86_64; do
+            target="$cpu-apple-darwin"
+            cargo build --locked --release --target "$target"
+            INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols --target "$target" \
+                scripts/installer/macos.rs -o "$dest/setup-$cpu"
+        done
+        lipo -create "$target_dir/aarch64-apple-darwin/release/initd" \
+            "$target_dir/x86_64-apple-darwin/release/initd" -output "$app_bin"
+        lipo -create "$dest/setup-aarch64" "$dest/setup-x86_64" -output "$setup_bin"
+        lipo "$app_bin" -verify_arch arm64 x86_64
+        lipo "$setup_bin" -verify_arch arm64 x86_64
+    else
+        arch=$(uname -m)
+        cargo build --locked --release
+        cp "$target_dir/release/initd" "$app_bin"
+        INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols \
+            scripts/installer/macos.rs -o "$setup_bin"
+    fi
     icon="$app/Contents/Resources/initd.icns"
     for png in assets/initd.iconset/*.png; do
         if [ ! -s "$icon" ] || [ "$png" -nt "$icon" ]; then
@@ -30,14 +53,9 @@ case "${1:-mac}" in
     sed "s/@VERSION@/$version/g" scripts/rust-Info.plist > "$app/Contents/Info.plist"
     codesign --force --sign - "$app"
     codesign --verify --strict "$app"
-    arch=$(uname -m)
     archive="$dest/initd-macos-$arch.zip"
     ditto -c -k --keepParent "$app" "$archive"
 
-    setup="$dest/initd Setup.app"
-    mkdir -p "$setup/Contents/MacOS" "$setup/Contents/Resources"
-    INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols \
-        scripts/installer/macos.rs -o "$setup/Contents/MacOS/setup"
     cp "$archive" "$setup/Contents/Resources/initd.zip"
     cp "$icon" "$setup/Contents/Resources/initd.icns"
     info="$setup/Contents/Info.plist"
@@ -69,5 +87,5 @@ print(pathlib.Path(pkg["manifest_path"]).parent / "arm64" / "WebView2Loader.dll"
     cp "$loader" "$dest/WebView2Loader.dll"
     (cd "$dest" && zip -q initd-windows-arm64.zip initd.exe WebView2Loader.dll)
     ;;
-  *) echo "usage: sh scripts/package-rust.sh [mac|windows-arm64]" >&2; exit 2 ;;
+  *) echo "usage: sh scripts/package-rust.sh [mac|mac-universal|windows-arm64]" >&2; exit 2 ;;
 esac

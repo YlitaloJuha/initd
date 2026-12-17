@@ -12,8 +12,62 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum Scheme {
+    System,
+    Light,
+    #[default]
+    Dark,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemePair {
+    pub name: String,
+    pub light: [u8; 3],
+    pub dark: [u8; 3],
+    pub accent: [u8; 3],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub scheme: Scheme,
+    pub theme: usize,
+    pub glow: u8,
+    pub width: u16,
+    pub reduce_motion: bool,
+    pub chat_size: u8,
+    pub code_size: u8,
+    pub thumbnails: bool,
+    pub agents: bool,
+}
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            scheme: Scheme::Dark,
+            theme: 0,
+            glow: 100,
+            width: 840,
+            reduce_motion: false,
+            chat_size: 14,
+            code_size: 12,
+            thumbnails: true,
+            agents: true,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Desk {
+    #[serde(default)]
+    pub appearance: Appearance,
+    #[serde(default)]
+    pub themes: Vec<ThemePair>,
+    #[serde(default)]
+    pub default_route: Option<Route>,
+    #[serde(default)]
+    pub defaults: [Option<crate::model::Profile>; 2],
     pub sessions: Vec<Session>,
     pub active: usize,
     #[serde(default)]
@@ -31,6 +85,10 @@ impl Default for Desk {
     fn default() -> Self {
         Self {
             sessions: vec![Session::new(vec![], Route::Single(Provider::Claude))],
+            appearance: Appearance::default(),
+            themes: vec![],
+            default_route: None,
+            defaults: Default::default(),
             active: 0,
             open_tabs: vec![0],
             schedules: vec![],
@@ -67,12 +125,21 @@ impl Desk {
     pub fn new_session(&mut self, same: bool) {
         let s = self.session();
         let dirs = if same { s.folders.clone() } else { vec![] };
-        let mut next = Session::new(dirs, s.order.route);
-        next.together = s.together;
+        let mut next = Session::new(dirs, self.default_route.unwrap_or(s.order.route));
         for p in crate::model::BOTH {
             let i = p as usize;
-            next.order.profiles[i].model = s.order.profiles[i].model.clone();
-            next.order.profiles[i].effort = s.order.profiles[i].effort.clone();
+            let profile = &mut next.order.profiles[i];
+            if let Some(saved) = &self.defaults[i] {
+                profile.model.clone_from(&saved.model);
+                profile.effort.clone_from(&saved.effort);
+                profile.fast = saved.fast;
+                if saved.safe_default(p) {
+                    profile.mode.clone_from(&saved.mode);
+                }
+            } else {
+                profile.model.clone_from(&s.order.profiles[i].model);
+                profile.effort.clone_from(&s.order.profiles[i].effort);
+            }
         }
         self.sessions.push(next);
         self.active = self.sessions.len() - 1;
@@ -176,6 +243,7 @@ impl Store {
     pub fn open(dir: PathBuf) -> Result<(Self, Desk)> {
         let media = dir.join("media");
         fs::create_dir_all(&media)?;
+        let media = crate::model::normalise(&media)?;
         fs::create_dir_all(dir.join("history"))?;
         #[cfg(unix)]
         {

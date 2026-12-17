@@ -289,11 +289,11 @@ impl Terminal {
                     focus = true;
                 }
                 ui.add(
-                    egui::Label::new(label("Multiple lines may run commands").color(WARN))
+                    egui::Label::new(label("Multiple lines may run commands").color(colors().warn))
                         .truncate(),
                 );
             } else {
-                ui.label(label(SHELL).color(FG));
+                ui.label(label(SHELL).color(colors().fg));
                 ui.separator();
                 if ui
                     .small_button("Ctrl+C")
@@ -308,7 +308,7 @@ impl Terminal {
                     .on_hover_text("Copy selection or visible screen")
                     .clicked();
                 if !self.notice.is_empty() {
-                    ui.label(label(&self.notice).color(WARN));
+                    ui.label(label(&self.notice).color(colors().warn));
                 } else {
                     ui.add(egui::Label::new(label(file_name(&self.cwd))).truncate())
                         .on_hover_text(format!("Started in {}", self.cwd.display()));
@@ -599,16 +599,16 @@ fn draw(
                 continue;
             };
             let selected = selection.is_some_and(|(start, end)| start <= (r, c) && (r, c) <= end);
-            let mut bg = ansi(cell.bgcolor(), CANVAS);
-            let mut fg = ansi(cell.fgcolor(), FG);
+            let mut bg = ansi(cell.bgcolor(), colors().canvas);
+            let mut fg = ansi(cell.fgcolor(), colors().fg);
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
             if selected {
-                bg = TEXT_SELECT;
+                bg = colors().text_select;
             }
             let tile = Rect::from_min_size(at(r, c), size);
-            if bg != CANVAS {
+            if bg != colors().canvas {
                 p.rect_filled(tile, 0, bg);
             }
             if cell.has_contents() && !cell.is_wide_continuation() {
@@ -636,7 +636,7 @@ fn draw(
         p.rect_filled(
             Rect::from_min_size(at(r, c.min(cols - 1)), vec2(2., size.y)),
             0,
-            BLUE,
+            colors().blue,
         );
     }
 }
@@ -665,7 +665,7 @@ mod tests {
         parser.process(b"\x1b[4;6H\x1b[6n\x1b[38;5;202mhello");
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[4;6R");
         assert_eq!(
-            ansi(parser.screen().cell(3, 5).unwrap().fgcolor(), FG),
+            ansi(parser.screen().cell(3, 5).unwrap().fgcolor(), colors().fg),
             Color32::from_rgb(255, 95, 0)
         );
     }
