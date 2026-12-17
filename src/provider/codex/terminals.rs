@@ -4,11 +4,36 @@
 use super::*;
 
 const RECHECK: Duration = Duration::from_secs(10);
+const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct Terminals {
     items: HashMap<String, CommandItem>,
     probe: Option<Probe>,
+    interrupted: Vec<Interrupted>,
+    terminating: HashMap<u64, String>,
+}
+
+// turn/interrupt can finish a child while its command is still executing.
+// Hold the child's result until every command from that run has gone away.
+struct Interrupted {
+    thread: String,
+    turn: String,
+    report: Option<runtime::Report>,
+    status: Option<String>,
+    error: Option<&'static str>,
+}
+
+impl Interrupted {
+    fn owns(&self, c: &CommandItem) -> bool {
+        !c.visible && self.thread == c.thread && self.turn == c.turn
+    }
+}
+
+enum Stop {
+    Idle,
+    Sent(u64, Instant),
+    Rejected,
 }
 
 struct CommandItem {
@@ -17,8 +42,8 @@ struct CommandItem {
     item: String,
     process: Option<String>,
     due: Option<Instant>,
-    confirmed: bool,
-    stopping: bool,
+    visible: bool,
+    stop: Stop,
 }
 
 struct Probe {
@@ -51,7 +76,7 @@ fn key(thread: &str, turn: &str, item: &str) -> String {
 
 impl Terminals {
     pub fn live(&self) -> bool {
-        self.items.values().any(|c| c.due.is_some())
+        !self.interrupted.is_empty() || self.items.values().any(|c| c.due.is_some())
     }
 
     pub fn started(&mut self, thread: &str, turn: &str, item: &Value) {
@@ -62,27 +87,89 @@ impl Terminals {
         if item["source"] == "unifiedExecInteraction" {
             return;
         }
-        self.items
+        let command = self
+            .items
             .entry(key(thread, turn, id))
             .or_insert_with(|| CommandItem {
                 thread: thread.to_owned(),
                 turn: turn.to_owned(),
                 item: id.to_owned(),
-                process: item["processId"].as_str().map(str::to_owned),
+                process: None,
                 due: None,
-                confirmed: false,
-                stopping: false,
+                visible: false,
+                stop: Stop::Idle,
             });
+        if command.process.is_none() {
+            command.process = item["processId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
     }
 
-    pub fn settled(&mut self, thread: &str, turn: &str) {
+    pub fn settled(&mut self, thread: &str, turn: &str) -> bool {
+        let mut unfinished = false;
         for c in self
             .items
             .values_mut()
             .filter(|c| c.thread == thread && c.turn == turn)
         {
             c.due = Some(Instant::now());
+            unfinished = true;
         }
+        unfinished
+    }
+
+    pub fn defer_stop(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        status: &str,
+        report: Option<runtime::Report>,
+    ) {
+        self.interrupted.push(Interrupted {
+            thread: thread.to_owned(),
+            turn: turn.to_owned(),
+            report,
+            status: Some(status.into()),
+            error: None,
+        });
+    }
+
+    pub fn restarted(&mut self, thread: &str) {
+        // The old turn can still publish its report, but the row and its
+        // Stop button now belong to the replacement turn.
+        for stop in self.interrupted.iter_mut().filter(|s| s.thread == thread) {
+            stop.status = None;
+        }
+    }
+
+    fn finish_interrupts(&mut self, events: &Events) {
+        self.interrupted.retain_mut(|stop| {
+            if self.items.values().any(|c| stop.owns(c)) {
+                return true;
+            }
+            if let Some(message) = stop.error {
+                let report = stop.report.get_or_insert_default();
+                report.failed = true;
+                report.text = message.into();
+            }
+            if let Some(report) = stop.report.take() {
+                events.emit(Signal::Report(report));
+            }
+            if let Some(status) = stop.status.take() {
+                events.emit(Signal::Agent {
+                    id: stop.thread.clone(),
+                    description: String::new(),
+                    status: if stop.error.is_some() {
+                        "failed".into()
+                    } else {
+                        status
+                    },
+                });
+            }
+            false
+        });
     }
 
     pub fn completed(&mut self, thread: &str, turn: &str, item: &Value, events: &Events) -> bool {
@@ -93,8 +180,12 @@ impl Terminals {
         if c.due.is_none() {
             return false;
         }
-        let failed = item["status"] == "failed" && !c.stopping;
-        let state = if c.stopping {
+        if self.interrupted.iter().any(|stop| stop.owns(&c)) {
+            return true;
+        }
+        let stopping = matches!(c.stop, Stop::Sent(..));
+        let failed = item["status"] == "failed" && !stopping;
+        let state = if stopping {
             "stopped"
         } else if failed {
             "failed"
@@ -121,6 +212,7 @@ impl Terminals {
     }
 
     pub fn tick(&mut self, pipe: &mut Pipe, sequence: &mut u64, events: &Events) -> Result<()> {
+        self.finish_interrupts(events);
         if self
             .probe
             .as_ref()
@@ -165,6 +257,21 @@ impl Terminals {
         sequence: &mut u64,
         events: &Events,
     ) -> Result<bool> {
+        if let Some(id) = v["id"].as_u64()
+            && let Some(key) = self.terminating.remove(&id)
+        {
+            // A command can exit before the acknowledgement. A late reply
+            // must never settle or reject a subsequent retry.
+            if let Some(c) = self.items.get_mut(&key)
+                && matches!(c.stop, Stop::Sent(sent, _) if sent == id)
+            {
+                if !v["error"].is_null() {
+                    c.stop = Stop::Rejected;
+                }
+                c.due = Some(Instant::now());
+            }
+            return Ok(true);
+        }
         if !self.probe.as_ref().is_some_and(|p| v["id"] == p.id) {
             return Ok(false);
         }
@@ -175,10 +282,17 @@ impl Terminals {
             return Ok(true);
         };
         for item in items {
-            if let (Some(id), Some(process)) = (item["itemId"].as_str(), item["processId"].as_str())
-                && !process.is_empty()
+            let id = item["itemId"].as_str().filter(|s| !s.is_empty());
+            let process = item["processId"].as_str().filter(|s| !s.is_empty());
+            let Some((id, process)) = id.zip(process) else {
+                self.reconcile(probe, false, events);
+                return Ok(true);
+            };
+            if let Some(other) = probe.live.insert(id.into(), process.into())
+                && other != process
             {
-                probe.live.insert(id.into(), process.into());
+                self.reconcile(probe, false, events);
+                return Ok(true);
             }
         }
         if let Some(cursor) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) {
@@ -189,42 +303,80 @@ impl Terminals {
                 self.reconcile(probe, false, events);
             }
         } else {
-            self.reconcile(probe, true, events);
+            for target in self.reconcile(probe, true, events) {
+                self.terminate(target, pipe, sequence)?;
+            }
         }
         Ok(true)
     }
 
-    fn reconcile(&mut self, probe: Probe, valid: bool, events: &Events) {
+    fn reconcile(&mut self, probe: Probe, valid: bool, events: &Events) -> Vec<Target> {
+        const UNKNOWN: &str =
+            "Codex could not confirm whether a background terminal is still running.";
+        const STILL_RUNNING: &str =
+            "A Codex command is still running. You can try stopping its terminal in Agents.";
         let mut unavailable = false;
+        let mut terminate = Vec::new();
         for id in probe.items {
             let Some(c) = self.items.get_mut(&id) else {
                 continue;
             };
+            let owner = self.interrupted.iter_mut().find(|stop| stop.owns(c));
             let process = probe
                 .live
                 .get(&c.item)
                 .filter(|pid| valid && c.process.as_ref().is_none_or(|old| old == *pid));
             if let Some(process) = process {
-                if !c.confirmed {
-                    c.confirmed = true;
-                    c.process = Some(process.clone());
-                    events.emit(Signal::Agent {
-                        id: id.clone(),
-                        description: format!("Background terminal · {process}"),
-                        status: "running".into(),
-                    });
-                    events.emit(Signal::Target(Target {
-                        id,
-                        run: process.clone(),
-                    }));
+                let target = Target {
+                    id,
+                    run: process.clone(),
+                };
+                c.process = Some(process.clone());
+                match c.stop {
+                    Stop::Idle if owner.is_some() => {
+                        terminate.push(target);
+                        continue;
+                    }
+                    Stop::Sent(_, at) if at.elapsed() < STOP_TIMEOUT => {
+                        c.due = Some(Instant::now() + Duration::from_millis(200));
+                        continue;
+                    }
+                    Stop::Idle if c.visible => {
+                        c.due = Some(Instant::now() + RECHECK);
+                        continue;
+                    }
+                    Stop::Idle => {}
+                    Stop::Rejected | Stop::Sent(..) => {
+                        if let Some(owner) = owner {
+                            owner.error = Some(STILL_RUNNING);
+                        } else {
+                            events.emit(Signal::Notice(STILL_RUNNING.into()));
+                        }
+                        c.stop = Stop::Idle;
+                    }
                 }
+                // Failed child cleanup leaves the surviving terminal available
+                // for a separate, explicitly targeted retry.
+                c.visible = true;
+                events.emit(Signal::Agent {
+                    id: target.id.clone(),
+                    description: format!("Background terminal · {process}"),
+                    status: "running".into(),
+                });
+                events.emit(Signal::Target(target));
                 c.due = Some(Instant::now() + RECHECK);
             } else {
-                unavailable |= !valid;
-                if c.confirmed {
+                if !valid {
+                    if let Some(owner) = owner {
+                        owner.error = Some(UNKNOWN);
+                    } else {
+                        unavailable = true;
+                    }
+                }
+                if c.visible {
                     let state = if !valid {
                         "disconnected"
-                    } else if c.stopping {
+                    } else if matches!(c.stop, Stop::Sent(..)) {
                         "stopped"
                     } else {
                         "finished"
@@ -241,25 +393,36 @@ impl Terminals {
         if unavailable {
             events.emit(Signal::Report(runtime::Report {
                 failed: true,
-                text: "Codex could not confirm whether a background terminal is still running."
-                    .into(),
+                text: UNKNOWN.into(),
                 ..Default::default()
             }));
         }
+        terminate
     }
 
-    pub fn stop_params(&self, target: &Target) -> Option<Value> {
-        let c = self.items.get(&target.id)?;
-        (c.confirmed && c.process.as_ref() == Some(&target.run))
-            .then(|| json!({"threadId":c.thread,"processId":target.run}))
-    }
-
-    pub fn stopping(&mut self, target: &Target) {
-        if let Some(c) = self.items.get_mut(&target.id)
-            && c.process.as_ref() == Some(&target.run)
-        {
-            c.stopping = true;
-            c.due = Some(Instant::now());
+    pub fn stop(&mut self, target: Target, pipe: &mut Pipe, sequence: &mut u64) -> Result<()> {
+        if self.items.get(&target.id).is_some_and(|c| c.visible) {
+            self.terminate(target, pipe, sequence)?;
         }
+        Ok(())
+    }
+
+    fn terminate(&mut self, target: Target, pipe: &mut Pipe, sequence: &mut u64) -> Result<()> {
+        let Some(c) = self.items.get_mut(&target.id) else {
+            return Ok(());
+        };
+        if !matches!(c.stop, Stop::Idle) || c.process.as_ref() != Some(&target.run) {
+            return Ok(());
+        }
+        *sequence += 1;
+        pipe.send_owned(
+            json!({"id":*sequence, "method":"thread/backgroundTerminals/terminate",
+            "params":{"threadId":c.thread,"processId":target.run}}),
+        )?;
+        let now = Instant::now();
+        c.stop = Stop::Sent(*sequence, now);
+        c.due = Some(now + STOP_TIMEOUT);
+        self.terminating.insert(*sequence, target.id);
+        Ok(())
     }
 }

@@ -234,6 +234,7 @@ struct Agent {
     parent_turn: Option<String>,
     message: Option<String>,
     settled: bool,
+    interrupt: Option<(u64, Instant)>,
     detached: bool,
     report: runtime::Report,
 }
@@ -694,7 +695,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     let mut compact = t.compact;
     let mut start_id = 4;
     let mut sequence = 5u64;
-    let mut stopping = HashMap::new();
+    let mut interrupts = HashMap::new();
     let mut early_completion = None;
     pipe.send(&init())?;
     loop {
@@ -729,27 +730,20 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             Ok(Input::Tick) => continue,
             Ok(Input::End) => break,
             Ok(Input::Stop(target)) => {
-                if stopping.values().any(|t| t == &target) {
-                    continue;
-                }
-                let (method, params) = if let Some(params) = stream.terminals.stop_params(&target) {
-                    ("thread/backgroundTerminals/terminate", params)
-                } else if stream
-                    .children
-                    .get(&target.id)
-                    .and_then(|a| a.turn.as_ref())
-                    == Some(&target.run)
+                if let Some(agent) = stream.children.get_mut(&target.id)
+                    && agent.turn.as_ref() == Some(&target.run)
+                    && agent
+                        .interrupt
+                        .is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(10))
                 {
-                    (
-                        "turn/interrupt",
-                        json!({"threadId":target.id,"turnId":target.run}),
-                    )
+                    sequence += 1;
+                    agent.interrupt = Some((sequence, Instant::now()));
+                    pipe.send_owned(json!({"id":sequence,"method":"turn/interrupt",
+                        "params":{"threadId":target.id,"turnId":target.run}}))?;
+                    interrupts.insert(sequence, target);
                 } else {
-                    continue;
-                };
-                sequence += 1;
-                pipe.send_owned(json!({"id":sequence,"method":method,"params":params}))?;
-                stopping.insert(sequence, target);
+                    stream.terminals.stop(target, &mut pipe, &mut sequence)?;
+                }
                 continue;
             }
             Ok(Input::Submit(next)) => {
@@ -832,17 +826,14 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             continue;
         }
         if let Some(id) = v["id"].as_u64()
-            && let Some(target) = stopping.remove(&id)
+            && let Some(target) = interrupts.remove(&id)
         {
-            if v["error"].is_null() {
-                stream.terminals.stopping(&target);
-            } else if stream.terminals.stop_params(&target).is_some()
-                || stream
-                    .children
-                    .get(&target.id)
-                    .and_then(|a| a.turn.as_ref())
-                    == Some(&target.run)
+            if !v["error"].is_null()
+                && let Some(agent) = stream.children.get_mut(&target.id)
+                && agent.turn.as_ref() == Some(&target.run)
+                && agent.interrupt.is_some_and(|(sent, _)| sent == id)
             {
+                agent.interrupt = None;
                 events.emit(Signal::Notice(
                     "Codex could not stop that agent. You can stop the provider session in Agents."
                         .into(),

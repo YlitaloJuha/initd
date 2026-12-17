@@ -304,6 +304,73 @@ def codex_approvals(info):
     send(method="turn/completed", params=dict(threadId=info["threadId"], turn=dict(id=info["turnId"], status="completed")))
 
 
+def codex_interrupted_shell(content):
+    """A child turn can be interrupted before its shell actually exits."""
+    child = dict(threadId="sibling", turnId="turn-sibling")
+    stop = read()
+    assert stop["method"] == "turn/interrupt" and stop["params"] == child
+    send(id=stop["id"], result={})
+    send(method="turn/completed", params=dict(threadId="sibling", turn=dict(
+        id="turn-sibling", status="interrupted")))
+
+    def listing():
+        query = read()
+        assert query["method"] == "thread/backgroundTerminals/list"
+        assert query["params"] == dict(threadId="sibling")
+        return query["id"]
+
+    unrelated = dict(itemId="external", processId="leave-alone")
+    terminal = dict(itemId="command", processId="ours")
+    first = listing()
+    if content == "bg-shell-old":
+        send(id=first, error=dict(code=-32601, message="unknown method"))
+        return
+    entries = [unrelated, terminal]
+    if content == "bg-shell-stop":
+        entries.append(dict(itemId="second", processId="also-ours"))
+    send(id=first, result=dict(data=entries))
+
+    def terminate():
+        command = read()
+        assert command["method"] == "thread/backgroundTerminals/terminate"
+        assert command["params"]["threadId"] == "sibling"
+        return command["params"]["processId"], command["id"]
+
+    commands = dict(terminate() for _ in entries[1:])
+    assert set(commands) == {entry["processId"] for entry in entries[1:]}
+    if "also-ours" in commands:
+        send(id=commands["also-ours"], result={})
+    command = commands["ours"]
+    if content in ("bg-shell-race", "bg-shell-restart"):
+        if content == "bg-shell-restart":
+            send(method="turn/started", params=dict(threadId="sibling", turn=dict(id="new")))
+        send(method="item/completed", params=dict(**child, item=dict(
+            id="command", type="commandExecution", status="failed")))
+        send(id=command, error=dict(code=-1, message="already exited"))
+        if content == "bg-shell-restart":
+            stop = read()
+            assert stop["method"] == "turn/interrupt"
+            assert stop["params"] == dict(threadId="sibling", turnId="new")
+            send(id=stop["id"], result={})
+            send(method="turn/completed", params=dict(threadId="sibling", turn=dict(
+                id="new", status="interrupted")))
+        return
+    if content == "bg-shell-retry":
+        send(id=command, error=dict(code=-1, message="still running"))
+        send(id=listing(), result=dict(data=[unrelated, terminal]))
+        process, command = terminate()
+        assert process == "ours"
+    send(id=command, result={})
+    send(id=listing(), result=dict(data=[unrelated, terminal]))
+    check = listing()
+    Path("checking").touch()
+    deadline = time.monotonic() + 6
+    while not Path("gone").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    send(id=check, result=dict(data=[unrelated]))
+
+
 def codex_background(content, info):
     thread = info["threadId"]
 
@@ -353,8 +420,15 @@ def codex_background(content, info):
         send(id=check["id"], result=dict(data=[unrelated]))
         return
     start("worker", "Check the cart totals")
-    if content == "bg-siblings":
+    if content == "bg-siblings" or content.startswith("bg-shell-"):
         start("sibling", "Review the discount rules")
+    if content.startswith("bg-shell-"):
+        send(method="item/started", params=dict(threadId="sibling", turnId="turn-sibling",
+             item=dict(type="commandExecution", id="command", status="inProgress")))
+        if content == "bg-shell-stop":
+            send(method="item/started", params=dict(threadId="sibling", turnId="turn-sibling",
+                 item=dict(type="commandExecution", id="second", processId="also-ours",
+                           status="inProgress")))
     if content == "bg-parent-failed":
         send(method="turn/completed", params=dict(threadId=thread, turn=dict(
             id="turn", status="failed", error=dict(message="Model unavailable"))))
@@ -371,6 +445,8 @@ def codex_background(content, info):
         return
     if content == "bg-ask":
         codex_interaction("question",dict(threadId="worker",turnId="turn-worker"))
+    if content.startswith("bg-shell-"):
+        codex_interrupted_shell(content)
     if content == "bg-siblings":
         stop = read()
         assert stop["method"] == "turn/interrupt"

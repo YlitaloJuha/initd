@@ -45,6 +45,7 @@ Use Ctrl on Windows or Command on macOS with the keys below.
 Ask Claude or Codex to run a task in the background. When the CLI reports ongoing work, initd keeps that process open after the reply. Switch sessions or keep chatting. Late answers, file changes and permission requests stay with the original session. **Needs you** marks a request waiting for an answer.
 
 - Open **Agents** or click the **Background** indicator to see active work and recent subsessions. **Stop** beside an agent targets that run when the CLI supplies a usable ID. **Stop Claude** or **Stop Codex** ends that provider’s background work in the selected session. The main Stop button during a turn also stops its agents.
+- Codex can leave commands running after an agent stops. While initd checks and closes that agent’s remaining terminals, the row shows **stopping**. If a command survives, use **Stop** on the terminal in **Agents**. If the CLI cannot verify the result, initd reports that in the conversation.
 - A compatible follow-up reuses the live conversation. A change to the model, effort, speed or permissions waits for that provider’s work to finish. Both providers can work in the same session at once. They share its files, so take care with overlapping edits.
 - Keep initd open. You can stop background work from the close dialogue. After an unexpected exit, initd marks interrupted work, pauses the queue and leaves it for you to review. It never silently restarts an agent. The [compatibility notes](docs/provider-compatibility.md#background-work) cover which events each CLI supplies.
 
@@ -112,6 +113,19 @@ sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 ```
 
 With a local T3 Code checkout, run `INITD_T3_SOURCE=/path/to/t3code sh scripts/check-rust.sh --t3` to replay the [selected public recordings](docs/provider-compatibility.md#replay-the-recordings). This test reads JSON and runs the Rust adapters offline.
+
+### Signed-in background agent tests
+
+These [optional Unix tests](src/ui/tests/background/live.rs) use your signed-in CLI and **consume real model usage**. Run each separately. Claude uses Haiku and Codex uses GPT-6 Luna at low effort. The regular checks and `--providers` skip both tests.
+
+```sh
+INITD_LIVE_AGENTS=claude cargo test --locked --lib signed_in_claude_agents -- --ignored --nocapture
+INITD_LIVE_AGENTS=codex cargo test --locked --lib signed_in_codex_agents -- --ignored --nocapture
+```
+
+Each test starts two agents in a temporary project and asks the parent to recall a random code before and after stopping one agent. Both shell scripts wait on the same release file. Only the surviving agent should write its completion file and return a result. Tests may fail if the model ignores the launch instructions or a requested model is unavailable.
+
+### Preview the editor
 
 For a visual comparison with the Swift editor on macOS, supply a fresh workspace from the repository’s fixture script. This also verifies the real Git diff for `demo/src/cart.ts` and produces a double-resolution `build/demo.png`. Run this from the repository root.
 

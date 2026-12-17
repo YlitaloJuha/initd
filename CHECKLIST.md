@@ -24,8 +24,9 @@ The [Rust guide](README.md) explains how to build and use this target. The origi
 - [x] Check resumed Claude costs and Codex counter resets, forked histories, repeated snapshots, compaction markers and compressed archives.
 - [x] Reopen append-only histories and recover after an interrupted save. Measure local layout with 5,000 synthetic turns and a 1.8 MB document.
 - [ ] Run the packaged build in a Windows ARM VM. Check graphics, clipboard formats, file dialogs, Stop and keyboard layout.
-- [ ] Exercise signed-in model turns and real permission prompts, CLI updates, account-specific model availability and a private GitHub clone with user approval.
-- [ ] On each signed-in CLI, start two background agents, switch sessions, answer a late request, stop one agent and confirm the other can finish. Check a follow-up and session closure on Windows ARM64.
+- [x] On macOS, run [signed-in tests](README.md#signed-in-background-agent-tests) with Claude and Codex. Start two agents, switch sessions, check follow-ups before and after stopping one agent, verify only the survivor writes its result and confirm the session closes. Answer Claude’s live shell requests.
+- [ ] Check real Codex permission requests, CLI updates, other account-specific models and a private GitHub clone with user approval.
+- [ ] Repeat the two-agent test on Windows ARM64, including a late approval, a follow-up, individual Stop and session closure.
 - [ ] Measure long-session performance and external network usage on the target VM. Local JSON sizes do not measure provider network traffic.
 
 ## Swift editor

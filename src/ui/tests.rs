@@ -1,5 +1,5 @@
-//! Exercise the real panels without launching a window, using the network or
-//! sending system input. Optional previews use a small CPU mesh painter.
+//! Exercise the real panels without launching a window or sending system
+//! input. Only the opt-in signed-in tests submit prompts to providers.
 use super::*;
 #[cfg(unix)]
 mod background;
@@ -1045,7 +1045,7 @@ fn previews() -> Result<()> {
         session.title = "Review the cart".into();
         session.folders = vec![fixture.root.clone()];
         session.order.route = Route::Single(p);
-        let mut job = fixture.launch(session, session.order.route, "bg-siblings", &ctx)?;
+        let mut job = fixture.launch(session, session.order.route, "bg-shell-stop", &ctx)?;
         assert!(wait_for(&mut job, session, &ctx, |_| false)?);
         let mut prompt = model::Entry::output(
             "You  ·  Codex",
@@ -1060,6 +1060,11 @@ fn previews() -> Result<()> {
         draw(&mut live, "agents-narrow", [790, 570])?;
         let job = &live.background_jobs[&(0, p)];
         job.stop_agent(&job.sides[p as usize].targets["sibling"])?;
+        background::until(&mut live, &ctx, |app| {
+            app.background_jobs[&(0, p)].sides[p as usize].agents["sibling"].1 == "stopping"
+        });
+        draw(&mut live, "agents-stopping", [790, 570])?;
+        std::fs::write(fixture.root.join("gone"), "")?;
         background::until(&mut live, &ctx, |app| app.background_jobs.is_empty());
         draw(&mut live, "background-result", [790, 570])?;
     }

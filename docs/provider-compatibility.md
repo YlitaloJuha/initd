@@ -30,7 +30,14 @@ The [provider runtime](../src/provider/runtime.rs) keeps a CLI connected while i
 - **Retries and routing.** initd tracks provider retries. It does not submit another paid turn, select a substitute model, take over a busy conversation or start another provider automatically. Check the conversation before retrying an interrupted operation. The CLI may already have applied work.
 - **Interactive features.** Use the provider terminal for full-screen menus such as `/plugins`. Secret questions, URL handoffs and MCP forms with fields are declined. Plain confirmations can be reviewed. Windows discovery skips shell wrappers without a recognised native executable.
 - **Usage.** Counts are estimates when logs omit IDs or counters. A close burst of inherited events in a Codex fork is treated as copied history. Missing rate data can leave costs unpriced. Batching reduces local UI messages. The CLIs control internet requests.
-- **Runtime validation.** The isolated probes checked Claude Code 2.1.332 and codex-cli 0.178.0-alpha.5 without submitting prompts. Claude accepted the stop request for an unused task ID. Codex returned an empty terminal list for a new ephemeral thread. Signed-in turns, live cancellation, account-specific permissions, real CLI upgrades and running the packaged GUI in a Windows ARM VM remain manual checks.
+- **Runtime validation.** The isolated probes check protocol support without submitting prompts. The [signed-in checks](../README.md#signed-in-background-agent-tests) below are separate. Real Codex permission requests, CLI upgrades and running the packaged GUI in a Windows ARM VM remain manual checks.
+
+## Signed-in checks on macOS
+
+On 17 December 2026 the [desktop queue tests](../src/ui/tests/background/live.rs) ran against Claude Code 2.1.332 and codex-cli 0.178.0-alpha.5. Both providers recalled a random code on the original thread while two agents were running and again after one was stopped. The tests switched sessions during each follow-up. Only the surviving agent wrote its completion file, and its result arrived in the original conversation before the CLI closed.
+
+- Claude sent individual Bash requests for both agents. Progress descriptions can name the current tool, so initd keeps the original task name on the approval, agent row and final report. A stop notification that only repeats the name preserves the stop message.
+- Codex confirmed `turn/interrupt` and reported the child turn as interrupted while its shell could still write files. initd now checks the terminal list for that thread, matches unfinished command items from the selected turn and calls `thread/backgroundTerminals/terminate` for each matching process. It waits for command completion or a fresh list confirming removal. A rejected stop leaves a confirmed survivor available to retry. An unavailable terminal list produces a warning instead of a successful stop.
 
 ## Replay the recordings
 

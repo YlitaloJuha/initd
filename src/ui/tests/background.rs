@@ -1,6 +1,8 @@
 use super::*;
 use crate::engine::tests::Fixture;
 
+mod live;
+
 fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str) -> Result<()> {
     let s = app.desk.session_mut();
     s.order.route = Route::Single(provider);
@@ -139,6 +141,52 @@ fn background_notification_during_a_queued_claude_turn_is_metered_separately() -
             .iter()
             .all(|r| r.charges[0].tokens.unwrap().total() == 10)
     );
+    Ok(())
+}
+
+#[test]
+fn individual_stop_button_targets_the_selected_agent_from_another_session() -> Result<()> {
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let (_dir, mut app, ctx) = app()?;
+        app.setup.info = f.providers.clone();
+        app.desk.session_mut().folders = vec![f.root.clone()];
+        send(&mut app, &ctx, p, "bg-siblings")?;
+        until(&mut app, &ctx, |a| a.background_jobs.contains_key(&(0, p)));
+        app.new_chat(&ctx, true);
+        app.tab = Tab::Agents;
+        app.sidebar = true;
+        let size = [790, 570];
+        render(&mut app, &ctx, size, 0.);
+        let out = render(&mut app, &ctx, size, 0.2);
+        let selected = label_pos(&out, "Review the discount rules");
+        let other = label_pos(&out, "Check the cart totals");
+        let stop = out
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.text() == "Stop"
+                    && (selected.y..other.y).contains(&t.pos.y)
+                {
+                    return Some(t.pos + t.galley.size() * 0.5);
+                }
+                None
+            })
+            .context("Missing Stop button beside the selected agent")?;
+        click(&mut app, &ctx, size, stop);
+        until(&mut app, &ctx, idle);
+        assert_eq!(app.desk.active, 1);
+        assert!(app.desk.session().history.is_empty());
+        let s = &app.desk.sessions[0];
+        for (id, status) in [("sibling", "stopped"), ("worker", "completed")] {
+            assert!(
+                s.subsessions
+                    .iter()
+                    .any(|a| a.id == id && a.status == status)
+            );
+        }
+    }
     Ok(())
 }
 

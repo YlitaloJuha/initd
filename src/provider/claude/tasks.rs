@@ -227,6 +227,8 @@ impl Tasks {
             .as_str()
             .or_else(|| v["patch"]["description"].as_str())
             && !name.is_empty()
+            // Keep the task name stable while progress describes the current tool.
+            && (sub != "task_progress" || task.name.is_empty())
         {
             task.name = name.chars().take(180).collect();
         }
@@ -275,7 +277,10 @@ impl Tasks {
             }));
         }
         if sub == "task_notification" {
-            if let Some(text) = v["summary"].as_str().filter(|s| !s.trim().is_empty()) {
+            if let Some(text) = v["summary"].as_str().filter(|s| {
+                !s.trim().is_empty()
+                    && (task.report.text.is_empty() || s.trim() != task.name.trim())
+            }) {
                 task.report.text = text.into();
             }
             task.flush(events);
@@ -287,6 +292,48 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_progress_preserves_the_agent_name_and_stop_report() {
+        let cancelled = AtomicBool::new(false);
+        let result = std::cell::RefCell::new(None);
+        let record = |signal| {
+            if let Signal::Report(report) = signal {
+                result.replace(Some(report));
+            }
+        };
+        let events = Events::new(&record, &cancelled);
+        let mut tasks = Tasks::default();
+        let mut runs = HashSet::new();
+        tasks.receive(
+            &json!({"subtype":"task_started","task_id":"a","description":"RED",
+            "is_backgrounded":true}),
+            &mut runs,
+            &events,
+        );
+        tasks.detach();
+        tasks.receive(
+            &json!({"subtype":"task_progress","task_id":"a","description":"Running sh red.sh"}),
+            &mut runs,
+            &events,
+        );
+        let request = json!({"request":{"agent_id":"a"}});
+        assert_eq!(tasks.request_owner(&request).unwrap().title, "RED");
+        tasks.receive(
+            &json!({"subtype":"task_updated","task_id":"a","patch":{"status":"killed"}}),
+            &mut runs,
+            &events,
+        );
+        tasks.receive(
+            &json!({"subtype":"task_notification","task_id":"a","status":"stopped",
+            "summary":"RED"}),
+            &mut runs,
+            &events,
+        );
+        let report = result.take().unwrap();
+        assert_eq!(report.name, "RED");
+        assert_eq!(report.text, "Background task stopped.");
+    }
 
     #[test]
     fn old_background_run_cannot_reopen_or_cancel_its_replacement() {

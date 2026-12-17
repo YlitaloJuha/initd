@@ -572,6 +572,83 @@ fn background_stop_addresses_one_native_run_without_cancelling_a_sibling() -> Re
 }
 
 #[test]
+fn codex_background_agent_stops_only_after_its_own_shell_exits() -> Result<()> {
+    for prompt in [
+        "bg-shell-stop",
+        "bg-shell-race",
+        "bg-shell-restart",
+        "bg-shell-retry",
+        "bg-shell-old",
+    ] {
+        let (f, ctx, mut s, mut job) = background_fixture(Provider::Codex, prompt)?;
+        let selected = job.sides[1].targets["sibling"].clone();
+        job.stop_agent(&selected)?;
+        job.stop_agent(&selected)?;
+        if prompt == "bg-shell-restart" {
+            assert!(!wait_for(&mut job, &mut s, &ctx, |j| j.sides[1]
+                .targets
+                .get("sibling")
+                .is_some_and(|t| t.run == "new"))?);
+            job.stop_agent(&selected)?;
+            job.stop_agent(&job.sides[1].targets["sibling"])?;
+        }
+        if prompt == "bg-shell-retry" {
+            let key = "terminal/sibling/turn-sibling/command";
+            assert!(!wait_for(&mut job, &mut s, &ctx, |j| {
+                j.sides[1].targets.contains_key(key) && j.sides[1].agents["sibling"].1 == "failed"
+            })?);
+            assert!(
+                s.history
+                    .iter()
+                    .any(|e| e.failed && e.body.contains("still running"))
+            );
+            job.stop_agent(&job.sides[1].targets[key])?;
+        }
+        if matches!(prompt, "bg-shell-stop" | "bg-shell-retry") {
+            assert!(!wait_for(&mut job, &mut s, &ctx, |_| f
+                .root
+                .join("checking")
+                .exists())?);
+            let side = &job.sides[1];
+            assert!(side.targets.contains_key("worker") && !side.targets.contains_key("sibling"));
+            if prompt == "bg-shell-stop" {
+                assert_eq!(side.agents["sibling"].1, "stopping");
+                assert_eq!(s.history.len(), 1);
+            }
+            fs::write(f.root.join("gone"), "")?;
+        }
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(!s.interrupted && !s.paused && !s.background[1], "{prompt}");
+        let status = |id: &str| {
+            s.subsessions
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .status
+                .as_str()
+        };
+        assert_eq!(status("worker"), "completed");
+        if matches!(
+            prompt,
+            "bg-shell-stop" | "bg-shell-race" | "bg-shell-restart"
+        ) {
+            assert_eq!(status("sibling"), "stopped");
+            assert_eq!(s.subsessions.len(), 2);
+            assert_eq!(s.history[1].body, "Background agent stopped.");
+        } else {
+            assert_eq!(status("sibling"), "failed");
+            assert!(s.history[1].failed);
+            if prompt == "bg-shell-retry" {
+                assert_eq!(status("terminal/sibling/turn-sibling/command"), "stopped");
+            } else {
+                assert!(s.history[1].body.contains("could not confirm"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn background_stop_reaps_a_quiet_provider_and_does_not_finish_another_turn() -> Result<()> {
     for p in BOTH {
         let (f, ctx, mut s, mut job) = background_fixture(p, "bg-stay")?;

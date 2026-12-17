@@ -33,24 +33,18 @@ impl Stream {
             agent.name = name.chars().take(120).collect();
         }
         agent.detached |= self.listening;
-        if matches!(
-            status,
-            "failed"
-                | "completed"
-                | "stopped"
-                | "shutdown"
-                | "errored"
-                | "interrupted"
-                | "notFound"
-        ) {
+        let mut status = match status {
+            "shutdown" | "interrupted" => "stopped",
+            "notFound" | "errored" => "failed",
+            "pendingInit" => "starting",
+            other => other,
+        };
+        if matches!(status, "failed" | "completed" | "stopped") {
             agent.settled = true;
-            if let Some(tid) = agent.turn.take() {
-                agent.previous.insert(tid);
-            }
-            if agent.detached {
+            let mut report = agent.detached.then(|| {
                 let mut report = std::mem::take(&mut agent.report);
                 report.name = agent.name.clone();
-                report.failed = matches!(status, "failed" | "errored" | "notFound");
+                report.failed = status == "failed";
                 if report.text.is_empty() {
                     report.text = if report.failed {
                         "Background agent failed."
@@ -61,6 +55,16 @@ impl Stream {
                     }
                     .into();
                 }
+                report
+            });
+            if let Some(tid) = agent.turn.take() {
+                if self.terminals.settled(id, &tid) && agent.interrupt.take().is_some() {
+                    self.terminals.defer_stop(id, &tid, status, report.take());
+                    status = "stopping";
+                }
+                agent.previous.insert(tid);
+            }
+            if let Some(report) = report {
                 events.emit(Signal::Report(report));
             }
             agent.report = runtime::Report::default();
@@ -73,13 +77,7 @@ impl Stream {
         events.emit(Signal::Agent {
             id: id.into(),
             description: agent.name.clone(),
-            status: match status {
-                "shutdown" | "interrupted" => "stopped",
-                "notFound" | "errored" => "failed",
-                "pendingInit" => "starting",
-                other => other,
-            }
-            .into(),
+            status: status.into(),
         });
     }
 
@@ -116,6 +114,7 @@ impl Stream {
                 return;
             }
             if child.turn.as_deref() != Some(tid) {
+                self.terminals.restarted(thread);
                 queue.withdraw(events, thread, None);
                 if let Some(old) = child.turn.replace(tid.into()) {
                     child.previous.insert(old);
@@ -125,6 +124,7 @@ impl Stream {
                     child.detached = self.listening;
                 }
                 child.settled = false;
+                child.interrupt = None;
                 child.message = None;
                 child.report = runtime::Report::default();
                 self.changes.remove(thread);
@@ -159,9 +159,6 @@ impl Stream {
                 events,
                 queue,
             )?;
-        }
-        if let Some(tid) = turn_id {
-            self.terminals.settled(thread, tid);
         }
         if let Some(report) = self.attachment(thread)
             && let Some(message) = p["turn"]["error"]["message"].as_str()

@@ -407,7 +407,7 @@ impl Job {
                             description,
                             status,
                         } => {
-                            if !model::agent_active(&status) {
+                            if status == "stopping" || !model::agent_active(&status) {
                                 live.targets.remove(&id);
                             }
                             let item = live.agents.entry(id).or_default();
