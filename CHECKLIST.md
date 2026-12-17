@@ -2,7 +2,7 @@
 
 ## Rust desktop · 17 December 2026
 
-The [Rust guide](README.md) explains how to build and use this target. The original Swift checklist follows separately.
+The [Rust guide](README.md) explains how to build and use this target. See [Windows ARM64 and other manual checks](#windows-arm64-and-other-manual-checks) for outstanding verification. The [Swift editor](#swift-editor) has a separate checklist and test history.
 
 - [x] Build an ARM64 Windows GUI executable and check the native MSVC target. Keep the Mac build separate from the installed editor.
 - [x] Reuse the original dark palette, language tiles, app icon and Glim. Compare the same demo in the Swift and Rust layouts. Verify controls at 790 × 570 and larger desktop sizes.
@@ -23,17 +23,26 @@ The [Rust guide](README.md) explains how to build and use this target. The origi
 - [x] Show usage across four time ranges with provider, speed and session filters, model breakdowns, cost estimates, editable prices, limits and optional local history scans.
 - [x] Check resumed Claude costs and Codex counter resets, forked histories, repeated snapshots, compaction markers and compressed archives.
 - [x] Reopen append-only histories and recover after an interrupted save. Measure local layout with 5,000 synthetic turns and a 1.8 MB document.
-- [ ] Run the packaged build in a Windows ARM VM. Check graphics, clipboard formats, file dialogs, Stop and keyboard layout.
 - [x] On macOS, run [signed-in tests](README.md#signed-in-background-agent-tests) with Claude and Codex. Start two agents, switch sessions, check follow-ups before and after stopping one agent, verify only the survivor writes its result and confirm the session closes. Answer Claude’s live shell requests.
+
+### Rust verification on 17 December 2026
+
+The checks for `c84c364` covered 121 distinct tests across separate runs. The 109 standard tests passed in both debug and release builds. The 12 optional tests included four T3 replays, three isolated CLI checks, previews, public feed parsing, a local performance benchmark and [two signed-in checks](docs/provider-compatibility.md#signed-in-checks-on-macos). Only the last two sent model prompts.
+
+The macOS and Windows ARM64 archives passed extraction and executable checks. The Windows executable was cross-built with LLVM-MinGW. The MSVC check ran Clippy.
+
+### Windows ARM64 and other manual checks
+
+- [ ] Run the packaged build in a Windows ARM VM. Check graphics, clipboard formats, file dialogues, Stop and keyboard layout.
+- [ ] Repeat the two-agent test in the Windows app with each native CLI. Switch sessions, answer a late approval and send a follow-up. Stop one agent, send another follow-up and verify only the survivor finishes. Check session closure.
 - [ ] Check real Codex permission requests, CLI updates, other account-specific models and a private GitHub clone with user approval.
-- [ ] Repeat the two-agent test on Windows ARM64, including a late approval, a follow-up, individual Stop and session closure.
 - [ ] Measure long-session performance and external network usage on the target VM. Local JSON sizes do not measure provider network traffic.
 
 ## Swift editor
 
-Updated 16 December 2026 for provider parity. Checked items are implemented in source. Open items describe remaining work or verification. The feature tree uses checkboxes for scope.
+This section tracks the [original macOS editor](docs/macos-editor.md) in `Sources/`. Checked items are implemented in that target. The dated verification records describe the environment during each Swift run. The signed-in Rust checks above do not verify Swift’s Council reviews.
 
-## Council · F8
+### Council (F8)
 
 - [x] **Claude answers → Ask Codex.** Edit the brief before sharing. Run the review in the background, allow Stop and keep the result tied to that answer. Tested with local CLI stand-ins.
 - [x] **Codex answers → Ask Claude.** Review the editable brief in a separate Claude process with tools disabled. Support Stop, a verdict and a feedback draft addressed to Codex. Tested with local CLI stand-ins.
@@ -41,16 +50,16 @@ Updated 16 December 2026 for provider parity. Checked items are implemented in s
 
 In either direction the user starts the review. The brief begins with the latest question, final answer and enabled folder rules. The reviewer gets only the material the user approves. Drafting feedback leaves the decision to send with the user.
 
-## A · Folder sessions
+### A · Folder sessions
 
-- [x] A1 · Open ordinary files and folders without requiring Git or Claude.
+- [x] A1 · Open ordinary files and folders without Git or a provider CLI.
 - [x] A2 · Discover sibling and nested repositories and linked worktrees in one file tree.
 - [x] A3 · Keep tabs, splits, unsaved edits and the folder conversation in place when the active repository changes.
 - [x] A4 · Restore the selected folder, open files and tree state.
 - [ ] A4 · Restore terminal working directories once interactive shells are available.
 - [ ] A5 · Create, move, rename and trash files while tracking their open tabs.
 
-## B · Editing and navigation
+### B · Editing and navigation
 
 - [x] B1 · Put file tabs in the centre, the tree on the left and optional chat on the right.
 - [ ] B2 · Expand the single recoverable untitled note to multiple scratch tabs. Add Save As for existing files and Finder drop.
@@ -59,7 +68,7 @@ In either direction the user starts the review. The brief begins with the latest
 - [ ] B5 · Scope search and replace to a subtree, one repository or the full folder.
 - [ ] B6 · Combine quick open, symbols and usages across repositories. Show enough path to tell same-named files apart.
 
-## C · Changes and Git
+### C · Changes and Git
 
 - [ ] C1 · Keep changed files visible under the tree, grouped by repository with status and line counts.
 - [x] C2 · Inspect inline diffs and review or revert individual hunks.
@@ -69,7 +78,7 @@ In either direction the user starts the review. The brief begins with the latest
 - [ ] C5 · Verify branch, commit and push controls keep each repository’s selections and message separate.
 - [x] C6 · Retain the three-way merge editor with optional assistance.
 
-## D · Terminal and Run
+### D · Terminal and Run
 
 - [ ] D1 · Open a shell at a selected folder, a file’s parent or the session root.
 - [ ] D2 · Embed an interactive terminal with a real pseudo-terminal. The lower panel currently shows Run output.
@@ -77,7 +86,7 @@ In either direction the user starts the review. The brief begins with the latest
 - [x] D4 · Retain saved runs, output, rerun and Stop.
 - [ ] D5 · Resolve error links using each run’s working directory after switching repositories.
 
-## E · CLI setup and subscriptions
+### E · CLI setup and subscriptions
 
 - [x] E1 · Check Claude Code and Codex independently when Chat opens. Show which subscriptions are ready and offer a recheck.
 - [x] E2 · Preview the official installer, require a click to run it and let the CLI handle browser sign-in. Recheck status after each step.
@@ -86,7 +95,7 @@ In either direction the user starts the review. The brief begins with the latest
 - [x] E4 · Reopen setup from Chat and Settings. Preserve unsent text and keep the other provider available.
 - [ ] E4 · Exercise real subscription expiry and renewal during a running turn.
 
-## F · Chat, context and handoffs
+### F · Chat, context and handoffs
 
 - [x] F1 · Keep chat optional with folder conversations, pins, queued follow-ups, steering and Stop.
 - [x] F2 · Keep ⌘L free of attachments. Freeze deliberately attached selections and offer a removable snapshot of both editor panes. Require explicit sharing for unsaved text via MCP.
@@ -99,31 +108,35 @@ In either direction the user starts the review. The brief begins with the latest
 - [ ] F6 · Support explicit delegation in both directions with scoped files, linked findings and cancellation.
 - [x] F7 · Save rules per folder. Apply them to each normal chat message, queued follow-up and steer. Offer pause and clear.
 
-See [Council](#council--f8) for F8. Asking for an opinion leaves the original provider in charge.
+See [Council](#council-f8) for F8. The review leaves the original chat with its chosen provider.
 
-## G · Native window and performance
+### G · Native window and performance
 
 - [x] G1 · Apply T3 Code’s black palette and preserve light appearance and readable saved transcripts.
 - [ ] G2 · Audit native controls, keyboard shortcuts and accessibility across the updated layout.
 - [ ] G3 · Check idle work, indexing and provider startup across large folder sessions.
 
-## H · Existing extras
+### H · Existing extras
 
 - [x] H2 · Retain the embedded browser.
 
-Parked for now are H1 pull requests, H3 external session monitoring, H4 worktrees per conversation, H5 AI summaries, H6 AI-assisted rename and H7 decorative effects. Keep their source available.
+Further development of H1 pull requests, H3 external session monitoring, H4 worktrees per conversation, H5 AI summaries, H6 AI-assisted rename and H7 decorative effects is parked. The Swift target still has pull request, branch-session and rename controls. External session monitoring is inactive. Existing transcript tabs remain readable.
 
-## Provider parity verification · 16 December 2026
+### Swift source checks · 17 December 2026
+
+The Swift compiler parsed the app and test sources. All 326 app sources passed type checking in Swift 5 mode with the macOS 26.5 SDK and a 14.4 deployment target, with 36 warnings. The local 27.3 Command Line Tools installation could not load `SwiftUIMacros.StateMacro`. The [fake CLI example](scripts/LAUNCH_OPTIONS.md#recorded-conversations) reproduced all 28 events in `tool-error.jsonl` through the process pipes. This check did not build the Xcode targets or launch the GUI.
+
+### Swift provider parity verification · 16 December 2026
 
 - [x] Built and locally signed the Apple Silicon Debug app. Verified the signature and executable again after extracting the ZIP.
 - [x] Passed 41 offscreen checks with local CLI stand-ins, including a simulated login and recheck, draft preservation, independent thread IDs, resumption, stream assembly, approval denial, Stop, planning and reviews in both directions.
 - [x] Connected the simulated Codex client to the app’s actual loopback MCP listener. Initialization and tool listing succeeded. The server declined a request for an editor snapshot that had not been shared.
 - [x] Passed 317 checks in the local Swift runner. Coverage includes login methods, CLI argument mapping, Codex stream assembly, approval IDs, usage, repeated replies, interrupt handling and reviewer-specific verdicts.
 - [x] Exercised the installed Codex app-server with an isolated home through initialization, account and model discovery and an ephemeral thread start. No user prompt was sent.
-- [x] Checked the local CLI status commands. Codex recognised ChatGPT sign-in. Claude Code reported signed out in the test environment.
-- [ ] Confirm real model turns, provider allowances, permission prompts and both review directions on signed-in CLIs. No subscription prompts were sent in these checks.
+- [x] During this Swift check, Codex recognised ChatGPT sign-in and Claude Code reported signed out. This run used no subscription prompts.
+- [ ] Confirm real Swift model turns, provider allowances, permission prompts and both Council review directions on signed-in CLIs.
 
-## Editor and guidance verification · 15 December 2026
+### Swift editor and guidance verification · 15 December 2026
 
 - [x] Built the Apple Silicon Debug app with Swift 5 language mode and the macOS 26.5 SDK. Verified its local signature.
 - [x] Passed 295 test methods from 21 suites plus a workspace integration check using a local Swift assertion runner. This includes MCP request handling, folder rule persistence and queue capture, explicit attachments, brief scope and verdict parsing. Xcode, XcodeGen and XCTest were unavailable.
