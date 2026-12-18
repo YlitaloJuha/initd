@@ -129,6 +129,17 @@ pub struct Request {
 }
 
 impl Request {
+    #[cfg(test)]
+    pub fn questionnaire(questions: Vec<Question>) -> Self {
+        Self {
+            id: 1,
+            detail: String::new(),
+            action: "Send answers",
+            questions,
+            reply: mpsc::channel().0,
+        }
+    }
+
     pub fn answer(&self) -> Option<Reply> {
         if self.questions.is_empty() {
             return Some(Reply::Approve);

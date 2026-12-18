@@ -9,6 +9,7 @@ pub(super) fn provider_request(
     provider: Provider,
     request: &mut provider::interaction::Request,
     count: usize,
+    max_question_height: f32,
 ) -> Option<provider::interaction::Reply> {
     use provider::interaction::Reply;
     let question = !request.questions.is_empty();
@@ -17,14 +18,35 @@ pub(super) fn provider_request(
     } else {
         "requests permission"
     };
-    ui.horizontal_wrapped(|ui| {
+    let header = ui.horizontal_wrapped(|ui| {
         ui.colored_label(colors().warn, format!("{} {title}", provider.name()));
         if count > 1 {
             ui.label(label(format!("1 of {count}")));
         }
     });
+    let (min_height, max_height) = if question {
+        // Keep the heading and actions inside the same budget as the questions.
+        // The composer measures itself in a scroll area that may still be short
+        // on the first frame. Let the body report its full height up to the cap.
+        let spacing = ui.spacing();
+        let buttons = spacing
+            .interact_size
+            .y
+            .max(ui.text_style_height(&egui::TextStyle::Button) + 2. * spacing.button_padding.y);
+        let height = (max_question_height
+            - header.response.rect.height()
+            - buttons
+            - 2. * spacing.item_spacing.y)
+            .floor()
+            .max(0.);
+        (height, height)
+    } else {
+        (64., 124.)
+    };
     ScrollArea::vertical()
-        .max_height(if question { 184. } else { 124. })
+        .auto_shrink([false, true])
+        .min_scrolled_height(min_height)
+        .max_height(max_height)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !request.detail.is_empty() {
@@ -721,7 +743,7 @@ impl App {
                                 if agents_here {
                                     self.agent_list(ui);
                                 }
-                                self.composer(ui, ctx)
+                                self.composer(ui, ctx, content.height() * 0.5)
                             });
                         let measured = controls.content_size.y.ceil() + 10.;
                         if (desired - measured).abs() > 1. {
@@ -903,7 +925,7 @@ impl App {
             self.changed(ctx);
         }
     }
-    fn composer(&mut self, ui: &mut Ui, ctx: &Context) {
+    fn composer(&mut self, ui: &mut Ui, ctx: &Context, max_question_height: f32) {
         self.workflow_bar(ui);
         let chat_size = self.desk.appearance.chat_size as f32;
         let idx = self.desk.active;
@@ -920,7 +942,7 @@ impl App {
                 if let Some(request) = requests.front_mut() {
                     let reply = ui
                         .push_id(("request", idx, p, request.id), |ui| {
-                            provider_request(ui, p, request, count)
+                            provider_request(ui, p, request, count, max_question_height)
                         })
                         .inner;
                     if let Some(answer) = reply {

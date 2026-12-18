@@ -563,7 +563,7 @@ fn inspect(
             if let Some(q) = questions.first_mut()
                 && let Some(reply) = ui
                     .push_id((i, q.id), |ui| {
-                        chat::provider_request(ui, t.owner, q, count)
+                        chat::provider_request(ui, t.owner, q, count, ui.clip_rect().height() * 0.5)
                     })
                     .inner
             {

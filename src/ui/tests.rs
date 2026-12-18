@@ -1092,6 +1092,78 @@ fn a_notice_floats_above_the_composer_without_moving_it() -> Result<()> {
     Ok(())
 }
 
+fn questionnaire(app: &mut App, ctx: &Context, p: Provider) {
+    use provider::interaction::{Question, Request};
+    let options = (1..=12).map(|zone| serde_json::json!({
+        "label": format!("Zone {zone}"),
+        "description": "Include deliveries to this zone when calculating the new shipping rate."
+    })).collect::<Vec<_>>();
+    let questions = Question::parse(p, &serde_json::json!([{
+        "id": "delivery",
+        "question": "Which delivery zones should qualify for free shipping when the order reaches the new threshold, including any discounts applied at checkout?",
+        "options": options
+    }])).unwrap();
+    let s = app.desk.session_mut();
+    s.order.route = Route::Single(p);
+    let ask = provider::Signal::Ask(Request::questionnaire(questions));
+    let job = Job::replay(s.order.route, vec![(p, ask)], Duration::ZERO, s, ctx);
+    app.jobs.insert(0, job);
+}
+
+#[test]
+fn questionnaire_uses_the_chat_column_and_resizes_with_it() -> Result<()> {
+    for p in BOTH {
+        let (_dir, mut app, ctx) = app()?;
+        app.sidebar = false;
+        questionnaire(&mut app, &ctx, p);
+        let title = format!("{} needs your answer", p.name());
+        for (i, size) in [[790, 570], [1360, 1000]].into_iter().enumerate() {
+            let time = i as f64;
+            render(&mut app, &ctx, size, time);
+            let out = render(&mut app, &ctx, size, time + 0.1);
+            let top = label_pos(&out, &title).y;
+            let bottom = label_pos(&out, "Send answers").y;
+            let height = bottom - top;
+            assert!(
+                height > size[1] as f32 * 0.5 - 100. && height < size[1] as f32 * 0.5,
+                "{size:?}: {height}"
+            );
+            let text = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Which delivery") => {
+                        Some(t)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            // Both tool strips are the same width, with chat centered between them.
+            let column = size[0] as f32 - 2. * text.pos.x;
+            assert!(text.galley.size().x > column * 0.9);
+            if i == 1 {
+                let out = click(&mut app, &ctx, size, label_pos(&out, "Zone 1"));
+                let point = label_pos(&out, "Zone 2");
+                let events = vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -800.),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                frame(&mut app, &ctx, size, time + 0.5, events);
+                let out = render(&mut app, &ctx, size, time + 0.8);
+                label_pos(&out, "Zone 12");
+                assert_eq!(label_pos(&out, "Send answers").y, bottom);
+                click(&mut app, &ctx, size, label_pos(&out, "Send answers"));
+                assert!(app.jobs[&0].sides[p as usize].requests.is_empty());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn narrow_questions_are_actionable_and_leave_the_next_prompt_alone() -> Result<()> {
@@ -1536,6 +1608,9 @@ fn previews() -> Result<()> {
         draw(&mut app, "polish-light", [1130, 890])?;
         app.desk.appearance.scheme = crate::store::Scheme::Dark;
         draw(&mut app, "polish-hover", [1130, 890])?;
+        questionnaire(&mut app, &ctx, Provider::Claude);
+        draw(&mut app, "questionnaire", [1360, 1000])?;
+        draw(&mut app, "questionnaire-small", [790, 570])?;
         app.jobs.clear();
         app.desk.session_mut().history.clear();
         for _ in 0..6 {
