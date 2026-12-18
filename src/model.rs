@@ -402,6 +402,10 @@ pub struct Entry {
     pub questions: Vec<FollowUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
+    /// Unix seconds when the prompt went to the provider or the reply
+    /// arrived. Transcripts saved before this field have no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<i64>,
 }
 // Keep the original note format so existing transcripts get dividers too.
 const CLEAR_NOTE: &str = " context cleared. The next prompt starts a new conversation.";
@@ -430,7 +434,23 @@ impl Entry {
             macros: vec![],
             questions: vec![],
             work: None,
+            sent: Some(Local::now().timestamp()),
         }
+    }
+
+    pub fn sent_at(&self) -> Option<DateTime<Local>> {
+        DateTime::from_timestamp(self.sent?, 0).map(|t| t.with_timezone(&Local))
+    }
+}
+
+/// A message's local time, with the date when it is not from today.
+pub fn sent_time(sent: DateTime<Local>, now: DateTime<Local>) -> String {
+    if sent.date_naive() == now.date_naive() {
+        sent.format("%H:%M").to_string()
+    } else if sent.year() == now.year() {
+        sent.format("%-d %b %H:%M").to_string()
+    } else {
+        sent.format("%-d %b %Y %H:%M").to_string()
     }
 }
 
@@ -1003,6 +1023,41 @@ mod tests {
             serde_json::from_str::<Entry>(&saved).unwrap().work,
             entry.work
         );
+    }
+    #[test]
+    fn messages_keep_their_time_and_old_entries_load_without_one() {
+        let before = Local::now().timestamp();
+        let entry = Entry::output("Codex", "Done.");
+        let sent = entry.sent.unwrap();
+        assert!((before..=Local::now().timestamp()).contains(&sent));
+        let saved = serde_json::to_string(&entry).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Entry>(&saved).unwrap().sent,
+            Some(sent)
+        );
+        let mut old = serde_json::to_value(&entry).unwrap();
+        old.as_object_mut().unwrap().remove("sent");
+        let old = serde_json::from_value::<Entry>(old).unwrap();
+        assert_eq!((old.sent, old.sent_at()), (None, None));
+        assert!(!serde_json::to_string(&old).unwrap().contains("sent"));
+    }
+    #[test]
+    fn times_show_the_date_only_when_not_from_today() {
+        use chrono::TimeZone;
+        let at = |y, m, d, h, min| Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap();
+        let now = at(2026, 12, 18, 13, 51);
+        for (sent, text) in [
+            (at(2026, 12, 18, 9, 5), "09:05"),
+            (at(2026, 12, 18, 0, 0), "00:00"),
+            (at(2026, 12, 17, 23, 59), "17 Dec 23:59"),
+            (at(2026, 3, 2, 14, 30), "2 Mar 14:30"),
+            (at(2025, 12, 18, 13, 51), "18 Dec 2025 13:51"),
+        ] {
+            assert_eq!(sent_time(sent, now), text);
+        }
+        let mut entry = Entry::output("Claude", "Done.");
+        entry.sent = Some(now.timestamp());
+        assert_eq!(entry.sent_at(), Some(now));
     }
     #[test]
     fn tui_never_becomes_a_prompt() {

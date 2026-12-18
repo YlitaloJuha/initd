@@ -1286,6 +1286,7 @@ fn waiting_prompts_run_separately_after_a_running_turn_in_the_selected_session()
             .map(|e| e.body.as_str())
             .collect::<Vec<_>>();
         assert_eq!(answers, ["initial", "  two", "three\n"]);
+        assert!(old.history.iter().all(|e| e.sent.is_some()), "{p:?}");
         assert_eq!(app.desk.active, 1);
         assert!(app.desk.session().history.is_empty());
         assert_eq!(app.desk.session().folders, old.folders);
@@ -1667,6 +1668,7 @@ fn previews() -> Result<()> {
         locations: vec![],
         macros: vec![],
         questions: vec![],
+        sent: None,
     });
     s.history.push(Entry::output("Codex","The cart stores prices in cents. Two tins of Earl Grey at €4.90 and one tin of Sencha at €8.50 come to €18.30."));
     s.order.profiles[1].model = "gpt-6.3-astra".into();
@@ -1982,6 +1984,7 @@ fn previews() -> Result<()> {
             locations: vec![],
             macros: vec![],
             questions: vec![],
+            sent: None,
         });
         let mut job = fixtures.launch(session, Route::Duet, "Implement the change.\n", &ctx)?;
         assert!(!wait_for(&mut job, session, &ctx, |j| j.review.is_some())?);

@@ -1074,6 +1074,7 @@ impl App {
                 input: true,
                 work: None,
                 failed: false,
+                sent: Some(Local::now().timestamp()),
             });
             if !self.save_now() {
                 let s = &mut self.desk.sessions[i];

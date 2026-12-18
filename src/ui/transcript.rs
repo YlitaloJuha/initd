@@ -404,6 +404,7 @@ fn prompt(
     action: &mut Option<Action>,
 ) {
     let (pictures, others): (Vec<_>, Vec<_>) = entry.files.iter().partition(|p| paint::is_image(p));
+    let mut timed = false;
     ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
         if !pictures.is_empty() {
             let ctx = ui.ctx().clone();
@@ -492,6 +493,7 @@ fn prompt(
                 ui.rect_contains_pointer(bubble.union(r)) || ui.input(|i| i.has_touch_screen());
             let caption = format!("Copy prompt · {}", entry.author);
             copy_control(ui, r, resp, &entry.body, &caption, show);
+            timed = time_beside(ui, entry, r);
         }
         for path in others {
             if ui
@@ -501,6 +503,9 @@ fn prompt(
             {
                 *action = Some(Action::Open(path.clone()));
             }
+        }
+        if !timed {
+            sent(ui, entry);
         }
     });
     if !entry.macros.is_empty() {
@@ -899,6 +904,49 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
     }
 }
 
+// When a message was sent, muted, with the full date on hover. Transcripts
+// saved before times were kept show nothing.
+fn sent_text(entry: &Entry) -> Option<(String, String)> {
+    let at = entry.sent_at()?;
+    let full = at.format("%-d %B %Y, %H:%M").to_string();
+    Some((model::sent_time(at, chrono::Local::now()), full))
+}
+
+fn sent(ui: &mut Ui, entry: &Entry) {
+    if let Some((time, full)) = sent_text(entry) {
+        ui.add(egui::Label::new(label(time)).extend())
+            .on_hover_text(full);
+    }
+}
+
+// Left of your bubble's copy button, so the time costs no height. It goes
+// under the bubble instead when the column has no room beside it.
+fn time_beside(ui: &mut Ui, entry: &Entry, copy: egui::Rect) -> bool {
+    let Some((time, full)) = sent_text(entry) else {
+        return true;
+    };
+    let font = egui::FontId::proportional(12.);
+    let width = ui
+        .painter()
+        .layout_no_wrap(time.clone(), font, colors().muted)
+        .size()
+        .x;
+    let right = copy.left() - 4.;
+    if right - width < ui.max_rect().left() {
+        return false;
+    }
+    let rect = egui::Rect::from_x_y_ranges(right - width..=right, copy.y_range());
+    let mut beside = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    beside
+        .add(egui::Label::new(label(time)).extend())
+        .on_hover_text(full);
+    true
+}
+
 // The duration and step count share the author line. A failed step stays
 // visible even when the answer succeeds on a later retry.
 fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
@@ -911,32 +959,36 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
             colors().fg
         };
         ui.label(label(&entry.author).family(bold()).size(13.).color(ink));
-        let Some(work) = &entry.work else { return };
-        let duration = model::span(work.secs);
-        if work.steps.is_empty() {
-            ui.label(label(duration));
-            return;
+        match &entry.work {
+            Some(work) if work.steps.is_empty() => {
+                ui.label(label(model::span(work.secs)));
+            }
+            Some(work) => {
+                let duration = model::span(work.secs);
+                let caption = format!("{} · {duration}", model::count(work.steps.len(), "step"));
+                let icon = if open { Icon::Down } else { Icon::Right };
+                if chrome::control(
+                    ui,
+                    Some(icon),
+                    &caption,
+                    colors().muted,
+                    false,
+                    egui::FontId::proportional(12.),
+                )
+                .clicked()
+                {
+                    scroll::keep_place(ui);
+                    ui.data_mut(|d| d.insert_temp(id, !open));
+                    ui.ctx().request_repaint();
+                }
+                let failures = work.steps.iter().filter(|(failed, _)| *failed).count();
+                if failures > 0 {
+                    ui.label(label(format!("{failures} failed")).color(colors().red));
+                }
+            }
+            None => {}
         }
-        let caption = format!("{} · {duration}", model::count(work.steps.len(), "step"));
-        let icon = if open { Icon::Down } else { Icon::Right };
-        if chrome::control(
-            ui,
-            Some(icon),
-            &caption,
-            colors().muted,
-            false,
-            egui::FontId::proportional(12.),
-        )
-        .clicked()
-        {
-            scroll::keep_place(ui);
-            ui.data_mut(|d| d.insert_temp(id, !open));
-            ui.ctx().request_repaint();
-        }
-        let failures = work.steps.iter().filter(|(failed, _)| *failed).count();
-        if failures > 0 {
-            ui.label(label(format!("{failures} failed")).color(colors().red));
-        }
+        sent(ui, entry);
     });
     if open && let Some(work) = &entry.work {
         ScrollArea::vertical()

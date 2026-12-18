@@ -328,3 +328,73 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
     assert!(copied);
     Ok(())
 }
+
+#[test]
+fn messages_show_when_they_were_sent_and_older_ones_show_nothing() -> Result<()> {
+    use chrono::{Datelike, Local, NaiveDate};
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    let today = Local::now().date_naive();
+    let at = |day: NaiveDate, h, m| {
+        let time = day.and_hms_opt(h, m, 0).unwrap().and_local_timezone(Local);
+        Some(time.earliest().unwrap().timestamp())
+    };
+    let last_year = NaiveDate::from_ymd_opt(today.year() - 1, 3, 2).unwrap();
+    let mut old_prompt = prompt("Saved before times", Provider::Claude);
+    let mut old_reply = Entry::output("Claude", "Old answer");
+    let mut earlier = Entry::output("Claude", "Last year's answer");
+    let mut ask = prompt("Check the totals", Provider::Codex);
+    let mut answer = Entry::output("Codex", "Totals match.");
+    (old_prompt.sent, old_reply.sent) = (None, None);
+    earlier.sent = at(last_year, 14, 30);
+    ask.sent = at(today, 9, 5);
+    answer.sent = at(today, 9, 6);
+    answer.work = Some(model::Work {
+        secs: 12,
+        steps: vec![(false, "Ran the cart tests".into())],
+        ..Default::default()
+    });
+    app.desk
+        .session_mut()
+        .history
+        .extend([old_prompt, old_reply, earlier, ask, answer]);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let times: Vec<_> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(':') => {
+                let text = t.galley.text();
+                let digits = text.chars().filter(char::is_ascii_digit).count();
+                (digits + 1 == text.len()).then(|| text.to_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(times, ["09:05", "09:06"], "only today's messages, no date");
+    let year = format!("2 Mar {} 14:30", today.year() - 1);
+    let dated = label_pos(&out, &year);
+    assert!(dated.y > label_pos(&out, "Old answer").y);
+    assert!(dated.y < label_pos(&out, "Last year's answer").y);
+    let header = label_pos(&out, "1 step · 12s");
+    let reply_time = label_pos(&out, "09:06");
+    assert!(
+        (reply_time.y - header.y).abs() < 4. && reply_time.x > header.x,
+        "{reply_time:?} {header:?}"
+    );
+    let bubble = label_pos(&out, "Check the totals");
+    let prompt_time = label_pos(&out, "09:05");
+    assert!(
+        (prompt_time.y - bubble.y).abs() < 4. && prompt_time.x < bubble.x,
+        "{prompt_time:?} {bubble:?}"
+    );
+    let muted = out.shapes.iter().all(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == "09:05" || t.galley.text() == year => {
+            t.galley.rows[0].visuals.mesh.vertices[0].color == colors().muted
+        }
+        _ => true,
+    });
+    assert!(muted, "times use the muted theme colour");
+    Ok(())
+}

@@ -571,6 +571,29 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn message_times_are_saved_and_older_history_loads_without_them() -> Result<()> {
+        use crate::model::Entry;
+        let tmp = tempfile::tempdir()?;
+        let mut data = serde_json::to_value(Desk::default())?;
+        let mut legacy = serde_json::to_value(Entry::output("Codex", "legacy"))?;
+        legacy.as_object_mut().unwrap().remove("sent");
+        data["sessions"][0]["history"] = serde_json::json!([legacy]);
+        fs::write(tmp.path().join("sessions.json"), serde_json::to_vec(&data)?)?;
+        let (mut store, mut desk) = Store::open(tmp.path().into())?;
+        let mut prompt = Entry::output("You  ·  Claude", "Check the totals");
+        prompt.input = true;
+        prompt.sent = Some(1_797_600_000);
+        let mut reply = Entry::output("Claude", "Totals match.");
+        reply.sent = Some(1_797_600_012);
+        desk.session_mut().history.extend([prompt, reply]);
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(tmp.path().into())?;
+        let times: Vec<_> = desk.session().history.iter().map(|e| e.sent).collect();
+        assert_eq!(times, [None, Some(1_797_600_000), Some(1_797_600_012)]);
+        Ok(())
+    }
+    #[test]
     fn interrupted_background_tasks_are_settled_once_without_restarting() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (mut store, mut desk) = Store::open(dir.path().into())?;
