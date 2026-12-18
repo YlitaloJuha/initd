@@ -1,5 +1,12 @@
 # initd · Implementation checklist
 
+## Rust desktop · chat details · 18 December 2026
+
+- [x] Replay Claude and Codex summary streams, final corrections and multi-part results. Check that private fields and child summaries stay out of chat. Check Codex retry and late terminal output.
+- [x] Save and reopen a multi-page Unicode result with trailing whitespace. Use headless egui to expand the live and completed summaries, navigate to the last output page and copy the whole result.
+- [x] Disable detail retention and check that the step index remains readable without creating an output file. Check legacy history and invalid file references.
+- [ ] With explicit account authorization on Windows and macOS, check which models actually supply display summaries and compare a long command with what each local client sends.
+
 ## Rust desktop · local workflows · 18 December 2026
 
 ### Deterministic Windows ARM64 verification

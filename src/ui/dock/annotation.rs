@@ -139,7 +139,8 @@ impl Annotation {
     }
     pub(super) fn attach(&self, app: &mut App, ctx: &Context, source: &str) -> Result<()> {
         ensure!(
-            app.desk.session().draft.images.len() < 8,
+            app.paint
+                .can_attach(app.desk.active, &app.desk.session().draft),
             "Maximum of eight images per prompt."
         );
         let rect = self.selection.context("Choose an area on the page")?;
@@ -187,7 +188,15 @@ impl Annotation {
             text.push('\n');
             text.push_str(self.note.trim());
         }
-        app.desk.session_mut().draft.images.push(path);
+        let ticket = app.paint.reserve(app.desk.active, None);
+        if let Some(error) = app.paint.finish_write(
+            app.desk.active,
+            ticket,
+            Ok(path),
+            &mut app.desk.session_mut().draft,
+        ) {
+            bail!("{error}");
+        }
         append(app, ctx, &text);
         Ok(())
     }

@@ -72,7 +72,10 @@ fn claude_recordings() -> Result<()> {
         ("claude_nested_subagent_model", 1),
         ("claude_subagent_resume_after_restart", 2),
         ("queued_turn", 2),
+        ("turn_interrupt_restart", 1),
+        ("claude_background_task_interrupt", 0),
         ("tool_call_denied_write", 1),
+        ("tool_call_read_only", 1),
         ("tool_call_read_only_on_request", 1),
         ("tool_call_workspace_never", 1),
         ("command_output_streaming", 1),
@@ -86,8 +89,26 @@ fn claude_recordings() -> Result<()> {
         let events = Events::new(&record, &cancel);
         let mut active = None;
         let mut finished = 0;
+        let mut interrupted = 0;
+        let mut stopping = false;
         for row in &frames {
             let frame = &row["frame"];
+            if frame["type"] == "query.interrupt" {
+                stopping = true;
+            }
+            if row["type"] == "runtime_exit" && stopping {
+                // This recording ends mid-tool without a final result or
+                // usage report. A restarted stream must begin cleanly.
+                events.flush();
+                assert!(
+                    active.take().is_some(),
+                    "{name} · completed before interrupt"
+                );
+                assert_eq!(observed.borrow().usage, 0, "{name}");
+                interrupted += 1;
+                stopping = false;
+                continue;
+            }
             if frame["type"] == "prompt.offer" {
                 assert!(active.is_none(), "{name} · previous prompt did not finish");
                 let mut stream = claude::Stream::default();
@@ -145,6 +166,14 @@ fn claude_recordings() -> Result<()> {
             assert!(observed.borrow().body.is_empty(), "{name}");
         }
         assert_eq!(finished, turns, "{name}");
+        assert_eq!(
+            interrupted,
+            usize::from(matches!(
+                name,
+                "turn_interrupt_restart" | "claude_background_task_interrupt"
+            )),
+            "{name}"
+        );
         println!(
             "Claude · {name} · {finished} turns · {} records",
             frames.len()

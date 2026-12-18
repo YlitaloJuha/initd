@@ -140,7 +140,7 @@ impl News {
                         .efforts
                         .iter()
                         .filter(|e| !old.efforts.contains(e))
-                        .cloned()
+                        .map(|e| crate::model::effort_name(e.as_str()))
                         .collect::<Vec<_>>();
                     if old.fast.is_none() && m.fast.is_some() {
                         extra.push("Fast".into());
@@ -387,12 +387,13 @@ mod tests {
         assert!(news.record(Provider::Codex, "v1", &[model.clone()]));
         assert!(news.changes.is_empty());
         assert!(!news.record(Provider::Codex, "v2", &[]));
+        model.efforts.push("xhigh".into());
         model.efforts.push("persistent".into());
         model.fast = Some("priority".into());
         assert!(news.record(Provider::Codex, "v2", &[model.clone()]));
         assert!(!news.record(Provider::Codex, "v2", &[model]));
         assert_eq!(news.changes.len(), 1);
-        assert!(news.changes[0].contains("persistent, Fast"));
+        assert!(news.changes[0].contains("Extra high, Persistent, Fast"));
     }
     #[test]
     fn desktop_filter_includes_mentions_past_the_excerpt() -> Result<()> {

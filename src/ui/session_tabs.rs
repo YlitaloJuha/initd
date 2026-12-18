@@ -1,7 +1,7 @@
 //! Open tabs are a view of saved conversations. Closing a tab never deletes a
 //! conversation or stops its jobs.
 use super::*;
-use egui::{Align, FontId, Layout, Rect, Sense, vec2};
+use egui::{Align, FontId, Layout, Sense, vec2};
 
 impl App {
     pub(super) fn folders_locked(&self, index: usize) -> bool {
@@ -110,13 +110,10 @@ impl App {
                                         ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
                                     let r = area.shrink2(vec2(0., 3.));
                                     let id = ui.id().with(("session", &s.id));
+                                    let x = chrome::close_rect(r);
                                     let mut target = r;
-                                    target.max.x -= 27.;
+                                    target.max.x = x.left();
                                     let tab = ui.interact(target, id, Sense::click());
-                                    let x = Rect::from_center_size(
-                                        r.right_center() - vec2(15., 0.),
-                                        vec2(21., 21.),
-                                    );
                                     let dismiss = ui.interact(x, id.with("close"), Sense::click());
                                     if active {
                                         let key = ui.id().with("active session");
@@ -202,10 +199,7 @@ impl App {
                                             ),
                                             color,
                                         );
-                                        if dismiss.hovered() || dismiss.has_focus() {
-                                            p.rect_filled(x, 4., colors().border);
-                                        }
-                                        Icon::Close.draw(&p, x.center(), 13., color);
+                                        chrome::close_mark(&p, &dismiss, color);
                                     }
                                     tab.widget_info(|| {
                                         egui::WidgetInfo::selected(

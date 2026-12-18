@@ -203,6 +203,7 @@ impl Terminals {
         );
         events.emit(Signal::Report(runtime::Report {
             name: "Background terminal".into(),
+            step: super::step(&c.item, item, true).map(Box::new),
             failed,
             locations,
             text: format!("Background terminal {state}."),

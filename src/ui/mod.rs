@@ -66,8 +66,7 @@ enum Message {
     Listed(usize, u64, PathBuf, Reply<Vec<workspace::Node>>),
     Github(Reply<Page>),
     Cloned(usize, Reply<PathBuf>),
-    Attached(usize, Reply<PathBuf>),
-    Edited(usize, usize, PathBuf, Reply<PathBuf>),
+    ImageSaved(usize, usize, Reply<PathBuf>),
     Loaded(usize, Reply<Document>, Option<crate::locations::Location>),
     Saved(usize, PathBuf, Reply<Document>),
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
@@ -131,6 +130,17 @@ struct Setup {
     updates_note: [String; 2],
     pins_only: bool,
     desktop_only: bool,
+}
+impl Setup {
+    // The CLI binary can stay unchanged when the provider rejects a cached
+    // login. Invalidate the affected side before dispatching any more work.
+    fn sync_auth(&mut self, job: &mut Job) {
+        for (info, live) in self.info.iter_mut().zip(&mut job.sides) {
+            if std::mem::take(&mut live.sign_in_required) {
+                info.signed_in = false;
+            }
+        }
+    }
 }
 impl Default for Setup {
     fn default() -> Self {
@@ -204,6 +214,9 @@ pub struct App {
     stacks: stacks::Stacks,
     theme_editor: preferences::ThemeEditor,
     notice: String,
+    /// Where the main chat's composer was drawn this frame, for the notice
+    /// popover. Empty while the composer is hidden.
+    composer_area: Option<egui::Rect>,
     save_at: Option<Instant>,
     tick: i64,
     ready_to_close: bool,
@@ -259,6 +272,7 @@ impl App {
             stacks: Default::default(),
             theme_editor: Default::default(),
             notice: String::new(),
+            composer_area: None,
             save_at: None,
             tick: 0,
             ready_to_close: false,
@@ -286,7 +300,7 @@ impl App {
     }
     fn save_now(&mut self) -> bool {
         self.save_at = None;
-        match self.store.save(&self.desk) {
+        match self.store.save(&mut self.desk) {
             Ok(()) => true,
             Err(e) => {
                 self.notice = format!("Could not save session · {e:#}");
@@ -621,37 +635,16 @@ impl App {
                         Err(e) => self.github.notice = e,
                     }
                 }
-                Message::Attached(i, result) => {
-                    self.paint.busy = self.paint.busy.saturating_sub(1);
-                    match result {
-                        Ok(path) => {
-                            let images = &mut self.desk.sessions[i].draft.images;
-                            if images.len() < 8 {
-                                images.push(path);
-                                self.changed(ctx);
-                            } else {
-                                self.notice = "Maximum of eight images per prompt.".into();
-                            }
-                        }
-                        Err(e) => self.notice = e,
+                Message::ImageSaved(i, ticket, result) => {
+                    let s = &mut self.desk.sessions[i];
+                    if let Some(error) = self.paint.finish_write(i, ticket, result, &mut s.draft) {
+                        self.notice = if self.desk.active == i {
+                            error
+                        } else {
+                            format!("{} · {error}", s.name())
+                        };
                     }
-                }
-                Message::Edited(i, n, before, result) => {
-                    self.paint.busy = self.paint.busy.saturating_sub(1);
-                    match result {
-                        Ok(path) => {
-                            let images = &mut self.desk.sessions[i].draft.images;
-                            if let Some(img) = images.get_mut(n).filter(|v| **v == before) {
-                                *img = path;
-                                self.changed(ctx);
-                            } else if let Some(img) = images.iter_mut().find(|img| **img == before)
-                            {
-                                *img = path;
-                                self.changed(ctx);
-                            }
-                        }
-                        Err(e) => self.notice = e,
-                    }
+                    self.changed(ctx);
                 }
                 Message::Texture(path, full, res) => {
                     self.paint.loaded(ctx, path, full, res, &mut self.notice)
@@ -874,26 +867,26 @@ impl App {
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
         }
-        ensure!(
-            enqueue
-                || !self
-                    .workflows
-                    .get(&self.desk.active)
-                    .is_some_and(workflows::Board::active),
-            "A workflow is running. Queue the prompt or wait until it finishes."
-        );
         let idle = !self.jobs.contains_key(&self.desk.active)
             && s.queue.is_empty()
             && !s.interrupted
             && !s.paused;
+        if !enqueue && self.prompt_must_wait() {
+            let queue = shortcut("Enter");
+            bail!(if s.paused {
+                format!("The queue is on hold. Choose Resume queue, or press {queue} to add this.")
+            } else {
+                format!("A turn is running. Press {queue} to queue this prompt.")
+            });
+        }
         let s = self.desk.session_mut();
-        s.push(pending)?;
-        if enqueue && idle {
-            s.staged = true;
-        } else if !enqueue && s.staged && !s.paused {
-            // Send now, followed by the prompts staged with Ctrl+Enter.
-            s.queue.rotate_right(1);
-            s.staged = false;
+        if enqueue {
+            s.push(pending)?;
+            // On an idle chat the prompt waits until Start queue or Enter.
+            s.staged |= idle;
+        } else {
+            // Ahead of any prompts held with Ctrl+Enter.
+            s.send_now(pending)?;
         }
         s.draft = Draft::default();
         self.focus_prompt = true;
@@ -932,6 +925,15 @@ impl App {
         )
     }
 
+    /// Whether Enter would leave the prompt waiting. Then only Ctrl+Enter
+    /// adds it, so nothing is queued without the user choosing to.
+    pub(super) fn prompt_must_wait(&self) -> bool {
+        self.workflows
+            .get(&self.desk.active)
+            .is_some_and(workflows::Board::active)
+            || self.jobs.contains_key(&self.desk.active)
+            || self.desk.session().must_wait()
+    }
     fn waiting_for_background(&self, i: usize) -> bool {
         let s = &self.desk.sessions[i];
         let Some(next) = s.queue.front() else {
@@ -964,6 +966,7 @@ impl App {
             let s = &mut self.desk.sessions[i];
             let before = (s.history.len(), s.ledger.records.len());
             let ended = job.drain(s, ctx);
+            self.setup.sync_auth(job);
             let changed = before != (s.history.len(), s.ledger.records.len());
             if ended {
                 self.background_jobs.remove(&(i, p));
@@ -984,7 +987,10 @@ impl App {
             let s = &mut self.desk.sessions[i];
             if let Some(j) = self.jobs.get_mut(&i) {
                 let before = (s.history.len(), s.ledger.records.len());
-                if j.drain(s, ctx) {
+                let ended = j.drain(s, ctx);
+                self.setup.sync_auth(j);
+                if ended {
+                    chat::reset_activity(ctx, i);
                     if let Some(job) = self.jobs.remove(&i)
                         && job.background()
                         && let Route::Single(p) = job.route
@@ -1003,6 +1009,12 @@ impl App {
                 continue;
             }
             let s = &mut self.desk.sessions[i];
+            // An edit is local until saved. If the preceding turn finishes
+            // meanwhile, persist a hold before dispatch can take the row.
+            if chat::editing_queue(ctx, s) {
+                self.changed(ctx);
+                continue;
+            }
             let Some(first) = s.queue.front() else {
                 continue;
             };
@@ -1182,6 +1194,7 @@ impl App {
             self.dialog = Dialog::Closing;
         }
         self.frame(ctx);
+        self.notice_popover(ctx);
         self.dialogs(ctx);
         if self.dialog == Dialog::None {
             self.workflow_window(ctx);
@@ -1203,7 +1216,7 @@ impl App {
             && self.jobs.is_empty()
             && self.background_jobs.is_empty()
             && self.explorer.values().all(|ex| ex.saving.is_empty())
-            && self.paint.busy == 0
+            && !self.paint.busy()
             && !self.setup.updating.contains(&true)
             && !self.github.busy
     }
@@ -1214,7 +1227,31 @@ impl App {
     }
 }
 
+/// The slowest and fastest scroll speeds offered, in percent.
+pub(super) const SCROLL_SPEEDS: std::ops::RangeInclusive<u16> = 25..=300;
+
+/// Scale wheel and trackpad scrolling before egui sees it, so the chat, the
+/// editor, lists and the terminal all move at the chosen speed. Ctrl and ⌘
+/// gestures zoom rather than scroll, so they keep their own speed.
+pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
+    let percent = percent.clamp(*SCROLL_SPEEDS.start(), *SCROLL_SPEEDS.end());
+    let zooming = input.modifiers.ctrl || input.modifiers.command;
+    if percent == 100 || zooming {
+        return;
+    }
+    let factor = f32::from(percent) / 100.;
+    for event in &mut input.events {
+        if let egui::Event::MouseWheel { delta, .. } = event {
+            *delta *= factor;
+        }
+    }
+}
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+        scroll_speed(raw_input, self.desk.appearance.scroll);
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         #[cfg(any(windows, target_os = "macos"))]
         {
@@ -1234,6 +1271,6 @@ impl eframe::App for App {
 }
 impl Drop for App {
     fn drop(&mut self) {
-        let _ = self.store.save(&self.desk);
+        let _ = self.store.save(&mut self.desk);
     }
 }

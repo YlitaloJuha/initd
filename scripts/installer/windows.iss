@@ -87,6 +87,9 @@ begin
   WizardForm.WelcomeLabel1.Caption := Action + ' initd';
   WizardForm.WelcomeLabel2.Caption := Details + #13#10#13#10 +
     'Your sessions, settings and projects will be kept.' + #13#10#13#10 + BusyMessage;
+  { Inno reserves 13 pixels for the checkbox. A wider themed glyph grows
+    to the left, so allow for the extra width before the first paint. }
+  WizardForm.RunList.Offset := WizardForm.RunList.Offset + ScaleX(13) - 13;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

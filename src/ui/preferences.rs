@@ -467,7 +467,8 @@ impl App {
                             ui.label("Reasoning");
                             ui.selectable_value(&mut profile.effort, String::new(), "Default");
                             for effort in &model.efforts {
-                                ui.selectable_value(&mut profile.effort, effort.clone(), effort);
+                                let name = crate::model::effort_name(effort);
+                                ui.selectable_value(&mut profile.effort, effort.clone(), name);
                             }
                         });
                     }

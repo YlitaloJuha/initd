@@ -29,6 +29,27 @@ impl App {
             self.open_palette();
         }
         if keys {
+            let zoom = ctx.input_mut(|i| {
+                let mut pressed = |key| i.consume_key(egui::Modifiers::COMMAND, key);
+                if pressed(Key::Equals) || pressed(Key::Plus) {
+                    Some(Some(true))
+                } else if pressed(Key::Minus) {
+                    Some(Some(false))
+                } else if pressed(Key::Num0) {
+                    Some(None)
+                } else {
+                    None
+                }
+            });
+            if let Some(up) = zoom {
+                let scale = theme::scale_step(self.desk.appearance.scale, up);
+                if scale != self.desk.appearance.scale {
+                    self.desk.appearance.scale = scale;
+                    self.changed(ctx);
+                }
+            }
+        }
+        if keys {
             #[cfg(any(windows, target_os = "macos"))]
             self.dock.tool_shortcuts(ctx);
             for (key, tab) in [
@@ -52,21 +73,6 @@ impl App {
         frame_glow(ctx, &self.desk);
         self.session_tabs(ctx);
         self.status(ctx);
-        if !self.notice.is_empty() {
-            egui::TopBottomPanel::bottom("notice")
-                .frame(Frame::new().fill(colors().bar).inner_margin(8))
-                .show(ctx, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.small_button("Dismiss").clicked() {
-                            self.notice.clear();
-                        }
-                        ui.colored_label(
-                            colors().warn,
-                            self.notice.chars().take(500).collect::<String>(),
-                        );
-                    });
-                });
-        }
         let idx = self.desk.active;
         let focus = self
             .jobs
@@ -97,11 +103,14 @@ impl App {
             egui::SidePanel::left("explorer")
                 .width_range(205.0..=max_sidebar)
                 .default_width(264.)
-                .frame(
-                    Frame::new()
-                        .fill(colors().canvas)
-                        .inner_margin(egui::Margin::symmetric(5, 0)),
-                )
+                .frame(side_frame(
+                    colors().canvas,
+                    egui::Margin {
+                        right: 4,
+                        ..Default::default()
+                    },
+                ))
+                .show_separator_line(false)
                 .show(ctx, |ui| self.sidebar(ui, ctx));
             if self.desk.active != idx {
                 ctx.request_discard("Switched session");
@@ -126,6 +135,59 @@ impl App {
             egui::CentralPanel::default()
                 .frame(chat_frame())
                 .show(ctx, |ui| self.chat(ui, ctx));
+        }
+    }
+    /// Notices float over the conversation just above the composer, or above
+    /// the status bar while the chat is hidden, so one appearing never moves
+    /// the layout. A notice stays until it is dismissed or replaced.
+    pub(super) fn notice_popover(&mut self, ctx: &Context) {
+        let composer = self.composer_area.take();
+        if self.notice.is_empty() {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let (bottom, room) = match composer {
+            Some(r) => (r.center_top() - egui::vec2(0., 8.), r.width()),
+            None => (
+                egui::pos2(screen.center().x, screen.bottom() - 30.),
+                screen.width() - 80.,
+            ),
+        };
+        let width = room.clamp(200., 620.);
+        let text: String = self.notice.chars().take(500).collect();
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::new("notice"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(bottom)
+            .show(ctx, |ui| {
+                let margin = egui::Margin {
+                    left: 12,
+                    right: 6,
+                    top: 6,
+                    bottom: 6,
+                };
+                Frame::popup(ui.style())
+                    .fill(colors().bar)
+                    .corner_radius(10)
+                    .inner_margin(margin)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.scope(|ui| {
+                                ui.set_max_width(width - 44.);
+                                let text = RichText::new(text).color(colors().warn);
+                                ui.add(egui::Label::new(text).wrap());
+                            });
+                            let size = egui::vec2(20., 20.);
+                            let (_, x) = ui.allocate_exact_size(size, egui::Sense::click());
+                            let x = art::named(x, "Dismiss");
+                            chrome::close_mark(ui.painter(), &x, colors().muted);
+                            dismiss = x.clicked();
+                        });
+                    });
+            });
+        if dismiss {
+            self.notice.clear();
         }
     }
     fn toggle_workspace(&mut self, ctx: &Context) {
@@ -515,6 +577,27 @@ impl App {
     ) {
         let i = self.desk.active;
         let roots = self.desk.session().folders.clone();
+        // A provider often cites only "cart.rs:42". Keep explicit relative
+        // paths literal. For a bare filename, prefer the working folder and
+        // fall back only when the workspace index has one unambiguous match.
+        let candidates = if jump.is_some()
+            && path
+                .file_name()
+                .is_some_and(|name| path.as_os_str() == name)
+            && let Some(ex) = self.explorer.get(&i)
+            && !ex.workspace.truncated
+            && ex.workspace.roots == roots
+        {
+            ex.workspace
+                .files
+                .iter()
+                .filter(|f| f.file_name() == path.file_name())
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
         if path.is_relative()
             && let Some(base) = roots.first()
         {
@@ -535,11 +618,23 @@ impl App {
             return;
         }
         self.background(ctx, move || {
-            Message::Loaded(
-                i,
-                Document::open(path, &roots).map_err(|e| format!("{e:#}")),
-                jump,
-            )
+            let mut jump = jump;
+            let open = || -> Result<Document> {
+                if !candidates.is_empty() && !path.try_exists()? {
+                    ensure!(
+                        candidates.len() == 1,
+                        "Several files named {}. Use a project-relative path.",
+                        file_name(&path)
+                    );
+                    path = candidates[0].clone();
+                }
+                Document::open(path, &roots)
+            };
+            let doc = open();
+            if let (Ok(doc), Some(loc)) = (&doc, &mut jump) {
+                loc.path.clone_from(&doc.path);
+            }
+            Message::Loaded(i, doc.map_err(|e| format!("{e:#}")), jump)
         });
     }
 }

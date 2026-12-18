@@ -80,7 +80,34 @@ pub(super) fn tinted(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub(super) fn tab(ui: &mut Ui, icon: Icon, name: &str, selected: bool, max: f32) -> Response {
+/// The close mark in a tab's right corner. It turns red under the pointer, so
+/// closing a tab never looks like selecting it.
+pub(super) fn close_mark(p: &egui::Painter, x: &Response, ink: Color32) {
+    let hot = x.hovered() || x.has_focus();
+    if hot {
+        p.rect_filled(x.rect, 5., colors().red.gamma_multiply(0.2));
+    }
+    let ink = if hot { colors().red } else { ink };
+    Icon::Close.draw(p, x.rect.center(), 13., ink);
+}
+
+/// Where a tab's close mark sits: tucked into the right corner of `tab`.
+pub(super) fn close_rect(tab: Rect) -> Rect {
+    Rect::from_center_size(tab.right_center() - vec2(13., 0.), vec2(20., 20.))
+}
+
+/// A rounded tab, as in the session strip. `close` gives the close mark's
+/// label; the second response is that mark, so the caller decides what
+/// closing means.
+pub(super) fn tab(
+    ui: &mut Ui,
+    id: egui::Id,
+    icon: Option<Icon>,
+    name: &str,
+    selected: bool,
+    max: f32,
+    close: Option<&str>,
+) -> (Response, Option<Response>) {
     let color = if selected {
         colors().fg
     } else {
@@ -89,30 +116,53 @@ pub(super) fn tab(ui: &mut Ui, icon: Icon, name: &str, selected: bool, max: f32)
     let text = ui
         .painter()
         .layout_no_wrap(name.into(), FontId::proportional(13.), color);
-    let (r, response) = ui.allocate_exact_size(
-        vec2((37. + text.size().x).min(max.max(50.)), 32.),
-        Sense::click(),
+    let lead = if icon.is_some() { 31. } else { 13. };
+    let trail = if close.is_some() { 30. } else { 12. };
+    let (area, _) = ui.allocate_exact_size(
+        vec2((lead + trail + text.size().x).min(max.max(50.)), 32.),
+        Sense::hover(),
     );
-    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    if selected {
-        p.rect_filled(r, 0, colors().canvas);
-        p.rect_filled(
-            Rect::from_min_size(r.min, vec2(r.width(), 2.)),
-            0,
-            colors().accent,
-        );
-        p.vline(
-            r.right() - 0.5,
-            r.y_range(),
-            Stroke::new(1_f32, colors().edge),
-        );
-    } else if response.hovered() {
-        p.rect_filled(r.shrink(1.), 0, colors().hover);
+    let r = area.shrink2(vec2(1., 3.));
+    // The tab and its close mark are separate targets that never overlap.
+    let mut target = r;
+    let x = close.map(|hint| {
+        let x = close_rect(r);
+        target.max.x = x.left();
+        art::named(ui.interact(x, id.with("close"), Sense::click()), hint)
+    });
+    let response = ui.interact(target, id, Sense::click());
+    if ui.is_rect_visible(r) {
+        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        let hot = response.hovered() || response.has_focus();
+        if selected {
+            p.rect_filled(r, 9., colors().select);
+        } else if hot || x.as_ref().is_some_and(Response::hovered) {
+            p.rect_filled(r, 9., colors().select.gamma_multiply(0.6));
+        }
+        if let Some(icon) = icon {
+            let ink = if selected { colors().blue } else { color };
+            icon.draw(&p, r.left_center() + vec2(16., 0.), 15., ink);
+        }
+        let mut line = r;
+        line.min.x += lead - 1.;
+        line.max.x -= trail - 4.;
+        let origin = line.left_center() - vec2(0., 0.5 * text.size().y);
+        p.with_clip_rect(line.intersect(p.clip_rect()))
+            .galley(origin, text, color);
+        if let Some(x) = &x {
+            close_mark(&p, x, color);
+        }
     }
-    icon.draw(&p, r.left_center() + vec2(16., 0.), 15., color);
-    let origin = r.left_center() + vec2(29., -0.5 * text.size().y);
-    p.galley(origin, text, color);
-    art::named(response, name)
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            name,
+        )
+    });
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (response, x)
 }
 
 pub(super) fn strip(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
@@ -200,6 +250,12 @@ impl App {
                             self.show_tab(ctx, Tab::Agents);
                         }
                         ui.label(label(caption));
+                        ui.add(
+                            egui::Separator::default()
+                                .vertical()
+                                .spacing(10.)
+                                .shrink(4.),
+                        );
                     }
                     hints::status(ui);
                     let ex = &self.explorer[&self.desk.active];

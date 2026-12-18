@@ -241,7 +241,7 @@ impl Picker<'_> {
                 let effort = if prof.effort.is_empty() {
                     String::new()
                 } else {
-                    format!(" · {}", prof.effort)
+                    format!(" · {}", model::effort_name(&prof.effort))
                 };
                 format!("{name}{effort}{}", if prof.fast { " · Fast" } else { "" })
             }
@@ -431,10 +431,17 @@ impl Picker<'_> {
                             .max_height(height - 27.)
                             .show(ui, |ui| {
                                 let model = info.models.iter().find(|m| m.id == profile.model);
-                                ui.selectable_value(&mut profile.effort, String::new(), "Default");
+                                let default =
+                                    model.and_then(|m| m.default_effort.as_deref()).map_or_else(
+                                        || "Default".to_owned(),
+                                        |e| format!("Default · {}", model::effort_name(e)),
+                                    );
+                                ui.selectable_value(&mut profile.effort, String::new(), default);
                                 if let Some(m) = model {
                                     for e in &m.efforts {
-                                        ui.selectable_value(&mut profile.effort, e.clone(), e);
+                                        let name = model::effort_name(e);
+                                        ui.selectable_value(&mut profile.effort, e.clone(), name)
+                                            .on_hover_text(format!("/effort {e}"));
                                     }
                                 } else {
                                     ui.label(label("Choose a model to see available levels."));

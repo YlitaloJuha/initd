@@ -10,12 +10,12 @@ struct Part {
 }
 
 #[derive(Default)]
-pub(super) struct Transcript {
+pub(super) struct Transcript<const SUMMARY: bool = false> {
     parts: Vec<Part>,
     index: HashMap<String, usize>,
 }
 
-impl Transcript {
+impl<const SUMMARY: bool> Transcript<SUMMARY> {
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
     }
@@ -40,7 +40,11 @@ impl Transcript {
                 body.push_str(&part.text);
             }
         }
-        events.emit(Signal::Replace(body));
+        events.emit(if SUMMARY {
+            Signal::SummaryReplace(body)
+        } else {
+            Signal::Replace(body)
+        });
     }
 
     pub fn delta(&mut self, id: &str, value: &str, events: &Events) {
@@ -60,7 +64,12 @@ impl Transcript {
             } else {
                 ""
             };
-            events.emit(Signal::Delta(format!("{prefix}{value}")));
+            let delta = format!("{prefix}{value}");
+            events.emit(if SUMMARY {
+                Signal::SummaryDelta(delta)
+            } else {
+                Signal::Delta(delta)
+            });
         } else {
             self.publish(events);
         }

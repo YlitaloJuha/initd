@@ -7,7 +7,9 @@ fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str) -> Result<
     let s = app.desk.session_mut();
     s.order.route = Route::Single(provider);
     s.draft.text = text.into();
-    app.submit(ctx, false)?;
+    // As a person must: Ctrl+Enter is the only way to wait behind earlier work.
+    let wait = app.prompt_must_wait();
+    app.submit(ctx, wait)?;
     app.dispatch(ctx);
     Ok(())
 }
@@ -95,7 +97,8 @@ fn separate_turns_reuse_a_background_session_with_their_own_macro() -> Result<()
         app.desk.session_mut().order.profiles[i].steering = "Stay brief.".into();
         for text in ["First.", "Second."] {
             app.desk.session_mut().draft.text = text.into();
-            app.submit(&ctx, false)?;
+            let wait = app.prompt_must_wait();
+            app.submit(&ctx, wait)?;
         }
         app.desk.session_mut().order.profiles[i].steering.clear();
         until(&mut app, &ctx, idle);

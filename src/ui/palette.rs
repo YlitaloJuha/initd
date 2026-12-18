@@ -47,10 +47,10 @@ impl App {
             ("Sessions", Target::Panel(Tab::Sessions)),
             ("Working agents and subsessions", Target::Panel(Tab::Agents)),
             (
-                "Chat thumbnails · Input and output files",
+                "Chat thumbnails · Images in the conversation",
                 Target::Stack(stacks::Kind::Files),
             ),
-            ("Chat agent stack", Target::Stack(stacks::Kind::Agents)),
+            ("Chat agent list", Target::Stack(stacks::Kind::Agents)),
             (
                 "Usage · Tokens, cost and limits",
                 Target::Window(Dialog::Stats),

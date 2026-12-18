@@ -109,6 +109,16 @@ fn token(input: &str, lang: &str) -> (usize, Color32) {
 
 #[derive(Default)]
 struct Syntax;
+
+/// Share the editor's token colours and frame cache with fenced chat snippets.
+pub(super) fn syntax(ui: &Ui, text: &str, lang: &str, size: u8) -> LayoutJob {
+    ui.memory_mut(|m| {
+        m.caches
+            .cache::<egui::cache::FrameCache<LayoutJob, Syntax>>()
+            .get((text, lang, size, colors().light))
+    })
+}
+
 impl egui::cache::ComputerMut<(&str, &str, u8, bool), LayoutJob> for Syntax {
     fn compute(&mut self, (text, lang, size, light): (&str, &str, u8, bool)) -> LayoutJob {
         let mut job = LayoutJob::default();
@@ -308,13 +318,22 @@ impl App {
                                 if d.dirty() { " •" } else { "" }
                             );
                             let active = ex.active == Some(n);
-                            let tab = chrome::tab(ui, Icon::File, &name, active, 225.);
+                            // Closing acts on the active file, so only its tab has the mark.
+                            let id = ui.id().with(("doc tab", &d.path));
+                            let (tab, x) = chrome::tab(
+                                ui,
+                                id,
+                                Some(Icon::File),
+                                &name,
+                                active,
+                                250.,
+                                active.then_some("Close file"),
+                            );
                             if tab.on_hover_text(d.path.display().to_string()).clicked() {
                                 ex.active = Some(n);
                                 ex.close_dirty = None;
                             }
-                            if active && Icon::Close.button(ui, 22., false, "Close file").clicked()
-                            {
+                            if x.is_some_and(|x| x.clicked()) {
                                 close = true;
                             }
                         }
@@ -345,7 +364,7 @@ impl App {
                 self.notice = e.to_string();
             } else {
                 self.hide_chat = false;
-                self.focus_prompt = true;
+                chat::focus_end(ui.ctx(), self.desk.active);
                 self.save_at = Some(Instant::now());
                 ui.ctx().request_repaint();
             }
@@ -520,16 +539,7 @@ impl App {
                 51.
             }) + (count.ilog10() as f32) * 7.;
             let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
-                let mut job = ui.memory_mut(|m| {
-                    m.caches
-                        .cache::<egui::cache::FrameCache<LayoutJob, Syntax>>()
-                        .get((
-                            buf.as_str(),
-                            lang,
-                            self.desk.appearance.code_size,
-                            colors().light,
-                        ))
-                });
+                let mut job = syntax(ui, buf.as_str(), lang, self.desk.appearance.code_size);
                 if wrap {
                     job.wrap.max_width = width;
                 }

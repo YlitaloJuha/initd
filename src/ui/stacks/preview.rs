@@ -120,7 +120,7 @@ impl App {
                 let room = ctx.content_rect().size() - vec2(90., 105.);
                 ui.set_width(room.x.min(if is_file { 980. } else { 480. }));
                 ui.horizontal(|ui| {
-                    ui.label(title(if is_file { "Files and media" } else { "Agents" }));
+                    ui.label(title(if is_file { "Images" } else { "Agents" }));
                     ui.add_space(12.);
                     let prev = ui.add_enabled(n > 0, Button::new("Previous"));
                     if prev.clicked()

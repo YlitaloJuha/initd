@@ -70,8 +70,7 @@ pub(super) fn init() -> Value {
             "capabilities":{
                 "experimentalApi":true,
                 "optOutNotificationMethods":[
-                    "turn/diff/updated", "item/commandExecution/outputDelta",
-                    "item/fileChange/outputDelta"
+                    "turn/diff/updated", "item/reasoning/textDelta"
                 ]
             }
         }),
@@ -206,8 +205,7 @@ fn thread(t: &Turn, config: &Value) -> Value {
         // read-only. Select the non-admin sandbox for this temporary thread
         // only, leaving explicit settings and normal conversations alone.
         #[cfg(windows)]
-        if t.managed.is_some()
-            && sandbox == "workspace-write"
+        if sandbox == "workspace-write"
             && config["windows"]["sandbox"].is_null()
             && config["sandbox_mode"].is_null()
         {
@@ -260,6 +258,8 @@ fn start(t: &Turn, id: &str) -> Value {
     }
     if let Some(h) = &t.managed {
         params["additionalContext"] = h.context();
+    } else {
+        params["summary"] = json!("detailed");
     }
     request(4, "turn/start", params)
 }
@@ -321,6 +321,7 @@ struct Agent {
 pub(super) struct Stream {
     pub(super) root: String,
     transcript: Transcript,
+    summaries: Transcript<true>,
     children: HashMap<String, Agent>,
     managed: bool,
     terminals: terminals::Terminals,
@@ -346,6 +347,7 @@ impl Stream {
         self.listening = true;
         self.started = false;
         self.transcript = Transcript::default();
+        self.summaries = Transcript::default();
         self.failure = None;
         self.done.retain(|(owner, _)| owner != &self.root);
         self.running.retain(|(owner, _)| owner != &self.root);
@@ -542,6 +544,7 @@ impl Stream {
             "error" if root => {
                 if p["willRetry"] == true {
                     self.transcript.retry(events);
+                    self.summaries.retry(events);
                     events.emit(Signal::Activity("Codex is reconnecting".into()));
                     self.failure = None;
                 } else {
@@ -573,6 +576,22 @@ impl Stream {
             "thread/compacted" if root => {
                 self.transcript
                     .complete("compact", "Context compacted.", events)
+            }
+            "item/reasoning/summaryTextDelta" if root && !id.is_empty() => {
+                if let Some(text) = p["delta"].as_str() {
+                    let index = p["summaryIndex"].as_u64().unwrap_or(0);
+                    self.summaries.delta(&format!("{id}:{index}"), text, events);
+                }
+            }
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta"
+                if root && !self.managed && !id.is_empty() =>
+            {
+                if let Some(text) = p["delta"].as_str() {
+                    events.emit(Signal::ToolDelta {
+                        id: id.into(),
+                        text: text.into(),
+                    });
+                }
             }
             "item/agentMessage/delta" | "item/plan/delta" if root => {
                 if let Some(text) = p["delta"].as_str() {
@@ -633,6 +652,18 @@ impl Stream {
                             && let Some(child) = self.children.get_mut(thread)
                         {
                             child.report.text = text.to_owned();
+                        }
+                    }
+                    "reasoning" if root && completed => {
+                        // Only the public summary. The adjacent content array
+                        // and reasoning/textDelta are not display summaries.
+                        for (index, part) in
+                            item["summary"].as_array().into_iter().flatten().enumerate()
+                        {
+                            if let Some(text) = part.as_str() {
+                                self.summaries
+                                    .complete(&format!("{id}:{index}"), text, events);
+                            }
                         }
                     }
                     "agentMessage" | "plan" if root && completed => {
@@ -778,9 +809,9 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
             "Searching the web for",
             "Searched the web for",
             brief(text("query")),
-            String::new(),
+            text("query").to_owned(),
         ),
-        "mcpToolCall" => {
+        "mcpToolCall" | "dynamicToolCall" => {
             let tool = [text("server"), text("tool")]
                 .into_iter()
                 .filter(|part| !part.is_empty())
@@ -797,16 +828,53 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
                 String::new(),
             )
         }
+        "functionCallOutput" => ("Using", "Used", text("name").into(), String::new()),
         _ => return None,
     };
     let result = completed.then(|| {
         let failed = matches!(text("status"), "failed" | "declined")
             || item["exitCode"].as_i64().is_some_and(|code| code != 0);
-        let output = item["aggregatedOutput"]
-            .as_str()
-            .or_else(|| item["error"]["message"].as_str())
-            .unwrap_or_default();
-        (failed, clip(output, 4000))
+        let mut output = match text("type") {
+            "fileChange" => item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|change| change["diff"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            "webSearch" => item
+                .get("results")
+                .filter(|v| !v.is_null())
+                .map(Value::to_string)
+                .unwrap_or_default(),
+            "mcpToolCall" => {
+                let r = &item["result"];
+                let mut text = tool_text(&r["content"]);
+                if let Some(data) = r.get("structuredContent").filter(|v| !v.is_null()) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&data.to_string());
+                }
+                text
+            }
+            "dynamicToolCall" => tool_text(&item["contentItems"]),
+            "functionCallOutput" => tool_text(&item["output"]),
+            _ => text("aggregatedOutput").to_owned(),
+        };
+        if let Some(error) = item["error"]["message"].as_str() {
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            output.push_str(error);
+        }
+        (
+            failed
+                || item["success"] == false
+                || item["result"]["isError"] == true
+                || item["error"].is_object(),
+            output,
+        )
     });
     Some(StepUpdate {
         id: id.into(),
@@ -822,9 +890,7 @@ fn configure(t: &Turn, cmd: &mut Command) {
     // provisioning connection. Let the CLI provision its configured Windows
     // sandbox itself, even when initd was started from a Codex terminal.
     #[cfg(windows)]
-    if t.managed.is_some() {
-        cmd.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
-    }
+    cmd.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
     cmd.args(SERVER);
     if t.managed.as_ref().is_some_and(|h| h.read_only) {
         for feature in [
@@ -837,6 +903,8 @@ fn configure(t: &Turn, cmd: &mut Command) {
         }
     }
     let isolated = t.duet || t.managed.is_some();
+    #[cfg(test)]
+    let isolated = isolated || std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("codex");
     if isolated {
         for feature in ["apps", "hooks", "plugins", "computer_use", "in_app_browser"] {
             cmd.args(["--disable", feature]);
@@ -1263,6 +1331,23 @@ mod tests {
             duet: false,
         };
         let j = thread(&t, &Value::Null);
+        assert!(j["params"]["config"]["windows"].is_null());
+        #[cfg(windows)]
+        {
+            let mut cmd = cli(&t.exe);
+            cmd.env("CODEX_WINDOWS_REGISTERED_CORE", "parent");
+            cmd.env("CODEX_PERMISSION_PROFILE", "existing");
+            configure(&t, &mut cmd);
+            let vars = cmd.get_envs().collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(
+                vars[std::ffi::OsStr::new("CODEX_WINDOWS_REGISTERED_CORE")],
+                None
+            );
+            assert_eq!(
+                vars[std::ffi::OsStr::new("CODEX_PERMISSION_PROFILE")],
+                Some(std::ffi::OsStr::new("existing"))
+            );
+        }
         assert!(j["params"].get("developerInstructions").is_none());
         assert_eq!(j["params"]["excludeTurns"], true);
         let req = start(&t, "resume");
@@ -1275,10 +1360,26 @@ mod tests {
             json!(["b"])
         );
         assert_eq!(req["params"]["serviceTierForTurn"], "priority");
+        assert_eq!(req["params"]["summary"], "detailed");
         t.profile.mode = "danger-full-access".into();
         t.duet = true;
         t.resume = None;
         assert_eq!(policy(&t), ("workspace-write", "never"));
+        #[cfg(windows)]
+        {
+            let fresh = thread(&t, &json!({}));
+            assert_eq!(
+                fresh["params"]["config"]["windows"]["sandbox"],
+                "unelevated"
+            );
+            for existing in [
+                json!({"windows":{"sandbox":"elevated"}}),
+                json!({"sandbox_mode":"read-only"}),
+            ] {
+                assert!(thread(&t, &existing)["params"]["config"]["windows"].is_null());
+            }
+        }
+        assert!(verify_duet(&t, &json!({"approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}})).is_err());
         assert!(
             verify_duet(
                 &t,

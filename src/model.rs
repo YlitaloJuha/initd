@@ -308,7 +308,7 @@ impl Order {
                 };
                 let mut s = format!("{} · {name} · {mode}", p.name());
                 if !profile.effort.is_empty() {
-                    s.push_str(&format!(" · {}", profile.effort));
+                    s.push_str(&format!(" · {}", effort_name(&profile.effort)));
                 }
                 if profile.fast {
                     s.push_str(" · Fast");
@@ -434,12 +434,49 @@ impl Entry {
     }
 }
 
-// What a turn did, kept with its reply: how long it took and each tool call
-// or command by name, with whether it failed. Tool output is not stored.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// Keep the compact step index readable by older versions. The optional
+// details follow the same order and are absent from legacy transcripts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
     pub secs: u64,
     pub steps: Vec<(bool, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<StepDetail>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepDetail {
+    pub input: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<String>,
+    // None means the turn ended before the provider returned a result.
+    pub secs: Option<u64>,
+}
+
+/// How the providers' own apps name a reasoning effort. The CLIs report
+/// short ids such as `xhigh`; typed commands still take those ids.
+pub fn effort_name(effort: &str) -> String {
+    match effort {
+        "none" => "None".into(),
+        "minimal" => "Minimal".into(),
+        "low" => "Low".into(),
+        "medium" => "Medium".into(),
+        "high" => "High".into(),
+        "xhigh" => "Extra high".into(),
+        "max" => "Max".into(),
+        // A level added later: sentence case, words apart.
+        other => {
+            let words = other.replace(['_', '-'], " ");
+            let mut chars = words.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    }
 }
 
 pub fn span(secs: u64) -> String {
@@ -557,6 +594,25 @@ impl Session {
         Ok(())
     }
 
+    /// Whether a new prompt would have to wait behind earlier work. Only
+    /// Ctrl+Enter adds a waiting prompt; Enter never queues one quietly.
+    /// Prompts held back with Ctrl+Enter on an idle chat do not count,
+    /// because Enter runs ahead of them.
+    pub fn must_wait(&self) -> bool {
+        self.interrupted || (!self.queue.is_empty() && (!self.staged || self.paused))
+    }
+
+    /// Enter: start this prompt now, ahead of any held with Ctrl+Enter.
+    pub fn send_now(&mut self, p: Pending) -> Result<()> {
+        ensure!(!self.must_wait(), "Earlier prompts are still waiting");
+        self.push(p)?;
+        self.queue.rotate_right(1);
+        self.staged = false;
+        // Only a paused queue with nothing left in it gets here.
+        self.paused = false;
+        Ok(())
+    }
+
     pub fn take_turn(&mut self) -> Option<Pending> {
         if self.paused || self.staged || self.interrupted {
             return None;
@@ -628,7 +684,7 @@ pub fn command(text: &str, route: Route) -> Command {
     let set = |setting| Command::Set(setting, words.collect::<Vec<_>>().join(" "));
     match first.as_str() {
         "/compact" if text.trim() == first && route != Route::Duet => Command::Compact,
-        "/clear" | "/reset" => Command::Clear,
+        "/clear" | "/clean" | "/reset" => Command::Clear,
         "/new" => Command::New,
         "/same" => Command::Same,
         "/sessions" | "/resume" => Command::Sessions,
@@ -738,6 +794,47 @@ mod tests {
         assert_eq!(s.queue.len(), 1);
     }
     #[test]
+    fn efforts_read_as_the_providers_name_them() {
+        let names = ["minimal", "low", "medium", "high", "xhigh", "max"].map(effort_name);
+        assert_eq!(
+            names,
+            ["Minimal", "Low", "Medium", "High", "Extra high", "Max"]
+        );
+        assert_eq!(effort_name("ultra_think"), "Ultra think");
+        assert_eq!(effort_name(""), "");
+    }
+    #[test]
+    fn enter_never_queues_behind_earlier_work() {
+        let draft = |s: &Session, t: &str| Pending {
+            order: s.order.clone(),
+            draft: Draft {
+                text: t.into(),
+                ..Draft::default()
+            },
+        };
+        // Held with Ctrl+Enter on an idle chat: Enter goes first.
+        let mut s = session();
+        enqueue(&mut s, "held");
+        s.staged = true;
+        assert!(!s.must_wait());
+        s.send_now(draft(&s, "now")).unwrap();
+        assert!(!s.staged);
+        assert_eq!(s.take_turn().unwrap().draft.text, "now");
+        // A running turn, a paused queue and an unsent prompt all refuse.
+        assert!(s.must_wait());
+        assert!(s.send_now(draft(&s, "late")).is_err());
+        s.finish(false);
+        assert!(s.paused && s.must_wait());
+        assert!(s.send_now(draft(&s, "late")).is_err());
+        assert_eq!(s.queue.len(), 1);
+        // A paused queue with nothing left in it starts again.
+        s.queue.clear();
+        assert!(!s.must_wait());
+        s.send_now(draft(&s, "fresh")).unwrap();
+        assert!(!s.paused);
+        assert_eq!(s.take_turn().unwrap().draft.text, "fresh");
+    }
+    #[test]
     fn queued_prompts_are_literal_and_separate() {
         let mut s = session();
         enqueue(&mut s, "  one");
@@ -811,6 +908,7 @@ mod tests {
         ] {
             for (text, expected) in [
                 ("/clear", Command::Clear),
+                ("/clean", Command::Clear),
                 (" /RESET now", Command::Clear),
                 ("/context", Command::Context),
                 ("/exit", Command::Close),
@@ -898,6 +996,7 @@ mod tests {
                 (false, "Edited chat.rs".into()),
                 (true, "Ran cargo test".into()),
             ],
+            ..Default::default()
         });
         let saved = serde_json::to_string(&entry).unwrap();
         assert_eq!(

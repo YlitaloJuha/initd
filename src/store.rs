@@ -41,6 +41,11 @@ pub struct Appearance {
     pub code_size: u8,
     pub thumbnails: bool,
     pub agents: bool,
+    pub keep_details: bool,
+    /// The whole interface, in percent, on top of the display's own scale.
+    pub scale: u8,
+    /// Wheel and trackpad scrolling, in percent of the system's own speed.
+    pub scroll: u16,
 }
 impl Default for Appearance {
     fn default() -> Self {
@@ -50,10 +55,13 @@ impl Default for Appearance {
             glow: 100,
             width: 840,
             reduce_motion: false,
-            chat_size: 14,
-            code_size: 12,
+            chat_size: 15,
+            code_size: 13,
             thumbnails: true,
             agents: true,
+            keep_details: true,
+            scale: 100,
+            scroll: 100,
         }
     }
 }
@@ -346,13 +354,48 @@ impl Store {
             desk,
         ))
     }
-    pub fn save(&mut self, desk: &Desk) -> Result<()> {
+    // Keep large results out of the session index and the eagerly loaded
+    // JSONL. Publish each file before appending a reference to it. A failed
+    // checkpoint can retry without losing the text or rewriting the file.
+    fn save_details(&self, work: &mut crate::model::Work, keep: bool) -> Result<()> {
+        if !keep {
+            work.details.clear();
+            work.summary.clear();
+            return Ok(());
+        }
+        for detail in &mut work.details {
+            if detail.output.len() <= 8192 {
+                continue;
+            }
+            let key = uuid::Uuid::new_v4().to_string();
+            let path = log_path(&self.dir, &key)?.with_extension("tool.txt");
+            let mut tmp = tempfile::NamedTempFile::new_in(self.dir.join("history"))?;
+            tmp.write_all(detail.output.as_bytes())?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(path)?;
+            detail.output_file = Some(key);
+            detail.output = String::new();
+        }
+        Ok(())
+    }
+
+    pub fn tool_output(dir: &Path, key: &str) -> Result<String> {
+        // Never interpret a transcript field as a user-supplied path.
+        let path = log_path(dir, key)?.with_extension("tool.txt");
+        ensure!(
+            path.symlink_metadata()?.is_file(),
+            "Invalid tool output file"
+        );
+        Ok(fs::read_to_string(path)?)
+    }
+
+    pub fn save(&mut self, desk: &mut Desk) -> Result<()> {
         let mut snapshot = Snapshot {
             desk,
             history_index: self.history_index.clone(),
             usage_index: self.usage_index.clone(),
         };
-        for s in &desk.sessions {
+        for s in &mut snapshot.desk.sessions {
             let stats = self.usage_index.get(&s.id).copied().unwrap_or_default();
             ensure!(
                 s.ledger.records.len() >= stats.rows,
@@ -370,6 +413,11 @@ impl Store {
             );
             if s.history.len() == committed.rows {
                 continue;
+            }
+            for entry in &mut s.history[committed.rows..] {
+                if let Some(work) = &mut entry.work {
+                    self.save_details(work, snapshot.desk.appearance.keep_details)?;
+                }
             }
             let next = append_log(&log_path(&self.dir, &s.id)?, &s.history, committed)?;
             snapshot.history_index.insert(s.id.clone(), next);
@@ -429,8 +477,8 @@ mod tests {
         record(ledger, 5000, 0, false, true);
         Meter::default().finish(Provider::Claude, ledger, true, 900, true);
         desk.session_mut().note("Both results discarded.", false);
-        store.save(&desk)?;
-        store.save(&desk)?;
+        store.save(&mut desk)?;
+        store.save(&mut desk)?;
         drop(store);
         let (_, mut desk) = Store::open(dir.path().into())?;
         let ledger = &mut desk.session_mut().ledger;
@@ -446,10 +494,10 @@ mod tests {
         let (mut store, mut desk) = Store::open(tmp.path().into())?;
         let log = log_path(tmp.path(), &desk.session().id)?;
         desk.session_mut().note("kept\nwith a newline", false);
-        store.save(&desk)?;
+        store.save(&mut desk)?;
         let original = fs::read(&log)?;
         desk.session_mut().draft.text = "unsent".into();
-        store.save(&desk)?;
+        store.save(&mut desk)?;
         assert_eq!(fs::read(&log)?, original);
         File::options()
             .append(true)
@@ -462,7 +510,7 @@ mod tests {
         desk.session_mut().note("next", true);
         desk.new_session(false);
         desk.session_mut().note("separate", false);
-        store.save(&desk)?;
+        store.save(&mut desk)?;
         assert!(fs::read(&log)?.starts_with(&original));
         drop(store);
         let (store, desk) = Store::open(tmp.path().into())?;
@@ -476,6 +524,36 @@ mod tests {
     }
 
     #[test]
+    fn opting_out_keeps_the_step_index_and_omits_new_details() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        let mut reply = crate::model::Entry::output("Claude", "Answer");
+        reply.work = Some(crate::model::Work {
+            secs: 9,
+            steps: vec![(false, "Read file".into())],
+            details: vec![crate::model::StepDetail {
+                input: "private".into(),
+                output: "private".repeat(2000),
+                ..Default::default()
+            }],
+            summary: "private".into(),
+        });
+        desk.appearance.keep_details = false;
+        desk.session_mut().history.push(reply);
+        store.save(&mut desk)?;
+        let log = log_path(dir.path(), &desk.session().id)?;
+        assert!(!fs::read_to_string(log)?.contains("private"));
+        assert_eq!(fs::read_dir(dir.path().join("history"))?.count(), 1);
+        drop(store);
+        let (_store, desk) = Store::open(dir.path().into())?;
+        assert!(!desk.appearance.keep_details);
+        let work = desk.session().history[0].work.as_ref().unwrap();
+        assert_eq!(work.steps[0].1, "Read file");
+        assert!(work.summary.is_empty() && work.details.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn inline_history_migrates_on_first_successful_save() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("sessions.json");
@@ -483,9 +561,9 @@ mod tests {
         data["sessions"][0]["history"] =
             serde_json::json!([crate::model::Entry::output("Codex", "legacy")]);
         fs::write(&path, serde_json::to_vec(&data)?)?;
-        let (mut store, desk) = Store::open(tmp.path().into())?;
+        let (mut store, mut desk) = Store::open(tmp.path().into())?;
         assert_eq!(desk.session().history.len(), 1);
-        store.save(&desk)?;
+        store.save(&mut desk)?;
         assert!(!fs::read_to_string(path)?.contains("legacy"));
         drop(store);
         let (_, desk) = Store::open(tmp.path().into())?;
@@ -509,10 +587,10 @@ mod tests {
                 });
             }
         }
-        store.save(&desk)?;
+        store.save(&mut desk)?;
         drop(store);
         for _ in 0..2 {
-            let (mut store, desk) = Store::open(dir.path().into())?;
+            let (mut store, mut desk) = Store::open(dir.path().into())?;
             let s = desk.session();
             assert!(s.paused && !s.interrupted && !s.background.contains(&true));
             assert_eq!(s.history.len(), 2);
@@ -533,7 +611,7 @@ mod tests {
                     Some(child.provider.name())
                 );
             }
-            store.save(&desk)?;
+            store.save(&mut desk)?;
         }
         Ok(())
     }
@@ -554,7 +632,7 @@ mod tests {
                 },
             })?;
         }
-        store.save(&desk)?;
+        store.save(&mut desk)?;
         drop(store);
         let (_, mut restored) = Store::open(temp.path().into())?;
         let s = restored.session_mut();
@@ -582,7 +660,7 @@ mod tests {
         assert!(desk.session().threads[0].id.is_none());
         assert_eq!(desk.session().folders, desk.sessions[0].folders);
         assert!(desk.session().draft.text.is_empty());
-        s.save(&desk)?;
+        s.save(&mut desk)?;
         assert!(Store::open(temp.path().into()).is_err());
         drop(s);
         let (_, restored) = Store::open(temp.path().into())?;

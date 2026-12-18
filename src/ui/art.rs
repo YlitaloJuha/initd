@@ -153,9 +153,10 @@ pub(super) enum Icon {
     Branch,
     Chat,
     Sessions,
-    Agents,
     Search,
     Paperclip,
+    Copy,
+    Reply,
     Shield,
     Unlocked,
     Pencil,
@@ -187,12 +188,58 @@ pub(super) enum Icon {
     Undo,
 }
 
+/// The providers' own marks: Claude's spark and, for Codex, the OpenAI
+/// blossom. Each is a white mask so any ink can tint it, as with the line
+/// icons. The masks are rendered from the official SVGs; see
+/// `assets/providers/README.md`.
+fn provider_mark(p: &Painter, center: Pos2, size: f32, ink: Color32, provider: Provider) {
+    let (name, png, scale): (_, &[u8], f32) = match provider {
+        Provider::Claude => (
+            "Claude mark",
+            include_bytes!("../../assets/providers/claude.png"),
+            1.,
+        ),
+        // The blossom fills its whole box; the spark has a margin.
+        Provider::Codex => (
+            "OpenAI mark",
+            include_bytes!("../../assets/providers/openai.png"),
+            0.86,
+        ),
+    };
+    let id = egui::Id::new(name);
+    let ctx = p.ctx();
+    let texture = ctx
+        .data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let mask = image::load_from_memory(png)
+                .expect("bundled provider mark")
+                .into_rgba8();
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                [mask.width() as usize, mask.height() as usize],
+                mask.as_raw(),
+            );
+            // Mipmaps keep the 128 pixel mask smooth at 14 points.
+            let options =
+                egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+            let texture = ctx.load_texture(name, pixels, options);
+            ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
+        });
+    let side = size * scale;
+    p.image(
+        texture.id(),
+        Rect::from_center_size(center, vec2(side, side)),
+        Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+        ink,
+    );
+}
+
 impl Icon {
     /// The provider mark and its tint, so a route reads the same in every chooser.
     pub fn route(route: Route) -> (Self, Color32) {
         match route {
-            Route::Single(Provider::Claude) => (Self::Claude, colors().icon_amber),
-            Route::Single(Provider::Codex) => (Self::Codex, colors().icon_slate),
+            Route::Single(Provider::Claude) => (Self::Claude, colors().claude),
+            Route::Single(Provider::Codex) => (Self::Codex, colors().fg),
             Route::Duet => (Self::Duet, colors().icon_purple),
         }
     }
@@ -273,6 +320,21 @@ impl Icon {
                 ]);
                 path(&[(9.5, 1.5), (9.5, 4.5), (12.5, 4.5)]);
             }
+            Self::Copy => {
+                path(&[(3.5, 10.5), (2., 10.5), (2., 2.), (10., 2.), (10., 3.5)]);
+                rect(5.5, 5.5, 8.5, 8.5);
+            }
+            Self::Reply => {
+                path(&[(6., 3.), (2., 7.), (6., 11.)]);
+                path(&[
+                    (2., 7.),
+                    (10., 7.),
+                    (12., 7.5),
+                    (13.5, 9.),
+                    (14., 11.),
+                    (14., 13.),
+                ]);
+            }
             Self::Branch => {
                 circle(4.5, 3.5, 1.5);
                 circle(4.5, 12.5, 1.5);
@@ -321,19 +383,6 @@ impl Icon {
                 p.add(Shape::line(arc, pen));
                 path(&[(1.8, 2.4), (2., 6.5), (6., 6.1)]);
                 path(&[(8., 4.7), (8., 8.), (10.4, 9.5)]);
-            }
-            Self::Agents => {
-                circle(6., 5., 2.7);
-                path(&[
-                    (1., 13.),
-                    (1.7, 11.),
-                    (3.5, 10.),
-                    (8.5, 10.),
-                    (10.3, 11.),
-                    (11., 13.),
-                ]);
-                path(&[(10.5, 2.5), (12., 3.2), (12.8, 5.), (12., 6.8), (10.5, 7.5)]);
-                path(&[(12., 10.), (13.8, 11.), (14.5, 13.)]);
             }
             Self::Search => {
                 circle(7., 7., 4.7);
@@ -530,22 +579,8 @@ impl Icon {
                     ));
                 }
             }
-            Self::Claude => {
-                // Alternating long and short rays keep the spark readable at 14 points.
-                for i in 0..8 {
-                    let a = i as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
-                    let reach = if i % 2 == 0 { 6.8 } else { 5. };
-                    path(&[
-                        (8. + 1.8 * a.cos(), 8. + 1.8 * a.sin()),
-                        (8. + reach * a.cos(), 8. + reach * a.sin()),
-                    ]);
-                }
-            }
-            Self::Codex => {
-                rect(1.5, 2.5, 13., 11.);
-                path(&[(4.5, 6.), (7., 8.), (4.5, 10.)]);
-                path(&[(8.5, 10.5), (11.5, 10.5)]);
-            }
+            Self::Claude => provider_mark(p, center, size, color, Provider::Claude),
+            Self::Codex => provider_mark(p, center, size, color, Provider::Codex),
             Self::Duet => {
                 circle(5.6, 8., 4.1);
                 circle(10.4, 8., 4.1);

@@ -11,7 +11,7 @@ pub struct Location {
 
 // Quoted paths and Markdown targets can contain spaces. Parse the same
 // suffix in each case and leave workspace membership to the file opener.
-fn words(mut line: &str) -> impl Iterator<Item = &str> {
+fn words(mut line: &str) -> impl Iterator<Item = (&str, bool)> {
     std::iter::from_fn(move || {
         line = line.trim_start();
         if line.is_empty() {
@@ -27,27 +27,83 @@ fn words(mut line: &str) -> impl Iterator<Item = &str> {
             && let Some((path, tail)) = body.split_once(end)
         {
             line = tail;
-            return Some(path);
+            return Some((path, false));
         }
         let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         line = rest;
         if let Some((_, target)) = word.rsplit_once("](") {
-            return Some(target);
+            return Some((target, true));
         }
-        Some(word)
+        Some((word, false))
     })
+}
+
+// A dotted token and a number also occur in development server addresses
+// and version strings. Explicit paths (./example.com, src/v1.2) stay files.
+pub(crate) fn address_or_version(file: &str) -> bool {
+    let first = file.split(['/', '\\']).next().unwrap_or_default();
+    if first.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let Some((_, suffix)) = first.rsplit_once('.') else {
+        return false;
+    };
+    let numeric = first.strip_prefix(['v', 'V']).unwrap_or(first);
+    numeric
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+        || matches!(
+            suffix.to_ascii_lowercase().as_str(),
+            "com"
+                | "org"
+                | "net"
+                | "dev"
+                | "io"
+                | "app"
+                | "ai"
+                | "co"
+                | "edu"
+                | "gov"
+                | "test"
+                | "local"
+                | "localhost"
+                | "invalid"
+                | "example"
+                | "cloud"
+                | "uk"
+        )
+}
+
+// The editor positions the caret at the start of a line reference, including
+// when Markdown names a range such as #L18-L21 or #L18C3-L21C5.
+fn anchor(value: &str) -> Option<(usize, usize)> {
+    let point = |s: &str| {
+        let s = s.strip_prefix(['L', 'l']).unwrap_or(s);
+        let (line, col) = s.split_once(['C', 'c']).unwrap_or((s, "1"));
+        let pair = (line.parse::<usize>().ok()?, col.parse::<usize>().ok()?);
+        (pair.0 > 0 && pair.1 > 0).then_some(pair)
+    };
+    if !value.starts_with(['L', 'l']) {
+        return None;
+    }
+    if let Some((start, end)) = value.split_once('-') {
+        point(end)?;
+        point(start)
+    } else {
+        point(value)
+    }
 }
 
 pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
     let mut hits = vec![];
-    for token in text.lines().flat_map(words).take(12_000) {
+    for (token, markdown) in text.lines().flat_map(words).take(12_000) {
         let word = token
             .trim_start_matches(['(', '[', '"', '\'', '\x60'])
             .trim_end_matches([')', ']', '"', '\'', '\x60', ',', ';', '.', ':']);
-        let (file, line, column) = if let Some((file, anchor)) = word.rsplit_once("#L")
-            && let Ok(line) = anchor.parse::<usize>()
+        let (file, line, column) = if let Some((file, suffix)) = word.rsplit_once('#')
+            && let Some((line, col)) = anchor(suffix)
         {
-            (file, line, 1)
+            (file, line, col)
         } else {
             let Some((head, last)) = word.rsplit_once(':') else {
                 continue;
@@ -68,12 +124,17 @@ pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
             || file.starts_with("//")
             || file.starts_with(r"\\")
             || Path::new(file).extension().is_none()
+            || address_or_version(file)
             || line == 0
             || column == 0
         {
             continue;
         }
-        let mut path = PathBuf::from(file);
+        let mut path = if markdown && file.contains("%20") {
+            PathBuf::from(file.replace("%20", " "))
+        } else {
+            PathBuf::from(file)
+        };
         if path.is_relative()
             && let Some(base) = cwd
         {
@@ -108,6 +169,17 @@ impl Location {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn server_addresses_and_versions_are_not_file_locations() {
+        assert!(find("127.0.0.1:3000 localhost:80 example.com:8080 10.0.0.1:80:1 v1.2.3:9 example.uk/index.html:12", None).is_empty());
+        let hits = find(
+            "main.rs:2 allocator.cc:217 ./example.com:12 [ref](dir/a%20b.rs#L18C3-L21C5)",
+            None,
+        );
+        assert_eq!(hits.len(), 4);
+        assert_eq!(hits[3].path, Path::new("dir/a b.rs"));
+        assert_eq!((hits[3].line, hits[3].column), (18, 3));
+    }
     #[test]
     fn quoted_windows_paths_relative_files_and_markdown_links() {
         let hits = find(

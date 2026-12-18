@@ -3,6 +3,7 @@ use std::ops::Range;
 
 const COMMON: &[(&str, &str)] = &[
     ("/clear", "Clear provider context"),
+    ("/clean", "Clear provider context"),
     ("/new", "New session"),
     ("/same", "New with same folders"),
     ("/sessions", "Open sessions"),

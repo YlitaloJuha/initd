@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod chat_details;
 pub mod claude;
 pub mod codex;
 pub mod interaction;
@@ -265,16 +267,24 @@ pub struct StepUpdate {
     pub result: Option<(bool, String)>,
 }
 
-// Keep the start and the end: a command's last lines usually say how it went.
-pub(crate) fn clip(text: &str, limit: usize) -> String {
-    let text = text.trim();
-    let total = text.chars().count();
-    if total <= limit {
-        return text.to_owned();
+// Keep textual tool results intact, including whitespace. Binary resources
+// belong in attachments, never in the text transcript.
+fn tool_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| match part["type"].as_str() {
+                Some("text" | "inputText" | "outputText") => part["text"].as_str(),
+                Some("resource") => part["resource"]["text"].as_str(),
+                None => part.as_str().or_else(|| part["text"].as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => value.to_string(),
     }
-    let head: String = text.chars().take(limit / 3).collect();
-    let tail: String = text.chars().skip(total - limit * 2 / 3).collect();
-    format!("{head}\n…\n{tail}")
 }
 
 // A command or pattern as a few words on one line.
@@ -289,6 +299,7 @@ pub(crate) fn brief(text: &str) -> String {
 
 #[derive(Debug)]
 pub enum Signal {
+    SignInRequired,
     Step(StepUpdate),
     Thread(String),
     Usage(Usage),
@@ -301,6 +312,13 @@ pub enum Signal {
     Limits(Vec<crate::usage::Window>),
     Delta(String),
     Replace(String),
+    // Provider-published summaries have a separate stream from the answer.
+    SummaryDelta(String),
+    SummaryReplace(String),
+    ToolDelta {
+        id: String,
+        text: String,
+    },
     FollowUp(crate::model::FollowUp),
     Activity(String),
     Notice(String),

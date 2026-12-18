@@ -33,6 +33,62 @@ fn check_editor(app: &mut App, ctx: &Context, root: &Path, text: &str) {
 }
 
 #[test]
+fn reply_locations_prefer_the_root_then_a_unique_indexed_match() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "shop")?;
+    let src = project(&root, "src")?;
+    let nested = src.join("cart.rs");
+    fs::write(&nested, "line one\nabc\n")?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let mut follow = |name: &str| -> Result<()> {
+        app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(vec![root.clone()]);
+        app.explorer.get_mut(&0).unwrap().jump = None;
+        app.notice.clear();
+        let loc = crate::locations::Location {
+            path: name.into(),
+            line: 2,
+            column: 3,
+        };
+        app.open_at(&ctx, loc.path.clone(), Some(loc));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while app.notice.is_empty() && app.explorer[&0].jump.is_none() {
+            app.messages(&ctx);
+            ensure!(Instant::now() < deadline, "opening {name} timed out");
+            thread::sleep(Duration::from_millis(2));
+        }
+        if !app.notice.is_empty() {
+            bail!("{}", app.notice);
+        }
+        let ex = &app.explorer[&0];
+        let jump = ex.jump.as_ref().unwrap();
+        assert_eq!((jump.line, jump.column), (2, 3));
+        assert_eq!(jump.path, ex.docs[ex.active.unwrap()].path);
+        assert_eq!(
+            jump.path,
+            if name == "cart.rs" {
+                nested.clone()
+            } else {
+                root.join(name)
+            }
+        );
+        Ok(())
+    };
+    follow("cart.rs")?;
+    follow("main.rs")?;
+    assert!(follow("./cart.rs").is_err());
+    let other = project(&root, "tests")?;
+    fs::write(other.join("cart.rs"), "test")?;
+    assert!(
+        follow("cart.rs")
+            .unwrap_err()
+            .to_string()
+            .contains("Several files")
+    );
+    follow("src/cart.rs")?;
+    Ok(())
+}
+
+#[test]
 fn empty_session_folder_actions_only_appear_in_the_workspace_sidebar() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let check = |app: &mut App, time, visible: bool| {
@@ -231,18 +287,20 @@ fn chat_activity_controls_follow_active_session() -> Result<()> {
     s.history.push(entry);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
-    let a = label_pos(&out, "2");
-    let m = label_pos(&out, "3");
-    assert!(a.x > 900. && m.x > a.x);
+    // Code files live in the reply. The margin only counts images and
+    // agents, and finished agents start out folded into a single row.
+    assert_eq!(app.stack_counts(), (2, 0));
+    let a = label_pos(&out, "2 finished");
     let out = click(&mut app, &ctx, size, a);
-    assert!(!app.desk.appearance.agents && app.tab == Tab::Files);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "3"));
-    assert!(!app.desk.appearance.thumbnails && app.tab == Tab::Files);
-    click(&mut app, &ctx, size, label_pos(&out, "3"));
-    assert!(app.desk.appearance.thumbnails);
+    label_pos(&out, "Review");
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Files and media   3"));
+    label_pos(&out, "a.md");
+    label_pos(&out, "b.md");
+    assert!(app.tab == Tab::Files);
     app.new_chat(&ctx, false);
     let out = render(&mut app, &ctx, size, 1.);
-    assert!(!out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.pos.x>900. && matches!(t.galley.text(),"2"|"3"))));
+    assert_eq!(app.stack_counts(), (0, 0));
+    assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "2 finished" | "Files and media   3" | "Review"))));
     Ok(())
 }
 

@@ -34,14 +34,16 @@ Switching tabs keeps the original terminal running in its own project and revoke
 
 Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right. A finished Duet expands to use the whole workspace. Choose **Show workspace** to put it back beside the editor.
 
-The [thumbnail and agent stacks](docs/chat-thumbnail-stack.md) sit inside chat. They appear on the right when there’s space and form a compact row on narrow screens. Select a thumbnail to preview a file or return to its message. Select an agent to see its status and recent steps. The counts in the chat header toggle the two stacks independently. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
+The [thumbnail stack and agent list](docs/chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status, with a spinner, sits directly above the composer, and the send button becomes **Stop** until the turn ends. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Appearance** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
 
 ### Settings
 
 Open the gear at the bottom right or type `/settings`.
 
 - **Appearance** lets you follow the system, select Light or Dark, pick a theme, adjust the frame glow and reduce motion. The default is **initd blue** in Dark mode. **Mint** uses the former Swift frame colors. Create a theme using your own light glow, dark glow and accent. Copy and import theme JSON to share it.
-- **Typography and layout** starts with 14 px chat, 12 px [JetBrains Mono](assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Both stacks can be hidden. Restore defaults keeps your custom themes.
+- **Interface scale** enlarges or shrinks everything from 80% to 150%, on top of the display's own scaling. Use **Ctrl +** and **Ctrl −** (**⌘** on macOS), or **Ctrl 0** for 100%. The smallest window grows with the scale so layouts keep their room.
+- **Scroll speed** sets how far the mouse wheel and trackpad move everything in initd, from 25% to 300% of the system speed. Ctrl or ⌘ with the wheel still zooms at its usual speed.
+- **Typography and layout** starts with 15 px chat, 13 px [JetBrains Mono](assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. Both stacks can be hidden. Restore defaults keeps your custom themes.
 - **Providers → New chats** starts with your last provider or a fixed choice of Claude, Codex or Duet. Expand a provider to select a default model, supported reasoning, Fast mode and permissions. Existing chats keep their settings. Unrestricted access always requires confirmation in the session.
 
 ### Shortcuts
@@ -64,6 +66,7 @@ Use the same modifier with the keys below.
 | 6 | Open a browser |
 | 7 | Open notes |
 | B | Toggle the sidebar |
+| + / − / 0 | Make the interface larger, smaller or 100% |
 | S | Save the current file |
 | N | New session |
 | U | Open Usage |
@@ -90,15 +93,20 @@ Type `@` at a word boundary to search indexed workspace files. Start a prompt wi
 
 Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss it. Enter completes a partial match. Enter on a complete command runs it. Use `/model`, `/effort`, `/permissions` and `/skills` without arguments for the corresponding controls. Commands marked **Terminal** show instructions for using the CLI.
 
-- **Enter** sends. **Shift+Enter** adds a line. **Ctrl+Enter** (**⌘Enter** on macOS) or **Queue** adds one waiting prompt. If chat is idle, choose **Start queue** or send a new prompt to run it first. During a turn, both Send and Queue wait for the current work. Each prompt keeps its own text, attachments, model and settings. Waiting prompts run separately in order. Remove individual prompts above the composer. Stopping, a failure or reopening initd pauses the queue.
-- **Activity** lists what a running turn has done so far: each file read or edited, command, search and tool call, with a tick, a cross for a failure or a ring while it runs. Its current status comes last. The line above shows how long the turn has worked and when the provider was last heard, and turns amber after two minutes of silence with nothing running. Select a step to see what it ran and what came back. Collapse the list to keep only the count and the current step. The finished reply keeps **Worked for** and the step names. Step output is not saved.
+- **Enter** sends. **Shift+Enter** adds a line. **Ctrl+Enter** (**⌘Enter** on macOS) adds a waiting prompt. While a turn runs or the queue is on hold, Enter leaves the draft in place and shows the queue shortcut. If chat is idle, choose **Start queue** or send a new prompt with Enter to run it first. Waiting prompts run separately in order. **×** removes a row.
+- **Edit a waiting prompt** by selecting its row, or press **Alt+↑** (**Option+↑** on macOS) at the start of the composer to edit the latest editable prompt. The main draft stays separate. **Save** or **Ctrl+Enter** (**⌘Enter** on macOS) saves the text in place with the original attachments, model and settings. **Esc** cancels. Clear and compact commands can only be removed. If the preceding turn finishes during an edit, the queue waits for **Resume queue**. Stop, a failure and reopening initd can also hold the queue.
+- **Activity** shows the current action, elapsed time and any failed steps just above the composer. Hover for provider timing. Two minutes of silence with nothing running highlights the last activity. Select the line to expand the steps, then select an individual step to see its input and output. On a finished reply, expand the step count beside the provider name and select a step to reopen its details, even after restarting initd. Use **Previous** and **Next** for long results. **Copy output** copies all pages, preserving whitespace. initd keeps the text supplied by the provider. It cannot restore text the provider omitted or clipped.
+- **Reasoning summary** appears above the answer when the provider supplies a readable summary. Select it to expand or collapse it. The summary and step results stay out of **Copy reply**, **Reply** and **Ask**. Older messages keep the information originally saved.
+- **Settings → Appearance → In chat → Save tool output and reasoning summaries** is on by default. Turn it off to keep only step names, timing and failures with future replies. Tool output can contain private code, paths or credentials. Local history is unencrypted. Changing this setting leaves earlier history intact.
+- **Reading replies** supports headings, lists, tables, quotes and highlighted code. Click a file reference such as `cart.rs:42` to jump to the line, or a web link to open the browser. Each code block has independent wrap and copy controls. Very large or complex replies fall back to selectable source text. Long prompts fold after seven lines. **Show full message** expands one. Scroll up to read while work continues and use **Jump to latest** or **New reply** to return.
+- **Reply actions** appear on hover or keyboard focus. Copy keeps the original Markdown. **Reply** appends a quote to the current draft. **Ask Claude** and **Ask Codex** put the full reply in an empty draft for the other provider. None of these actions sends a message.
 - **Context** shows usage and limits when the connector reports them. Queue a manual compact or set an automatic threshold in tokens. The provider controls compaction and may impose its own limit.
 - **Models** come from [Codex app-server](https://developers.openai.com/codex/app-server/) and [Claude Code](https://code.claude.com/docs/en/cli-reference) on this computer. Pick an explicit model to see the efforts it advertises, including Persistent where available. Fast only appears on a supporting model. Subscription limits and charges still apply.
 - **Macro** is optional for each provider and model. Choose an explicit model, write your text, preview it and enable it for this session. A new session or a change of model starts with it off. A macro is added once per prompt. Commands skip it. The queue and schedules keep the version you chose at the time. In Duet the main request stays the same and each side sees only its own optional prefix.
 - **Permissions** are per provider. Claude offers manual review, plan, accept edits, deny prompts, supported Auto mode and confirmed bypass. Codex offers untrusted or on-request workspace approvals, read only, workspace with approvals denied and confirmed full access. A request to broaden access can be declined. Duet has fixed limits.
 - **Questions and approvals** appear above the composer. Answer or skip a question without disturbing your next draft. Approvals show the requesting agent and the command, file paths or permission scope when available. A withdrawn request disappears. Some Codex replies offer follow-up choices. Choosing one prepares a draft for you to review and send.
-- **Commands** include `/new`, `/same`, `/sessions`, `/settings`, `/help`, `/compact` and `/clear`. `/clear` waits its turn in the queue, then the selected provider starts a new conversation while the transcript stays. `/model name`, `/effort level` and `/fast` choose what the composer menus choose, `/context` opens the context readout and `/exit` closes the tab. Interactive menus such as `/plugins` stay local. initd keeps your draft and shows how to use the provider terminal, including a copyable plugin listing command. It never simulates keystrokes or opens a terminal for you. Unrecognised Claude commands may be skills and go through unchanged. Unknown Codex and Duet commands stay in the composer.
-- The **thumbnail stack** follows the files in the conversation. Attach a file reference with **paperclip → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window. Choose **Annotate** there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
+- **Commands** include `/new`, `/same`, `/sessions`, `/settings`, `/help`, `/compact` and `/clear`. Use `/clear`, `/clean` or `/reset` to start fresh with the selected provider. A `~~` divider marks the break. Earlier messages from that conversation stay visible with a slight fade. Queue it with Ctrl+Enter to run after the current turn. `/model name`, `/effort level` and `/fast` choose what the composer menus choose, `/context` opens the context readout and `/exit` closes the tab. Interactive menus such as `/plugins` stay local. initd keeps your draft and shows how to use the provider terminal, including a copyable plugin listing command. It never simulates keystrokes or opens a terminal for you. Unrecognised Claude commands may be skills and go through unchanged. Unknown Codex and Duet commands stay in the composer.
+- The **thumbnail stack** follows the images in the conversation (PNG, JPEG and WebP). Code and other files a turn changed stay in the transcript and Git changes. Attach a file reference with **paperclip → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window. Choose **Annotate** there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
 - **Automations** saves the current text prompt, destination and options for a local time, daily or on weekdays. initd must be open. It skips busy sessions and missed times. Unrestricted access is unavailable and scheduled Duets still need review.
 
 ## Local workflows
@@ -135,7 +143,7 @@ Open **Agents** or click the **Background** indicator to see active work across 
 | --- | --- |
 | **Stop** beside an agent or terminal | That run only. Outside Duet, the button appears when the CLI supplies a usable ID. |
 | **Stop Claude** or **Stop Codex** | That provider’s background work in the session shown above the button. |
-| **Stop** during a foreground turn | The active provider and its agents in this session. In Duet, both providers stop and the copies are discarded. |
+| **Stop** in the composer during a foreground turn | The active provider and its agents in this session. In Duet, **Stop** at the top of the chat stops both providers and discards the copies. |
 | **Stop background work** when closing | Background jobs across sessions. Affected queues with waiting prompts pause. |
 
 Stopping an agent leaves changes it has already written on disk. In Duet those writes stay in the temporary copies.
@@ -193,7 +201,7 @@ The UI communicates directly with CLI processes over standard input and output. 
 
 The Rust app allows one instance per data directory. Its default locations are `%LOCALAPPDATA%\initd\initd-rust\data` on Windows and `~/Library/Application Support/dev.initd.initd-rust` on macOS.
 
-`sessions.json` stores drafts, folders, macros, queues, schedules, price overrides, release notes and the indexes for the session logs. Completed transcript entries and usage records go into separate JSONL files under `history`. Images are stored under `media`. Close initd before backing up the whole directory. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
+`sessions.json` stores drafts, folders, macros, queues, schedules, price overrides, release notes and the indexes for the session logs. Completed transcript entries and usage records go into separate JSONL files under `history`. Keep the accompanying `*.tool.txt` files in backups. These contain larger step results that initd loads on demand. Images are stored under `media`. Close initd before backing up the whole directory. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
 
 ## Build and verify
 
@@ -258,6 +266,22 @@ sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 ```
 
 With a local T3 Code checkout, run `INITD_T3_SOURCE=/path/to/t3code sh scripts/check-rust.sh --t3` to replay the [selected public recordings](docs/provider-compatibility.md#replay-the-recordings). This test reads JSON and runs the Rust adapters offline.
+
+### Signed-in chat tests
+
+The [live chat tests](src/ui/tests/live_chat.rs) use temporary projects and **consume real model usage**. Each single-provider test sends a generated image, queues a question about the previous message, changes tabs and verifies the saved conversation. The Duet test asks each provider to create one disposable text file, checks both copies and applies one result to the temporary project.
+
+Run one test at a time in PowerShell. Choose `claude`, `codex` or `duet` for `$probe`. Normal test runs skip these checks.
+
+```powershell
+$probe = 'claude'
+$env:INITD_LIVE_CHAT = $probe
+try {
+    cargo test --locked --lib "signed_in_${probe}_chat" -- --ignored --nocapture
+} finally {
+    Remove-Item Env:INITD_LIVE_CHAT
+}
+```
 
 ### Signed-in background agent tests
 

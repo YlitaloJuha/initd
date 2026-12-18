@@ -1,0 +1,330 @@
+use super::*;
+
+fn prompt(text: &str, provider: Provider) -> Entry {
+    let mut entry = Entry::output(format!("You · {}", provider.name()), text);
+    entry.input = true;
+    entry
+}
+
+pub(super) fn example(app: &mut App, root: &Path) {
+    app.sidebar = false;
+    let s = app.desk.session_mut();
+    s.folders = vec![root.join("shop")];
+    s.title = "Shipping rules".into();
+    s.history
+        .push(prompt("How does shipping work today?", Provider::Codex));
+    let mut first = Entry::output(
+        "Codex",
+        "Every order pays a flat **€4.99**. The cart stores amounts in cents.",
+    );
+    first.work = Some(model::Work {
+        secs: 6,
+        steps: vec![
+            (false, "Read cart.rs".into()),
+            (false, "Read shipping.rs".into()),
+        ],
+        ..Default::default()
+    });
+    s.history.push(first);
+    s.history.push(prompt(
+        "Make shipping free for orders of €50 or more.",
+        Provider::Claude,
+    ));
+    let mut answer = Entry::output(
+        "Claude",
+        "Shipping is now free on orders of **€50 or more**. I updated `cart.rs:42`.\n\n```rust\nconst FREE_SHIPPING_FROM: u32 = 5_000;\n```\n\n### Boundary tests\n\n- €49.99 still includes a shipping charge.\n- €50.00 ships free.",
+    );
+    answer.work = Some(model::Work {
+        secs: 18,
+        steps: [
+            "Read cart.rs",
+            "Edited cart.rs",
+            "Edited tests.rs",
+            "Ran boundary tests",
+        ]
+        .map(|name| (false, name.into()))
+        .into(),
+        ..Default::default()
+    });
+    s.history.push(answer);
+}
+
+#[test]
+fn pending_images_stay_ordered_and_never_block_a_different_composer() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    app.desk.session_mut().folders = vec![dir.path().to_owned()];
+    app.desk.session_mut().draft.text = "independent draft".into();
+    app.desk
+        .sessions
+        .push(model::Session::new(vec![], Route::Single(Provider::Codex)));
+    let first = app.paint.reserve(1, None);
+    let duplicate = app.paint.reserve(1, None);
+    let failed = app.paint.reserve(1, None);
+    let last = app.paint.reserve(1, None);
+    assert!(!app.ready_to_exit());
+    assert!(app.paint.saving(1) && !app.paint.saving(0));
+    let a = media::store(
+        &app.store.media,
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255; 4])),
+    )?;
+    let b = media::store(
+        &app.store.media,
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([100; 4])),
+    )?;
+    app.tx
+        .send(Message::ImageSaved(1, last, Ok(b.clone())))
+        .unwrap();
+    app.tx
+        .send(Message::ImageSaved(1, failed, Err("Bad PNG".into())))
+        .unwrap();
+    app.tx
+        .send(Message::ImageSaved(1, duplicate, Ok(a.clone())))
+        .unwrap();
+    app.focus_prompt = true;
+    render(&mut app, &ctx, size, 0.);
+    render(&mut app, &ctx, size, 0.1);
+    assert!(app.desk.sessions[1].draft.images.is_empty());
+    let enter = egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, &ctx, size, 0.2, vec![enter]);
+    // The test provider is absent. Reaching validation proves Enter was handled.
+    assert!(app.notice.contains("CLI unavailable"), "{}", app.notice);
+    app.tx
+        .send(Message::ImageSaved(1, first, Ok(a.clone())))
+        .unwrap();
+    app.messages(&ctx);
+    assert!(app.notice.contains("Bad PNG"));
+    assert_eq!(app.desk.sessions[1].draft.images, [a, b]);
+    assert!(app.desk.session().draft.images.is_empty());
+    assert_eq!(app.desk.session().draft.text, "independent draft");
+    assert!(app.ready_to_exit());
+    Ok(())
+}
+
+#[test]
+fn annotation_does_not_consume_an_import_slot_or_restore_a_removed_tile() {
+    let mut images = paint::Images::default();
+    let mut draft = Draft::default();
+    draft
+        .images
+        .extend((0..7).map(|i| PathBuf::from(format!("{i}.png"))));
+    let ticket = images.reserve(0, Some((1, draft.images[1].clone())));
+    assert!(images.can_attach(0, &draft));
+    let import = images.reserve(0, None);
+    assert!(!images.can_attach(0, &draft));
+    assert!(images.can_attach(1, &draft));
+    draft.images.remove(1);
+    assert_eq!(
+        images.finish_write(0, import, Ok("last.png".into()), &mut draft),
+        None
+    );
+    assert_eq!(
+        images.finish_write(0, ticket, Ok("edited.png".into()), &mut draft),
+        None
+    );
+    assert_eq!(draft.images.len(), 7);
+    assert_eq!(draft.images.last().unwrap(), Path::new("last.png"));
+    assert!(!draft.images.contains(&"edited.png".into()));
+}
+
+#[test]
+fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    example(&mut app, dir.path());
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    render(&mut app, &ctx, size, 0.);
+    let idle = render(&mut app, &ctx, size, 0.1);
+    let heading = label_pos(&idle, "Boundary tests");
+    let count = |out: &egui::FullOutput, text: &str| {
+        out.shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+            .count()
+    };
+    assert_eq!(count(&idle, "cart.rs:42"), 0, "already linked inline");
+    assert_eq!(count(&idle, "Codex"), 1, "provider only on reply");
+    assert_eq!(count(&idle, "Wrap"), 0, "short code fits on one line");
+    assert_eq!(count(&idle, "Copy"), 1, "code is immediately copyable");
+    let active = frame(
+        &mut app,
+        &ctx,
+        size,
+        0.2,
+        vec![egui::Event::PointerMoved(heading)],
+    );
+    let reply = label_pos(&active, "Reply");
+    let ask = label_pos(&active, "Ask Codex");
+    app.desk.session_mut().draft.text = "My pending question".into();
+    let editing = render(&mut app, &ctx, size, 0.3);
+    assert_eq!(heading, label_pos(&editing, "Boundary tests"));
+    assert_eq!(reply, label_pos(&editing, "Reply"));
+    click(&mut app, &ctx, size, ask);
+    assert_eq!(app.desk.session().draft.text, "My pending question");
+    // Leave the caret inside the pending question before quoting a reply.
+    let prompt = egui::Id::new(("prompt", 0usize));
+    let mut state = TextEdit::load_state(&ctx, prompt).unwrap();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(2),
+        )));
+    state.store(&ctx, prompt);
+    click(&mut app, &ctx, size, reply);
+    let s = app.desk.session();
+    assert!(
+        s.draft
+            .text
+            .starts_with("My pending question\n\n> Shipping")
+    );
+    assert!(s.draft.text.contains("> ### Boundary tests"));
+    assert!(s.queue.is_empty() && app.jobs.is_empty());
+    let expected = format!("{}One more thing", s.draft.text);
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        1.1,
+        vec![egui::Event::Text("One more thing".into())],
+    );
+    assert_eq!(app.desk.session().draft.text, expected);
+    Ok(())
+}
+
+#[test]
+fn expanded_activity_stays_in_view_below_a_long_streaming_reply() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    let p = Provider::Claude;
+    s.order.route = Route::Single(p);
+    s.history.push(prompt("Check the cart", p));
+    let mut signals = working(p);
+    signals.push((
+        p,
+        crate::provider::Signal::Delta("More details.\n\n".repeat(45)),
+    ));
+    let job = Job::replay(s.order.route, signals, Duration::from_secs(8), s, &ctx);
+    app.jobs.insert(0, job);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "1 failed"));
+    let step = label_pos(&out, "Ran the cart tests");
+    let status = label_pos(&out, "1 failed");
+    assert!(step.y > 0. && (0.0..140.).contains(&(status.y - step.y)));
+    assert!(app.stacks.at_bottom);
+    Ok(())
+}
+
+#[test]
+fn folded_prompts_expand_without_changing_the_original() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let text = "Keep **literal** `source` and € amounts.\n".repeat(12);
+    app.desk
+        .session_mut()
+        .history
+        .push(prompt(&text, Provider::Claude));
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    click(&mut app, &ctx, size, label_pos(&out, "Show full message"));
+    // Keep the text being read in view, even when the expanded footer
+    // no longer fits. Jumping down makes the collapse control reachable.
+    let out = render(&mut app, &ctx, size, 0.7);
+    assert!(!app.stacks.at_bottom);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Jump to latest"));
+    assert!(app.stacks.at_bottom);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Show less"));
+    label_pos(&out, "Show full message");
+    assert_eq!(app.desk.session().history[0].body, text);
+    Ok(())
+}
+
+#[test]
+fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Result<()> {
+    use crate::provider::{Signal, StepUpdate};
+    let (dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    let p = Provider::Codex;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.order.route = Route::Single(p);
+    s.history.push(prompt("Run the tests", p));
+    let full = format!("{}last page", "a".repeat(8192));
+    let signals = vec![
+        (p, Signal::SummaryDelta("Checked the failing case.".into())),
+        (
+            p,
+            Signal::Step(StepUpdate {
+                id: "1".into(),
+                doing: "Testing".into(),
+                done: "Ran tests".into(),
+                detail: "cargo test".into(),
+                result: Some((true, full.clone())),
+            }),
+        ),
+        (p, Signal::Delta("One test failed.".into())),
+    ];
+    let job = Job::replay(s.order.route, signals, Duration::from_secs(8), s, &ctx);
+    app.jobs.insert(0, job);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Reasoning summary"));
+    label_pos(&out, "Checked the failing case.");
+    let mut job = app.jobs.remove(&0).unwrap();
+    assert!(job.end(p, app.desk.session_mut(), &ctx));
+    assert!(app.save_now());
+    drop(app);
+    let (store, desk) = Store::open(dir.path().join("store"))?;
+    let entry = desk.session().history.last().unwrap();
+    assert_eq!(entry.body, "One test failed.");
+    let steps = format!(
+        "1 step · {}",
+        model::span(entry.work.as_ref().unwrap().secs)
+    );
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    app.explorer.entry(0).or_default();
+    render(&mut app, &ctx, size, 1.);
+    let out = render(&mut app, &ctx, size, 1.1);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Reasoning summary"));
+    label_pos(&out, "Checked the failing case.");
+    let out = click(&mut app, &ctx, size, label_pos(&out, &steps));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Ran tests"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Next"));
+    label_pos(&out, "last page");
+    let pos = label_pos(&out, "Copy output");
+    let mut copied = false;
+    let time = ctx.input(|i| i.time);
+    for (n, pressed) in [true, false].into_iter().enumerate() {
+        let out = frame(
+            &mut app,
+            &ctx,
+            size,
+            time + 0.1 * (n + 1) as f64,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        copied |= out
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &full));
+    }
+    assert!(copied);
+    Ok(())
+}

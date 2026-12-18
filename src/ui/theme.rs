@@ -32,16 +32,18 @@ pub(super) struct Colors {
     pub icon_pink: Color32,
     pub icon_slate: Color32,
     pub icon_neutral: Color32,
+    /// Claude's own brand orange. OpenAI's mark is monochrome and uses `fg`.
+    pub claude: Color32,
 }
 const DARK: Colors = Colors {
     light: false,
-    canvas: Color32::from_rgb(0, 0, 0),
+    canvas: Color32::from_rgb(11, 12, 14),
     bar: Color32::from_rgb(17, 17, 17),
     surface: Color32::from_rgb(23, 23, 23),
     edge: Color32::from_rgb(32, 32, 32),
     border: Color32::from_rgb(48, 48, 48),
     hover: Color32::from_rgb(19, 19, 19),
-    bubble: Color32::from_rgb(28, 48, 98),
+    bubble: Color32::from_rgb(26, 41, 69),
     fg: Color32::from_rgb(245, 245, 245),
     muted: Color32::from_rgb(163, 163, 163),
     faint: Color32::from_rgb(129, 129, 129),
@@ -62,6 +64,7 @@ const DARK: Colors = Colors {
     icon_pink: Color32::from_rgb(245, 83, 133),
     icon_slate: Color32::from_rgb(141, 163, 176),
     icon_neutral: Color32::from_rgb(140, 140, 140),
+    claude: Color32::from_rgb(217, 119, 87),
 };
 const LIGHT: Colors = Colors {
     light: true,
@@ -71,7 +74,7 @@ const LIGHT: Colors = Colors {
     edge: Color32::from_rgb(228, 230, 235),
     border: Color32::from_rgb(198, 202, 209),
     hover: Color32::from_rgb(235, 237, 241),
-    bubble: Color32::from_rgb(223, 235, 255),
+    bubble: Color32::from_rgb(232, 239, 251),
     fg: Color32::from_rgb(25, 27, 33),
     muted: Color32::from_rgb(89, 94, 104),
     faint: Color32::from_rgb(104, 109, 119),
@@ -92,6 +95,7 @@ const LIGHT: Colors = Colors {
     icon_pink: Color32::from_rgb(179, 41, 103),
     icon_slate: Color32::from_rgb(65, 94, 113),
     icon_neutral: Color32::from_rgb(94, 98, 106),
+    claude: Color32::from_rgb(217, 119, 87),
 };
 
 // A render pass uses one palette across egui widgets and custom painters.
@@ -195,7 +199,38 @@ fn fonts(ctx: &Context) {
 
 pub fn configure(ctx: &Context) {
     fonts(ctx);
+    // initd's own shortcuts change the scale, so the choice is saved.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     apply(ctx, &Appearance::default(), &[]);
+}
+
+/// Interface scale steps in percent, for Settings and the zoom shortcuts.
+/// 150% still fits the narrowest layout on a common laptop screen.
+pub(super) const SCALES: [u8; 6] = [80, 90, 100, 110, 125, 150];
+
+/// The next step up or down from `scale`, or 100% for `None`.
+pub(super) fn scale_step(scale: u8, up: Option<bool>) -> u8 {
+    match up {
+        None => Some(100),
+        Some(true) => SCALES.into_iter().find(|&s| s > scale),
+        Some(false) => SCALES.into_iter().rev().find(|&s| s < scale),
+    }
+    .unwrap_or(scale)
+}
+
+fn apply_scale(ctx: &Context, scale: u8) {
+    let zoom = f32::from(scale.clamp(SCALES[0], SCALES[SCALES.len() - 1])) / 100.;
+    if (ctx.zoom_factor() - zoom).abs() < 0.001 {
+        return;
+    }
+    ctx.set_zoom_factor(zoom);
+    // Layouts are designed down to 790 by 570 points. Grow the smallest
+    // window to match, but never beyond the screen.
+    let mut min = egui::vec2(790., 570.) * zoom;
+    if let Some(screen) = ctx.input(|i| i.viewport().monitor_size) {
+        min = min.min(screen * 0.9);
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
 }
 
 pub(super) fn rgb([r, g, b]: [u8; 3]) -> Color32 {
@@ -234,6 +269,7 @@ pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 pub(super) fn apply(ctx: &Context, prefs: &Appearance, custom: &[ThemePair]) {
+    apply_scale(ctx, prefs.scale);
     let light = match prefs.scheme {
         Scheme::Light => true,
         Scheme::Dark => false,
@@ -373,6 +409,12 @@ pub(super) fn chat_frame() -> Frame {
         .fill(colors().canvas)
         .corner_radius(18)
         .stroke(Stroke::new(1_f32, colors().edge))
+}
+/// Side panels share the chat card's corners. The inset keeps square tabs,
+/// rows and a native browser view inside the curve, and the gutter keeps
+/// two neighbouring cards from running their edges together.
+pub(super) fn side_frame(fill: Color32, gutter: egui::Margin) -> Frame {
+    chat_frame().fill(fill).inner_margin(6).outer_margin(gutter)
 }
 pub fn label(text: impl Into<String>) -> RichText {
     RichText::new(text).color(colors().muted).size(12.)

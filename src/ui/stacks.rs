@@ -4,6 +4,7 @@ use super::*;
 use egui::{Align2, FontId, Rect, Sense, vec2};
 
 mod cards;
+mod list;
 mod preview;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -40,6 +41,13 @@ impl Item {
     }
 }
 
+/// The running job an agent belongs to, so its Stop reaches the right one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Owner {
+    Active,
+    Background(Provider),
+}
+
 pub(super) struct Agent {
     provider: Provider,
     id: Option<String>,
@@ -48,8 +56,15 @@ pub(super) struct Agent {
     recent: bool,
     history: Option<usize>,
     waiting: bool,
+    owner: Option<Owner>,
+    age: Option<Duration>,
+    stoppable: bool,
 }
 impl Agent {
+    fn finished(&self) -> bool {
+        !self.waiting && (self.recent || !model::agent_active(&self.status))
+    }
+
     fn ink(&self) -> Color32 {
         if self.waiting {
             colors().warn
@@ -75,6 +90,9 @@ pub(super) struct Stacks {
     pub(super) reading: Option<usize>,
     pub(super) at_bottom: bool,
     pub(super) new_file: bool,
+    /// The first picture card shown when they do not all fit.
+    start: usize,
+    show_finished: bool,
     selection: Option<(Kind, usize)>,
     restore_focus: Option<egui::Id>,
     preview: Option<preview::Preview>,
@@ -95,8 +113,11 @@ impl Stacks {
         past[..end].partition_point(|item| item.source != source)
     }
 
+    // The stack is for pictures. Code and other files a turn touched stay in
+    // the transcript and the Git changes panel.
     fn extend(&mut self, source: Source, paths: &[PathBuf]) {
-        self.files.extend(paths.iter().map(|path| Item {
+        let pictures = paths.iter().filter(|path| paint::is_image(path));
+        self.files.extend(pictures.map(|path| Item {
             path: path.clone(),
             source,
         }));
@@ -154,11 +175,19 @@ impl App {
             }
         });
         deck.agents.clear();
-        let jobs = self.jobs.get(&idx).into_iter().chain(
-            BOTH.into_iter()
-                .filter_map(|p| self.background_jobs.get(&(idx, p))),
-        );
-        for job in jobs {
+        let jobs = self
+            .jobs
+            .get(&idx)
+            .map(|job| (Owner::Active, job))
+            .into_iter()
+            .chain(BOTH.into_iter().filter_map(|p| {
+                self.background_jobs
+                    .get(&(idx, p))
+                    .map(|job| (Owner::Background(p), job))
+            }));
+        for (owner, job) in jobs {
+            // A Duet stops as a whole from its own controls.
+            let can_stop = job.route != Route::Duet && !job.stopping();
             for &p in job.route.providers() {
                 let live = &job.sides[p as usize];
                 // Never offer files from the private comparison copies.
@@ -187,8 +216,12 @@ impl App {
                     recent: false,
                     history: None,
                     waiting,
+                    owner: Some(owner),
+                    age: Some(job.elapsed()),
+                    stoppable: can_stop,
                 });
                 for (id, (name, status)) in &live.agents {
+                    let active = model::agent_active(status);
                     deck.agents.push(Agent {
                         provider: p,
                         id: Some(id.clone()),
@@ -197,6 +230,9 @@ impl App {
                         recent: false,
                         history: None,
                         waiting: false,
+                        owner: Some(owner),
+                        age: live.since.get(id).filter(|_| active).map(Instant::elapsed),
+                        stoppable: can_stop && active && live.targets.contains_key(id),
                     });
                 }
             }
@@ -223,6 +259,9 @@ impl App {
                     recent: true,
                     history: Some(entry),
                     waiting: false,
+                    owner: None,
+                    age: None,
+                    stoppable: false,
                 });
             }
         }
@@ -245,6 +284,9 @@ impl App {
                     recent: true,
                     history: None,
                     waiting: false,
+                    owner: None,
+                    age: None,
+                    stoppable: false,
                 });
             }
         }
@@ -274,7 +316,7 @@ impl App {
         if self.stacks.len(kind) == 0 {
             self.notice = match kind {
                 Kind::Agents => "No agents in this chat yet.",
-                Kind::Files => "No files in this chat yet.",
+                Kind::Files => "No images in this chat yet.",
             }
             .into();
             return;

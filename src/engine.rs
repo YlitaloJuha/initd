@@ -54,14 +54,18 @@ impl Step {
 
 #[derive(Default)]
 pub struct Live {
+    pub sign_in_required: bool,
     meter: crate::usage::Meter,
     duet_prefix: usize,
-    // In order, for the activity list. The reply keeps their names.
+    // Summaries and tool results are never part of a reply's message body.
+    pub summary: String,
     pub steps: Vec<Step>,
     // When the provider last said anything at all.
     pub heard: Option<Instant>,
     pub activity: String,
     pub agents: BTreeMap<String, (String, String)>,
+    // When each agent was first reported, for the running time in the chat.
+    pub since: BTreeMap<String, Instant>,
     pub targets: BTreeMap<String, Target>,
     pub answer: String,
     pub questions: Vec<model::FollowUp>,
@@ -354,11 +358,18 @@ impl Job {
                     let live = &mut self.sides[i];
                     live.heard = Some(Instant::now());
                     match signal {
+                        Signal::SignInRequired => live.sign_in_required = true,
                         Signal::Step(update) => live.step(update),
+                        Signal::SummaryDelta(text) => live.summary.push_str(&text),
+                        Signal::SummaryReplace(text) => live.summary = text,
+                        Signal::ToolDelta { id, text } => live.tool_delta(id, &text),
                         Signal::Detached(_) | Signal::Wake(_) if self.route == Route::Duet => {
                             live.hold_duet_reply();
                         }
                         Signal::Report(report) if self.route == Route::Duet => {
+                            if let Some(step) = report.step {
+                                live.step(*step);
+                            }
                             live.add_duet_report(&report.text);
                         }
                         Signal::Detached(error) => {
@@ -405,8 +416,11 @@ impl Job {
                             live.answer.truncate(live.duet_prefix);
                             live.files.clear();
                             live.locations.clear();
+                            live.summary.clear();
+                            live.steps.clear();
                             if !s.background[i] && live.duet_prefix == 0 {
                                 live.agents.clear();
+                                live.since.clear();
                                 live.targets.clear();
                             }
                             live.questions.clear();
@@ -448,6 +462,9 @@ impl Job {
                         }
                         Signal::AgentMoved(old, id) => {
                             live.targets.remove(&old);
+                            if let Some(start) = live.since.remove(&old) {
+                                live.since.entry(id.clone()).or_insert(start);
+                            }
                             if let Some(details) = live.agents.remove(&old) {
                                 live.agents.entry(id).or_insert(details);
                             }
@@ -460,6 +477,7 @@ impl Job {
                             if status == "stopping" || !model::agent_active(&status) {
                                 live.targets.remove(&id);
                             }
+                            live.since.entry(id.clone()).or_insert_with(Instant::now);
                             let item = live.agents.entry(id).or_default();
                             if !description.is_empty() {
                                 item.0 = description;
@@ -505,9 +523,10 @@ impl Job {
                 }
                 Event::Applied(p, Ok(errors)) => {
                     for &agent in self.route.providers() {
-                        let side = &self.sides[agent as usize];
+                        let side = &mut self.sides[agent as usize];
                         let mut line =
                             Entry::output(format!("Duet · {}", agent.name()), side.answer.clone());
+                        line.work = side.take_work(None);
                         if agent == p {
                             line.files = side.files.clone();
                         }

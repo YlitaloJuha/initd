@@ -1,6 +1,8 @@
 mod chooser;
+mod queue;
 use super::*;
 use egui::{FontId, Response, vec2};
+pub(super) use queue::editing_queue;
 
 pub(super) fn provider_request(
     ui: &mut Ui,
@@ -322,128 +324,242 @@ fn context_settings(
     });
     compact
 }
-// Every waiting prompt in order, one line each. Returns the row to remove.
-fn queue_rows(ui: &mut Ui, queue: &std::collections::VecDeque<Pending>) -> Option<usize> {
-    let mut remove = None;
-    ScrollArea::vertical()
-        .id_salt("queue")
-        .max_height(86.)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.;
-            for (i, p) in queue.iter().enumerate() {
-                let (r, row) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 26.), egui::Sense::hover());
-                let x =
-                    egui::Rect::from_center_size(r.right_center() - vec2(14., 0.), vec2(21., 21.));
-                let dismiss = ui.interact(x, ui.id().with(("queued", i)), egui::Sense::click());
-                let text = if p.order.compact {
-                    "/compact".to_owned()
-                } else {
-                    p.draft
-                        .text
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                };
-                if ui.is_rect_visible(r) {
-                    let paint = ui.painter();
-                    paint.rect_filled(r, 6., colors().surface);
-                    let mut to = p.order.route.name().to_owned();
-                    if !p.draft.images.is_empty() {
-                        to.push_str(&format!(" · Images {}", p.draft.images.len()));
-                    }
-                    let to = paint.layout_no_wrap(to, FontId::proportional(12.), colors().muted);
-                    let mut line = r.shrink2(vec2(9., 0.));
-                    line.max.x = x.left() - 4.;
-                    line.min.x += to.size().x + 9.;
-                    paint.galley(
-                        r.left_center() + vec2(9., -0.5 * to.size().y),
-                        to,
-                        colors().muted,
-                    );
-                    chrome::line(paint, line, &text, FontId::proportional(13.), colors().fg);
-                    if dismiss.hovered() || dismiss.has_focus() {
-                        paint.rect_filled(x, 4., colors().border);
-                    }
-                    Icon::Close.draw(paint, x.center(), 13., colors().muted);
-                }
-                row.on_hover_text(format!(
-                    "{}\n\n{}",
-                    p.order.describe(),
-                    chrome::short(&text, 600)
-                ));
-                if art::named(dismiss, "Remove from queue").clicked() {
-                    remove = Some(i);
-                }
-            }
-        });
-    remove
+/// The provider whose turn gets its own line above the composer. A Duet keeps
+/// its status at the top of the chat, because its composer can be hidden, and
+/// a turn left waiting for background agents stays in the agent list.
+pub(super) fn turn_line(job: &Job) -> Option<Provider> {
+    let Route::Single(p) = job.route else {
+        return None;
+    };
+    (!job.sides[p as usize].finished && !job.background()).then_some(p)
 }
 
-const CHAT_TOOL_WIDTH: f32 = 48.;
+fn activity_id(idx: usize) -> egui::Id {
+    egui::Id::new(("turn activity", idx))
+}
 
-fn chat_tool(ui: &mut Ui, icon: Icon, name: &str, count: usize, active: bool) -> Response {
-    let (r, response) = ui.allocate_exact_size(vec2(CHAT_TOOL_WIDTH, 25.), egui::Sense::click());
-    let hot = response.hovered() || response.has_focus();
-    if active || hot {
-        ui.painter().rect_filled(
-            r,
-            6.,
-            if active {
-                colors().surface
-            } else {
-                colors().hover
-            },
-        );
-    }
-    let ink = if active || hot {
-        colors().fg
-    } else {
-        colors().muted
+pub(super) fn activity_expanded(ctx: &Context, idx: usize) -> bool {
+    ctx.data(|d| d.get_temp(activity_id(idx)).unwrap_or(false))
+}
+
+pub(super) fn reset_activity(ctx: &Context, idx: usize) {
+    ctx.data_mut(|d| d.remove::<bool>(activity_id(idx)));
+}
+
+// One compact control immediately above Stop. Keep elapsed time and errors
+// visible even when the current step is too long to fit the chat.
+fn turn_status(
+    ui: &mut Ui,
+    idx: usize,
+    job: Option<&Job>,
+    route: Route,
+    prefs: crate::store::Appearance,
+) {
+    let Some((job, p)) = job.and_then(|j| turn_line(j).map(|p| (j, p))) else {
+        return;
     };
-    icon.draw(ui.painter(), r.left_center() + vec2(12., 0.), 15., ink);
-    ui.painter().text(
-        r.center() + vec2(10., 0.),
-        egui::Align2::CENTER_CENTER,
-        if count > 99 {
-            "99+".into()
+    let live = &job.sides[p as usize];
+    let waiting = !live.requests.is_empty();
+    let (pulse, stalled) = super::transcript::pulse(job, live).unwrap_or_default();
+    let status = if job.stopping() {
+        "Stopping…"
+    } else if waiting {
+        "Waiting for you"
+    } else if stalled {
+        "No recent activity"
+    } else if let Some(step) = live.steps.iter().rfind(|s| s.open()) {
+        step.title()
+    } else if live.activity.is_empty() {
+        "Preparing…"
+    } else {
+        live.activity.as_str()
+    };
+    // A queued turn can run on a different provider from the next draft.
+    let text = if route != job.route && !status.starts_with(p.name()) {
+        format!("{} · {status}", p.name())
+    } else {
+        status.to_owned()
+    };
+    let size = f32::from(prefs.chat_size);
+    let ink = if waiting || stalled {
+        colors().warn
+    } else {
+        colors().fg
+    };
+    let font = FontId::proportional(size);
+    let meta = FontId::proportional(12.);
+    let failures = live.steps.iter().filter(|s| s.failed).count();
+    let elapsed = if stalled && let Some(last) = live.heard {
+        model::span(last.elapsed().as_secs())
+    } else {
+        model::span(job.elapsed().as_secs())
+    };
+    let time = ui
+        .painter()
+        .layout_no_wrap(elapsed, meta.clone(), colors().muted);
+    let error = (failures != 0).then(|| {
+        ui.painter()
+            .layout_no_wrap(format!("{failures} failed"), meta, colors().red)
+    });
+    let toggle = !waiting && !live.steps.is_empty();
+    let expanded = activity_expanded(ui.ctx(), idx);
+    let icon = if expanded { Icon::Down } else { Icon::Right };
+    let inset = size + 13.;
+    let trailing = time.size().x
+        + 9.
+        + error.as_ref().map_or(0., |e| e.size().x + 8.)
+        + if toggle { 20. } else { 6. };
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), ink)
+        .size()
+        .x;
+    let width = (inset + width.ceil() + trailing).min(ui.available_width());
+    let sense = if toggle {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (row, response) = ui.allocate_exact_size(vec2(width, (size + 12.).max(28.)), sense);
+    let paint = ui.painter();
+    if toggle && (response.hovered() || response.has_focus()) {
+        paint.rect_filled(row, 7., colors().hover);
+    }
+    let center = row.left_center() + vec2(5. + size * 0.5, 0.);
+    if waiting || stalled || prefs.reduce_motion {
+        let dot = if waiting || stalled {
+            colors().warn
         } else {
-            count.to_string()
-        },
-        FontId::proportional(11.5),
-        if active { colors().blue } else { ink },
+            colors().good
+        };
+        paint.circle_filled(center, size * 0.22, dot);
+    } else {
+        // A constant arc doesn't disappear at the end of each revolution.
+        // No need to repaint at the monitor's refresh rate for a tiny clock.
+        let phase = ui.input(|i| (i.time % 1.2) as f32 / 1.2);
+        let radius = (size * 0.39).clamp(4.5, 7.);
+        let arc = (0..=18)
+            .map(|n| {
+                let angle = std::f32::consts::TAU * (phase + n as f32 / 24.);
+                center + egui::Vec2::angled(angle) * radius
+            })
+            .collect();
+        paint.add(egui::Shape::line(arc, Stroke::new(1.7_f32, colors().blue)));
+        ui.ctx().request_repaint_after(Duration::from_millis(32));
+    }
+    let mut line = row;
+    line.min.x += inset;
+    line.max.x -= trailing;
+    chrome::line(paint, line, &text, font, ink);
+    let mut at = line.right_center() + vec2(9., 0.);
+    paint.galley(
+        at - vec2(0., time.size().y * 0.5),
+        time.clone(),
+        colors().muted,
     );
-    art::named(response, &format!("{name} · {count} in this session"))
+    at.x += time.size().x + 8.;
+    if let Some(error) = error {
+        paint.galley(at - vec2(0., error.size().y * 0.5), error, colors().red);
+    }
+    let hint = format!("{} · {status}\n{pulse}", p.name());
+    if toggle {
+        icon.draw(
+            paint,
+            row.right_center() - vec2(9., 0.),
+            12.,
+            colors().muted,
+        );
+        let verb = if expanded { "Hide" } else { "Show" };
+        let count = model::count(live.steps.len(), "step");
+        if art::named(response, &format!("{verb} {count}\n{}", hint.trim_end())).clicked() {
+            ui.data_mut(|d| d.insert_temp(activity_id(idx), !expanded));
+            ui.ctx().request_repaint();
+        }
+    } else {
+        response.on_hover_text(hint.trim_end());
+    }
+    ui.ctx().request_repaint_after(Duration::from_secs(1));
+}
+
+// An explicit insertion (Reply, Ask or a file reference) should leave the
+// next keystroke after the inserted text. Ordinary tab switches preserve the
+// user's cursor and selection instead.
+pub(super) fn focus_end(ctx: &Context, idx: usize) {
+    let id = egui::Id::new(("prompt", idx));
+    ctx.data_mut(|d| d.insert_temp(id.with("focus end"), true));
+    ctx.request_repaint();
+}
+
+// Keep short drafts compact. Longer drafts wrap with the same line spacing
+// as a message. The main and queue editors have independent scroll positions,
+// cursors and undo histories.
+fn draft_field(
+    ui: &mut Ui,
+    text: &mut String,
+    id: egui::Id,
+    size: f32,
+    hint: &str,
+    lines: usize,
+) -> Response {
+    let line_height = (size * 1.6).round();
+    let appended = ui
+        .data_mut(|d| d.remove_temp::<bool>(id.with("focus end")))
+        .is_some();
+    if appended {
+        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        let end = egui::text::CCursor::new(text.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
+        let mut job = egui::text::LayoutJob::simple(
+            buf.as_str().to_owned(),
+            FontId::proportional(size),
+            colors().fg,
+            width,
+        );
+        for section in &mut job.sections {
+            section.format.line_height = Some(line_height);
+            section.format.valign = egui::Align::Center;
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    ScrollArea::vertical()
+        .id_salt(id.with("draft scroll"))
+        .min_scrolled_height(line_height * 2.)
+        .max_height(line_height * lines as f32 + 4.)
+        .show(ui, |ui| {
+            let response = ui.add(
+                TextEdit::multiline(text)
+                    .id(id)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2)
+                    .font(FontId::proportional(size))
+                    .layouter(&mut layout)
+                    .frame(false)
+                    .hint_text(RichText::new(hint).size(size).color(colors().faint)),
+            );
+            if appended {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
+            response
+        })
+        .inner
 }
 
 impl App {
     pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context) {
-        use stacks::Kind;
         self.sync_stacks();
         let index = self.desk.active;
         let s = self.desk.session();
-        let tools = [
-            (
-                Kind::Files,
-                Icon::Media,
-                "Thumbnail stack",
-                self.stacks.files.len(),
-                self.desk.appearance.thumbnails,
-            ),
-            (
-                Kind::Agents,
-                Icon::Agents,
-                "Agent stack",
-                self.stacks.agents.len(),
-                self.desk.appearance.agents,
-            ),
-        ];
         let show_file = self.explorer[&index].active.is_some()
             && !self
                 .jobs
                 .get(&index)
                 .is_some_and(|j| j.focus_review && j.review.is_some());
-        let mut show = None;
         chrome::strip(ui, |ui| {
             ui.set_height(32.);
             ui.add_space(16.);
@@ -486,16 +602,8 @@ impl App {
                 {
                     self.hide_editor = !self.hide_editor;
                 }
-                for (kind, icon, name, count, active) in tools {
-                    if count > 0 && chat_tool(ui, icon, name, count, active).clicked() {
-                        show = Some(kind);
-                    }
-                }
             });
         });
-        if let Some(kind) = show {
-            self.toggle_stack(ctx, kind);
-        }
         let review = self
             .jobs
             .get(&index)
@@ -524,7 +632,10 @@ impl App {
             {
                 self.background_bar(ui, index, ctx);
             }
-            if let Some(j) = self.jobs.get_mut(&index) {
+            // A single provider's status and Stop sit above the composer. A
+            // Duet keeps its review controls here, where they stay visible
+            // while the composer is hidden.
+            if let Some(j) = self.jobs.get_mut(&index).filter(|j| j.route == Route::Duet) {
                 ui.horizontal_wrapped(|ui| {
                     if j.review.is_some() {
                         if ui
@@ -540,9 +651,7 @@ impl App {
                         }
                         ui.colored_label(colors().good, "Ready for review");
                     }
-                    if j.route == Route::Duet {
-                        ui.toggle_value(&mut self.duet_composer, "Queue prompt");
-                    }
+                    ui.toggle_value(&mut self.duet_composer, "Show composer");
                     let waiting = j.sides.iter().any(|side| !side.requests.is_empty());
                     if j.applying || (j.review.is_none() && !waiting) {
                         Flick::busy(ui);
@@ -552,17 +661,14 @@ impl App {
                     } else if j.review.is_none() {
                         ui.label(label(if waiting {
                             "Waiting for you"
-                        } else if j.route == Route::Duet {
+                        } else {
                             "Duet running"
-                        } else {
-                            "Working"
                         }));
-                        let hint = if j.route == Route::Duet {
-                            "Stop both providers and discard the copies".to_owned()
-                        } else {
-                            format!("Stop {} and its agents in this session", j.route.name())
-                        };
-                        if ui.button("Stop").on_hover_text(hint).clicked() {
+                        if ui
+                            .button("Stop")
+                            .on_hover_text("Stop both providers and discard the copies")
+                            .clicked()
+                        {
                             j.stop();
                         }
                     }
@@ -573,9 +679,11 @@ impl App {
             }
             if !review || self.duet_composer {
                 let size_id = egui::Id::new(("composer height", index));
-                let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(120.);
+                let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(108.);
                 let height = desired.min((ui.available_height() - 72.).max(170.));
-                egui::TopBottomPanel::bottom("compose")
+                // A chat with a right margin lists its agents there instead.
+                let agents_here = !super::transcript::beside(margin);
+                let panel = egui::TopBottomPanel::bottom("compose")
                     .exact_height(height)
                     .resizable(false)
                     .show_separator_line(false)
@@ -589,15 +697,21 @@ impl App {
                     )
                     .show_inside(ui, |ui| {
                         let controls = ScrollArea::vertical()
-                            .id_salt("controls")
+                            .id_salt(("controls", index))
                             .auto_shrink([false, true])
-                            .show(ui, |ui| self.composer(ui, ctx));
+                            .show(ui, |ui| {
+                                if agents_here {
+                                    self.agent_list(ui);
+                                }
+                                self.composer(ui, ctx)
+                            });
                         let measured = controls.content_size.y.ceil() + 10.;
                         if (desired - measured).abs() > 1. {
                             ctx.data_mut(|d| d.insert_temp(size_id, measured));
                             ctx.request_discard("composer resized");
                         }
                     });
+                self.composer_area = Some(panel.response.rect);
             }
             self.transcript(ui, ctx, review, margin);
         });
@@ -767,7 +881,7 @@ impl App {
         });
         if let Some(prompt) = example {
             self.desk.session_mut().draft.text = prompt.into();
-            self.focus_prompt = true;
+            focus_end(ctx, self.desk.active);
             self.changed(ctx);
         }
     }
@@ -802,43 +916,33 @@ impl App {
             ui.label(label("Queue waiting for background work"));
         }
         let s = &mut self.desk.sessions[idx];
-        if s.paused || !s.queue.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(label(format!("{} waiting", s.queue.len())));
-                if ui
-                    .button(if s.paused {
-                        "Resume queue"
-                    } else if s.staged {
-                        "Start queue"
-                    } else {
-                        "Pause"
-                    })
-                    .clicked()
-                {
-                    s.paused = !s.paused && !s.staged;
-                    s.staged = false;
-                    changed = true;
-                }
-            });
-            if let Some(i) = queue_rows(ui, &s.queue) {
-                s.queue.remove(i);
-                if s.queue.is_empty() {
-                    s.staged = false;
-                }
-                changed = true;
-            }
-        }
+        let session_id = egui::Id::new(("prompt", idx));
+        let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
+        let queue = queue::show(ui, s, session_id, chat_size, keys);
+        changed |= queue.changed;
+        turn_status(
+            ui,
+            idx,
+            self.jobs.get(&idx),
+            s.order.route,
+            self.desk.appearance,
+        );
+        // While this chat's own turn runs, the send button is its Stop. Enter
+        // still opens local commands and Ctrl+Enter still queues the draft.
+        let running = self
+            .jobs
+            .get(&idx)
+            .and_then(|j| turn_line(j).map(|p| (p, j.stopping())));
+        let mut stop = false;
         let mut compact = false;
         let mut edit_macro = None;
         let before = s.order.clone();
-        let pending = self.jobs.contains_key(&idx);
+        let must_wait = self.jobs.contains_key(&idx) || s.must_wait() || queue.editing;
         let mut submit = false;
         let mut enqueue = false;
         let mut preview = None;
         let mut attach = false;
         let mut paste = false;
-        let session_id = egui::Id::new(("prompt", idx));
-        let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
         let selected = ctx.memory(|m| m.has_focus(session_id));
         if keys && selected {
             changed |= self.suggestions.complete(
@@ -868,11 +972,8 @@ impl App {
                 self.paint.text_paste = false;
             }
         }
-        let outline = if selected {
-            mix(colors().border, colors().muted, 0.28)
-        } else {
-            colors().border
-        };
+        let focus = ctx.animate_bool_responsive(session_id.with("focus"), selected);
+        let outline = mix(colors().border, colors().blue, 0.44 * focus);
         Frame::new()
             .inner_margin(egui::Margin::symmetric(13, 10))
             .corner_radius(20)
@@ -925,37 +1026,24 @@ impl App {
                         changed = true;
                     }
                 }
-                ScrollArea::vertical()
-                    .id_salt("draft")
-                    .min_scrolled_height(35.)
-                    .max_height(125.)
-                    .show(ui, |ui| {
-                        let edit = ui.add(
-                            TextEdit::multiline(&mut s.draft.text)
-                                .id(session_id)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(3)
-                                .font(FontId::proportional(chat_size))
-                                .frame(false)
-                                .hint_text(
-                                    RichText::new(match s.order.route {
-                                        Route::Duet => "Ask both providers. @ files, / commands",
-                                        Route::Single(Provider::Claude) => {
-                                            "Ask anything. @ files, / skills and commands"
-                                        }
-                                        Route::Single(Provider::Codex) => {
-                                            "Ask anything. @ files, $ skills, / commands"
-                                        }
-                                    })
-                                    .color(colors().faint),
-                                ),
-                        );
-                        if self.focus_prompt {
-                            edit.request_focus();
-                            self.focus_prompt = false;
-                        }
-                        changed |= edit.changed();
-                    });
+                let compact_hint = width < chat_size * 21.;
+                let follow_up = format!("Follow up · {} to queue", shortcut("Enter"));
+                let hint = match s.order.route {
+                    _ if must_wait && width < 340. => follow_up.as_str(),
+                    Route::Duet if compact_hint => "Ask both providers…",
+                    _ if compact_hint => "Ask anything…",
+                    Route::Duet => "Ask both providers. @ files, / commands",
+                    Route::Single(Provider::Claude) => {
+                        "Ask anything. @ files, / skills and commands"
+                    }
+                    Route::Single(Provider::Codex) => "Ask anything. @ files, $ skills, / commands",
+                };
+                let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
+                if self.focus_prompt {
+                    edit.request_focus();
+                    self.focus_prompt = false;
+                }
+                changed |= edit.changed();
                 let area = ui.available_rect_before_wrap();
                 let send =
                     egui::Rect::from_min_size(area.right_top() - vec2(32., 0.), vec2(32., 32.));
@@ -987,7 +1075,7 @@ impl App {
                                         match s.draft.mention(&path, &s.folders) {
                                             Ok(()) => {
                                                 changed = true;
-                                                self.focus_prompt = true;
+                                                focus_end(ctx, idx);
                                             }
                                             Err(e) => self.notice = e.to_string(),
                                         }
@@ -1017,21 +1105,11 @@ impl App {
                                 self.dialog = Dialog::Help;
                                 ui.close();
                             }
-                            if width < 340. && ui.button("Queue prompt").clicked() {
-                                enqueue = true;
-                                ui.close();
-                            }
                         });
-                        if width >= 340. {
-                            let ready =
-                                !s.draft.text.trim().is_empty() || !s.draft.images.is_empty();
-                            let queue = ui.add_enabled(
-                                ready,
-                                Button::new(label("Queue")).frame_when_inactive(false),
-                            );
-                            enqueue |= queue
-                                .on_hover_text("Queue separately · Ctrl+Enter")
-                                .clicked();
+                        // Ctrl+Enter is the only way to queue. Say so only
+                        // when Enter cannot send right away.
+                        if must_wait && width >= 340. {
+                            ui.label(label(format!("{} to queue", shortcut("Enter"))));
                         }
                         if let Route::Single(p) = s.order.route
                             && width >= 450.
@@ -1067,41 +1145,66 @@ impl App {
                         model::command(&s.draft.text, s.order.route),
                         Command::Prompt | Command::Compact | Command::Clear
                     );
+                    let wait = queue.editing || (must_wait && !local);
                     let enabled = (!s.folders.is_empty() || local)
-                        && self.paint.busy == 0
+                        && !wait
+                        && !self.paint.saving(idx)
                         && (!s.draft.text.trim().is_empty() || !s.draft.images.is_empty());
-                    let hint = if local {
+                    let queue_hint;
+                    let hint: &str = if self.paint.saving(idx) {
+                        "Waiting for images to finish saving"
+                    } else if queue.editing {
+                        "Finish editing the queued prompt first"
+                    } else if local {
                         "Open command"
-                    } else if pending || s.paused || s.interrupted {
-                        "Send after earlier turns · Enter"
+                    } else if wait {
+                        queue_hint = format!("Busy · {} to queue", shortcut("Enter"));
+                        queue_hint.as_str()
                     } else if duet {
                         "Start Duet"
                     } else {
                         "Send"
                     };
                     let r = send;
-                    let resp = ui.interact(r, session_id.with("send"), egui::Sense::click());
-                    if enabled {
-                        ui.painter().rect_filled(r, 16., colors().accent);
+                    // A turn may finish between pointer-down and pointer-up.
+                    // A Stop click must never send the draft (or vice versa).
+                    let action = if running.is_some() { "stop" } else { "send" };
+                    let resp = ui.interact(r, session_id.with(action), egui::Sense::click());
+                    let interactive = running.map_or(enabled, |(_, stopping)| !stopping);
+                    let hot = interactive && (resp.hovered() || resp.has_focus());
+                    let fill = if interactive {
+                        let tint = ctx.animate_bool_responsive(resp.id.with("hover"), hot);
+                        mix(colors().accent, Color32::WHITE, tint * 0.12)
                     } else {
-                        ui.painter().rect_filled(r, 16., colors().select);
-                    }
-                    Icon::Send.draw(
-                        ui.painter(),
-                        r.center(),
-                        17.,
-                        if enabled {
-                            Color32::WHITE
+                        colors().select
+                    };
+                    let ink = if interactive {
+                        Color32::WHITE
+                    } else {
+                        colors().faint
+                    };
+                    ui.painter().rect_filled(r, 16., fill);
+                    if let Some((p, stopping)) = running {
+                        let square = egui::Rect::from_center_size(r.center(), vec2(10., 10.));
+                        ui.painter().rect_filled(square, 2., ink);
+                        let hint = if stopping {
+                            "Stopping…".to_owned()
                         } else {
-                            colors().faint
-                        },
-                    );
-                    if art::named(resp, hint).clicked() && enabled {
-                        submit = true;
+                            format!("Stop {} and its agents in this session", p.name())
+                        };
+                        stop = art::named(resp, &hint).clicked() && !stopping;
+                    } else {
+                        Icon::Send.draw(ui.painter(), r.center(), 17., ink);
+                        if art::named(resp, hint).clicked() && enabled {
+                            submit = true;
+                        }
                     }
                 }
             });
         changed |= s.order != before;
+        if stop && let Some(job) = self.jobs.get(&idx) {
+            job.stop();
+        }
         if let Some(p) = edit_macro {
             self.open_macro(p);
         }
@@ -1124,11 +1227,14 @@ impl App {
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();
         }
-        if (submit || enqueue)
-            && self.paint.busy == 0
-            && let Err(e) = self.submit(ctx, enqueue)
-        {
-            self.notice = e.to_string();
+        if submit && queue.editing {
+            self.notice = "Finish editing the queued prompt first.".into();
+        } else if submit || enqueue {
+            if self.paint.saving(idx) {
+                self.notice = "Images are still saving. Try again when they finish.".into();
+            } else if let Err(e) = self.submit(ctx, enqueue) {
+                self.notice = e.to_string();
+            }
         }
     }
 }

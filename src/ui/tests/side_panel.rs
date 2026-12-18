@@ -1,17 +1,6 @@
 use super::*;
 
 #[test]
-fn links_in_replies_skip_credentials_and_fenced_code() {
-    let urls = dock::reply_links(
-        "See [demo](http://localhost:8000/) and https://example.com. https://a:b@example.org \x60\x60\x60\nhttps://ignored.test/\n\x60\x60\x60",
-    );
-    assert_eq!(
-        urls.iter().map(|u| u.as_str()).collect::<Vec<_>>(),
-        ["http://localhost:8000/", "https://example.com/"]
-    );
-}
-
-#[test]
 fn shortcut_badges_launch_the_tools_they_label() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];

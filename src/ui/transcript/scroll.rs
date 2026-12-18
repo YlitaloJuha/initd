@@ -1,0 +1,283 @@
+//! Keep the first visible message in place while the reader is away from
+//! the end. New rows and layout changes below it need no compensation.
+use super::*;
+use egui::{Id, Rect, vec2};
+
+#[derive(Clone, Copy, Default)]
+struct Position {
+    // History is append-only. A row is identified by its absolute index,
+    // even when an earlier page of the conversation is loaded.
+    first: Option<(usize, f32)>,
+    away_since: Option<f64>,
+    seen: usize,
+    streamed: usize,
+    hold: bool,
+}
+
+pub(super) struct Anchors {
+    previous: Position,
+    first: Option<(usize, f32)>,
+    origin: f32,
+    view: Rect,
+    shift: f32,
+}
+
+// The main transcript is drawn once per pass. A disclosure can change its
+// row immediately or on the next pass, depending on how it stores its state.
+pub(super) fn keep_place(ui: &Ui) {
+    ui.data_mut(|d| d.insert_temp(Id::new("hold transcript"), true));
+}
+
+// Reset to follow mode instead of jumping to a particular row. A new reply
+// could otherwise arrive between the click and the next layout pass.
+pub(super) fn follow(viewport: &Ui) {
+    viewport.data_mut(|d| d.remove::<Position>(viewport.id()));
+}
+
+impl Anchors {
+    pub(super) fn new(viewport: &Ui) -> Self {
+        let previous = viewport
+            .data(|d| d.get_temp(viewport.id()))
+            .unwrap_or_default();
+        Self {
+            previous,
+            first: None,
+            origin: 0.,
+            view: Rect::NOTHING,
+            shift: 0.,
+        }
+    }
+
+    pub(super) fn retain(&self, show: &mut usize, entries: usize, jump: Option<usize>) {
+        // A session can receive new replies while a different tab is active.
+        // Keep the remembered row in the rendered range on the first frame back.
+        let reading = self.previous.away_since.and(self.previous.first);
+        if let Some(n) = jump.or_else(|| reading.map(|(n, _)| n)) {
+            *show = (*show).max(entries.saturating_sub(n));
+        }
+    }
+
+    pub(super) fn begin(&mut self, ui: &Ui, view: Rect) {
+        self.origin = ui.max_rect().top();
+        self.view = view;
+    }
+
+    pub(super) fn row(&mut self, n: usize, rect: Rect) {
+        let top = rect.top() - self.origin;
+        if self.first.is_none() && rect.bottom() - self.origin > self.view.top() {
+            self.first = Some((n, top));
+        }
+        if let Some((old, before)) = self.previous.first
+            && n == old
+        {
+            // Content coordinates exclude the user's own scroll movement.
+            self.shift = top - before;
+        }
+    }
+
+    pub(super) fn adjust(&mut self, ui: &Ui, duet: bool, jumping: bool) {
+        let clicked = ui
+            .data_mut(|d| d.remove_temp::<bool>(Id::new("hold transcript")))
+            .is_some();
+        let hold = clicked || self.previous.hold;
+        self.previous.hold = clicked;
+        if duet || jumping {
+            return;
+        }
+        let delta = if hold || self.previous.away_since.is_some() {
+            self.shift
+        } else {
+            // Follow only when already at the bottom. egui applies a wheel
+            // gesture after this adjustment, so it always releases following.
+            (ui.min_size().y - self.view.height()).max(0.) - self.view.top()
+        };
+        if delta.abs() > 0.5 {
+            ui.scroll_with_delta(vec2(0., -delta));
+            ui.ctx().request_discard("keep chat reading position");
+        }
+    }
+
+    // None hides the button. Wait a moment before showing it to avoid a flash
+    // when the user briefly scrolls up or the layout is still settling.
+    pub(super) fn save(
+        self,
+        viewport: &Ui,
+        bottom: bool,
+        history: &[Entry],
+        streamed: usize,
+    ) -> Option<bool> {
+        let mut position = self.previous;
+        position.first = self.first;
+        let now = viewport.input(|i| i.time);
+        if bottom || position.away_since.is_none() {
+            position.seen = history.len();
+            position.streamed = streamed;
+            position.away_since = (!bottom).then_some(now);
+        }
+        viewport.data_mut(|d| d.insert_temp(viewport.id(), position));
+        let elapsed = now - position.away_since?;
+        if elapsed < 0.15 {
+            viewport
+                .ctx()
+                .request_repaint_after(Duration::from_millis(150));
+            return None;
+        }
+        Some(
+            streamed > position.streamed
+                || history
+                    .iter()
+                    .skip(position.seen)
+                    .any(|e| !e.input && e.author != "initd"),
+        )
+    }
+}
+
+pub(super) fn jump_button(ui: &Ui, width: f32, new_reply: bool) -> bool {
+    let clip = ui.clip_rect();
+    let width = width.min(clip.width());
+    if clip.height() < 42. || width < 40. {
+        return false;
+    }
+    let name = if new_reply {
+        "New reply"
+    } else {
+        "Jump to latest"
+    };
+    let ink = if new_reply {
+        colors().blue
+    } else {
+        colors().fg
+    };
+    let painter = ui.painter();
+    let caption = painter.layout_no_wrap(name.into(), egui::FontId::proportional(12.5), ink);
+    let full = caption.size().x + 42.;
+    let compact = full + 12. > width;
+    let size = vec2(if compact { 30. } else { full }, 30.);
+    let center = clip.left_bottom() + vec2(width * 0.5, -23.);
+    let rect = Rect::from_center_size(center, size);
+    let response = ui.interact(rect, ui.id().with("latest"), egui::Sense::click());
+    let active = response.hovered() || response.has_focus();
+    painter.rect_filled(
+        rect,
+        15.,
+        if active {
+            colors().select
+        } else {
+            colors().bar
+        },
+    );
+    painter.rect_stroke(
+        rect,
+        15.,
+        Stroke::new(1_f32, if active { ink } else { colors().border }),
+        egui::StrokeKind::Inside,
+    );
+    Icon::Down.draw(
+        painter,
+        rect.left_center() + vec2(if compact { 15. } else { 17. }, 0.),
+        14.,
+        ink,
+    );
+    if !compact {
+        painter.galley(
+            rect.left_center() + vec2(29., -caption.size().y * 0.5),
+            caption,
+            ink,
+        );
+    }
+    art::named(response, "Jump to latest").clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caption(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
+        out.shapes
+            .iter()
+            .find_map(|s| {
+                let egui::Shape::Text(t) = &s.shape else {
+                    return None;
+                };
+                let p = t.pos + t.galley.size() * 0.5;
+                (t.galley.text() == name && s.clip_rect.contains(p)).then_some(p)
+            })
+            .unwrap_or_else(|| panic!("{name} should be visible"))
+    }
+
+    #[test]
+    fn prepend_resize_and_switch_while_reading_then_resume_following() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, mut desk) = Store::open(dir.path().join("store"))?;
+        desk.session_mut()
+            .history
+            .extend((0..180).map(|i| Entry::output("initd", format!("Line {i}"))));
+        desk.sessions
+            .push(Session::new(vec![], Route::Single(Provider::Codex)));
+        desk.sessions[1]
+            .history
+            .push(Entry::output("initd", "Other session"));
+        let mut app = App::new(store, desk);
+        let ctx = Context::default();
+        configure(&ctx);
+        let draw = |app: &mut App, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(430., 360.))),
+                time: Some(ctx.input(|i| i.time) + 0.2),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.sync_stacks();
+                    app.transcript(ui, ctx, false, 0.);
+                });
+            })
+        };
+        draw(&mut app, vec![]);
+        assert!(app.stacks.at_bottom);
+        app.stacks.jump = Some(128);
+        draw(&mut app, vec![]);
+        let out = draw(&mut app, vec![]);
+        assert!(!app.stacks.at_bottom);
+        let y = caption(&out, "Line 128").y;
+        caption(&out, "Jump to latest");
+        app.show_history.insert(0, 120);
+        assert_eq!(caption(&draw(&mut app, vec![]), "Line 128").y, y);
+        // A disclosure above the viewport changes height.
+        app.desk.session_mut().history[113].body = "More detail\n".repeat(4);
+        assert_eq!(caption(&draw(&mut app, vec![]), "Line 128").y, y);
+        app.desk.active = 1;
+        caption(&draw(&mut app, vec![]), "Other session");
+        app.desk.sessions[0]
+            .history
+            .extend((0..100).map(|_| Entry::output("Claude", "New answer")));
+        app.desk.active = 0;
+        let out = draw(&mut app, vec![]);
+        assert_eq!(caption(&out, "Line 128").y, y);
+        let pos = caption(&out, "New reply");
+        for pressed in [true, false] {
+            draw(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        draw(&mut app, vec![]);
+        assert!(app.stacks.at_bottom);
+        app.desk
+            .session_mut()
+            .history
+            .push(Entry::output("initd", "Latest line"));
+        caption(&draw(&mut app, vec![]), "Latest line");
+        assert!(app.stacks.at_bottom);
+        Ok(())
+    }
+}

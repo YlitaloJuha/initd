@@ -90,7 +90,10 @@ impl App {
                     ("/new", "Open a blank session"),
                     ("/same", "New session with the same folders"),
                     ("/sessions", "Browse your sessions"),
-                    ("/clear", "Start the context again; the transcript stays"),
+                    (
+                        "/clear, /clean, /reset",
+                        "Reset context and mark the break in chat",
+                    ),
                     ("/compact", "Compact the selected provider’s context"),
                     ("/context", "Show context use and compaction"),
                     ("/model name", "Choose a model, or default"),
@@ -210,7 +213,7 @@ impl App {
                 if self.paint.editor.is_some() {
                     ui.label("Image edits are still open.");
                 }
-                if self.paint.busy > 0 {
+                if self.paint.busy() {
                     ui.label("Waiting for your images to finish saving.");
                 }
                 if self.setup.updating.contains(&true) {
@@ -341,6 +344,23 @@ impl App {
         egui::Grid::new("text sizes")
             .spacing([18., 10.])
             .show(ui, |ui| {
+                // Fixed steps: a slider would rescale under the pointer.
+                ui.label("Interface scale");
+                ComboBox::from_id_salt("interface scale")
+                    .selected_text(format!("{}%", prefs.scale))
+                    .show_ui(ui, |ui| {
+                        for scale in SCALES {
+                            ui.selectable_value(&mut prefs.scale, scale, format!("{scale}%"));
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "{} larger · {} smaller · {} resets",
+                        shortcut("+"),
+                        shortcut("−"),
+                        shortcut("0")
+                    ));
+                ui.end_row();
                 ui.label("Chat text");
                 ui.add(egui::Slider::new(&mut prefs.chat_size, 11..=24).suffix(" px"));
                 ui.end_row();
@@ -354,14 +374,21 @@ impl App {
                         .suffix(" px"),
                 );
                 ui.end_row();
+                ui.label("Scroll speed");
+                ui.add(
+                    egui::Slider::new(&mut prefs.scroll, super::SCROLL_SPEEDS)
+                        .step_by(25.)
+                        .suffix("%"),
+                )
+                .on_hover_text("Mouse wheel and trackpad, everywhere in initd");
+                ui.end_row();
             });
         ui.add_space(5.);
         ui.label(RichText::new("In chat").family(bold()));
         ui.checkbox(&mut prefs.thumbnails, "Show thumbnail stack");
-        ui.checkbox(&mut prefs.agents, "Show agent stack");
-        ui.label(label(
-            "Use the counts in the chat header to toggle either stack.",
-        ));
+        ui.checkbox(&mut prefs.agents, "Show agent list");
+        ui.checkbox(&mut prefs.keep_details, "Save tool output and reasoning summaries")
+            .on_hover_text("New replies only. Tool output can contain sensitive data. Saved locally without encryption.");
         ui.separator();
         ui.horizontal(|ui| {
             if ui.button("Restore defaults").clicked() {

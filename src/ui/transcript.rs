@@ -1,5 +1,8 @@
 use super::*;
 use crate::{locations::Location, model::Session};
+mod details;
+mod markdown;
+mod scroll;
 
 enum Action {
     #[cfg(any(windows, target_os = "macos"))]
@@ -7,6 +10,7 @@ enum Action {
     Open(PathBuf),
     Jump(Location),
     Share(Provider, String),
+    Quote(String),
     Discard,
     Accept(Provider),
 }
@@ -17,12 +21,11 @@ impl App {
         let mut action = None;
         let prefs = self.desk.appearance;
         let content_width = ui.available_width();
-        let wide = margin >= 98. && ui.available_height() >= 175.;
+        // A right margin holds the agent list, with the thumbnails below it.
+        let has_margin = beside(margin);
+        let wide = has_margin && ui.available_height() >= 175.;
         let mut area = ui.available_rect_before_wrap();
-        if wide {
-            // The gutter is inside the same scroll area as the messages.
-            area.max.x += margin - 2.;
-        } else if self.stack_counts() != (0, 0) && area.height() > 100. {
+        if !wide && self.stack_counts().1 > 0 && area.height() > 100. {
             let width = area.width().min(470.);
             let region = egui::Rect::from_min_size(
                 area.right_top() + egui::vec2(-width, 4.),
@@ -31,22 +34,32 @@ impl App {
             self.stack_cards(ui, region, false);
             area.min.y += 52.;
         }
-        let mut viewport = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        if has_margin {
+            // The margin is inside the same scroll area as the messages.
+            area.max.x += margin - 2.;
+        }
+        // Keep one scroll position per conversation as the chat moves between
+        // the centre pane and the side of the editor. Duet has its own view.
+        let mut viewport = ui.new_child(
+            egui::UiBuilder::new()
+                .id(("transcript", &self.desk.session().id, duet))
+                .max_rect(area),
+        );
         viewport.set_clip_rect(area.intersect(ui.clip_rect()));
         let jump = self.stacks.jump.take();
-        if let Some(n) = jump {
-            let count = self.desk.session().history.len().saturating_sub(n);
-            let show = self.show_history.entry(index).or_insert(60);
-            *show = (*show).max(count);
+        let mut anchors = scroll::Anchors::new(&viewport);
+        let entries = self.desk.session().history.len();
+        if !duet {
+            anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
         }
         let output = ScrollArea::vertical()
-            .id_salt(("chat", index, duet))
-            // A jump to a file can also load many earlier turns. Override
-            // bottom-follow for this frame so it cannot undo the destination.
-            .stick_to_bottom(!duet && jump.is_none())
-            .animated(jump.is_none() && !prefs.reduce_motion)
+            .id_salt("messages")
+            // Only programmatic offsets are immediate. Native wheel and
+            // trackpad scrolling still use egui's usual smoothing.
+            .animated(false)
             .auto_shrink([false, false])
-            .show(&mut viewport, |ui| {
+            .show_viewport(&mut viewport, |ui, view| {
+                anchors.begin(ui, view);
                 ui.set_width(content_width.min(ui.available_width()));
                 let style = ui.style_mut();
                 style.text_styles.insert(
@@ -65,11 +78,14 @@ impl App {
                     self.stacks.reading = history(
                         ui,
                         session,
+                        &self.store.dir,
                         self.show_history.entry(index).or_insert(60),
                         &mut self.paint,
                         &self.tx,
                         &mut action,
                         jump,
+                        prefs.reduce_motion,
+                        &mut anchors,
                     );
                 }
                 if let Some(job) = self.jobs.get_mut(&index) {
@@ -96,18 +112,35 @@ impl App {
                         }
                     }
                     let mut tapped = None;
-                    if duet && ui.available_width() >= 600. {
-                        ui.columns(2, |cols| {
-                            for p in BOTH {
-                                side(&mut cols[p as usize], p, job, &mut action, &mut tapped);
+                    // The last prompt stays put as background messages arrive.
+                    let prompt = session.history.iter().rposition(|entry| entry.input);
+                    let live = ui.push_id(("active turn", prompt), |ui| {
+                        let mut draw = |ui: &mut Ui, p| {
+                            side(
+                                ui,
+                                p,
+                                job,
+                                &mut action,
+                                &mut tapped,
+                                prefs.reduce_motion,
+                                index,
+                            );
+                        };
+                        if duet && ui.available_width() >= 600. {
+                            ui.columns(2, |cols| {
+                                for p in BOTH {
+                                    draw(&mut cols[p as usize], p);
+                                }
+                            });
+                        } else {
+                            for &p in job.route.providers() {
+                                draw(ui, p);
                             }
-                        });
-                    } else {
-                        for &p in job.route.providers() {
-                            side(ui, p, job, &mut action, &mut tapped);
                         }
-                    }
+                    });
+                    anchors.row(entries, live.response.rect);
                     if let Some((p, n)) = tapped {
+                        scroll::keep_place(ui);
                         let step = &mut job.sides[p as usize].steps[n];
                         step.shown = !step.shown;
                     }
@@ -115,18 +148,56 @@ impl App {
                 if jump == Some(session.history.len()) {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
+                anchors.adjust(ui, duet, jump.is_some());
             });
         self.stacks.at_bottom = duet
-            || output.state.offset.y + output.inner_rect.height() + 2. >= output.content_size.y;
+            || output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
         if self.stacks.at_bottom {
             self.stacks.new_file = false;
         }
-        if wide && self.stack_counts() != (0, 0) {
-            let mut gutter = area;
-            gutter.min.x = (gutter.min.x + content_width + 8.).max(gutter.max.x - 122.);
-            gutter.max.x -= 10.;
-            gutter = gutter.shrink2(egui::vec2(0., 9.));
-            self.stack_cards(&mut viewport, gutter, true);
+        if !duet {
+            let streamed = self.jobs.get(&index).map_or(0, |job| {
+                job.sides.iter().map(|side| side.answer.len()).sum()
+            });
+            let new_reply = anchors.save(
+                &viewport,
+                self.stacks.at_bottom,
+                &self.desk.session().history,
+                streamed,
+            );
+            if self.notice.is_empty()
+                && let Some(new_reply) = new_reply
+                && scroll::jump_button(&viewport, content_width, new_reply)
+            {
+                scroll::follow(&viewport);
+                ctx.request_repaint();
+            }
+        }
+        if has_margin {
+            // Drawn over the margin, so agents coming and going never move
+            // the conversation.
+            let mut column = area;
+            column.min.x += content_width + 8.;
+            column.max.x -= 10.;
+            let column = column.shrink2(egui::vec2(0., 9.));
+            let mut agents = column;
+            agents.min.x = agents.min.x.max(agents.max.x - 260.);
+            let mut list = viewport.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(agents)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            let below = if self.agent_list(&mut list) {
+                list.min_rect().bottom() + 4.
+            } else {
+                column.top()
+            };
+            if wide && self.stack_counts().1 > 0 {
+                let mut gutter = column;
+                gutter.min.x = gutter.min.x.max(gutter.max.x - 112.);
+                gutter.min.y = below;
+                self.stack_cards(&mut viewport, gutter, true);
+            }
         }
         match action {
             None => {}
@@ -134,11 +205,20 @@ impl App {
             Some(Action::Browse(address)) => self.dock.open_url(address),
             Some(Action::Jump(loc)) => self.open_at(ctx, loc.path.clone(), Some(loc)),
             Some(Action::Open(p)) => self.open_file(ctx, p),
+            Some(Action::Quote(quote)) => {
+                let draft = &mut self.desk.session_mut().draft.text;
+                if !draft.trim().is_empty() {
+                    draft.push_str("\n\n");
+                }
+                draft.push_str(&quote);
+                chat::focus_end(ctx, index);
+                self.changed(ctx);
+            }
             Some(Action::Share(p, text)) => {
                 let s = self.desk.session_mut();
                 s.order.route = Route::Single(p);
                 s.draft.text = text;
-                self.focus_prompt = true;
+                chat::focus_end(ctx, index);
                 self.changed(ctx);
             }
             Some(Action::Discard) => {
@@ -177,34 +257,100 @@ impl App {
     }
 }
 
+/// Whether a chat with `margin` on each side has room for the agent list and
+/// thumbnails beside it. A narrower chat keeps its agents above the composer.
+pub(super) fn beside(margin: f32) -> bool {
+    margin >= 98.
+}
+
 // A small text button that stays out of the way of the conversation.
 fn quiet(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(Button::new(label(text)).frame_when_inactive(false))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn context_divider(ui: &mut Ui, route: Route, detail: &str) {
+    let name = route.context_name();
+    ui.add_space(10.);
+    let bounds = ui.available_rect_before_wrap().shrink2(egui::vec2(6., 0.));
+    let caption = label(format!("~~  {name} context cleared  ~~"));
+    let text = ui
+        .vertical_centered(|ui| {
+            ui.add(egui::Label::new(caption).wrap().halign(egui::Align::Center))
+                .on_hover_text(detail)
+        })
+        .inner
+        .rect;
+    if text.left() > bounds.left() + 10. {
+        let line = Stroke::new(1_f32, colors().border);
+        let y = text.center().y;
+        ui.painter()
+            .hline(bounds.left()..=text.left() - 10., y, line);
+        ui.painter()
+            .hline(text.right() + 10.0..=bounds.right(), y, line);
+    }
+    ui.add_space(4.);
+}
+
+// A chat can switch providers between turns. Keep the other thread at full contrast.
+fn before_clear(entry: &Entry, n: usize, cleared: [usize; 2]) -> bool {
+    if entry.failed || cleared.iter().all(|&cut| n >= cut) {
+        return false;
+    }
+    let mut parts = entry.author.split('·').map(str::trim);
+    let name = if entry.input {
+        parts.next_back()
+    } else {
+        parts.next()
+    };
+    match name {
+        Some("Duet") => cleared.iter().all(|&cut| n < cut),
+        Some(name) => BOTH
+            .iter()
+            .any(|&p| p.name() == name && n < cleared[p as usize]),
+        None => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn history(
     ui: &mut Ui,
     s: &Session,
+    dir: &std::path::Path,
     show: &mut usize,
     images: &mut paint::Images,
     tx: &Sender<Message>,
     action: &mut Option<Action>,
     jump: Option<usize>,
+    reduce_motion: bool,
+    anchors: &mut scroll::Anchors,
 ) -> Option<usize> {
     let anchor = ui.clip_rect().top() + ui.clip_rect().height() * 0.4;
     let mut reading = None;
     if s.history.len() > *show && ui.button("Load earlier messages").clicked() {
+        scroll::keep_place(ui);
         *show += 60;
     }
-    for (n, entry) in s
-        .history
-        .iter()
-        .enumerate()
-        .skip(s.history.len().saturating_sub(*show))
-    {
+    let start = s.history.len().saturating_sub(*show);
+    let visible = s.history.iter().enumerate().skip(start);
+    let mut cleared = [0; 2];
+    for (n, entry) in visible.clone() {
+        if let Some(route) = entry.cleared_route() {
+            for &p in route.providers() {
+                cleared[p as usize] = n;
+            }
+        }
+    }
+    for (n, entry) in visible {
         let row = ui
             .push_id(n, |ui| {
+                if let Some(route) = entry.cleared_route() {
+                    context_divider(ui, route, &entry.body);
+                    return;
+                }
+                if before_clear(entry, n, cleared) {
+                    ui.multiply_opacity(0.84);
+                }
                 let plain = entry.files.is_empty()
                     && entry.locations.is_empty()
                     && entry.questions.is_empty();
@@ -212,7 +358,8 @@ fn history(
                     ui.add_space(14.);
                     prompt(ui, entry, images, tx, action);
                 } else if entry.author == "initd" && plain {
-                    // initd's own remarks are a quiet line between the turns.
+                    // initd's own remarks are a quiet line between the turns,
+                    // muted but at the size of the rest of the conversation.
                     ui.add_space(4.);
                     Frame::new()
                         .inner_margin(egui::Margin::symmetric(6, 0))
@@ -222,16 +369,19 @@ fn history(
                             } else {
                                 colors().muted
                             };
-                            let text = RichText::new(&entry.body).size(12.5).color(ink);
+                            let text = RichText::new(&entry.body)
+                                .text_style(egui::TextStyle::Body)
+                                .color(ink);
                             ui.add(egui::Label::new(text).wrap().selectable(true));
                         });
                 } else {
                     ui.add_space(8.);
-                    reply(ui, s, entry, action);
+                    reply(ui, s, dir, entry, action, reduce_motion);
                 }
             })
             .response
             .rect;
+        anchors.row(n, row);
         if row.top() <= anchor || reading.is_none() {
             reading = Some(n);
         }
@@ -267,23 +417,81 @@ fn prompt(
         }
         if !entry.body.is_empty() {
             let width = (ui.available_width() * 0.84).clamp(60., 680.) - 24.;
-            let text = egui::WidgetText::from(chat_text(ui, &entry.body, false)).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Wrap),
-                width,
-                egui::TextStyle::Body,
-            );
-            Frame::new()
+            let id = ui.id().with("full prompt");
+            let expanded = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let height = (font.size * 1.6).round();
+            // The fold follows visual lines, even for one long paragraph.
+            let mut job =
+                egui::text::LayoutJob::simple(entry.body.clone(), font, colors().fg, width);
+            job.sections[0].format.line_height = Some(height);
+            if !expanded {
+                job.wrap.max_rows = 7;
+            }
+            let text = ui.painter().layout_job(job);
+            let folded = text.elided;
+            let toggle = folded || text.rows.len() > 7;
+            let bubble = Frame::new()
                 .fill(colors().bubble)
                 .corner_radius(17)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        text.size(),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| ui.add(egui::Label::new(text).selectable(true)),
-                    );
-                });
+                    let rect = ui
+                        .allocate_ui_with_layout(
+                            text.size(),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(text)
+                                        .selectable(true)
+                                        .show_tooltip_when_elided(false),
+                                )
+                            },
+                        )
+                        .response
+                        .rect;
+                    if folded && ui.is_rect_visible(rect) {
+                        // Fade just the last line, leaving the disclosure clear.
+                        let mut mesh = egui::Mesh::default();
+                        for (y, alpha) in [(rect.bottom() - height, 0.), (rect.bottom(), 0.86)] {
+                            for x in [rect.left(), rect.right()] {
+                                mesh.colored_vertex(
+                                    egui::pos2(x, y),
+                                    colors().bubble.gamma_multiply(alpha),
+                                );
+                            }
+                        }
+                        mesh.add_triangle(0, 1, 2);
+                        mesh.add_triangle(2, 1, 3);
+                        ui.painter().add(mesh);
+                    }
+                    if toggle
+                        && quiet(
+                            ui,
+                            if folded {
+                                "Show full message"
+                            } else {
+                                "Show less"
+                            },
+                        )
+                        .clicked()
+                    {
+                        scroll::keep_place(ui);
+                        ui.data_mut(|d| d.insert_temp(id, !expanded));
+                        ui.ctx().request_repaint();
+                    }
+                })
+                .response
+                .rect;
+            let r = egui::Rect::from_center_size(
+                bubble.left_bottom() - egui::vec2(16., 18.),
+                egui::Vec2::splat(24.),
+            );
+            let resp = ui.interact(r, id.with("copy"), egui::Sense::click());
+            let show =
+                ui.rect_contains_pointer(bubble.union(r)) || ui.input(|i| i.has_touch_screen());
+            let caption = format!("Copy prompt · {}", entry.author);
+            copy_control(ui, r, resp, &entry.body, &caption, show);
         }
         for path in others {
             if ui
@@ -294,15 +502,6 @@ fn prompt(
                 *action = Some(Action::Open(path.clone()));
             }
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            if !entry.body.is_empty() && quiet(ui, "Copy").clicked() {
-                ui.ctx().copy_text(entry.body.clone());
-            }
-            // Whom it went to; the author already reads "You · Claude".
-            let to = entry.author.rsplit('·').next().unwrap_or_default().trim();
-            ui.label(label(to));
-        });
     });
     if !entry.macros.is_empty() {
         macros(ui, entry);
@@ -310,41 +509,28 @@ fn prompt(
 }
 
 // A provider's reply: plain text on the canvas under a small name.
-fn reply(ui: &mut Ui, s: &Session, entry: &Entry, action: &mut Option<Action>) {
+fn reply(
+    ui: &mut Ui,
+    s: &Session,
+    dir: &std::path::Path,
+    entry: &Entry,
+    action: &mut Option<Action>,
+    reduce_motion: bool,
+) {
     Frame::new()
         .inner_margin(egui::Margin::symmetric(6, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let ink = if entry.failed {
-                colors().warn
-            } else {
-                colors().muted
-            };
-            ui.horizontal(|ui| {
-                ui.label(label(&entry.author).family(bold()).color(ink));
-                if let Some(work) = &entry.work {
-                    ui.label(label(format!("Worked for {}", model::span(work.secs))));
-                }
-            });
+            worked(ui, entry, dir);
             if let Some(work) = &entry.work {
-                worked(ui, work);
+                details::summary(ui, &work.summary, action);
             }
+            let mut linked = Vec::new();
             if !entry.body.is_empty() {
                 if entry.failed {
                     ui.add(egui::Label::new(&entry.body).wrap().selectable(true));
                 } else {
-                    answer(ui, &entry.body);
-                    #[cfg(any(windows, target_os = "macos"))]
-                    for url in dock::reply_links(&entry.body) {
-                        let name = chrome::short(url.as_str(), 64);
-                        if ui
-                            .link(format!("Open in browser  ·  {name}"))
-                            .on_hover_text(url.as_str())
-                            .clicked()
-                        {
-                            *action = Some(Action::Browse(url.into()));
-                        }
-                    }
+                    linked = markdown::answer(ui, &entry.body, action, false, reduce_motion);
                 }
             }
             for question in &entry.questions {
@@ -371,9 +557,21 @@ fn reply(ui: &mut Ui, s: &Session, entry: &Entry, action: &mut Option<Action>) {
                     }
                 });
             }
-            if !entry.locations.is_empty() {
+            let mut locations = entry
+                .locations
+                .iter()
+                .filter(|loc| {
+                    // Previously saved replies may contain host:port pairs.
+                    !linked.contains(loc)
+                        && !loc
+                            .path
+                            .to_str()
+                            .is_some_and(crate::locations::address_or_version)
+                })
+                .peekable();
+            if locations.peek().is_some() {
                 ui.horizontal_wrapped(|ui| {
-                    for loc in &entry.locations {
+                    for loc in locations {
                         if ui
                             .link(format!("{}:{}", file_name(&loc.path), loc.line))
                             .on_hover_text(loc.path.display().to_string())
@@ -404,29 +602,9 @@ fn reply(ui: &mut Ui, s: &Session, entry: &Entry, action: &mut Option<Action>) {
                     }
                 });
             }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                if !entry.body.is_empty() && quiet(ui, "Copy").clicked() {
-                    ui.ctx().copy_text(entry.body.clone());
-                }
-                let other = match entry.author.as_str() {
-                    "Claude" => Some(Provider::Codex),
-                    "Codex" => Some(Provider::Claude),
-                    _ => None,
-                };
-                if let Some(other) = other
-                    && !entry.failed
-                    && s.draft.text.is_empty()
-                    && s.draft.images.is_empty()
-                    && quiet(ui, &format!("Ask {}", other.name()))
-                        .on_hover_text(
-                            "Place this reply in an editable draft. Nothing is sent yet.",
-                        )
-                        .clicked()
-                {
-                    *action = Some(Action::Share(other, entry.body.clone()));
-                }
-            });
+            if !entry.body.is_empty() {
+                reply_actions(ui, s, entry, action, reduce_motion);
+            }
         });
 }
 fn macros(ui: &mut Ui, entry: &Entry) {
@@ -436,103 +614,150 @@ fn macros(ui: &mut Ui, entry: &Entry) {
         });
     }
 }
-fn chat_text(ui: &Ui, text: &str, markup: bool) -> egui::text::LayoutJob {
-    let body = egui::TextStyle::Body.resolve(ui.style());
-    let code = egui::TextStyle::Monospace.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::default();
-    let mut append = |s: &str, strong: bool, mono: bool| {
-        if s.is_empty() {
-            return;
-        }
-        job.append(
-            s,
-            0.,
-            egui::TextFormat {
-                font_id: if mono {
-                    code.clone()
-                } else if strong {
-                    egui::FontId::new(body.size, bold())
-                } else {
-                    body.clone()
-                },
-                color: colors().fg,
-                line_height: Some((body.size * 1.625).round().max(if mono {
-                    code.size * 1.4
-                } else {
-                    0.
-                })),
-                background: if mono {
-                    colors().surface
-                } else {
-                    Color32::TRANSPARENT
-                },
-                valign: egui::Align::Center,
-                ..Default::default()
-            },
-        );
+// Reserve the same space for Copy and Copied so the header stays still.
+fn copy_code(ui: &mut Ui, source: &str) {
+    let width = if ui.available_width() >= 230. {
+        66.
+    } else {
+        24.
     };
-    // Keep source whitespace, paths and lists intact. Only interpret actual
-    // inline code and bold spans in a reply. User text and Copy stay literal.
-    let mut offset = 0;
-    let mut depth = 0usize;
-    if markup && (text.contains('`') || text.contains("**") || text.contains("__")) {
-        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-        for (event, r) in Parser::new(text).into_offset_iter() {
-            match event {
-                Event::Code(code) if r.start >= offset => {
-                    append(&text[offset..r.start], depth > 0, false);
-                    append(&code, false, true);
-                    offset = r.end;
-                }
-                Event::Start(Tag::Strong) if r.start >= offset => {
-                    append(&text[offset..r.start], depth > 0, false);
-                    offset = r.start + 2;
-                    depth += 1;
-                }
-                Event::End(TagEnd::Strong) if depth > 0 && r.end >= offset + 2 => {
-                    append(&text[offset..r.end - 2], true, false);
-                    depth -= 1;
-                    offset = r.end;
-                }
-                _ => {}
-            }
-        }
-    }
-    append(&text[offset..], depth > 0, false);
-    job
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 24.), egui::Sense::click());
+    copy_control(ui, r, resp, source, "Copy code", true);
 }
 
-fn answer(ui: &mut Ui, text: &str) {
-    // Split fenced code only. No HTML, URL previews or remote image requests.
-    for (i, part) in text.split("\x60\x60\x60").enumerate() {
-        if part.trim().is_empty() {
-            continue;
-        }
-        if i % 2 == 0 {
-            // The blank lines around a code block are already its margin.
-            let prose = part.trim_start_matches(['\r', '\n']).trim_end();
-            ui.add(
-                egui::Label::new(chat_text(ui, prose, true))
-                    .wrap()
-                    .selectable(true),
-            );
+fn copy_control(
+    ui: &Ui,
+    r: egui::Rect,
+    resp: egui::Response,
+    source: &str,
+    name: &str,
+    visible: bool,
+) {
+    let id = resp.id.with("copy feedback");
+    let now = ui.input(|i| i.time);
+    if resp.clicked() {
+        ui.ctx().copy_text(source.to_owned());
+        ui.data_mut(|d| d.insert_temp(id, now + 1.4));
+    }
+    let until = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or_default();
+    let copied = until > now;
+    if copied {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(until - now));
+    }
+    let hot = resp.has_focus() || resp.hovered();
+    if hot {
+        ui.painter().rect_filled(r, 5., colors().hover);
+    }
+    if visible || hot || copied {
+        let (icon, ink) = if copied {
+            (Icon::Check, colors().good)
         } else {
-            let (lang, code) = part.split_once('\n').unwrap_or(("", part));
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(label(lang));
-                    if ui.small_button("Copy code").clicked() {
-                        ui.ctx().copy_text(code.into());
-                    }
-                });
-                ui.add(
-                    egui::Label::new(RichText::new(code.trim_end()).monospace())
-                        .selectable(true)
-                        .wrap(),
-                );
-            });
+            (Icon::Copy, if hot { colors().fg } else { colors().muted })
+        };
+        icon.draw(
+            ui.painter(),
+            r.left_center() + egui::vec2(12., 0.),
+            14.,
+            ink,
+        );
+        if r.width() > 24. {
+            ui.painter().text(
+                r.left_center() + egui::vec2(24., 0.),
+                egui::Align2::LEFT_CENTER,
+                if copied { "Copied" } else { "Copy" },
+                egui::FontId::proportional(12.),
+                ink,
+            );
         }
+    }
+    art::named(resp, if copied { "Copied" } else { name });
+}
+
+fn quote(text: &str) -> String {
+    let mut result = String::new();
+    for line in text.lines() {
+        result.push_str("> ");
+        result.push_str(line);
+        result.push('\n');
+    }
+    result.push('\n');
+    result
+}
+
+// Keep the same height when the pointer leaves, focus moves, or a draft starts.
+// The row remains keyboard reachable. Touch devices show it all the time.
+fn reply_actions(
+    ui: &mut Ui,
+    s: &Session,
+    entry: &Entry,
+    action: &mut Option<Action>,
+    reduce_motion: bool,
+) {
+    let other = match entry.author.as_str() {
+        "Claude" => Some(Provider::Codex),
+        "Codex" => Some(Provider::Claude),
+        _ => None,
+    };
+    let mut bounds = ui.min_rect();
+    bounds.max.y = ui.next_widget_position().y + 24.;
+    let id = ui.id().with("actions");
+    let show = ui.rect_contains_pointer(bounds)
+        || ui.input(|i| i.has_touch_screen())
+        || ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    let opacity = if reduce_motion {
+        if show { 1. } else { 0. }
+    } else {
+        ui.ctx().animate_bool_with_time(id, show, 0.12)
+    };
+    let mut focused = false;
+    ui.horizontal(|ui| {
+        ui.multiply_opacity(opacity);
+        ui.spacing_mut().item_spacing.x = 3.;
+        let compact = ui.available_width() < 200.;
+        let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::click());
+        focused |= resp.has_focus();
+        copy_control(ui, r, resp, &entry.body, "Copy reply", true);
+        let response = if compact {
+            Icon::Reply.button(ui, 24., false, "Quote reply")
+        } else {
+            chrome::control(
+                ui,
+                Some(Icon::Reply),
+                "Reply",
+                colors().muted,
+                false,
+                egui::FontId::proportional(12.),
+            )
+            .on_hover_text("Quote this reply in the current draft")
+        };
+        focused |= response.has_focus();
+        if response.clicked() {
+            *action = Some(Action::Quote(quote(&entry.body)));
+        }
+        if let Some(other) = other
+            && !entry.failed
+        {
+            let empty = s.draft.text.is_empty() && s.draft.images.is_empty();
+            let caption = format!("Ask {}", other.name());
+            let response = ui
+                .add_enabled_ui(empty, |ui| {
+                    ui.add(Button::new(label(&caption)).frame_when_inactive(false))
+                })
+                .inner
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Place this reply in an editable draft. Nothing is sent yet.")
+                .on_disabled_hover_text("Finish your current draft before switching providers");
+            focused |= response.has_focus();
+            if response.clicked() {
+                *action = Some(Action::Share(other, entry.body.clone()));
+            }
+        }
+    });
+    let was = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    if was != focused {
+        ui.data_mut(|d| d.insert_temp(id, focused));
+        ui.ctx().request_repaint();
     }
 }
 
@@ -674,32 +899,68 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
     }
 }
 
-// The steps a finished reply took. Only their names were kept.
-fn worked(ui: &mut Ui, work: &model::Work) {
-    if work.steps.is_empty() {
-        return;
-    }
-    egui::CollapsingHeader::new(model::count(work.steps.len(), "step"))
-        .id_salt("work")
-        .show(ui, |ui| {
-            ScrollArea::vertical()
-                .id_salt("steps")
-                .min_scrolled_height(232.)
-                .max_height(232.)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.;
-                    for (failed, name) in &work.steps {
-                        let mark = if *failed { Mark::Failed } else { Mark::Done };
+// The duration and step count share the author line. A failed step stays
+// visible even when the answer succeeds on a later retry.
+fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
+    let id = ui.id().with("worked");
+    let open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    ui.horizontal_wrapped(|ui| {
+        let ink = if entry.failed {
+            colors().warn
+        } else {
+            colors().fg
+        };
+        ui.label(label(&entry.author).family(bold()).size(13.).color(ink));
+        let Some(work) = &entry.work else { return };
+        let duration = model::span(work.secs);
+        if work.steps.is_empty() {
+            ui.label(label(duration));
+            return;
+        }
+        let caption = format!("{} · {duration}", model::count(work.steps.len(), "step"));
+        let icon = if open { Icon::Down } else { Icon::Right };
+        if chrome::control(
+            ui,
+            Some(icon),
+            &caption,
+            colors().muted,
+            false,
+            egui::FontId::proportional(12.),
+        )
+        .clicked()
+        {
+            scroll::keep_place(ui);
+            ui.data_mut(|d| d.insert_temp(id, !open));
+            ui.ctx().request_repaint();
+        }
+        let failures = work.steps.iter().filter(|(failed, _)| *failed).count();
+        if failures > 0 {
+            ui.label(label(format!("{failures} failed")).color(colors().red));
+        }
+    });
+    if open && let Some(work) = &entry.work {
+        ScrollArea::vertical()
+            .id_salt("steps")
+            .min_scrolled_height(232.)
+            .max_height(232.)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.;
+                for (n, (failed, name)) in work.steps.iter().enumerate() {
+                    let mark = if *failed { Mark::Failed } else { Mark::Done };
+                    if let Some(detail) = work.details.get(n) {
+                        ui.push_id(n, |ui| details::saved(ui, mark, name, detail, dir));
+                    } else {
                         step_row(ui, mark, name, "", None);
                     }
-                });
-        });
+                }
+            });
+    }
 }
 
 // How long the turn has run and when the provider was last heard, so a quiet
 // turn can be told from a stalled one. The flag is set after a long silence
 // with nothing running.
-fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bool)> {
+pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bool)> {
     if live.finished || job.background() || !live.requests.is_empty() {
         return None;
     }
@@ -714,122 +975,85 @@ fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bool)> {
     Some((text, idle && silent.is_some_and(|secs| secs >= 120)))
 }
 
-// What the running turn has done, oldest first, and what it is doing now.
-// Returns the step whose result was asked to open or close.
-fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
-    let status = if live.activity.is_empty() {
-        "Preparing…"
-    } else {
-        &live.activity
-    };
-    let running = !live.finished;
-    if live.steps.is_empty() {
-        if running {
-            step_row(ui, Mark::Running, status, "", None);
-        }
-        return None;
-    }
+// Duet has two clocks, one in each column. A regular turn has a single
+// disclosure and current action in the composer, including while streaming.
+fn activity(ui: &mut Ui, live: &crate::engine::Live, duet: bool) -> Option<usize> {
     let mut tapped = None;
-    let current = live.steps.iter().rfind(|step| step.open());
-    // The same id the header below gives itself.
-    let id = ui.make_persistent_id(egui::Id::new("activity"));
-    let open = egui::collapsing_header::CollapsingState::load(ui.ctx(), id)
-        .is_none_or(|state| state.is_open());
-    let mut head = model::count(live.steps.len(), "step");
-    if running && !open {
-        let now = current.map_or(status, |step| step.title());
-        head = format!("{head}  ·  {}", chrome::short(now, 60));
-    }
-    egui::CollapsingHeader::new(head)
-        .id_salt("activity")
-        .default_open(true)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.;
-            let all = ui.id().with("all");
-            let hidden = if ui.data(|d| d.get_temp(all).unwrap_or(false)) {
-                0
+    let mut rows = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 1.;
+        let all = ui.id().with("all");
+        let hidden = if ui.data(|d| d.get_temp(all).unwrap_or(false)) {
+            0
+        } else {
+            live.steps.len().saturating_sub(8)
+        };
+        if hidden > 0 {
+            let more = format!("Show {}", model::count(hidden, "earlier step"));
+            if quiet(ui, &more).clicked() {
+                scroll::keep_place(ui);
+                ui.data_mut(|d| d.insert_temp(all, true));
+                ui.ctx().request_repaint();
+            }
+        }
+        for (n, step) in live.steps.iter().enumerate().skip(hidden) {
+            let mark = if step.open() {
+                Mark::Running
+            } else if step.failed {
+                Mark::Failed
             } else {
-                live.steps.len().saturating_sub(8)
+                Mark::Done
             };
-            if hidden > 0 {
-                let more = format!("Show {}", model::count(hidden, "earlier step"));
-                if quiet(ui, &more).clicked() {
-                    ui.data_mut(|d| d.insert_temp(all, true));
-                }
+            let detailed = !step.detail.is_empty() || !step.output.is_empty();
+            let shown = detailed && step.shown;
+            let secs = step.time().as_secs();
+            let time = if secs == 0 {
+                String::new()
+            } else {
+                model::span(secs)
+            };
+            if step_row(ui, mark, step.title(), &time, detailed.then_some(shown)).clicked() {
+                tapped = Some(n);
             }
-            for (n, step) in live.steps.iter().enumerate().skip(hidden) {
-                let mark = if step.open() {
-                    Mark::Running
-                } else if step.failed {
-                    Mark::Failed
-                } else {
-                    Mark::Done
-                };
-                let detailed = !step.detail.is_empty() || !step.output.is_empty();
-                let shown = detailed && step.shown;
-                let secs = step.time().as_secs();
-                let time = if secs == 0 {
-                    String::new()
-                } else {
-                    model::span(secs)
-                };
-                if step_row(ui, mark, step.title(), &time, detailed.then_some(shown)).clicked() {
-                    tapped = Some(n);
-                }
-                if shown {
-                    result(ui, n, step);
-                }
+            if shown {
+                ui.push_id(n, |ui| {
+                    details::result(ui, &step.detail, &step.output, step.failed, step.open())
+                });
             }
-            if running && current.is_none() {
+        }
+    };
+    if duet {
+        let current = live.steps.iter().rfind(|step| step.open());
+        let status = current.map_or_else(
+            || {
+                if live.activity.is_empty() {
+                    "Preparing…"
+                } else {
+                    &live.activity
+                }
+            },
+            |step| step.title(),
+        );
+        if live.steps.is_empty() {
+            if !live.finished {
                 step_row(ui, Mark::Running, status, "", None);
             }
-        });
+        } else {
+            let mut head = model::count(live.steps.len(), "step");
+            let failures = live.steps.iter().filter(|s| s.failed).count();
+            if failures > 0 {
+                head.push_str(&format!(" · {failures} failed"));
+            }
+            if !live.finished {
+                head.push_str(&format!(" · {}", chrome::short(status, 42)));
+            }
+            egui::CollapsingHeader::new(head)
+                .id_salt("activity")
+                .show(ui, rows);
+        }
+    } else {
+        ui.scope(&mut rows);
+    }
     tapped
-}
-
-// What a step was given and what it returned.
-fn result(ui: &mut Ui, n: usize, step: &crate::engine::Step) {
-    let margin = egui::Margin {
-        left: 23,
-        right: 0,
-        top: 1,
-        bottom: 4,
-    };
-    Frame::new()
-        .fill(colors().code_bg)
-        .corner_radius(5)
-        .inner_margin(8)
-        .outer_margin(margin)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ScrollArea::vertical()
-                .id_salt(("result", n))
-                // Near the end of the conversation little room is left, and
-                // the box would otherwise fall back to a few lines.
-                .min_scrolled_height(220.)
-                .max_height(220.)
-                .show(ui, |ui| {
-                    let mono = |text: &str, ink| RichText::new(text).monospace().color(ink);
-                    if !step.detail.is_empty() {
-                        ui.add(
-                            egui::Label::new(mono(&step.detail, colors().fg))
-                                .wrap()
-                                .selectable(true),
-                        );
-                    }
-                    let output = step.output.trim_end();
-                    if !output.is_empty() {
-                        let ink = if step.failed {
-                            colors().warn
-                        } else {
-                            colors().muted
-                        };
-                        ui.add(egui::Label::new(mono(output, ink)).wrap().selectable(true));
-                    } else if !step.open() {
-                        ui.label(label("No output."));
-                    }
-                });
-        });
 }
 
 fn side(
@@ -838,6 +1062,8 @@ fn side(
     job: &Job,
     action: &mut Option<Action>,
     tapped: &mut Option<(Provider, usize)>,
+    reduce_motion: bool,
+    session_index: usize,
 ) {
     let i = p as usize;
     let live = &job.sides[i];
@@ -846,6 +1072,10 @@ fn side(
     }
     // Duet compares two cards. A single provider's turn reads like its replies.
     let duet = job.route == Route::Duet;
+    let details = duet || chat::activity_expanded(ui.ctx(), session_index);
+    if !duet && !details && live.answer.is_empty() && live.summary.trim().is_empty() {
+        return;
+    }
     let frame = if duet {
         card()
     } else {
@@ -861,9 +1091,10 @@ fn side(
                 if duet {
                     ui.label(title(p.name()));
                 } else {
-                    ui.label(label(p.name()).family(bold()));
+                    ui.label(label(p.name()).family(bold()).size(13.).color(colors().fg));
                 }
-                if let Some((text, stalled)) = pulse(job, live) {
+                // A single provider's clock sits above the composer instead.
+                if duet && let Some((text, stalled)) = pulse(job, live) {
                     let ink = if stalled {
                         colors().warn
                     } else {
@@ -884,12 +1115,12 @@ fn side(
                         format!("{count} changed files")
                     }));
                 }
-                if !live.answer.is_empty() && quiet(ui, "Copy").clicked() {
-                    ui.ctx().copy_text(live.answer.clone());
-                }
             });
-            if live.requests.is_empty()
-                && let Some(n) = activity(ui, live)
+            // In a single chat, the disclosure is beside the composer. Keep
+            // its steps beside it even if the answer fills several screens.
+            if duet
+                && live.requests.is_empty()
+                && let Some(n) = activity(ui, live, true)
             {
                 *tapped = Some((p, n));
             }
@@ -949,8 +1180,18 @@ fn side(
             } else if duet && live.finished && live.requests.is_empty() {
                 ui.label(label(&live.activity));
             }
+            details::summary(ui, &live.summary, action);
             if !live.answer.is_empty() {
-                answer(ui, &live.answer);
+                ui.push_id("streaming reply", |ui| {
+                    markdown::answer(ui, &live.answer, action, !live.finished, reduce_motion);
+                });
+            }
+            if !duet
+                && details
+                && live.requests.is_empty()
+                && let Some(n) = activity(ui, live, false)
+            {
+                *tapped = Some((p, n));
             }
             if let Some(r) = &job.review
                 && r.errors[i].is_none()

@@ -14,6 +14,8 @@ pub(crate) struct Target {
 pub(crate) struct Report {
     pub name: String,
     pub text: String,
+    // A terminal can complete after the foreground reply was checkpointed.
+    pub step: Option<Box<StepUpdate>>,
     pub failed: bool,
     pub files: Vec<PathBuf>,
     pub locations: Vec<crate::locations::Location>,

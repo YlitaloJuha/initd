@@ -56,6 +56,10 @@ fn configure(t: &Turn, cmd: &mut Command) {
             "acceptEdits",
         ]);
     } else {
+        #[cfg(test)]
+        if std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("claude") {
+            cmd.args(["--restricted", "--strict-mcp-config", "--tools", ""]);
+        }
         cmd.args(["--permission-mode", &t.profile.mode]);
         if let Some(id) = &t.resume {
             cmd.args(["--resume", id]);
@@ -271,11 +275,16 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
     }
 }
 
-fn check_result(v: &Value) -> Result<()> {
+fn check_result(v: &Value, events: &Events) -> Result<()> {
     let reason = v["terminal_reason"].as_str().unwrap_or_default();
     match (reason, v["api_error_status"].as_u64()) {
         ("aborted_tools" | "aborted_streaming", _) => bail!("Claude interrupted the turn"),
-        (_, Some(401)) => bail!("Claude sign-in expired. Sign in again and check Providers."),
+        (_, Some(401)) => {
+            events.emit(Signal::SignInRequired);
+            bail!(
+                "Claude sign-in expired. Run claude auth login, then select Check again in Providers."
+            );
+        }
         (_, Some(403)) => bail!("Claude denied access. Check the account and model in Providers."),
         (_, Some(429)) => bail!("Claude reached a usage limit. Check Usage before retrying."),
         (_, Some(529)) => bail!("Claude is busy. Try again later."),
@@ -328,6 +337,8 @@ pub(super) struct Stream {
     parts: HashMap<String, VecDeque<String>>,
     frames: HashSet<String>,
     transcript: Transcript,
+    summaries: Transcript<true>,
+    summary_parts: HashMap<String, VecDeque<String>>,
     serial: usize,
     tools: HashMap<String, PathBuf>,
     running: HashSet<String>,
@@ -351,8 +362,10 @@ impl Stream {
         self.queued = false;
         self.current.clear();
         self.parts.clear();
+        self.summary_parts.clear();
         self.frames.clear();
         self.transcript = Transcript::default();
+        self.summaries = Transcript::default();
         self.running.clear();
         self.calls.clear();
     }
@@ -412,7 +425,9 @@ impl Stream {
             // result. Discard its provisional text, attachments and counters.
             self.current.clear();
             self.parts.clear();
+            self.summary_parts.clear();
             self.transcript = Transcript::default();
+            self.summaries = Transcript::default();
             self.running.clear();
             self.calls.clear();
             events.emit(Signal::BackgroundResult);
@@ -421,7 +436,7 @@ impl Stream {
         if self.queued && !self.started && v["type"] != "command_lifecycle" {
             // A peer or a background task can run while our prompt is queued.
             if v["type"] == "result" && top && self.matches_result(v) {
-                check_result(v)?;
+                check_result(v, events)?;
             }
             return Ok(false);
         }
@@ -478,7 +493,9 @@ impl Stream {
                 }
                 "api_retry" if top => {
                     self.transcript.retry(events);
+                    self.summaries.retry(events);
                     self.parts.clear();
+                    self.summary_parts.clear();
                     events.emit(Signal::Activity("Claude is retrying".into()));
                 }
                 "status" | "notification" => {
@@ -497,6 +514,20 @@ impl Stream {
                 match e["type"].as_str().unwrap_or_default() {
                     "message_start" => {
                         self.current = e["message"]["id"].as_str().unwrap_or("").into()
+                    }
+                    "content_block_delta" if e["delta"]["type"] == "thinking_delta" => {
+                        // Only the display text returned by Claude. Never ingest
+                        // signatures, redacted blocks or child conversations.
+                        let key = format!("{}:{}", self.current, e["index"].as_u64().unwrap_or(0));
+                        let parts = self.summary_parts.entry(self.current.clone()).or_default();
+                        if parts.back() != Some(&key) {
+                            parts.push_back(key.clone());
+                        }
+                        self.summaries.delta(
+                            &key,
+                            e["delta"]["thinking"].as_str().unwrap_or(""),
+                            events,
+                        );
                     }
                     "content_block_delta" if e["delta"]["type"] == "text_delta" => {
                         let key = format!("{}:{}", self.current, e["index"].as_u64().unwrap_or(0));
@@ -522,18 +553,10 @@ impl Stream {
                         let error = block["is_error"] == true;
                         if top {
                             self.running.remove(id);
-                            let output = match &block["content"] {
-                                Value::String(text) => text.clone(),
-                                Value::Array(parts) => parts
-                                    .iter()
-                                    .filter_map(|part| part["text"].as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n"),
-                                _ => String::new(),
-                            };
+                            let output = tool_text(&block["content"]);
                             events.emit(Signal::Step(StepUpdate {
                                 id: id.into(),
-                                result: Some((error, clip(&output, 4000))),
+                                result: Some((error, output)),
                                 ..Default::default()
                             }));
                         }
@@ -619,6 +642,22 @@ impl Stream {
                 }
                 for part in msg["content"].as_array().into_iter().flatten() {
                     match part["type"].as_str() {
+                        Some("thinking") if top => {
+                            let id = msg["id"].as_str().unwrap_or("");
+                            let key = self
+                                .summary_parts
+                                .get_mut(id)
+                                .and_then(VecDeque::pop_front)
+                                .unwrap_or_else(|| {
+                                    self.serial += 1;
+                                    format!("summary:{}", self.serial)
+                                });
+                            self.summaries.complete(
+                                &key,
+                                part["thinking"].as_str().unwrap_or(""),
+                                events,
+                            );
+                        }
                         Some("text") if top => {
                             let id = msg["id"].as_str().unwrap_or("");
                             if let Some(key) =
@@ -726,7 +765,7 @@ impl Stream {
                     usd: v["total_cost_usd"].as_f64().filter(|n| *n >= 0.),
                 }));
                 events.emit(Signal::Usage(self.usage.clone()));
-                check_result(v)?;
+                check_result(v, events)?;
                 if self.transcript.is_empty() {
                     self.notice(v["result"].as_str().unwrap_or(""), events);
                 }
@@ -953,7 +992,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 let error = wake.receive(&v, events).err().map(|e| e.to_string());
                 events.emit(Signal::Wake(error));
             } else {
-                let error = check_result(&v).err();
+                let error = check_result(&v, events).err();
                 events.emit(Signal::Report(runtime::Report {
                     failed: error.is_some(),
                     text: error
@@ -990,6 +1029,23 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_rejected_login_invalidates_the_cached_sign_in() {
+        let cancelled = AtomicBool::new(false);
+        for status in [401, 403, 429, 529] {
+            let invalid = std::cell::Cell::new(false);
+            let send = |event| {
+                if matches!(event, Signal::SignInRequired) {
+                    invalid.set(true);
+                }
+            };
+            let events = Events::new(&send, &cancelled);
+            let result = json!({"type":"result", "subtype":"error_during_execution", "api_error_status":status});
+            assert!(check_result(&result, &events).is_err());
+            assert_eq!(invalid.get(), status == 401);
+        }
+    }
+
     #[test]
     fn prompt_size_and_permissions() -> Result<()> {
         let mut t = Turn {

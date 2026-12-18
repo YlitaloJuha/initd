@@ -121,6 +121,75 @@ fn saved_provider_choices_are_for_new_chats_and_never_grant_full_access() -> Res
 }
 
 #[test]
+fn interface_scale_follows_the_zoom_shortcuts_and_is_saved() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1240, 800];
+    let press = |app: &mut App, key: Key, time: f64| {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: command(),
+        };
+        let events = vec![event(true), event(false)];
+        frame_at_scale(app, &ctx, size, time, events, 1., command());
+    };
+    render(&mut app, &ctx, size, 0.);
+    press(&mut app, Key::Equals, 0.1);
+    assert_eq!(app.desk.appearance.scale, 110);
+    render(&mut app, &ctx, size, 0.2);
+    render(&mut app, &ctx, size, 0.3);
+    assert!((ctx.zoom_factor() - 1.1).abs() < 0.001);
+    // Down to the smallest step, and no further.
+    for n in 0..4 {
+        press(&mut app, Key::Minus, 0.4 + f64::from(n) * 0.1);
+    }
+    assert_eq!(app.desk.appearance.scale, 80);
+    press(&mut app, Key::Num0, 0.9);
+    assert_eq!(app.desk.appearance.scale, 100);
+    app.desk.appearance.scale = 125;
+    assert!(app.save_now());
+    drop(app);
+    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    assert_eq!(desk.appearance.scale, 125);
+    Ok(())
+}
+
+#[test]
+fn scroll_speed_scales_wheel_scrolling_but_not_zoom_and_is_saved() -> Result<()> {
+    let wheel = |y: f32, modifiers: egui::Modifiers| egui::RawInput {
+        modifiers,
+        events: vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0., y),
+            modifiers,
+        }],
+        ..Default::default()
+    };
+    let delta = |input: &egui::RawInput| match input.events[0] {
+        egui::Event::MouseWheel { delta, .. } => delta.y,
+        _ => unreachable!(),
+    };
+    for (percent, expected) in [(100, 2.), (50, 1.), (250, 5.), (0, 0.5), (900, 6.)] {
+        let mut input = wheel(2., egui::Modifiers::NONE);
+        scroll_speed(&mut input, percent);
+        assert!((delta(&input) - expected).abs() < 1e-5, "{percent}%");
+    }
+    // Ctrl or ⌘ with the wheel zooms, at its usual speed.
+    let mut input = wheel(2., command());
+    scroll_speed(&mut input, 250);
+    assert!((delta(&input) - 2.).abs() < 1e-5);
+    let (dir, mut app, _ctx) = app()?;
+    app.desk.appearance.scroll = 175;
+    assert!(app.save_now());
+    drop(app);
+    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    assert_eq!(desk.appearance.scroll, 175);
+    Ok(())
+}
+
+#[test]
 fn appearance_changes_are_live_and_restore_initd_blue() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [1240, 920];

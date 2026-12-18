@@ -93,6 +93,45 @@ pub(super) fn example(app: &mut App, ctx: &Context, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Picture cards carry no caption. The card in focus is the one outlined in
+/// the accent colour.
+fn focused_card(out: &egui::FullOutput) -> egui::Pos2 {
+    out.shapes
+        .iter()
+        .rev()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.stroke.width == 1.5
+                    && r.stroke.color == colors().accent
+                    && r.rect.center().x > 1200. =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("No focused card in the thumbnail stack")
+}
+
+/// The top edge of every outlined picture card in the thumbnail margin.
+fn card_tops(out: &egui::FullOutput) -> Vec<f32> {
+    let mut tops = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.stroke.width > 0.
+                    && (r.rect.height() - 69.).abs() < 0.01
+                    && r.rect.center().x > 1200. =>
+            {
+                Some(r.rect.top())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    tops.sort_by(f32::total_cmp);
+    tops
+}
+
 #[test]
 fn preview_session_files_and_agents() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
@@ -100,20 +139,36 @@ fn preview_session_files_and_agents() -> Result<()> {
     let size = [1440, 900];
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
-    assert_eq!(app.stack_counts(), (3, 11));
-    let point = label_pos(&out, "chat.rs");
+    // The four code files in the last reply stay out of the stack.
+    assert_eq!(app.stack_counts(), (3, 7));
+    let point = focused_card(&out);
     assert!(point.x > 1250.);
     click(&mut app, &ctx, size, point);
     assert!(app.dialog == Dialog::Stack);
     let out = render(&mut app, &ctx, size, 0.7);
-    label_pos(&out, "11 / 11");
+    label_pos(&out, "7 / 7");
     let out = click(&mut app, &ctx, size, label_pos(&out, "Previous"));
-    label_pos(&out, "10 / 11");
+    label_pos(&out, "6 / 7");
     click(&mut app, &ctx, size, label_pos(&out, "Go to message"));
     assert!(app.dialog == Dialog::None && !app.sidebar);
+    // Running agents are lines of text in the right margin, above the
+    // thumbnails. The completed subsession waits behind the finished line
+    // until it is opened.
+    let shows = |out: &egui::FullOutput, text: &str| {
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+    };
     let out = render(&mut app, &ctx, size, 1.8);
-    let a = label_pos(&out, "Layout");
-    let out = click(&mut app, &ctx, size, a);
+    // Beside the 840 px chat column, above the thumbnails.
+    let layout = label_pos(&out, "Layout");
+    assert!(layout.x > 1150. && layout.y < point.y);
+    assert!(!shows(&out, "Icons"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "1 finished"));
+    label_pos(&out, "Icons");
+    label_pos(&out, "completed");
+    let out = click(&mut app, &ctx, size, layout);
+    assert!(app.dialog == Dialog::Stack);
     label_pos(&out, "Agents");
     assert!(!app.sidebar);
     Ok(())
@@ -150,10 +205,11 @@ fn many_files(app: &mut App, root: &Path) {
                 "More text for the scrolling test. ".repeat(20)
             ),
         );
-        reply.files.push(root.join(format!("p{n}.rs")));
+        reply.files.push(root.join(format!("p{n}.png")));
         reply.work = Some(model::Work {
             secs: 5,
             steps: vec![(false, "Checked the file".into())],
+            ..Default::default()
         });
         session.history.push(reply);
     }
@@ -182,8 +238,9 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
     let out = render(&mut app, &ctx, size, 0.5);
     assert_eq!(app.stack_counts(), (1, 200));
     assert!(app.stacks.at_bottom);
-    let at = label_pos(&out, "p199.rs");
-    assert!(at.x > 1200.);
+    let at = focused_card(&out);
+    let tops = card_tops(&out);
+    assert!(tops.len() > 3);
     for i in 0..12 {
         frame(
             &mut app,
@@ -193,16 +250,43 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
             scroll(at, 110.),
         );
     }
-    render(&mut app, &ctx, size, 1.8);
+    // egui spreads a large wheel tick across several frames, even if the
+    // next timestamp is much later. Let that gesture finish before taking
+    // the baseline for an incoming message.
+    for i in 1..=12 {
+        render(&mut app, &ctx, size, 1.15 + i as f64 * 0.05);
+        if ctx.input(|i| i.time_since_last_scroll() > 0.) {
+            break;
+        }
+    }
+    assert!(ctx.input(|i| i.time_since_last_scroll() > 0.));
+    let out = render(&mut app, &ctx, size, 1.8);
     assert!(!app.stacks.at_bottom);
+    // Reading earlier messages moves the highlight, not the cards.
+    assert_eq!(card_tops(&out), tops);
     let reading = app.stacks.reading;
+    let visible_row = |out: &egui::FullOutput| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().starts_with("Reviewed ") && s.clip_rect.contains(t.pos) =>
+            {
+                Some((t.galley.text().to_owned(), t.pos.y))
+            }
+            _ => None,
+        })
+    };
+    let baseline = visible_row(&out).expect("a visible message");
     let mut reply = Entry::output("Claude", "New output");
+    // Only the picture counts as new. The code file stays out of the stack.
     reply.files.push(dir.path().join("new.rs"));
+    reply.files.push(dir.path().join("new.png"));
     app.desk.session_mut().history.push(reply);
     let out = render(&mut app, &ctx, size, 1.95);
+    assert_eq!(app.stack_counts(), (1, 201));
     assert_eq!(app.stacks.reading, reading);
+    assert_eq!(visible_row(&out), Some(baseline));
     assert!(app.stacks.new_file);
-    click(&mut app, &ctx, size, label_pos(&out, "New file"));
+    click(&mut app, &ctx, size, label_pos(&out, "New image"));
     render(&mut app, &ctx, size, 2.7);
     assert!(app.stacks.at_bottom && !app.stacks.new_file);
     app.stacks.jump = Some(2);
@@ -286,6 +370,7 @@ fn restored_attachments_and_completed_work_are_visible_in_a_chat_with_no_jobs() 
             answer.work = Some(model::Work {
                 secs: 5,
                 steps: vec![(false, format!("Edited file {n}"))],
+                ..Default::default()
             });
             s.history.push(answer);
         }
@@ -312,12 +397,12 @@ fn restored_attachments_and_completed_work_are_visible_in_a_chat_with_no_jobs() 
             egui::Modifiers::NONE,
         );
         assert!(app.jobs.is_empty());
-        assert_eq!(app.stack_counts(), (1, count));
+        assert_eq!(app.stack_counts(), (1, pictures.len()));
         if pictures
             .iter()
             .all(|p| matches!(app.paint.thumbnail(p, &ctx, &app.tx), Ok(Some(_))))
         {
-            label_pos(&output, "Finished");
+            label_pos(&output, "1 finished");
             break;
         }
         ensure!(

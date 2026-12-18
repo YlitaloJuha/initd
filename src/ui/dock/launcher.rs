@@ -357,7 +357,8 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
                     draft: s.draft.clone(),
                 };
                 Prepared::from(&p, s, &app.setup.info)?;
-                s.push(p)?;
+                // As in the main chat, Enter never leaves a prompt waiting.
+                s.send_now(p)?;
                 s.draft = Draft::default();
                 Ok(())
             })();

@@ -91,15 +91,28 @@ impl Live {
         self.targets.clear();
     }
 
+    pub(super) fn tool_delta(&mut self, id: String, text: &str) {
+        if let Some(step) = self.steps.iter_mut().rfind(|step| step.id == id) {
+            if step.open() {
+                step.output.push_str(text);
+            }
+        } else {
+            // Some servers send the first output before the start snapshot.
+            self.step(StepUpdate {
+                id,
+                doing: "Running command".into(),
+                done: "Ran command".into(),
+                ..Default::default()
+            });
+            self.steps.last_mut().unwrap().output.push_str(text);
+        }
+    }
+
     pub(super) fn step(&mut self, update: StepUpdate) {
         let known = self.steps.iter().rposition(|step| step.id == update.id);
         let Some(i) = known.or_else(|| {
             if update.doing.is_empty() {
                 return None;
-            }
-            // A very long turn keeps its latest steps.
-            if self.steps.len() >= 400 {
-                self.steps.remove(0);
             }
             self.steps.push(Step {
                 id: update.id.clone(),
@@ -128,23 +141,40 @@ impl Live {
             && step.took.is_none()
         {
             step.failed = failed;
-            step.output = output;
+            // The final snapshot often repeats the deltas. Keep the stream
+            // when the final output is absent or clipped by the provider.
+            if output.len() >= step.output.len() {
+                step.output = output;
+            }
             step.took = Some(step.started.elapsed());
         }
     }
 
-    // The steps move to the reply as names only. A step still open when the
-    // turn ends, as after a stop, is kept as one that did not finish.
-    fn take_work(&mut self, worked: Option<Duration>) -> Option<model::Work> {
+    pub(super) fn take_work(&mut self, worked: Option<Duration>) -> Option<model::Work> {
         let first = self.steps.first().map(|step| step.started.elapsed());
-        let secs = worked.or(first)?.as_secs();
-        let skip = self.steps.len().saturating_sub(200);
-        let steps = self.steps.drain(..).skip(skip);
+        let secs = worked
+            .or(first)
+            .or_else(|| (!self.summary.is_empty()).then_some(Duration::ZERO))?
+            .as_secs();
+        let (steps, details) = self
+            .steps
+            .drain(..)
+            .map(|step| {
+                let title = (step.failed || step.open(), step.title().to_owned());
+                let detail = model::StepDetail {
+                    input: step.detail,
+                    output: step.output,
+                    output_file: None,
+                    secs: step.took.map(|t| t.as_secs()),
+                };
+                (title, detail)
+            })
+            .unzip();
         Some(model::Work {
             secs,
-            steps: steps
-                .map(|step| (step.failed || step.open(), step.title().to_owned()))
-                .collect(),
+            steps,
+            details,
+            summary: std::mem::take(&mut self.summary),
         })
     }
 
@@ -292,6 +322,8 @@ impl Job {
         if stopped
             || error.is_some()
             || !live.answer.is_empty()
+            || !live.steps.is_empty()
+            || !live.summary.is_empty()
             || !live.files.is_empty()
             || !live.locations.is_empty()
         {
@@ -355,6 +387,11 @@ impl Job {
             &report.name
         };
         let mut entry = Entry::output(format!("{} · {name}", p.name()), report.text);
+        if let Some(step) = report.step {
+            let mut background = Live::default();
+            background.step(*step);
+            entry.work = background.take_work(None);
+        }
         entry.files = report.files;
         entry.failed = report.failed;
         for location in report.locations {
@@ -368,6 +405,7 @@ impl Job {
 
 fn push_report(s: &mut Session, line: Entry) {
     if !line.failed
+        && line.work.is_none()
         && line.files.is_empty()
         && line.locations.is_empty()
         && line.questions.is_empty()

@@ -1,6 +1,7 @@
 use super::*;
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use media::{Annotation, Ink, Stroke as Mark};
+use std::collections::VecDeque;
 
 pub(super) fn is_image(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|s| {
@@ -25,10 +26,18 @@ pub(super) struct Editor {
     undo: Vec<Vec<Mark>>,
     width: f32,
 }
+// A slow image must not change the order of the user's attachments. An edit
+// replaces an existing slot, so only imports reserve space in the draft.
+struct Write {
+    ticket: usize,
+    edit: Option<(usize, PathBuf)>,
+    result: Option<Reply<PathBuf>>,
+}
+
 #[derive(Default)]
 pub(super) struct Images {
     mascot: Option<TextureHandle>,
-    pub busy: usize,
+    writes: HashMap<usize, VecDeque<Write>>,
     pub editor: Option<Editor>,
     pub text_paste: bool,
     textures: HashMap<PathBuf, (TextureHandle, u64)>,
@@ -39,6 +48,73 @@ pub(super) struct Images {
     failed: HashSet<PathBuf>,
 }
 impl Images {
+    pub fn busy(&self) -> bool {
+        !self.writes.is_empty()
+    }
+
+    pub fn saving(&self, session: usize) -> bool {
+        self.writes.contains_key(&session)
+    }
+
+    pub fn can_attach(&self, session: usize, draft: &Draft) -> bool {
+        let pending = self
+            .writes
+            .get(&session)
+            .map_or(0, |q| q.iter().filter(|w| w.edit.is_none()).count());
+        draft.images.len() + pending < 8
+    }
+
+    pub(super) fn reserve(&mut self, session: usize, edit: Option<(usize, PathBuf)>) -> usize {
+        let q = self.writes.entry(session).or_default();
+        let ticket = q.back().map_or(0, |w| w.ticket + 1);
+        q.push_back(Write {
+            ticket,
+            edit,
+            result: None,
+        });
+        ticket
+    }
+
+    pub(super) fn finish_write(
+        &mut self,
+        session: usize,
+        ticket: usize,
+        result: Reply<PathBuf>,
+        draft: &mut Draft,
+    ) -> Option<String> {
+        let q = self.writes.get_mut(&session)?;
+        q.iter_mut().find(|w| w.ticket == ticket)?.result = Some(result);
+        let mut error = None;
+        let images = &mut draft.images;
+        while q.front().is_some_and(|w| w.result.is_some()) {
+            let write = q.pop_front().unwrap();
+            match write.result.unwrap() {
+                Err(e) => error = Some(e),
+                Ok(path) => {
+                    if let Some((index, original)) = write.edit {
+                        // Removing another tile may have shifted this one. If the
+                        // edited tile itself was removed, do not resurrect it.
+                        let target = if images.get(index) == Some(&original) {
+                            Some(index)
+                        } else {
+                            images.iter().position(|p| p == &original)
+                        };
+                        if let Some(n) = target {
+                            images[n] = path;
+                        }
+                    } else if !images.contains(&path) {
+                        // media::store names normalized PNGs by content hash.
+                        images.push(path);
+                    }
+                }
+            }
+        }
+        if q.is_empty() {
+            self.writes.remove(&session);
+        }
+        error
+    }
+
     pub fn mascot(&mut self, ui: &mut Ui) {
         let texture = self.mascot.get_or_insert_with(|| {
             let png = image::load_from_memory(include_bytes!("../../assets/flick.png"))
@@ -414,20 +490,24 @@ fn tools(ui: &mut Ui, editor: &mut Editor, apply: &mut bool, close: &mut bool) {
 
 impl App {
     pub(super) fn attach(&mut self, ctx: &Context, path: Option<PathBuf>) {
-        if self.desk.session().draft.images.len() + self.paint.busy >= 8 {
+        if !self
+            .paint
+            .can_attach(self.desk.active, &self.desk.session().draft)
+        {
             self.notice = "Maximum of eight images per prompt.".into();
             return;
         }
         let index = self.desk.active;
         let dir = self.store.media.clone();
-        self.paint.busy += 1;
+        let ticket = self.paint.reserve(index, None);
         self.background(ctx, move || {
             let image = match path {
                 Some(p) => media::load(&p),
                 None => media::paste(),
             };
-            Message::Attached(
+            Message::ImageSaved(
                 index,
+                ticket,
                 image
                     .and_then(|img| media::store(&dir, img))
                     .map_err(|e| format!("{e:#}")),
@@ -621,12 +701,12 @@ impl App {
             let path = editor.path.clone();
             let strokes = std::mem::take(&mut editor.lines);
             let dir = self.store.media.clone();
-            self.paint.busy += 1;
+            let ticket = self.paint.reserve(session, Some((index, path.clone())));
             self.background(ctx, move || {
                 let result = media::load(&path).and_then(|original| {
                     media::store(&dir, Annotation { original, strokes }.render())
                 });
-                Message::Edited(session, index, path, result.map_err(|e| e.to_string()))
+                Message::ImageSaved(session, ticket, result.map_err(|e| e.to_string()))
             });
             close = true;
         }

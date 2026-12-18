@@ -8,34 +8,18 @@ use crate::browser_tools::Bridge;
 use browser::Browser;
 use egui::{Align, FontId, Layout, Rect, Sense, vec2};
 
-// Keep reply text literal. Only an explicit click opens a page, and code
-// samples and embedded credentials are never treated as navigation actions.
-pub(super) fn reply_links(text: &str) -> Vec<url::Url> {
-    let mut links = Vec::new();
-    if !text.contains("://") {
-        return links;
+// Validate the full target, including any query or fragment. The transcript
+// opens it only on an explicit click, never to fetch a preview.
+pub(super) fn reply_url(token: &str) -> Option<url::Url> {
+    if token.len() > 4096 || token.chars().any(char::is_control) {
+        return None;
     }
-    for token in text
-        .split("\x60\x60\x60")
-        .step_by(2)
-        .flat_map(|part| part.split(|c: char| c.is_whitespace() || "<>()[]\"'\x60".contains(c)))
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-        .take(15)
-    {
-        if token.len() <= 4096
-            && let Ok(url) = url::Url::parse(token.trim_end_matches(['.', ',', ';', ':']))
-            && url.has_host()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && !links.contains(&url)
-        {
-            links.push(url);
-            if links.len() == 5 {
-                break;
-            }
-        }
-    }
-    links
+    let url = url::Url::parse(token).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
 }
 
 #[derive(Default)]
@@ -81,20 +65,24 @@ pub(super) enum Launch {
 }
 enum Action {
     Activate(usize),
+    /// Close the pane's active tab, as Ctrl+W does.
     Close,
+    /// Close a tab from its own close mark, active or not.
+    CloseTab(usize),
     Add,
     Split,
     Replace(Launch, String),
     Hide,
 }
 impl Tool {
-    fn title(&self) -> (Icon, &str) {
+    // A new tab has no icon: a plus on a tab read as a button that adds one.
+    fn title(&self) -> (Option<Icon>, &str) {
         match &self.kind {
-            Kind::Launcher(_) => (Icon::Add, "New tab"),
-            Kind::Browser(b) => (Icon::Globe, b.title()),
-            Kind::Terminal(_) => (Icon::Terminal, "Terminal"),
-            Kind::Notes(_) => (Icon::File, "Notes"),
-            Kind::Chat(_) => (Icon::Chat, "Side chat"),
+            Kind::Launcher(_) => (None, "New tab"),
+            Kind::Browser(b) => (Some(Icon::Globe), b.title()),
+            Kind::Terminal(_) => (Some(Icon::Terminal), "Terminal"),
+            Kind::Notes(_) => (Some(Icon::File), "Notes"),
+            Kind::Chat(_) => (Some(Icon::Chat), "Side chat"),
         }
     }
     fn browser(&mut self) -> Option<&mut Browser> {
@@ -150,7 +138,8 @@ impl Dock {
             self.launch(Launch::Terminal);
         } else if self.open && (cfg!(target_os = "macos") || !terminal::focused(ctx)) {
             if ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::W)) {
-                self.close(self.selected);
+                let active = self.panes.get(self.selected).map_or(0, |p| p.active);
+                self.close(self.selected, active);
             } else if let Some(b) = self
                 .panes
                 .get_mut(self.selected)
@@ -208,11 +197,18 @@ impl Dock {
         }
         self.selected = pane;
     }
-    fn close(&mut self, pane: usize) {
+    fn close(&mut self, pane: usize, tab: usize) {
         let Some(p) = self.panes.get_mut(pane) else {
             return;
         };
-        p.tabs.remove(p.active);
+        if tab >= p.tabs.len() {
+            return;
+        }
+        p.tabs.remove(tab);
+        // Closing a tab to the left keeps the same tab active.
+        if tab < p.active {
+            p.active -= 1;
+        }
         p.active = p.active.min(p.tabs.len().saturating_sub(1));
         if p.tabs.is_empty() {
             self.panes.remove(pane);
@@ -271,7 +267,11 @@ impl Dock {
                 self.panes[n].active = i;
                 self.selected = n;
             }
-            Action::Close => self.close(n),
+            Action::Close => {
+                let active = self.panes.get(n).map_or(0, |p| p.active);
+                self.close(n, active);
+            }
+            Action::CloseTab(i) => self.close(n, i),
             Action::Add => self.create(app, ctx, n, Launch::New, String::new(), false),
             Action::Replace(what, v) => self.create(app, ctx, n, what, v, true),
             Action::Hide => self.toggle(),
@@ -409,10 +409,12 @@ impl Pane {
     fn header(&self, ui: &mut Ui, split: bool, n: usize, active_pane: bool) -> Option<Action> {
         let mut action = None;
         let available = ui.available_width();
+        // On Windows a focused terminal keeps Ctrl+W for its shell.
+        let close_key = active_pane && (cfg!(target_os = "macos") || !terminal::focused(ui.ctx()));
         chrome::strip(ui, |ui| {
-            let room = available - if n == 0 { 106. } else { 80. };
+            let room = available - if n == 0 { 81. } else { 55. };
             let count = self.tabs.len() as f32;
-            let width = (room / count).clamp(89., 174.);
+            let width = (room / count).clamp(100., 196.);
             egui::ScrollArea::horizontal()
                 .id_salt(("tabs", n))
                 .auto_shrink([false, true])
@@ -420,19 +422,35 @@ impl Pane {
                 .max_width(room)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
                         for (i, t) in self.tabs.iter().enumerate() {
                             let (icon, name) = t.title();
                             let selected = i == self.active;
-                            let resp = chrome::tab(
+                            let lead = if icon.is_some() { 61. } else { 43. };
+                            let hint = if selected {
+                                format!("Close tab · {}", shortcut("W"))
+                            } else {
+                                "Close tab".to_owned()
+                            };
+                            let id = ui.id().with(("side tab", t.id));
+                            let (resp, x) = chrome::tab(
                                 ui,
+                                id,
                                 icon,
-                                &chrome::short(name, ((width - 39.) / 7.5) as usize),
+                                &chrome::short(name, ((width - lead) / 7.5) as usize),
                                 selected,
                                 width,
-                            )
-                            .on_hover_text(name);
+                                Some(hint.as_str()),
+                            );
+                            let resp = resp.on_hover_text(name);
                             if resp.clicked() {
                                 action = Some(Action::Activate(i));
+                            }
+                            if let Some(x) = x {
+                                let x = x.panel_hint("W", selected && close_key);
+                                if x.clicked() || resp.middle_clicked() {
+                                    action = Some(Action::CloseTab(i));
+                                }
                             }
                             if selected {
                                 let key = ui.id().with("last-active");
@@ -475,21 +493,6 @@ impl Pane {
                 {
                     action = Some(Action::Add);
                 }
-                if Icon::Close
-                    .button(
-                        ui,
-                        25.,
-                        false,
-                        &format!("Close current tab · {}", shortcut("W")),
-                    )
-                    .panel_hint(
-                        "W",
-                        active_pane && (cfg!(target_os = "macos") || !terminal::focused(ui.ctx())),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::Close);
-                }
             });
         });
         action
@@ -504,7 +507,7 @@ fn append(app: &mut App, ctx: &Context, text: &str) {
         draft.push('\n');
     }
     draft.push_str(text);
-    app.focus_prompt = true;
+    chat::focus_end(ctx, app.desk.active);
     app.hide_chat = false;
     app.changed(ctx);
 }
@@ -563,7 +566,14 @@ impl App {
             .resizable(true)
             .width_range(330.0..=max)
             .default_width((room * 0.49).clamp(330., max))
-            .frame(Frame::new().fill(colors().surface))
+            .frame(side_frame(
+                colors().surface,
+                egui::Margin {
+                    left: 4,
+                    ..Default::default()
+                },
+            ))
+            .show_separator_line(false)
             .show(ctx, |ui| dock.draw(self, ctx, ui));
         dock.main_width = ctx.available_rect().width();
         self.dock = dock;

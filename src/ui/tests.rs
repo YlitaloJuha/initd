@@ -4,7 +4,9 @@ use super::*;
 #[cfg(unix)]
 mod background;
 mod chat_stacks;
+mod chat_transcript;
 mod commits;
+mod live_chat;
 mod preferences;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
@@ -212,7 +214,12 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
         Route::Single(Provider::Codex)
     );
     let out = click(&mut app, &ctx, size, label_pos(&out, "Done"));
-    label_pos(&out, "Queue");
+    // Ctrl+Enter is the only way to queue, so the composer has no Queue button.
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Queue")))
+    );
     let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
     let out = click(&mut app, &ctx, size, label_pos(&menu, "Duet"));
     assert_eq!(app.desk.session().order.route, Route::Duet);
@@ -257,7 +264,7 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
 #[test]
 fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
-    assert_eq!(colors().canvas, Color32::BLACK);
+    assert_eq!(colors().canvas, Color32::from_rgb(11, 12, 14));
     assert_eq!(
         language_tile("rs"),
         Some(("Rs", colors().icon_amber, "Rust"))
@@ -340,7 +347,7 @@ fn preview_marker_highlight_undo_discard_and_apply_preserve_the_source() -> Resu
         assert!(label_pos(&out, "Apply").y > mark.y);
         click(&mut app, &ctx, size, label_pos(&out, finish));
         let deadline = Instant::now() + Duration::from_secs(3);
-        while app.paint.busy > 0 {
+        while app.paint.busy() {
             app.messages(&ctx);
             assert!(Instant::now() < deadline, "Image save stalled");
             thread::sleep(Duration::from_millis(2));
@@ -627,6 +634,53 @@ fn commands_do_not_spend_a_turn() -> Result<()> {
 }
 
 #[test]
+fn clean_marks_the_break_and_only_dims_the_cleared_conversation() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.order.route = Route::Single(Provider::Codex);
+    s.threads[Provider::Codex as usize].id = Some("old".into());
+    s.history.push(Entry::output("Claude", "Still active"));
+    s.history.push(Entry::output("Codex", "Earlier reply"));
+    s.draft.text = "/clean".into();
+    app.submit(&ctx, false)?;
+    assert_eq!(app.desk.session().history.len(), 2);
+    app.dispatch(&ctx);
+    let s = app.desk.session_mut();
+    assert_eq!(s.history.len(), 3);
+    assert_eq!(s.history[2].cleared_route(), Some(s.order.route));
+    s.history.push(Entry::output("Codex", "Fresh reply"));
+    app.store.save(&mut app.desk)?;
+    drop(app);
+    let (store, desk) = Store::open(dir.path().join("store"))?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    app.explorer.entry(0).or_default();
+    for (i, size) in [[790, 570], [1360, 830]].into_iter().enumerate() {
+        render(&mut app, &ctx, size, i as f64);
+        let out = render(&mut app, &ctx, size, i as f64 + 0.1);
+        let cut = label_pos(&out, "~~  Codex context cleared  ~~");
+        assert!(label_pos(&out, "Earlier reply").y < cut.y);
+        assert!(cut.y < label_pos(&out, "Fresh reply").y);
+        let opacity = |text| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.galley.rows[0].visuals.mesh.vertices[0].color.a())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!((180..255).contains(&opacity("Earlier reply")));
+        assert_eq!(opacity("Still active"), 255);
+        assert_eq!(opacity("Fresh reply"), 255);
+    }
+    Ok(())
+}
+
+#[test]
 fn clear_and_typed_settings_need_no_terminal_or_provider() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let submit = |app: &mut App, text: &str| {
@@ -799,22 +853,73 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     let out = render(&mut app, &ctx, size, 0.5);
     let first = label_pos(&out, "First waiting prompt");
     assert!(label_pos(&out, "Second waiting prompt").y > first.y);
-    let row = out
+    // Each row reads at the chat's own text size, not a smaller caption.
+    let font = out
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.fill == colors().surface && r.rect.height() == 26. => {
+            egui::Shape::Text(t) if t.galley.text() == "First waiting prompt" => {
+                Some(t.galley.job.sections[0].format.font_id.size)
+            }
+            _ => None,
+        })
+        .expect("the first waiting prompt");
+    assert_eq!(font, app.desk.appearance.chat_size as f32);
+    let row = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == colors().surface && r.rect.contains(first) => {
                 Some(r.rect)
             }
             _ => None,
         })
+        .min_by(|a, b| a.height().total_cmp(&b.height()))
         .expect("a row for the first waiting prompt");
-    assert!(row.contains(first));
-    let remove = row.right_center() - egui::vec2(14., 0.);
-    click(&mut app, &ctx, size, remove);
+    assert!(row.height() >= 36.);
+    click(&mut app, &ctx, size, chrome::close_rect(row).center());
     let s = app.desk.session();
     assert_eq!(s.queue.len(), 1);
     assert_eq!(s.queue[0].draft.text, "Second\nwaiting prompt");
+    Ok(())
+}
+
+#[test]
+fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1240, 800];
+    let p = Provider::Claude;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.order.route = Route::Single(p);
+    s.queue.push_back(Pending {
+        order: s.order.clone(),
+        draft: Draft {
+            text: "Run the cart tests again".into(),
+            ..Default::default()
+        },
+    });
+    let job = Job::replay(s.order.route, working(p), Duration::from_secs(5), s, &ctx);
+    app.jobs.insert(0, job);
+    let shows = |out: &egui::FullOutput, caption: &str| {
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == caption))
+    };
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    assert!(shows(&out, "1 waiting"));
+    for caption in ["Pause", "Resume queue", "Start queue"] {
+        assert!(!shows(&out, caption), "{caption}");
+    }
+    // Stop, a failure or a restart holds the queue until the user goes on.
+    app.desk.session_mut().paused = true;
+    render(&mut app, &ctx, size, 0.2);
+    let out = render(&mut app, &ctx, size, 0.3);
+    assert!(!shows(&out, "Pause"));
+    click(&mut app, &ctx, size, label_pos(&out, "Resume queue"));
+    let s = app.desk.session();
+    assert!(!s.paused && s.queue.len() == 1);
     Ok(())
 }
 
@@ -868,26 +973,40 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         s.folders = vec![dir.path().to_owned()];
         s.order.route = route;
         let age = Duration::from_secs(72);
+        let mut prompt = Entry::output(format!("You · {}", p.name()), "Check cart totals");
+        prompt.input = true;
+        s.history.push(prompt);
         let job = Job::replay(route, working(p), age, s, &ctx);
         app.jobs.insert(0, job);
         render(&mut app, &ctx, size, 0.);
         let out = render(&mut app, &ctx, size, 0.1);
         let at = |out: &egui::FullOutput, text: &str| label_pos(out, text).y;
+        // The current action stays visible. Open its details to see tool output.
+        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Ran the cart tests" || t.galley.text().contains("last activity"))));
+        let out = click(&mut app, &ctx, size, label_pos(&out, "1 failed"));
         let ran = label_pos(&out, "Ran the cart tests");
-        assert!(at(&out, "4 steps") < at(&out, "Read cart.rs"));
         assert!(at(&out, "Read cart.rs") < at(&out, "Edited cart.rs"));
         assert!(at(&out, "Edited cart.rs") < ran.y);
-        // What it is doing now comes last, and the clock shows it is alive.
+        // The clock shares a single line with the current action and errors.
         assert!(at(&out, "Edited tests.rs") < at(&out, "Requesting the next response"));
-        assert!(out.shapes.iter().any(|s| matches!(
-            &s.shape,
-            egui::Shape::Text(t) if t.galley.text().starts_with("Working 1m 1")
-                && t.galley.text().ends_with("last activity just now")
-        )));
+        let clock = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().starts_with("1m 1") && t.galley.text().ends_with('s') =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .expect("No clock for the running turn");
+        assert!((at(&out, "Requesting the next response") - at(&out, "1 failed")).abs() < 2.);
+        assert_eq!(clock.galley.job.sections[0].format.font_id.size, 12.);
 
         // A step opens to what it ran and what came back.
         click(&mut app, &ctx, size, ran);
-        let out = render(&mut app, &ctx, size, 0.4);
+        let out = render(&mut app, &ctx, size, 0.75);
         let ran = at(&out, "cargo test cart");
         assert!(at(&out, "Edited cart.rs") < ran && ran < at(&out, "Edited tests.rs"));
         assert!(out.shapes.iter().any(|s| matches!(
@@ -902,13 +1021,66 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         assert!(work.secs >= 72);
         assert_eq!(work.steps.len(), 4);
         assert_eq!(work.steps[2], (true, "Ran the cart tests".to_owned()));
-        render(&mut app, &ctx, size, 0.5);
-        let out = render(&mut app, &ctx, size, 0.6);
-        label_pos(&out, &format!("Worked for {}", model::span(work.secs)));
-        click(&mut app, &ctx, size, label_pos(&out, "4 steps"));
-        let out = render(&mut app, &ctx, size, 1.2);
+        render(&mut app, &ctx, size, 0.8);
+        let out = render(&mut app, &ctx, size, 0.9);
+        label_pos(&out, "1 failed");
+        let summary = format!("4 steps · {}", model::span(work.secs));
+        let out = click(&mut app, &ctx, size, label_pos(&out, &summary));
         label_pos(&out, "Edited tests.rs");
     }
+    Ok(())
+}
+
+#[test]
+fn the_send_button_stops_a_running_turn() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let p = Provider::Claude;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.order.route = Route::Single(p);
+    let job = Job::replay(s.order.route, working(p), Duration::from_secs(5), s, &ctx);
+    app.jobs.insert(0, job);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    // The status line keeps no Stop of its own.
+    assert!(!out.shapes.iter().any(|s| matches!(
+        &s.shape,
+        egui::Shape::Text(t) if t.galley.text() == "Stop"
+    )));
+    let square = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.fill == Color32::WHITE && (r.rect.width() - 10.).abs() < 0.01 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("No stop square on the send button");
+    assert!(!app.jobs[&0].stopping());
+    click(&mut app, &ctx, size, square);
+    assert!(app.jobs[&0].stopping());
+    Ok(())
+}
+
+#[test]
+fn a_notice_floats_above_the_composer_without_moving_it() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1240, 800];
+    app.desk.session_mut().folders = vec![dir.path().to_owned()];
+    app.sidebar = false;
+    let hint = "Ask anything. @ files, / skills and commands";
+    render(&mut app, &ctx, size, 0.);
+    let before = label_pos(&render(&mut app, &ctx, size, 0.1), hint);
+    app.notice = "A turn is running. Press Ctrl+Enter to queue this prompt.".into();
+    // The popover measures itself on its first frame.
+    render(&mut app, &ctx, size, 0.2);
+    let out = render(&mut app, &ctx, size, 0.3);
+    assert_eq!(label_pos(&out, hint), before);
+    assert!(label_pos(&out, &app.notice).y < before.y);
     Ok(())
 }
 
@@ -1250,7 +1422,12 @@ fn previews() -> Result<()> {
             } else {
                 egui::Modifiers::NONE
             };
-            let out = frame_at_scale(app, &ctx, size, time, vec![], scale, modifiers);
+            let events = if name == "polish-hover" {
+                vec![egui::Event::PointerMoved(egui::pos2(300., 465.))]
+            } else {
+                vec![]
+            };
+            let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
             for (id, delta) in out.textures_delta.set {
                 let ImageData::Color(img) = delta.image;
                 if let Some([x, y]) = delta.pos {
@@ -1314,6 +1491,38 @@ fn previews() -> Result<()> {
         return Ok(());
     }
     draw(&mut app, "welcome", [1100, 720])?;
+    if std::env::var_os("INITD_CHAT_PREVIEW").is_some() {
+        use crate::provider::{Signal, StepUpdate};
+        chat_transcript::example(&mut app, dir.path());
+        let s = app.desk.session_mut();
+        let p = Provider::Claude;
+        s.order.route = Route::Single(p);
+        let mut ask = Entry::output("You · Claude", "Run the full cart test suite too.");
+        ask.input = true;
+        s.history.push(ask);
+        let step = Signal::Step(StepUpdate {
+            id: "cart".into(),
+            doing: "Running cart tests".into(),
+            done: "Ran cart tests".into(),
+            detail: "cargo test cart".into(),
+            result: None,
+        });
+        let job = Job::replay(
+            s.order.route,
+            vec![(p, step)],
+            Duration::from_secs(12),
+            s,
+            &ctx,
+        );
+        app.jobs.insert(0, job);
+        draw(&mut app, "polish", [1130, 890])?;
+        draw(&mut app, "polish-small", [790, 570])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut app, "polish-light", [1130, 890])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Dark;
+        draw(&mut app, "polish-hover", [1130, 890])?;
+        return Ok(());
+    }
     if std::env::var_os("INITD_COMPOSER_PREVIEW").is_some() {
         let size = [1240, 800];
         app.sidebar = false;
@@ -1580,6 +1789,7 @@ fn previews() -> Result<()> {
                 (false, "Edited cart.rs".into()),
                 (false, "Ran the cart tests".into()),
             ],
+            ..Default::default()
         });
         let mut ask = Entry::output("You  ·  Claude", "Cover the boundary in the cart tests.");
         ask.input = true;
