@@ -22,6 +22,9 @@ pub const RETENTION: i64 = 90 * 86_400;
 #[derive(Default)]
 pub struct Imported {
     pub rows: Vec<Record>,
+    /// The transcript session of each row, numbered in order of discovery.
+    pub sessions: Vec<u32>,
+    names: HashMap<String, u32>,
     pub skipped: usize,
     pub scanned: usize,
     pub limited: bool,
@@ -475,8 +478,17 @@ fn read_file(
                 result.rows[i] = row;
             }
         } else {
+            // Live and archived copies of one session share its ID.
+            let name = match p {
+                Provider::Claude => identifier(&v["sessionId"]).map(str::to_owned),
+                Provider::Codex => Some(rollout.session.clone()).filter(|s| !s.is_empty()),
+            }
+            .unwrap_or_else(|| format!("file {}", result.scanned));
+            let next = result.names.len() as u32;
+            let session = *result.names.entry(name).or_insert(next);
             seen.insert(id, result.rows.len());
             result.rows.push(row);
+            result.sessions.push(session);
         }
         if result.rows.len() >= MAX_RECORDS {
             result.limited = true;
@@ -523,6 +535,8 @@ mod tests {
             (2, 3, 1)
         );
         assert!(result.rows.iter().all(|r| r.fast));
+        // The live rollout and its archive are one session.
+        assert_eq!(result.sessions, [0, 0]);
         assert_eq!(
             result
                 .rows
@@ -642,6 +656,7 @@ mod tests {
         assert_eq!(history.rows.len(), 1);
         assert_eq!(history.rows[0].charges[0].tokens.unwrap().total(), 47);
         assert!(!serde_json::to_string(&history.rows)?.contains("private sample"));
+        assert_eq!(history.sessions, [0]);
         let header = |id: &str| json!({"type":"session_meta","payload":{"id":id}}).to_string();
         let token = |n| {
             json!({"type":"event_msg","timestamp":ts,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":n,"output_tokens":5,"cached_input_tokens":3}}}}).to_string()

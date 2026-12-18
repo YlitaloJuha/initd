@@ -34,6 +34,10 @@ pub(super) struct Colors {
     pub icon_neutral: Color32,
     /// Claude's own brand orange. OpenAI's mark is monochrome and uses `fg`.
     pub claude: Color32,
+    /// Usage series: a warm clay for Claude and a neutral grey for Codex,
+    /// matched in weight so neither provider dominates a chart.
+    pub usage_claude: Color32,
+    pub usage_codex: Color32,
 }
 const DARK: Colors = Colors {
     light: false,
@@ -65,6 +69,8 @@ const DARK: Colors = Colors {
     icon_slate: Color32::from_rgb(141, 163, 176),
     icon_neutral: Color32::from_rgb(140, 140, 140),
     claude: Color32::from_rgb(217, 119, 87),
+    usage_claude: Color32::from_rgb(226, 138, 106),
+    usage_codex: Color32::from_rgb(190, 193, 200),
 };
 const LIGHT: Colors = Colors {
     light: true,
@@ -96,6 +102,8 @@ const LIGHT: Colors = Colors {
     icon_slate: Color32::from_rgb(65, 94, 113),
     icon_neutral: Color32::from_rgb(94, 98, 106),
     claude: Color32::from_rgb(217, 119, 87),
+    usage_claude: Color32::from_rgb(201, 98, 64),
+    usage_codex: Color32::from_rgb(82, 86, 94),
 };
 
 // A render pass uses one palette across egui widgets and custom painters.
@@ -266,6 +274,17 @@ pub(super) fn theme_at(index: usize, custom: &[ThemePair]) -> ThemePair {
 pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let lerp = |x: u8, y: u8| (x as f32 * (1. - t) + y as f32 * t).round() as u8;
     Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
+}
+/// A provider's series colour in usage charts, bars and dots.
+pub(super) fn provider_ink(p: Provider) -> Color32 {
+    match p {
+        Provider::Claude => colors().usage_claude,
+        Provider::Codex => colors().usage_codex,
+    }
+}
+/// Text ink blended into the dialog fill, for the grey steps of stacked bars.
+pub(super) fn ink(share: f32) -> Color32 {
+    mix(colors().bar, colors().fg, share)
 }
 
 pub(super) fn apply(ctx: &Context, prefs: &Appearance, custom: &[ThemePair]) {

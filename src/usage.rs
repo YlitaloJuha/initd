@@ -109,6 +109,82 @@ pub struct Window {
     pub reset: Option<i64>,
     pub seen: i64,
     pub state: String,
+    /// Length of the window in minutes, when the provider names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<i64>,
+}
+
+/// How spending compares with the share of the window that has passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    Ahead,
+    On,
+    Under,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Countdown {
+    Passed,
+    Soon,
+    In(i64),
+}
+
+impl Window {
+    /// Whole percent left, as the provider reported it.
+    pub fn remaining(&self) -> Option<f64> {
+        self.used.map(|n| (100. - n.clamp(0., 100.)).round())
+    }
+    /// Share of the window already elapsed, between 0 and 1.
+    pub fn elapsed(&self, now: i64) -> Option<f64> {
+        let length = self.minutes.filter(|m| *m > 0)? * 60;
+        let left = self.reset? - now;
+        Some(((length - left) as f64 / length as f64).clamp(0., 1.))
+    }
+    /// Where even spending would leave the remaining share right now.
+    pub fn pace_mark(&self, now: i64) -> Option<f64> {
+        self.elapsed(now).map(|e| ((1. - e) * 100.).round())
+    }
+    /// More than five points either side of even spending is ahead or under.
+    pub fn pace(&self, now: i64) -> Option<Pace> {
+        let gap = self.used? - self.elapsed(now)? * 100.;
+        Some(if gap > 5. {
+            Pace::Ahead
+        } else if gap < -5. {
+            Pace::Under
+        } else {
+            Pace::On
+        })
+    }
+    pub fn countdown(&self, now: i64) -> Option<Countdown> {
+        let left = self.reset? - now;
+        Some(match left {
+            ..=0 => Countdown::Passed,
+            1..60 => Countdown::Soon,
+            _ => Countdown::In(left),
+        })
+    }
+    /// The label without a leading provider name, which the heading already shows.
+    pub fn title(&self, p: Provider) -> &str {
+        self.label
+            .strip_prefix(p.name())
+            .and_then(|rest| rest.strip_prefix(" · "))
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(&self.label)
+    }
+}
+
+/// Days and hours, hours and minutes, or minutes. Time left under a minute
+/// still reads as a minute.
+pub fn duration(seconds: i64) -> String {
+    let s = seconds.max(0);
+    let (days, hours, minutes) = (s / 86400, s % 86400 / 3600, s % 3600 / 60);
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else {
+        format!("{}m", if s > 0 { minutes.max(1) } else { 0 })
+    }
 }
 
 pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
@@ -121,7 +197,8 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
         .filter_map(|key| {
             let v = &snapshot[key];
             let used = v["usedPercent"].as_f64()?;
-            let window = match v["windowDurationMins"].as_i64() {
+            let minutes = v["windowDurationMins"].as_i64();
+            let window = match minutes {
                 Some(10080) => "Weekly".to_owned(),
                 Some(m) if m % 1440 == 0 => format!("{} days", m / 1440),
                 Some(m) if m % 60 == 0 => format!("{} h", m / 60),
@@ -134,6 +211,7 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
                 reset: v["resetsAt"].as_i64(),
                 seen: now,
                 state: String::new(),
+                minutes,
             })
         })
         .collect()
@@ -146,12 +224,21 @@ pub fn claude_windows(v: &Value, now: i64) -> Vec<Window> {
             "seven_day" => "Weekly".into(),
             _ => kind.replace('_', " "),
         };
+        // The window's kind names its length; other kinds have no clock.
+        let minutes = if kind == "five_hour" {
+            Some(300)
+        } else if kind.starts_with("seven_day") {
+            Some(10080)
+        } else {
+            None
+        };
         windows.push(Window {
             label,
             used: v["utilization"].as_f64().map(|n| 100. * n),
             state: v["status"].as_str().unwrap_or("").replace('_', " "),
             reset: v["resetsAt"].as_i64(),
             seen: now,
+            minutes,
         });
     }
     windows
@@ -449,5 +536,84 @@ mod tests {
         );
         assert_eq!(claude[0].used, Some(45.));
         assert_eq!(claude[0].reset, Some(90));
+    }
+    #[test]
+    fn window_lengths_come_from_the_provider_report() {
+        let codex = codex_windows(
+            &json!({"primary":{"usedPercent":10,"windowDurationMins":300},"secondary":{"usedPercent":40}}),
+            0,
+        );
+        assert_eq!(codex[0].minutes, Some(300));
+        assert_eq!(codex[1].minutes, None);
+        let length =
+            |kind| claude_windows(&json!({"rateLimitType":kind,"utilization":0.1}), 0)[0].minutes;
+        assert_eq!(length("five_hour"), Some(300));
+        assert_eq!(length("seven_day"), Some(10080));
+        assert_eq!(length("seven_day_opus"), Some(10080));
+        assert_eq!(length("overage"), None);
+        let saved: Window = serde_json::from_value(json!({
+            "label":"5 h","used":20.0,"reset":100,"seen":1,"state":""
+        }))
+        .unwrap();
+        assert_eq!(saved.minutes, None);
+    }
+    #[test]
+    fn remaining_pace_and_marker_follow_the_elapsed_window() {
+        let hour = 3600;
+        let window = |used: f64| Window {
+            label: "5 h".into(),
+            used: Some(used),
+            reset: Some(10 * hour),
+            minutes: Some(300),
+            ..Default::default()
+        };
+        // Two of five hours have passed: even spending has used 40%.
+        let now = 7 * hour;
+        assert_eq!(window(40.).elapsed(now), Some(0.4));
+        assert_eq!(window(40.).pace_mark(now), Some(60.));
+        assert_eq!(window(40.).pace(now), Some(Pace::On));
+        assert_eq!(window(45.).pace(now), Some(Pace::On));
+        assert_eq!(window(46.).pace(now), Some(Pace::Ahead));
+        assert_eq!(window(34.).pace(now), Some(Pace::Under));
+        assert_eq!(window(47.4).remaining(), Some(53.));
+        assert_eq!(window(130.).remaining(), Some(0.));
+        let unclocked = Window {
+            minutes: None,
+            ..window(40.)
+        };
+        assert_eq!(unclocked.pace(now), None);
+        assert_eq!(unclocked.pace_mark(now), None);
+        // A reading from before the window began never reports negative time.
+        assert_eq!(window(0.).elapsed(0), Some(0.));
+        assert_eq!(window(0.).elapsed(11 * hour), Some(1.));
+    }
+    #[test]
+    fn reset_countdown_reads_in_days_hours_or_minutes() {
+        let at = |reset| Window {
+            reset: Some(reset),
+            ..Default::default()
+        };
+        assert_eq!(at(100).countdown(100), Some(Countdown::Passed));
+        assert_eq!(at(130).countdown(100), Some(Countdown::Soon));
+        assert_eq!(at(400).countdown(100), Some(Countdown::In(300)));
+        assert_eq!(Window::default().countdown(100), None);
+        assert_eq!(duration(4 * 86400 + 17 * 3600 + 59 * 60), "4d 17h");
+        assert_eq!(duration(3 * 3600 + 52 * 60 + 10), "3h 52m");
+        assert_eq!(duration(12 * 60 + 5), "12m");
+        assert_eq!(duration(20), "1m");
+        assert_eq!(duration(0), "0m");
+    }
+    #[test]
+    fn limit_titles_drop_the_provider_name_shown_in_the_heading() {
+        let named = |label: &str| Window {
+            label: label.into(),
+            ..Default::default()
+        };
+        assert_eq!(named("Codex · Weekly").title(Provider::Codex), "Weekly");
+        assert_eq!(named("Weekly").title(Provider::Claude), "Weekly");
+        assert_eq!(
+            named("GPT-Spark · 5 h").title(Provider::Codex),
+            "GPT-Spark · 5 h"
+        );
     }
 }

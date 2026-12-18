@@ -26,16 +26,24 @@ impl App {
             .frame(Frame::popup(ctx.style().as_ref()).inner_margin(16))
             .show(ctx, |ui| {
                 let wide = matches!(dialog, Dialog::Stats | Dialog::Commit);
-                ui.set_width((ctx.content_rect().width() - 80.).min(if wide {
+                let usage = dialog == Dialog::Stats;
+                ui.set_width((ctx.content_rect().width() - 80.).min(if usage {
+                    1080.
+                } else if wide {
                     875.
                 } else {
                     590.
                 }));
                 let room = ctx.content_rect().height() - 110.;
                 if wide {
-                    ui.set_height(room.min(580.));
+                    ui.set_height(room.min(if usage { 780. } else { 580. }));
                 } else {
                     ui.set_max_height(room);
+                }
+                if usage {
+                    // Usage draws its own breadcrumb header with a close button.
+                    self.dialog_content(ui, ctx, &dialog);
+                    return;
                 }
                 ui.horizontal(|ui| {
                     ui.label(title(name));

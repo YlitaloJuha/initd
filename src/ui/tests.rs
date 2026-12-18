@@ -456,7 +456,15 @@ fn usage_tabs_and_frame_stay_in_place() -> Result<()> {
         render(&mut app, &ctx, size, t);
         let mut out = render(&mut app, &ctx, size, t + 0.1);
         let anchors = |frame: &egui::FullOutput| {
-            ["Usage", "Close", "Cost", "Limits", "Local history"].map(|s| label_pos(frame, s))
+            [
+                "Usage",
+                "All providers",
+                "Cost",
+                "Tokens",
+                "Limits",
+                "Local history",
+            ]
+            .map(|s| label_pos(frame, s))
         };
         let origin = anchors(&out);
         for (caption, section) in [
@@ -468,8 +476,8 @@ fn usage_tabs_and_frame_stay_in_place() -> Result<()> {
             out = click(&mut app, &ctx, size, label_pos(&out, caption));
             assert!(app.stats.section == section, "{caption}");
             assert_eq!(anchors(&out), origin, "moved on {caption} at {size:?}");
-            let width = (size[0] as f32 - 80.).min(875.);
-            let height = (size[1] as f32 - 110.).min(580.);
+            let width = (size[0] as f32 - 80.).min(1080.);
+            let height = (size[1] as f32 - 110.).min(780.);
             let frame = ctx
                 .memory(|m| m.area_rect(egui::Id::new(("dialog", "Usage"))))
                 .expect("usage area");
@@ -1870,16 +1878,16 @@ fn previews() -> Result<()> {
                         failed: false,
                         fast: n == 3,
                         charges: vec![crate::usage::Charge {
-                            model: if p == Provider::Claude {
-                                "claude-sonnet-5-5"
-                            } else {
-                                "gpt-6.3-astra"
+                            model: match (p, n % 3) {
+                                (Provider::Claude, 0) => "claude-opus-5-5",
+                                (Provider::Claude, _) => "claude-sonnet-5-5",
+                                (Provider::Codex, _) => "gpt-6.3-astra",
                             }
                             .into(),
                             tokens: Some(crate::usage::Tokens {
                                 input: 12750,
-                                read: 31000,
-                                write: 0,
+                                read: 31000 * (1 + (day as u64 * 7 + n as u64) % 5),
+                                write: if p == Provider::Claude { 1800 } else { 0 },
                                 output: 3960,
                                 reasoning: 300,
                             }),
@@ -1895,19 +1903,27 @@ fn previews() -> Result<()> {
     }
     app.dialog = Dialog::Stats;
     draw(&mut app, "usage", [1180, 800])?;
+    draw(&mut app, "usage-small", [790, 570])?;
     app.stats.section = stats::Section::Cost;
     draw(&mut app, "cost", [920, 765])?;
+    draw(&mut app, "cost-large", [1440, 1000])?;
     app.stats.section = stats::Section::Limits;
     for p in BOTH {
-        app.desk.session_mut().ledger.limits[p as usize] = vec![crate::usage::Window {
-            label: "5 h".into(),
-            used: Some(21. + p as usize as f64 * 30.),
-            reset: Some(now + 6350),
+        let window = |label: &str, used: f64, minutes: i64, reset: i64| crate::usage::Window {
+            label: label.into(),
+            used: Some(used),
+            reset: Some(now + reset),
             seen: now,
             state: "".into(),
-        }];
+            minutes: Some(minutes),
+        };
+        app.desk.session_mut().ledger.limits[p as usize] = vec![
+            window("5 h", 21. + p as usize as f64 * 30., 300, 6350),
+            window("Weekly", 70. - p as usize as f64 * 55., 10080, 61_000),
+        ];
     }
     draw(&mut app, "limits", [800, 580])?;
+    draw(&mut app, "limits-large", [1440, 1000])?;
     app.dialog = Dialog::None;
     app.desk.session_mut().draft.text.clear();
     app.hide_editor = true;

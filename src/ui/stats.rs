@@ -1,11 +1,18 @@
+use super::art::named;
+use super::chrome::tinted;
 use super::*;
 use crate::store::Desk;
 use crate::usage::{
-    self, Window, history,
+    self, Countdown, Pace, Window, history,
     prices::{self, Rate},
-    summary::{Filter, Report, Sum},
+    summary::{
+        self, Filter, Metric, Origin, Report, Segment, Sum, compact, cost_segments, percent,
+        speed_segments, token_segments, usd,
+    },
 };
-use eframe::egui::{Align2, FontId, Rect, Sense, vec2};
+use eframe::egui::{
+    Align, Align2, CornerRadius, FontId, Layout, Pos2, Rect, Response, Sense, Shape, pos2, vec2,
+};
 
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Section {
@@ -14,6 +21,13 @@ pub(super) enum Section {
     Cost,
     Limits,
     History,
+}
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+enum Breakdown {
+    #[default]
+    Model,
+    Day,
+    Session,
 }
 #[derive(Default)]
 struct Source {
@@ -25,6 +39,7 @@ struct Source {
 pub(super) struct View {
     pub section: Section,
     filter: Filter,
+    breakdown: Breakdown,
     sources: [Source; 2],
     quota_busy: bool,
     quota_error: String,
@@ -59,7 +74,8 @@ impl View {
     }
 
     fn report(&mut self, desk: &Desk) -> &Report {
-        let now = Local::now().timestamp();
+        let local = Local::now();
+        let now = local.timestamp();
         let size = desk
             .sessions
             .iter()
@@ -70,20 +86,22 @@ impl View {
                 *minute != now / 60 || *n != size || r.filter != self.filter
             })
         {
-            let mut r = Report::new(self.filter, now);
+            let offset = local.offset().local_minus_utc() as i64;
+            let end = summary::period_end(now, self.filter.days, offset);
+            let mut r = Report::new(self.filter, end);
             for (index, s) in desk.sessions.iter().enumerate() {
                 if self.filter.current && desk.active != index {
                     continue;
                 }
                 for row in s.ledger.records.iter().rev() {
-                    r.session_row(&desk.prices, row, index);
+                    r.add(&desk.prices, row, Origin::Session(index));
                 }
             }
             if !self.filter.current {
-                for src in &self.sources {
-                    if let Some(data) = &src.imported {
-                        for row in &data.rows {
-                            r.add(&desk.prices, row, true);
+                for p in BOTH {
+                    if let Some(data) = &self.sources[p as usize].imported {
+                        for (row, &session) in data.rows.iter().zip(&data.sessions) {
+                            r.add(&desk.prices, row, Origin::Imported(p, session));
                         }
                     }
                 }
@@ -93,7 +111,20 @@ impl View {
         }
         &self.cached.as_ref().unwrap().2
     }
+    fn metric(&self) -> Metric {
+        if self.section == Section::Cost {
+            Metric::Cost
+        } else {
+            Metric::Tokens
+        }
+    }
 }
+
+enum Action {
+    Close,
+    Refresh,
+}
+
 impl App {
     pub(super) fn usage(&mut self, ui: &mut Ui, ctx: &Context) {
         let view = &mut self.stats;
@@ -120,95 +151,148 @@ impl App {
                 }
             });
         }
-        ui.horizontal_wrapped(|ui| {
-            for (s, name) in [
-                (Section::Tokens, "Tokens"),
-                (Section::Cost, "Cost"),
-                (Section::Limits, "Limits"),
-                (Section::History, "Local history"),
-            ] {
-                ui.selectable_value(&mut view.section, s, name);
-            }
-            if matches!(view.section, Section::Tokens | Section::Cost) {
-                ui.separator();
-                for (days, name) in [(1, "24h"), (7, "7d"), (30, "30d"), (90, "90d")] {
-                    ui.selectable_value(&mut view.filter.days, days, name);
-                }
-            }
-        });
+        match self.usage_header(ui) {
+            Some(Action::Close) => self.dialog = Dialog::None,
+            Some(Action::Refresh) => self.usage_refresh(ctx),
+            None => {}
+        }
         ui.separator();
-        // Keep the tabs anchored and let each report remember its own scroll offset.
-        ScrollArea::both()
+        // Keep the header anchored and let each report remember its own scroll offset.
+        ScrollArea::vertical()
             .id_salt(("usage report", self.stats.section as u8))
             .auto_shrink([false, false])
-            .show(ui, |ui| self.usage_report(ui, ctx));
+            .show(ui, |ui| {
+                let full = ui.available_width();
+                let width = full.min(960.);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(((full - width) / 2.).max(0.));
+                    ui.vertical(|ui| {
+                        ui.set_width(width - 4.);
+                        ui.add_space(14.);
+                        self.usage_report(ui, ctx);
+                        ui.add_space(18.);
+                    });
+                });
+            });
+    }
+
+    fn codex_ready(&self) -> bool {
+        !self.stats.quota_busy && self.setup.info[1].signed_in && !self.setup.updating[1]
+    }
+
+    /// The breadcrumb and filters on the left; period, view, refresh and
+    /// close on the right, so switching views never moves them.
+    fn usage_header(&mut self, ui: &mut Ui) -> Option<Action> {
+        let mut action = None;
+        let limits = self.stats.section == Section::Limits;
+        let (refreshable, hint) = match self.stats.section {
+            Section::Limits => (
+                self.codex_ready(),
+                if self.stats.quota_busy {
+                    "Checking Codex limits…"
+                } else {
+                    "Refresh limits · asks the signed-in Codex CLI for a quota snapshot, no model turn"
+                },
+            ),
+            Section::History => (false, "Refresh usage"),
+            _ => (true, "Refresh usage"),
+        };
+        let narrow = ui.available_width() < 900.;
+        let view = &mut self.stats;
+        ui.horizontal(|ui| {
+            ui.set_height(32.);
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.add(
+                egui::Label::new(RichText::new("Usage").size(14.).color(colors().muted))
+                    .selectable(false),
+            );
+            slash(ui);
+            provider_menu(ui, &mut view.filter.provider);
+            if matches!(view.section, Section::Tokens | Section::Cost) {
+                slash(ui);
+                scope_menu(ui, &mut view.filter);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.;
+                if Icon::Close.button(ui, 26., false, "Close").clicked() {
+                    action = Some(Action::Close);
+                }
+                let refresh = ui
+                    .add_enabled_ui(refreshable, |ui| Icon::Refresh.button(ui, 26., false, hint))
+                    .inner;
+                if refresh.clicked() {
+                    action = Some(Action::Refresh);
+                }
+                segmented(
+                    ui,
+                    &mut view.section,
+                    &[
+                        (Section::Cost, "Cost", "Cost (C)".into()),
+                        (Section::Tokens, "Tokens", "Tokens (T)".into()),
+                        (Section::Limits, "Limits", "Limits (L)".into()),
+                        (
+                            Section::History,
+                            "Local history",
+                            "Include other CLI sessions on this computer".into(),
+                        ),
+                    ],
+                );
+                if !limits && view.section != Section::History {
+                    let periods = [
+                        (1, "Past 24h", shortcut("Shift+1")),
+                        (7, "7 days", shortcut("Shift+2")),
+                        (30, "30 days", shortcut("Shift+3")),
+                        (90, "90 days", shortcut("Shift+4")),
+                    ];
+                    if narrow {
+                        let current = periods
+                            .iter()
+                            .find(|p| p.0 == view.filter.days)
+                            .map_or("7 days", |p| p.1);
+                        ComboBox::from_id_salt("usage period")
+                            .width(86.)
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                for (days, name, keys) in &periods {
+                                    ui.selectable_value(&mut view.filter.days, *days, *name)
+                                        .on_hover_text(keys);
+                                }
+                            });
+                    } else {
+                        segmented(ui, &mut view.filter.days, &periods);
+                    }
+                }
+            });
+        });
+        action
+    }
+
+    fn usage_refresh(&mut self, ctx: &Context) {
+        if self.stats.section != Section::Limits {
+            self.stats.cached = None;
+            return;
+        }
+        if !self.codex_ready() {
+            return;
+        }
+        self.stats.quota_busy = true;
+        let exe = self.setup.info[1].exe.clone();
+        self.background(ctx, move || {
+            Message::Quota(provider::codex::limits(&exe).map_err(|e| format!("{e:#}")))
+        });
     }
 
     fn usage_report(&mut self, ui: &mut Ui, ctx: &Context) {
         match self.stats.section {
-            Section::Limits => {
-                self.limits(ui, ctx);
-                return;
-            }
-            Section::History => {
-                self.import_settings(ui, ctx);
-                return;
-            }
+            Section::Limits => return self.limits(ui, ctx),
+            Section::History => return self.import_settings(ui, ctx),
             _ => {}
         }
-        let view = &mut self.stats;
-        let f = &mut view.filter;
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut f.provider, None, "Both providers");
-            for p in BOTH {
-                ui.selectable_value(&mut f.provider, Some(p), p.name());
-            }
-            ui.separator();
-            ui.checkbox(&mut f.current, "Current session");
-            ComboBox::from_id_salt("usage speed")
-                .width(98.)
-                .selected_text(match f.fast {
-                    None => "Any speed",
-                    Some(true) => "Fast",
-                    Some(false) => "Standard",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut f.fast, None, "Any speed");
-                    ui.selectable_value(&mut f.fast, Some(false), "Standard");
-                    ui.selectable_value(&mut f.fast, Some(true), "Fast");
-                });
-        });
-        let cost = view.section == Section::Cost;
-        if cost {
-            ui.label(label("Estimated API value in USD. Subscription billing may differ. Models without a rate or a reported cost stay unpriced."));
-        }
-        ui.add_space(6.);
-        let report = view.report(&self.desk);
-        let item = overview(ui, report, cost);
-        if !report.filter.current && !report.sessions.is_empty() {
-            egui::CollapsingHeader::new("By session").show(ui, |ui| {
-                let mut sessions = report.sessions.iter().collect::<Vec<_>>();
-                sessions.sort_by(|a, b| amount(b.1, cost).total_cmp(&amount(a.1, cost)));
-                for (&i, sum) in sessions {
-                    let s = &self.desk.sessions[i];
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(s.name()).on_hover_text(
-                            s.folders
-                                .iter()
-                                .map(|d| d.display().to_string())
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                        );
-                        ui.label(label(format!(
-                            "{} turns    ·    {} tokens    ·    {}",
-                            number(sum.requests),
-                            value(sum, false),
-                            value(sum, true)
-                        )));
-                    });
-                }
-            });
-        }
+        let metric = self.stats.metric();
+        let mut breakdown = self.stats.breakdown;
+        let report = self.stats.report(&self.desk);
+        let item = overview(ui, report, metric, &mut breakdown, &self.desk);
+        self.stats.breakdown = breakdown;
         if let Some((p, name)) = item {
             let rate = self.desk.prices[p as usize]
                 .get(&name)
@@ -217,59 +301,70 @@ impl App {
                 .unwrap_or_default();
             self.stats.editing = Some((p, name, rate));
         }
-        if cost {
+        if metric == Metric::Cost {
             self.price_editor(ui, ctx);
         }
     }
 
     fn price_editor(&mut self, ui: &mut Ui, ctx: &Context) {
         if let Some((p, name, mut rate)) = self.stats.editing.clone() {
-            ui.separator();
-            ui.label(title(format!("{} · {name}", p.name())));
-            ui.label(label("Custom USD per million tokens overrides reported amounts for this model. Use 0 for an unknown Fast multiplier."));
-            ui.horizontal_wrapped(|ui| {
-                for (caption, value) in [
-                    ("Input", &mut rate.input),
-                    ("Output", &mut rate.output),
-                    ("Read", &mut rate.read),
-                    ("Write", &mut rate.write),
-                    ("Fast ×", &mut rate.fast),
-                ] {
-                    ui.label(label(caption));
-                    ui.add(
-                        egui::DragValue::new(value)
-                            .speed(0.01)
-                            .range(0.0..=1_000_000.0)
-                            .max_decimals(6),
-                    );
-                }
-            });
-            self.stats.editing = Some((p, name.clone(), rate));
-            ui.horizontal_wrapped(|ui| {
-                let store = ui
-                    .add_enabled(
-                        (rate.input > 0. || rate.output > 0.)
-                            && (rate.fast == 0. || rate.fast >= 1.),
-                        primary("Save rate"),
-                    )
-                    .clicked();
-                let reset = ui.button("Use default").clicked();
-                if store || reset {
-                    if store {
-                        self.desk.prices[p as usize].insert(name, rate);
-                    } else {
-                        self.desk.prices[p as usize].remove(&name);
+            ui.add_space(18.);
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (icon, tint) = Icon::route(Route::Single(p));
+                    let (r, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
+                    icon.draw(ui.painter(), r.center(), 15., tint);
+                    ui.label(RichText::new(&name).size(14.).color(colors().fg));
+                });
+                ui.label(label("Custom USD per million tokens overrides reported amounts for this model. Use 0 for an unknown Fast multiplier."));
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    for (caption, value) in [
+                        ("Input", &mut rate.input),
+                        ("Output", &mut rate.output),
+                        ("Read", &mut rate.read),
+                        ("Write", &mut rate.write),
+                        ("Fast ×", &mut rate.fast),
+                    ] {
+                        ui.label(label(caption));
+                        ui.add(
+                            egui::DragValue::new(value)
+                                .speed(0.01)
+                                .range(0.0..=1_000_000.0)
+                                .max_decimals(6),
+                        );
+                        ui.add_space(6.);
                     }
-                    self.stats.cached = None;
-                    self.changed(ctx);
-                }
-                if store || reset || ui.button("Cancel").clicked() {
-                    self.stats.editing = None;
-                }
+                });
+                self.stats.editing = Some((p, name.clone(), rate));
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    let store = ui
+                        .add_enabled(
+                            (rate.input > 0. || rate.output > 0.)
+                                && (rate.fast == 0. || rate.fast >= 1.),
+                            primary("Save rate"),
+                        )
+                        .clicked();
+                    let reset = ui.button("Use default").clicked();
+                    if store || reset {
+                        if store {
+                            self.desk.prices[p as usize].insert(name, rate);
+                        } else {
+                            self.desk.prices[p as usize].remove(&name);
+                        }
+                        self.stats.cached = None;
+                        self.changed(ctx);
+                    }
+                    if store || reset || ui.button("Cancel").clicked() {
+                        self.stats.editing = None;
+                    }
+                });
             });
         }
-        ui.separator();
-        ui.label(label("Reference rates from 16 Dec 2026 use standard short-context text pricing and short cache writes. Long contexts, regional adjustments and tool fees can differ. The CLI’s total takes precedence unless you set an override."));
+        ui.add_space(18.);
+        ui.label(label("Estimated API value in USD. Subscription billing may differ. Reference rates from 16 Dec 2026 use standard short-context text pricing and short cache writes. Long contexts, regional adjustments and tool fees can differ. The CLI’s total takes precedence unless you set an override. Select a model to set its rate."));
         ui.horizontal_wrapped(|ui| {
             ui.hyperlink_to(
                 "Claude pricing",
@@ -284,31 +379,23 @@ impl App {
 
     fn limits(&mut self, ui: &mut Ui, ctx: &Context) {
         let now = Local::now().timestamp();
-        ui.label(label("Latest account windows reported by each CLI on this computer. Snapshots can be stale, including after switching accounts."));
-        let mut refresh = false;
-        for p in BOTH {
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(title(p.name()));
-                if p == Provider::Codex {
-                    let ready = !self.stats.quota_busy
-                        && self.setup.info[1].signed_in
-                        && !self.setup.updating[1];
-                    refresh = ui
-                        .add_enabled(
-                            ready,
-                            Button::new(if self.stats.quota_busy {
-                                "Checking…"
-                            } else {
-                                "Refresh limits"
-                            }),
-                        )
-                        .on_hover_text(
-                            "Ask the signed-in Codex CLI for a quota snapshot. No model turn.",
-                        )
-                        .clicked();
+        let shown = BOTH
+            .into_iter()
+            .filter(|p| self.stats.filter.provider.is_none_or(|q| q == *p));
+        for (i, p) in shown.enumerate() {
+            if i > 0 {
+                ui.add_space(22.);
+            }
+            ui.horizontal(|ui| {
+                let (icon, tint) = Icon::route(Route::Single(p));
+                let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
+                icon.draw(ui.painter(), r.center(), 16., tint);
+                ui.label(RichText::new(p.name()).size(14.).color(colors().fg));
+                if p == Provider::Codex && self.stats.quota_busy {
+                    ui.label(label("Checking…"));
                 }
             });
+            ui.add_space(8.);
             let mut windows = vec![];
             for s in &self.desk.sessions {
                 usage::merge_windows(&mut windows, s.ledger.limits[p as usize].iter().cloned());
@@ -320,19 +407,26 @@ impl App {
                 }
             }
             if windows.is_empty() {
-                ui.label(label(if p==Provider::Claude{"Waiting for a Claude rate limit event. You can also use /usage inside Claude Code."}else{"No quota snapshot. Sign in under Providers to refresh."}));
+                limit_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(label(if p == Provider::Claude {
+                        "Waiting for a Claude rate limit event. You can also use /usage inside Claude Code."
+                    } else if self.setup.info[1].signed_in {
+                        "No quota snapshot yet. Use the refresh button to ask the Codex CLI."
+                    } else {
+                        "No quota snapshot. Sign in under Providers to refresh."
+                    }));
+                });
             }
-            for w in &windows {
-                limit_bar(ui, w, now);
+            for (n, w) in windows.iter().enumerate() {
+                if n > 0 {
+                    ui.add_space(10.);
+                }
+                limit_card(ui, p, w, now);
             }
         }
-        if refresh {
-            self.stats.quota_busy = true;
-            let exe = self.setup.info[1].exe.clone();
-            self.background(ctx, move || {
-                Message::Quota(provider::codex::limits(&exe).map_err(|e| format!("{e:#}")))
-            });
-        }
+        ui.add_space(18.);
+        ui.label(label("Latest account windows reported by each CLI on this computer. Snapshots can be stale, including after switching accounts. The mark on each bar shows where even spending would be."));
         ctx.request_repaint_after(Duration::from_secs(30));
     }
 
@@ -340,53 +434,63 @@ impl App {
         ui.label("The dashboard starts with initd’s own activity. You can add other local sessions for each provider.");
         ui.label(label("A one-time scan reads up to 90 days of local JSONL transcripts, which can contain prompts and replies. Only usage counters, timestamps, model names and speed are kept in memory. Nothing is uploaded. Known initd sessions are excluded."));
         for p in BOTH {
+            ui.add_space(14.);
             let src = &mut self.stats.sources[p as usize];
-            ui.separator();
-            ui.label(title(p.name()));
-            let Some(root) = history::directory(p) else {
-                ui.label("Cannot locate the history folder.");
-                continue;
-            };
-            for path in history::roots(p, &root) {
-                ui.label(label(path.display().to_string()));
-            }
-            if p == Provider::Codex {
-                ui.label(label("Includes compressed rollouts and archived sessions."));
-            }
-            if let Some(data) = &src.imported {
-                ui.label(format!(
-                    "{} files scanned · {} usage records · {} skipped",
-                    data.scanned,
-                    data.rows.len(),
-                    data.skipped
-                ));
-                if data.limited {
-                    ui.colored_label(
-                        colors().warn,
-                        "Partial scan · reached the local size or record limit",
-                    );
-                }
-            }
-            if !src.error.is_empty() {
-                ui.colored_label(colors().warn, &src.error);
-            }
-            if src.busy {
-                Flick::busy(ui);
-                continue;
-            }
             let mut clear = false;
-            let mut scan = false;
-            ui.horizontal_wrapped(|ui| {
-                scan = ui.button(format!("Allow one {} scan", p.name())).clicked();
-                if src.imported.is_some() {
-                    clear = ui.button("Forget imported counts").clicked();
+            let mut scan = None;
+            limit_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (icon, tint) = Icon::route(Route::Single(p));
+                    let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
+                    icon.draw(ui.painter(), r.center(), 16., tint);
+                    ui.label(RichText::new(p.name()).size(14.).color(colors().fg));
+                });
+                let Some(root) = history::directory(p) else {
+                    ui.label("Cannot locate the history folder.");
+                    return;
+                };
+                for path in history::roots(p, &root) {
+                    ui.label(label(path.display().to_string()));
                 }
+                if p == Provider::Codex {
+                    ui.label(label("Includes compressed rollouts and archived sessions."));
+                }
+                if let Some(data) = &src.imported {
+                    ui.label(format!(
+                        "{} files scanned · {} usage records · {} skipped",
+                        data.scanned,
+                        data.rows.len(),
+                        data.skipped
+                    ));
+                    if data.limited {
+                        ui.colored_label(
+                            colors().warn,
+                            "Partial scan · reached the local size or record limit",
+                        );
+                    }
+                }
+                if !src.error.is_empty() {
+                    ui.colored_label(colors().warn, &src.error);
+                }
+                if src.busy {
+                    Flick::busy(ui);
+                    return;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(format!("Allow one {} scan", p.name())).clicked() {
+                        scan = Some(root.clone());
+                    }
+                    if src.imported.is_some() {
+                        clear = ui.button("Forget imported counts").clicked();
+                    }
+                });
             });
             if clear {
                 src.imported = None;
                 self.stats.cached = None;
             }
-            if scan {
+            if let Some(root) = scan {
                 src.busy = true;
                 src.error.clear();
                 let ours = self
@@ -418,337 +522,1135 @@ pub(super) fn number(n: u64) -> String {
     }
     formatted
 }
-fn count(n: u64) -> String {
-    if n >= 1_000_000_000 {
-        format!("{:.2}B", n as f64 / 1e9)
-    } else if n >= 1_000_000 {
-        format!("{:.2}M", n as f64 / 1e6)
-    } else if n >= 10_000 {
-        format!("{:.1}k", n as f64 / 1000.)
-    } else {
-        number(n)
-    }
+fn plural(n: usize, one: &str) -> String {
+    format!(
+        "{} {one}{}",
+        number(n as u64),
+        if n == 1 { "" } else { "s" }
+    )
 }
-fn dollars(n: f64) -> String {
-    if n > 0. && n < 0.01 {
-        format!("$\u{2009}{n:.4}")
-    } else {
-        format!("$\u{2009}{n:.2}")
-    }
-}
-fn value(s: &Sum, cost: bool) -> String {
-    if cost && s.cost.priced > 0 {
-        dollars(s.cost.total())
-    } else if !cost && s.measured > 0 {
-        count(s.tokens.total())
-    } else {
-        "—".into()
-    }
-}
-fn hit(s: Sum) -> String {
-    s.hit_rate()
-        .map_or_else(|| "—".into(), |v| format!("{v:.1}%"))
-}
-fn time_label(t: i64, hour: bool) -> String {
+fn time_label(t: i64, format: &str) -> String {
     chrono::DateTime::from_timestamp(t, 0)
-        .map(|d| {
-            d.with_timezone(&Local)
-                .format(if hour { "%H:%M" } else { "%d %b" })
-                .to_string()
-        })
+        .map(|d| d.with_timezone(&Local).format(format).to_string())
         .unwrap_or_default()
 }
-fn limit_bar(ui: &mut Ui, w: &Window, now: i64) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(&w.label);
-        if !w.state.is_empty() {
-            ui.label(label(&w.state));
+fn figure(s: &Sum, metric: Metric) -> String {
+    match metric {
+        Metric::Cost if s.unpriced() => "Unpriced".into(),
+        Metric::Cost => usd(s.cost.total()),
+        Metric::Tokens if s.measured == 0 && s.missing > 0 => "—".into(),
+        Metric::Tokens => compact(s.tokens.total() as f64),
+    }
+}
+fn format(metric: Metric, v: f64) -> String {
+    match metric {
+        Metric::Cost => usd(v),
+        Metric::Tokens => compact(v),
+    }
+}
+fn font(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+fn heading(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).size(14.).color(colors().fg)).selectable(false));
+}
+fn slash(ui: &mut Ui) {
+    ui.add_space(4.);
+    ui.add(egui::Label::new(RichText::new("/").size(14.).color(colors().faint)).selectable(false));
+    ui.add_space(4.);
+}
+
+/// A row of mutually exclusive choices on one track, like T3's segmented toggles.
+fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str, String)]) {
+    let size = 13.;
+    let (pad, height, inset) = (10., 24., 2.);
+    let widths = options
+        .iter()
+        .map(|(_, text, _)| {
+            ui.painter()
+                .layout_no_wrap(text.to_string(), font(size), colors().fg)
+                .size()
+                .x
+                + 2. * pad
+        })
+        .collect::<Vec<_>>();
+    let total = widths.iter().sum::<f32>() + 2. * inset;
+    let (track, _) = ui.allocate_exact_size(vec2(total, height + 2. * inset), Sense::hover());
+    ui.painter().rect_filled(track, 8., colors().surface);
+    let mut x = track.left() + inset;
+    for ((option, text, hint), w) in options.iter().zip(widths) {
+        let r = Rect::from_min_size(pos2(x, track.top() + inset), vec2(w, height));
+        x += w;
+        let resp = ui.interact(r, egui::Id::new(("usage segment", *text)), Sense::click());
+        let selected = *value == *option;
+        if resp.clicked() {
+            *value = *option;
         }
-        ui.label(label(format!(
-            "Recorded {} {}",
-            time_label(w.seen, false),
-            time_label(w.seen, true)
-        )));
-    });
-    let expired = w.reset.is_some_and(|r| r <= now);
-    if expired {
-        ui.label(label("Reset time passed · waiting for a fresh reading"));
-        return;
-    }
-    if let Some(n) = w.used {
-        let remaining = (100. - n).clamp(0., 100.);
-        ui.horizontal(|ui| {
-            let colour = if remaining < 15. {
-                colors().warn
-            } else {
-                colors().blue
-            };
-            ui.colored_label(colour, format!("{remaining:.0}% remaining"));
-            ui.add(
-                egui::ProgressBar::new((remaining / 100.) as f32)
-                    .fill(colour)
-                    .desired_height(10.),
+        let pen = ui.painter();
+        if selected {
+            pen.rect_filled(r, 6., colors().border);
+        } else if resp.hovered() {
+            pen.rect_filled(r, 6., colors().select);
+        }
+        if resp.has_focus() {
+            pen.rect_stroke(
+                r.shrink(0.5),
+                6.,
+                Stroke::new(1.5_f32, colors().accent),
+                egui::StrokeKind::Inside,
             );
+        }
+        pen.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            *text,
+            font(size),
+            if selected || resp.hovered() {
+                colors().fg
+            } else {
+                colors().muted
+            },
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, *text)
         });
-    }
-    if let Some(r) = w.reset {
-        let minutes = (r - now + 59) / 60;
-        ui.label(label(format!(
-            "Resets {} {} · {}h {}m left",
-            time_label(r, false),
-            time_label(r, true),
-            minutes / 60,
-            minutes % 60
-        )));
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !hint.is_empty() {
+            resp.on_hover_text(hint);
+        }
     }
 }
 
-fn overview(ui: &mut Ui, r: &Report, cost: bool) -> Option<(Provider, String)> {
-    let t = r.total;
-    let summary = if cost {
-        [
-            ("Estimated value", value(&t, true)),
-            ("CLI reported", dollars(t.cost.reported)),
-            ("Fast premium", dollars(t.cost.premium)),
-            ("Unpriced", number(t.cost.missing)),
-        ]
-    } else {
-        [
-            ("Tokens", value(&t, false)),
-            (
-                "Output",
-                if t.measured > 0 {
-                    count(t.tokens.output)
-                } else {
-                    "—".into()
-                },
-            ),
-            ("Cache hit", hit(t)),
-            ("initd turns", number(t.requests - r.imported)),
-        ]
+fn provider_menu(ui: &mut Ui, choice: &mut Option<Provider>) {
+    let (text, icon) = match *choice {
+        None => ("All providers", None),
+        Some(p) => (p.name(), Some(Icon::route(Route::Single(p)))),
     };
-    ui.columns(4, |cols| {
-        for (i, (key, val)) in summary.iter().enumerate() {
-            card().show(&mut cols[i], |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(label(*key));
-                ui.add(egui::Label::new(RichText::new(val).size(20.).strong()).truncate())
-                    .on_hover_text(val);
-            });
+    let button = named(
+        tinted(ui, icon, text, colors().fg, true, font(14.)),
+        "Choose providers",
+    );
+    egui::Popup::menu(&button).show(|ui| {
+        ui.set_min_width(150.);
+        for (value, name) in [
+            (None, "All providers"),
+            (Some(Provider::Claude), "Claude"),
+            (Some(Provider::Codex), "Codex"),
+        ] {
+            if ui.selectable_value(choice, value, name).clicked() {
+                ui.close();
+            }
         }
     });
-    if t.requests == 0 {
-        ui.add_space(15.);
-        ui.label("No activity in this selection.");
+}
+
+fn scope_menu(ui: &mut Ui, f: &mut Filter) {
+    let scope = if f.current {
+        "Current session"
+    } else {
+        "All sessions"
+    };
+    let text = match f.fast {
+        None => scope.to_owned(),
+        Some(true) => format!("{scope} · Fast"),
+        Some(false) => format!("{scope} · Standard"),
+    };
+    let button = named(
+        tinted(ui, None, &text, colors().fg, true, font(14.)),
+        "Choose sessions and speed",
+    );
+    egui::Popup::menu(&button).show(|ui| {
+        ui.set_min_width(170.);
+        ui.label(label("Sessions"));
+        for (value, name) in [(false, "All sessions"), (true, "Current session")] {
+            if ui.selectable_value(&mut f.current, value, name).clicked() {
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.label(label("Speed"));
+        for (value, name) in [
+            (None, "Any speed"),
+            (Some(false), "Standard"),
+            (Some(true), "Fast"),
+        ] {
+            if ui.selectable_value(&mut f.fast, value, name).clicked() {
+                ui.close();
+            }
+        }
+    });
+}
+
+fn overview(
+    ui: &mut Ui,
+    r: &Report,
+    metric: Metric,
+    breakdown: &mut Breakdown,
+    desk: &Desk,
+) -> Option<(Provider, String)> {
+    let width = ui.available_width();
+    if width >= 620. {
+        let left = (width * 0.34).clamp(220., 288.);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(left);
+                summary_column(ui, r, metric);
+            });
+            ui.add_space(30.);
+            ui.vertical(|ui| chart_block(ui, r, metric));
+        });
+    } else {
+        summary_column(ui, r, metric);
+        ui.add_space(18.);
+        chart_block(ui, r, metric);
+    }
+    if r.total.requests == 0 {
+        ui.add_space(20.);
+        ui.label("No activity in this window.");
         ui.label(label("Run a prompt in initd or choose Local history to include an existing account’s CLI records."));
         return None;
     }
-    if cost && t.cost.missing > 0 {
-        ui.colored_label(colors().warn,"Partial total · some records have no price. Set a rate for models with reported tokens.");
+    ui.add_space(26.);
+    totals(ui, r, metric);
+    let t = &r.total;
+    let types = match metric {
+        Metric::Tokens => token_segments(t.tokens),
+        Metric::Cost => cost_segments(t.cost),
+    };
+    let speed = if metric == Metric::Cost {
+        speed_segments(t.cost)
+    } else {
+        vec![]
+    };
+    if !types.is_empty() {
+        ui.add_space(26.);
+        let title = match metric {
+            Metric::Tokens => "Tokens by type",
+            Metric::Cost => "Cost by type",
+        };
+        let premium = format!("Premium {}", usd(t.cost.premium));
+        if ui.available_width() >= 560. {
+            ui.columns(2, |cols| {
+                share_bar(&mut cols[0], title, &types, metric, None);
+                if !speed.is_empty() {
+                    share_bar(
+                        &mut cols[1],
+                        "Cost by speed",
+                        &speed,
+                        metric,
+                        Some(&premium),
+                    );
+                }
+            });
+        } else {
+            share_bar(ui, title, &types, metric, None);
+            if !speed.is_empty() {
+                ui.add_space(18.);
+                share_bar(ui, "Cost by speed", &speed, metric, Some(&premium));
+            }
+        }
     }
-    if !cost && t.missing > 0 {
+    if metric == Metric::Cost && t.cost.missing > 0 {
+        ui.add_space(12.);
+        ui.colored_label(
+            colors().warn,
+            "Partial total · some records have no price. Select a model to set its rate.",
+        );
+    }
+    if metric == Metric::Tokens && t.missing > 0 {
+        ui.add_space(12.);
         ui.label(label(format!(
             "{} model records lack token counters and are excluded from totals.",
             t.missing
         )));
     }
-    ui.horizontal_wrapped(|ui| {
-        for p in BOTH {
-            let summary = &r.providers[p as usize];
-            if summary.requests > 0 {
-                ui.colored_label(colour(p), format!("{}  {}", p.name(), value(summary, cost)));
+    ui.add_space(28.);
+    let hourly = r.interval == 3600;
+    let sessions = !r.filter.current && !r.sessions.is_empty();
+    if *breakdown == Breakdown::Session && !sessions {
+        *breakdown = Breakdown::Model;
+    }
+    ui.horizontal(|ui| {
+        heading(ui, "Breakdown");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let mut options = vec![
+                (Breakdown::Model, "Model", String::new()),
+                (
+                    Breakdown::Day,
+                    if hourly { "Hour" } else { "Day" },
+                    String::new(),
+                ),
+            ];
+            if sessions {
+                options.push((Breakdown::Session, "Session", String::new()));
             }
-        }
-        ui.label(label(format!(
-            "{} Fast  ·  {} Duet sides  ·  {} background  ·  {} failed  ·  {} imported",
-            number(r.fast),
-            number(r.duet),
-            number(r.background),
-            number(r.failures),
-            number(r.imported)
-        )))
-        .on_hover_text("Provider follow-ups from background work are included in initd turns");
-        if r.measured_ms > 0 {
-            ui.label(label(format!(
-                "Mean turn {:.1}s",
-                r.ms as f64 / 1000. / r.measured_ms as f64
-            )));
-        }
-    });
-    chart(ui, r, cost);
-    ui.horizontal_wrapped(|ui| {
-        if cost {
-            for (category, n) in [
-                ("Input", t.cost.input),
-                ("Cache reads", t.cost.read),
-                ("Cache writes", t.cost.write),
-                ("Output", t.cost.output),
-            ] {
-                ui.label(label(format!("{category} {}", dollars(n))));
-            }
-            ui.label(label("CLI totals are unsplit."));
-            if t.cost.cache_estimates>0{
-                let delta=t.cost.cache_savings;
-                let kind=if delta>=0.{"Estimated cache savings"}else{"Estimated cache overhead"};
-                ui.label(label(format!("{kind} {}",dollars(delta.abs())))).on_hover_text("Compared with billing all cached reads and writes as new input, where a model rate is known.");
-            }
-        } else {
-            for (category, n) in [
-                ("Input", t.tokens.input),
-                ("Cache reads", t.tokens.read),
-                ("Cache writes", t.tokens.write),
-                ("Output", t.tokens.output),
-                ("Of which reasoning", t.tokens.reasoning),
-            ] {
-                ui.label(label(format!("{category} {}", number(n))));
-            }
-        }
-    });
-    ui.separator();
-    ui.label(title("By model"));
-    let mut edit = None;
-    let mut rows = r.models.iter().collect::<Vec<_>>();
-    rows.sort_by(|a, b| amount(b.1, cost).total_cmp(&amount(a.1, cost)));
-    egui::Grid::new("breakdown")
-        .num_columns(6)
-        .spacing([16., 8.])
-        .striped(true)
-        .show(ui, |ui| {
-            for column in ["Provider", "Model", "Tokens", "Cache hit", "Est. USD", ""] {
-                ui.label(label(column));
-            }
-            ui.end_row();
-            for ((p, model), s) in rows {
-                ui.colored_label(colour(*p), p.name());
-                let name = if model.is_empty() {
-                    "Unreported"
-                } else {
-                    model.as_str()
-                };
-                ui.allocate_ui_with_layout(
-                    vec2(180., 20.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(egui::Label::new(name).truncate())
-                            .on_hover_text(name);
-                    },
-                );
-                ui.label(value(s, false)).on_hover_text(format!(
-                    "{} tokens · {} records",
-                    number(s.tokens.total()),
-                    s.requests
-                ));
-                ui.label(hit(*s));
-                ui.label(value(s, true));
-                if cost
-                    && !model.is_empty()
-                    && ui
-                        .small_button(if s.cost.priced == 0 {
-                            "Set price"
-                        } else {
-                            "Price"
-                        })
-                        .clicked()
-                {
-                    edit = Some((*p, model.clone()));
-                }
-                ui.end_row();
-            }
+            segmented(ui, breakdown, &options);
         });
-    edit
-}
-fn colour(p: Provider) -> Color32 {
-    if p == Provider::Claude {
-        colors().good
-    } else {
-        colors().blue
+    });
+    ui.add_space(6.);
+    match *breakdown {
+        Breakdown::Model => model_table(ui, r, metric),
+        Breakdown::Day => {
+            day_table(ui, r, hourly);
+            None
+        }
+        Breakdown::Session => {
+            session_table(ui, r, metric, desk);
+            None
+        }
     }
 }
-fn amount(s: &Sum, cost: bool) -> f64 {
-    if cost {
-        s.cost.total()
-    } else {
-        s.tokens.total() as f64
+
+fn summary_column(ui: &mut Ui, r: &Report, metric: Metric) {
+    let t = &r.total;
+    let big = match metric {
+        Metric::Cost => usd(t.cost.total()),
+        Metric::Tokens => compact(t.tokens.total() as f64),
+    };
+    ui.add(
+        egui::Label::new(
+            RichText::new(big)
+                .size(36.)
+                .family(bold())
+                .color(colors().fg),
+        )
+        .selectable(false),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        let mut text = plural(r.session_count(), "session");
+        if metric == Metric::Cost {
+            text.push_str(" · API estimate");
+        }
+        ui.label(label(text));
+        if metric == Metric::Cost && t.cost.missing > 0 {
+            Icon::Info.button(
+                ui,
+                16.,
+                false,
+                &format!(
+                    "The API estimate excludes {} of records, which have no price.",
+                    percent(t.cost.unpriced_share())
+                ),
+            );
+        }
+    });
+    ui.add_space(14.);
+    for p in r.ranked_providers(metric) {
+        provider_row(ui, r, p, metric);
+        ui.add_space(10.);
     }
 }
-fn chart(ui: &mut Ui, report: &Report, cost: bool) {
-    let max = report
+
+fn provider_row(ui: &mut Ui, r: &Report, p: Provider, metric: Metric) {
+    let s = &r.providers[p as usize];
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
+    let pen = ui.painter();
+    let y = rect.top() + 10.;
+    pen.circle_filled(pos2(rect.left() + 4., y), 3.5, provider_ink(p));
+    let (icon, tint) = Icon::route(Route::Single(p));
+    icon.draw(pen, pos2(rect.left() + 19., y), 15., tint);
+    let name = pen.text(
+        pos2(rect.left() + 32., y),
+        Align2::LEFT_CENTER,
+        p.name(),
+        font(14.),
+        colors().fg,
+    );
+    pen.text(
+        pos2(name.right() + 6., y + 1.),
+        Align2::LEFT_CENTER,
+        plural(r.sessions_for(p), "session"),
+        font(11.),
+        colors().faint,
+    );
+    pen.text(
+        pos2(rect.right(), y),
+        Align2::RIGHT_CENTER,
+        figure(s, metric),
+        font(14.),
+        colors().fg,
+    );
+    let share = s.share(&r.total, metric).map_or("—".into(), percent);
+    let detail = match metric {
+        Metric::Cost => format!(
+            "{share} of cost · {} tokens",
+            compact(s.tokens.total() as f64)
+        ),
+        Metric::Tokens => format!("{share} of tokens · {}", figure(s, Metric::Cost)),
+    };
+    pen.text(
+        pos2(rect.left(), rect.top() + 30.),
+        Align2::LEFT_CENTER,
+        &detail,
+        font(12.),
+        colors().muted,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            format!("{}: {}, {detail}", p.name(), figure(s, metric)),
+        )
+    });
+}
+
+fn chart_block(ui: &mut Ui, r: &Report, metric: Metric) {
+    let hourly = r.interval == 3600;
+    heading(
+        ui,
+        match (hourly, metric) {
+            (true, Metric::Tokens) => "Hourly processed tokens",
+            (true, Metric::Cost) => "Hourly cost",
+            (false, Metric::Tokens) => "Daily processed tokens",
+            (false, Metric::Cost) => "Daily cost",
+        },
+    );
+    ui.add_space(8.);
+    chart(ui, r, metric);
+}
+
+fn period_label(start: i64, hourly: bool) -> String {
+    time_label(start, if hourly { "%H:%M" } else { "%-d %b" })
+}
+
+/// Samples a monotone cubic through the points, so peaks stay smooth
+/// without overshooting into negative values.
+fn smooth(points: &[(f32, f32)]) -> Vec<Pos2> {
+    let tangents = summary::monotone_tangents(points);
+    let mut out = vec![];
+    for (i, w) in points.windows(2).enumerate() {
+        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+        let dx = x1 - x0;
+        let c1 = (x0 + dx / 3., y0 + tangents[i] * dx / 3.);
+        let c2 = (x1 - dx / 3., y1 - tangents[i + 1] * dx / 3.);
+        for k in 0..8 {
+            let t = k as f32 / 8.;
+            let u = 1. - t;
+            let at = |a: f32, b: f32, c: f32, d: f32| {
+                u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c + t * t * t * d
+            };
+            out.push(pos2(at(x0, c1.0, c2.0, x1), at(y0, c1.1, c2.1, y1)));
+        }
+    }
+    if let Some(&(x, y)) = points.last() {
+        out.push(pos2(x, y));
+    }
+    out
+}
+
+fn chart(ui: &mut Ui, r: &Report, metric: Metric) {
+    let providers = r.ranked_providers(metric);
+    let peak = r
         .buckets
         .iter()
-        .map(|row| amount(&row[0], cost) + amount(&row[1], cost))
+        .flat_map(|b| providers.iter().map(|p| b[*p as usize].amount(metric)))
         .fold(0., f64::max);
-    if max <= 0. {
-        return;
-    }
-    let (area, response) = ui.allocate_exact_size(vec2(ui.available_width(), 138.), Sense::hover());
+    let min_step = if metric == Metric::Cost { 0.01 } else { 1. };
+    let (max, ticks) = summary::nice_scale(peak, 4, min_step);
+    let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 230.), Sense::hover());
     let pen = ui.painter_at(area);
-    let bounds = Rect::from_min_max(area.min + vec2(62., 8.), area.max - vec2(0., 22.));
-    let step = bounds.width() / report.buckets.len() as f32;
-    let width = (step * 0.77).min(62.);
-    let font = FontId::proportional(11.);
-    for n in 0..=3 {
-        let y = bounds.bottom() - bounds.height() * (n as f32) / 3.;
-        pen.hline(bounds.x_range(), y, Stroke::new(1_f32, colors().edge));
-        let v = max * n as f64 / 3.;
-        let text = if cost {
-            dollars(v)
+    let plot = Rect::from_min_max(area.min + vec2(54., 6.), area.max - vec2(2., 22.));
+    let y_of = |v: f64| {
+        if max > 0. {
+            plot.bottom() - (v / max) as f32 * plot.height()
         } else {
-            count(v.round() as u64)
-        };
+            plot.bottom()
+        }
+    };
+    for &tick in &ticks {
+        let y = y_of(tick);
+        pen.hline(plot.x_range(), y, Stroke::new(1_f32, colors().edge));
         pen.text(
-            egui::pos2(bounds.left() - 8., y),
+            pos2(plot.left() - 10., y),
             Align2::RIGHT_CENTER,
-            text,
-            font.clone(),
+            if tick == 0. {
+                "0".into()
+            } else {
+                format(metric, tick)
+            },
+            font(10.),
+            colors().faint,
+        );
+    }
+    let n = r.buckets.len();
+    let step = plot.width() / (n.max(2) - 1) as f32;
+    let x_of = |i: usize| plot.left() + step * i as f32;
+    for &p in providers.iter().rev() {
+        let points = (0..n)
+            .map(|i| (x_of(i), y_of(r.buckets[i][p as usize].amount(metric))))
+            .collect::<Vec<_>>();
+        let line = smooth(&points);
+        let ink = provider_ink(p);
+        let mut mesh = egui::Mesh::default();
+        let fill = ink.gamma_multiply(0.16);
+        for (i, w) in line.windows(2).enumerate() {
+            mesh.colored_vertex(w[0], fill);
+            mesh.colored_vertex(w[1], fill);
+            mesh.colored_vertex(pos2(w[1].x, plot.bottom()), fill);
+            mesh.colored_vertex(pos2(w[0].x, plot.bottom()), fill);
+            let j = (i * 4) as u32;
+            mesh.add_triangle(j, j + 1, j + 2);
+            mesh.add_triangle(j, j + 2, j + 3);
+        }
+        pen.add(mesh);
+        pen.add(Shape::line(line, Stroke::new(1.6_f32, ink)));
+    }
+    let hourly = r.interval == 3600;
+    for (i, align) in [
+        (0, Align2::LEFT_BOTTOM),
+        (n / 2, Align2::CENTER_BOTTOM),
+        (n - 1, Align2::RIGHT_BOTTOM),
+    ] {
+        let start = r.start + r.interval * i as i64;
+        pen.text(
+            pos2(x_of(i), area.bottom()),
+            align,
+            period_label(start, hourly).to_uppercase(),
+            font(10.),
+            colors().faint,
+        );
+    }
+    if let Some(pos) = resp.hover_pos() {
+        let i = (((pos.x - plot.left()) / step).round().max(0.) as usize).min(n - 1);
+        let x = x_of(i);
+        pen.vline(x, plot.y_range(), Stroke::new(1_f32, colors().border));
+        let start = r.start + r.interval * i as i64;
+        resp.on_hover_ui(|ui| {
+            ui.label(if hourly {
+                format!(
+                    "{} {}–{}",
+                    period_label(start, false),
+                    period_label(start, true),
+                    period_label(start + r.interval, true)
+                )
+            } else {
+                period_label(start, false)
+            });
+            for p in BOTH {
+                let s = &r.buckets[i][p as usize];
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(vec2(10., 10.), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot.center(), 3.5, provider_ink(p));
+                    ui.label(format!("{}   {}", p.name(), figure(s, metric)));
+                });
+            }
+        });
+    }
+}
+
+fn totals(ui: &mut Ui, r: &Report, metric: Metric) {
+    let t = &r.total;
+    heading(ui, "Totals");
+    ui.add_space(8.);
+    let figures = [
+        ("Processed tokens", compact(t.tokens.total() as f64), "Input, cache reads, cache writes and output".to_owned()),
+        ("Cached input", compact(t.tokens.read as f64), "Input read from the cache".into()),
+        ("Uncached input", compact(t.tokens.input as f64), "New input, excluding cache reads and writes".into()),
+        ("Output", compact(t.tokens.output as f64), format!("Includes {} reasoning tokens", number(t.tokens.reasoning))),
+        ("Cache savings", usd(t.cost.cache_savings), "Cache reads billed at the input rate minus their cache rate, where a model rate is known".into()),
+    ];
+    metric_grid(ui, &figures);
+    if metric == Metric::Tokens {
+        let mean = if r.measured_ms > 0 {
+            format!("{:.1}s", r.ms as f64 / 1000. / r.measured_ms as f64)
+        } else {
+            "—".into()
+        };
+        let activity = [
+            (
+                "initd turns",
+                number(r.total.requests - r.imported),
+                format!(
+                    "{} Fast · {} Duet sides · {} failed",
+                    number(r.fast),
+                    number(r.duet),
+                    number(r.failures)
+                ),
+            ),
+            (
+                "Cache hit",
+                t.hit_rate()
+                    .map_or_else(|| "—".into(), |v| format!("{v:.1}%")),
+                "Cache reads as a share of all input".into(),
+            ),
+            (
+                "Mean turn",
+                mean,
+                "Excludes time spent waiting for an agent".into(),
+            ),
+            (
+                "Background",
+                number(r.background),
+                "Provider follow-ups from background work, included in initd turns".into(),
+            ),
+            (
+                "Imported",
+                number(r.imported),
+                "Records from Local history".into(),
+            ),
+        ];
+        ui.add_space(14.);
+        metric_grid(ui, &activity);
+    }
+}
+
+fn metric_grid(ui: &mut Ui, items: &[(&str, String, String)]) {
+    let columns = if ui.available_width() >= 560. { 5 } else { 3 };
+    for chunk in items.chunks(columns) {
+        ui.columns(columns, |cols| {
+            for (col, (name, value, hint)) in cols.iter_mut().zip(chunk) {
+                let resp = col
+                    .vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        ui.label(label(*name));
+                        ui.add(
+                            egui::Label::new(RichText::new(value).size(16.).color(colors().fg))
+                                .truncate(),
+                        );
+                    })
+                    .response;
+                resp.on_hover_text(hint);
+            }
+        });
+    }
+}
+
+fn segment_ink(s: &Segment) -> Color32 {
+    ink(match s.label {
+        "Input" => 0.6,
+        "Cache read" => 0.3,
+        "Cache write" => 0.72,
+        "Thinking" | "Other" => 0.44,
+        "Standard" => 0.34,
+        "Fast" => 0.66,
+        _ => 0.92,
+    })
+}
+
+/// A stacked bar with a legend that carries every figure.
+fn share_bar(ui: &mut Ui, title: &str, parts: &[Segment], metric: Metric, aside: Option<&str>) {
+    ui.horizontal(|ui| {
+        heading(ui, title);
+        if let Some(text) = aside {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(label(text));
+            });
+        }
+    });
+    ui.add_space(6.);
+    let total = parts.iter().map(|s| s.value).sum::<f64>();
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
+    let gap = 2.;
+    let floor = 4.;
+    let room = rect.width() - gap * (parts.len().max(1) - 1) as f32 - floor * parts.len() as f32;
+    let mut x = rect.left();
+    let pen = ui.painter();
+    for (i, s) in parts.iter().enumerate() {
+        let w = floor + (s.value / total) as f32 * room.max(0.);
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+        let round = |edge: bool| if edge { 4 } else { 1 };
+        let corners = CornerRadius {
+            nw: round(i == 0),
+            sw: round(i == 0),
+            ne: round(i + 1 == parts.len()),
+            se: round(i + 1 == parts.len()),
+        };
+        pen.rect_filled(r, corners, segment_ink(s));
+        if resp.hover_pos().is_some_and(|p| r.contains(p)) {
+            let text = format!(
+                "{} · {} · {}",
+                s.label,
+                format(metric, s.value),
+                percent(s.value / total)
+            );
+            resp.clone().on_hover_text(text);
+        }
+        x += w + gap;
+    }
+    ui.add_space(8.);
+    legend(ui, parts, metric);
+}
+
+/// Legend items wrap whole, never between a name and its figure.
+fn legend(ui: &mut Ui, parts: &[Segment], metric: Metric) {
+    let pen = ui.painter().clone();
+    let items = parts
+        .iter()
+        .map(|s| {
+            let name = pen.layout_no_wrap(s.label.to_owned(), font(12.), colors().muted);
+            let value = pen.layout_no_wrap(format(metric, s.value), font(12.), colors().fg);
+            (s, name, value)
+        })
+        .collect::<Vec<_>>();
+    let width = ui.available_width();
+    let (line, gap) = (20., 14.);
+    let mut places = vec![];
+    let (mut x, mut y) = (0., 0.);
+    for (_, name, value) in &items {
+        let w = 13. + name.size().x + 5. + value.size().x;
+        if x > 0. && x + w > width {
+            x = 0.;
+            y += line;
+        }
+        places.push(vec2(x, y));
+        x += w + gap;
+    }
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, y + line), Sense::hover());
+    for ((s, name, value), at) in items.into_iter().zip(places) {
+        let top = rect.min + at;
+        let mid = top.y + line / 2.;
+        pen.rect_filled(
+            Rect::from_center_size(pos2(top.x + 4., mid), vec2(8., 8.)),
+            2.,
+            segment_ink(s),
+        );
+        let name_x = top.x + 13.;
+        let value_x = name_x + name.size().x + 5.;
+        pen.galley(pos2(name_x, mid - name.size().y / 2.), name, colors().muted);
+        pen.galley(pos2(value_x, mid - value.size().y / 2.), value, colors().fg);
+    }
+    resp.widget_info(|| {
+        let text = parts
+            .iter()
+            .map(|s| format!("{} {}", s.label, format(metric, s.value)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
+    });
+}
+
+/// Column headings and widths for a breakdown table, right-aligned figures last.
+fn table_head(ui: &mut Ui, first: &str, figures: &[(&str, f32)], ranked: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+    let pen = ui.painter();
+    let y = rect.center().y;
+    if ranked {
+        pen.text(
+            pos2(rect.left() + 8., y),
+            Align2::LEFT_CENTER,
+            "#",
+            font(12.),
             colors().muted,
         );
     }
-    let hour = report.interval == 3600;
-    for (i, row) in report.buckets.iter().enumerate() {
-        let x = bounds.left() + step * (i as f32 + 0.5);
-        let mut y = bounds.bottom();
-        for p in BOTH {
-            let h = (amount(&row[p as usize], cost) / max) as f32 * bounds.height();
-            if h <= 0. {
-                continue;
-            }
-            let rect = Rect::from_min_max(
-                egui::pos2(x - width / 2., y - h),
-                egui::pos2(x + width / 2., y),
-            );
-            pen.rect_filled(rect, 1., colour(p));
-            y -= h;
+    pen.text(
+        pos2(rect.left() + if ranked { 30. } else { 8. }, y),
+        Align2::LEFT_CENTER,
+        first,
+        font(12.),
+        colors().muted,
+    );
+    let mut right = rect.right() - 8.;
+    for (name, w) in figures.iter().rev() {
+        pen.text(
+            pos2(right, y),
+            Align2::RIGHT_CENTER,
+            *name,
+            font(12.),
+            colors().muted,
+        );
+        right -= w;
+    }
+    pen.hline(
+        rect.x_range(),
+        rect.bottom(),
+        Stroke::new(1_f32, colors().border),
+    );
+}
+fn figures_at(pen: &egui::Painter, rect: Rect, y: f32, cells: &[(String, Color32, f32)]) {
+    let mut right = rect.right() - 8.;
+    for (text, colour, w) in cells.iter().rev() {
+        pen.text(
+            pos2(right, y),
+            Align2::RIGHT_CENTER,
+            text,
+            font(13.),
+            *colour,
+        );
+        right -= w;
+    }
+}
+fn table_row(ui: &mut Ui, height: f32, sense: Sense) -> (Rect, Response) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, 4., colors().hover);
+    }
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        Stroke::new(1_f32, colors().edge),
+    );
+    (rect, resp)
+}
+fn no_activity(ui: &mut Ui) {
+    ui.add_space(16.);
+    ui.vertical_centered(|ui| ui.label(label("No activity in this window.")));
+}
+/// A thin bar under a name, proportional to the largest row.
+fn proportion(pen: &egui::Painter, at: Pos2, room: f32, value: f64, peak: f64, colour: Color32) {
+    if value > 0. && peak > 0. {
+        let w = ((value / peak) as f32 * room.min(192.)).max(8.);
+        pen.rect_filled(Rect::from_min_size(at, vec2(w, 2.)), 1., colour);
+    }
+}
+
+fn model_table(ui: &mut Ui, r: &Report, metric: Metric) -> Option<(Provider, String)> {
+    let narrow = ui.available_width() < 520.;
+    let mut columns = vec![("Cost", 96.), ("Share", 72.), ("Tokens", 80.)];
+    if narrow {
+        columns.remove(1);
+    }
+    table_head(ui, "Model", &columns, true);
+    let rows = r.ranked_models(metric);
+    if rows.is_empty() {
+        no_activity(ui);
+        return None;
+    }
+    let peak = rows
+        .iter()
+        .map(|(_, s)| s.amount(metric))
+        .fold(0., f64::max);
+    let room = ui.available_width() - 46. - columns.iter().map(|c| c.1).sum::<f32>();
+    let mut edit = None;
+    for (i, ((p, model), s)) in rows.into_iter().enumerate() {
+        let priceable = metric == Metric::Cost && !model.is_empty();
+        let sense = if priceable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, resp) = table_row(ui, 46., sense);
+        let pen = ui.painter();
+        let y = rect.top() + 19.;
+        pen.text(
+            pos2(rect.left() + 8., y),
+            Align2::LEFT_CENTER,
+            (i + 1).to_string(),
+            font(11.),
+            colors().muted,
+        );
+        let (icon, tint) = Icon::route(Route::Single(*p));
+        icon.draw(pen, pos2(rect.left() + 37., y), 13., tint);
+        let name = if model.is_empty() {
+            "Unreported"
+        } else {
+            model.as_str()
+        };
+        let galley = pen.layout_no_wrap(name.to_owned(), font(14.), colors().fg);
+        let clipped = pen.with_clip_rect(Rect::from_min_size(
+            pos2(rect.left() + 48., rect.top()),
+            vec2(room.max(40.), rect.height()),
+        ));
+        clipped.galley(
+            pos2(rect.left() + 48., y - galley.size().y / 2.),
+            galley,
+            colors().fg,
+        );
+        proportion(
+            pen,
+            pos2(rect.left() + 30., rect.top() + 32.),
+            room,
+            s.amount(metric),
+            peak,
+            provider_ink(*p),
+        );
+        let share = s.share(&r.total, metric).map_or(String::new(), percent);
+        let cost = if s.unpriced() {
+            ("Unpriced".to_owned(), colors().muted)
+        } else {
+            (usd(s.cost.total()), colors().fg)
+        };
+        let mut cells = vec![
+            (cost.0, cost.1, 96.),
+            (share, colors().muted, 72.),
+            (compact(s.tokens.total() as f64), colors().muted, 80.),
+        ];
+        if narrow {
+            cells.remove(1);
         }
-        let start = report.start + report.interval * i as i64;
-        if (report.buckets.len() - i - 1).is_multiple_of(report.buckets.len().div_ceil(7)) {
-            pen.text(
-                egui::pos2(
-                    x.clamp(area.left() + 20., area.right() - 20.),
-                    area.bottom(),
-                ),
-                Align2::CENTER_BOTTOM,
-                time_label(start + report.interval, hour),
-                font.clone(),
-                colors().muted,
-            );
-        }
-        if response
-            .hover_pos()
-            .is_some_and(|p| (p.x - x).abs() <= step / 2.)
-        {
-            pen.vline(x, bounds.y_range(), Stroke::new(1_f32, colors().fg));
-            response.clone().on_hover_ui(|ui| {
-                ui.label(format!(
-                    "{} {} – {} {}",
-                    time_label(start, false),
-                    time_label(start, true),
-                    time_label(start + report.interval, false),
-                    time_label(start + report.interval, true)
-                ));
-                for p in BOTH {
-                    ui.label(format!("{}   {}", p.name(), value(&row[p as usize], cost)));
-                }
-            });
+        figures_at(pen, rect, y + 4., &cells);
+        let hint = if priceable {
+            format!("{name} · set a custom rate")
+        } else {
+            format!(
+                "{name} · {} tokens · {} records",
+                number(s.tokens.total()),
+                number(s.requests)
+            )
+        };
+        if named(resp, &hint).clicked() {
+            edit = Some((*p, model.clone()));
         }
     }
+    edit
+}
+
+fn day_table(ui: &mut Ui, r: &Report, hourly: bool) {
+    let narrow = ui.available_width() < 520.;
+    let active = if narrow {
+        vec![]
+    } else {
+        r.ranked_providers(Metric::Tokens)
+    };
+    let mut columns = active.iter().map(|p| (p.name(), 96.)).collect::<Vec<_>>();
+    columns.extend([("Total", 96.), ("Tokens", 80.)]);
+    table_head(ui, if hourly { "Hour" } else { "Day" }, &columns, false);
+    let periods = r.periods();
+    if periods.is_empty() {
+        no_activity(ui);
+        return;
+    }
+    for period in periods {
+        let (rect, resp) = table_row(ui, 34., Sense::hover());
+        let pen = ui.painter();
+        let y = rect.center().y;
+        let when = if hourly {
+            format!(
+                "{} {}",
+                period_label(period.start, false),
+                period_label(period.start, true)
+            )
+        } else {
+            period_label(period.start, false)
+        };
+        pen.text(
+            pos2(rect.left() + 8., y),
+            Align2::LEFT_CENTER,
+            &when,
+            font(13.),
+            colors().fg,
+        );
+        let mut cells = active
+            .iter()
+            .map(|p| {
+                (
+                    figure(&period.providers[*p as usize], Metric::Cost),
+                    colors().muted,
+                    96.,
+                )
+            })
+            .collect::<Vec<_>>();
+        cells.push((figure(&period.total, Metric::Cost), colors().fg, 96.));
+        cells.push((
+            compact(period.total.tokens.total() as f64),
+            colors().muted,
+            80.,
+        ));
+        figures_at(pen, rect, y, &cells);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &when));
+    }
+}
+
+fn session_table(ui: &mut Ui, r: &Report, metric: Metric, desk: &Desk) {
+    let columns = [("Cost", 96.), ("Share", 72.), ("Tokens", 80.)];
+    table_head(ui, "Session", &columns, true);
+    let rows = r.ranked_sessions(metric);
+    let peak = rows
+        .iter()
+        .map(|(_, s)| s.amount(metric))
+        .fold(0., f64::max);
+    let room = ui.available_width() - 30. - columns.iter().map(|c| c.1).sum::<f32>();
+    for (i, (index, s)) in rows.into_iter().enumerate() {
+        let Some(session) = desk.sessions.get(index) else {
+            continue;
+        };
+        let (rect, resp) = table_row(ui, 46., Sense::hover());
+        let pen = ui.painter();
+        let y = rect.top() + 19.;
+        pen.text(
+            pos2(rect.left() + 8., y),
+            Align2::LEFT_CENTER,
+            (i + 1).to_string(),
+            font(11.),
+            colors().muted,
+        );
+        let name = session.name();
+        let galley = pen.layout_no_wrap(name.to_string(), font(14.), colors().fg);
+        pen.with_clip_rect(Rect::from_min_size(
+            pos2(rect.left() + 30., rect.top()),
+            vec2(room.max(40.), rect.height()),
+        ))
+        .galley(
+            pos2(rect.left() + 30., y - galley.size().y / 2.),
+            galley,
+            colors().fg,
+        );
+        proportion(
+            pen,
+            pos2(rect.left() + 30., rect.top() + 32.),
+            room,
+            s.amount(metric),
+            peak,
+            ink(0.55),
+        );
+        figures_at(
+            pen,
+            rect,
+            y + 4.,
+            &[
+                (figure(s, Metric::Cost), colors().fg, 96.),
+                (
+                    s.share(&r.total, metric).map_or(String::new(), percent),
+                    colors().muted,
+                    72.,
+                ),
+                (compact(s.tokens.total() as f64), colors().muted, 80.),
+            ],
+        );
+        let folders = session
+            .folders
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        named(
+            resp,
+            &format!("{name} · {} turns\n{folders}", number(s.requests)),
+        );
+    }
+}
+
+fn limit_frame() -> Frame {
+    Frame::new()
+        .inner_margin(16)
+        .corner_radius(10)
+        .stroke(Stroke::new(1_f32, colors().edge))
+}
+
+fn limit_card(ui: &mut Ui, p: Provider, w: &Window, now: i64) {
+    let countdown = w.countdown(now);
+    let expired = countdown == Some(Countdown::Passed);
+    let remaining = w.remaining().filter(|_| !expired);
+    let resp = limit_frame()
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let wide = ui.available_width() >= 460.;
+            let summary = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                ui.label(RichText::new(w.title(p)).size(13.).color(colors().fg));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    ui.label(
+                        RichText::new(remaining.map_or("—".into(), |v| format!("{v:.0}%")))
+                            .size(30.)
+                            .family(bold())
+                            .color(colors().fg),
+                    );
+                    if remaining.is_some() {
+                        ui.label(RichText::new("left").size(13.).color(colors().muted));
+                    }
+                    if let Some(pace) = w.pace(now).filter(|_| !expired) {
+                        let (icon, hint) = match pace {
+                            Pace::Ahead => (
+                                Icon::TrendUp,
+                                "Ahead of pace: spending faster than the window elapses",
+                            ),
+                            Pace::On => (Icon::Gauge, "On pace with the window"),
+                            Pace::Under => (
+                                Icon::TrendDown,
+                                "Under pace: headroom left for the rest of the window",
+                            ),
+                        };
+                        let (r, resp) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                        icon.draw(ui.painter(), r.center(), 13., colors().muted);
+                        named(resp, hint);
+                    }
+                });
+                if expired {
+                    ui.label(label("Reset time passed · waiting for a fresh reading"));
+                } else if !w.state.is_empty() {
+                    ui.label(label(&w.state));
+                }
+            };
+            if wide {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(176.);
+                        summary(ui);
+                    });
+                    ui.add_space(20.);
+                    limit_bar(ui, p, w, remaining, now);
+                });
+            } else {
+                summary(ui);
+                ui.add_space(8.);
+                limit_bar(ui, p, w, remaining, now);
+            }
+        })
+        .response;
+    resp.on_hover_text(format!("Recorded {}", time_label(w.seen, "%-d %b %H:%M")));
+}
+
+/// Remaining share as a filled bar, the part that will refill hatched, a
+/// tick where even spending would be and the reset countdown.
+fn limit_bar(ui: &mut Ui, p: Provider, w: &Window, remaining: Option<f64>, now: i64) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+    let pen = ui.painter_at(rect);
+    let colour = provider_ink(p);
+    pen.rect_filled(rect, 6., colors().surface);
+    let countdown = w.countdown(now);
+    let mut spoken = vec![format!("{}:", w.title(p))];
+    if let Some(left) = remaining {
+        spoken.push(format!("{left:.0}% left"));
+        let fill = Rect::from_min_size(
+            rect.min,
+            vec2(rect.width() * (left / 100.) as f32, rect.height()),
+        );
+        pen.rect_filled(fill, 6., colour.gamma_multiply(0.42));
+        if left < 100. && matches!(countdown, Some(Countdown::In(_) | Countdown::Soon)) {
+            let hatch =
+                pen.with_clip_rect(Rect::from_min_max(pos2(fill.right(), rect.top()), rect.max));
+            let stripe = Stroke::new(1_f32, colour.gamma_multiply(0.3));
+            let mut x = fill.right() - rect.height();
+            while x < rect.right() {
+                hatch.line_segment(
+                    [pos2(x, rect.bottom()), pos2(x + rect.height(), rect.top())],
+                    stripe,
+                );
+                x += 6.;
+            }
+        }
+        if let Some(mark) = w.pace_mark(now) {
+            spoken.push(format!("{mark:.0}% of the window left"));
+            let x = (rect.left() + rect.width() * (mark / 100.) as f32)
+                .clamp(rect.left() + 3., rect.right() - 3.);
+            pen.rect_filled(
+                Rect::from_center_size(pos2(x, rect.center().y), vec2(6., rect.height())),
+                0.,
+                colors().bar,
+            );
+            pen.rect_filled(
+                Rect::from_center_size(pos2(x, rect.center().y), vec2(2., rect.height() - 4.)),
+                1.,
+                colors().fg,
+            );
+        }
+    }
+    let chip = match countdown {
+        Some(Countdown::In(s)) => Some(usage::duration(s)),
+        Some(Countdown::Soon) => Some("<1m".into()),
+        Some(Countdown::Passed) => Some("Reset due".into()),
+        None => None,
+    };
+    if let Some(text) = chip {
+        spoken.push(format!("resets in {text}"));
+        let galley = pen.layout_no_wrap(text, font(11.), colors().fg);
+        let size = vec2(galley.size().x + 26., 20.);
+        let at = Rect::from_min_size(
+            pos2(rect.right() - 6. - size.x, rect.center().y - size.y / 2.),
+            size,
+        );
+        pen.rect_filled(at, 4., colors().bar.gamma_multiply(0.88));
+        Icon::Refresh.draw(&pen, pos2(at.left() + 10., at.center().y), 10., colors().fg);
+        pen.galley(
+            pos2(at.left() + 18., at.center().y - galley.size().y / 2.),
+            galley,
+            colors().fg,
+        );
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, spoken.join(" "))
+    });
 }

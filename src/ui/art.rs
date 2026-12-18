@@ -186,6 +186,9 @@ pub(super) enum Icon {
     Highlighter,
     Eraser,
     Undo,
+    TrendUp,
+    TrendDown,
+    Gauge,
 }
 
 /// The providers' own marks: Claude's spark and, for Codex, the OpenAI
@@ -626,6 +629,30 @@ impl Icon {
                     (10., 13.3),
                     (5., 13.3),
                 ]);
+            }
+            // Pace marks: a zigzag rising or falling, and a dial when even.
+            Self::TrendUp => {
+                path(&[(1.5, 12.), (6., 7.5), (9., 10.5), (14.5, 5.)]);
+                path(&[(10.5, 5.), (14.5, 5.), (14.5, 9.)]);
+            }
+            Self::TrendDown => {
+                path(&[(1.5, 4.), (6., 8.5), (9., 5.5), (14.5, 11.)]);
+                path(&[(10.5, 11.), (14.5, 11.), (14.5, 7.)]);
+            }
+            Self::Gauge => {
+                path(&[
+                    (2.5, 12.),
+                    (2.1, 9.6),
+                    (2.9, 7.),
+                    (4.6, 4.9),
+                    (7., 3.7),
+                    (9., 3.7),
+                    (11.4, 4.9),
+                    (13.1, 7.),
+                    (13.9, 9.6),
+                    (13.5, 12.),
+                ]);
+                path(&[(8., 10.5), (11., 6.5)]);
             }
         }
     }
