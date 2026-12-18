@@ -2,6 +2,7 @@ use super::*;
 use crate::{locations::Location, model::Session};
 mod details;
 mod markdown;
+mod quote;
 mod scroll;
 
 enum Action {
@@ -11,6 +12,7 @@ enum Action {
     Jump(Location),
     Share(Provider, String),
     Quote(String),
+    QuoteSelection(String),
     Discard,
     Accept(Provider),
 }
@@ -52,6 +54,7 @@ impl App {
         if !duet {
             anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
         }
+        let probed = quote::begin(ctx);
         let output = ScrollArea::vertical()
             .id_salt("messages")
             // Only programmatic offsets are immediate. Native wheel and
@@ -150,6 +153,10 @@ impl App {
                 }
                 anchors.adjust(ui, duet, jump.is_some());
             });
+        quote::end(ctx, probed);
+        if let Some(text) = quote::control(&viewport, output.state.offset.y, content_width) {
+            action = Some(Action::QuoteSelection(text));
+        }
         self.stacks.at_bottom = duet
             || output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
         if self.stacks.at_bottom {
@@ -213,6 +220,14 @@ impl App {
                 draft.push_str(&quote);
                 chat::focus_end(ctx, index);
                 self.changed(ctx);
+            }
+            Some(Action::QuoteSelection(text)) => {
+                let caret = chat::caret(ctx, index);
+                let draft = &mut self.desk.session_mut().draft.text;
+                if let Some(at) = quote::insert(draft, caret, &text) {
+                    chat::focus_at(ctx, index, at);
+                    self.changed(ctx);
+                }
             }
             Some(Action::Share(p, text)) => {
                 let s = self.desk.session_mut();

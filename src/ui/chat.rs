@@ -490,6 +490,21 @@ pub(super) fn focus_end(ctx: &Context, idx: usize) {
     ctx.request_repaint();
 }
 
+/// Like [`focus_end`], with the caret at a character index instead.
+pub(super) fn focus_at(ctx: &Context, idx: usize, at: usize) {
+    let id = egui::Id::new(("prompt", idx));
+    ctx.data_mut(|d| d.insert_temp(id.with("focus at"), at));
+    ctx.request_repaint();
+}
+
+/// Where the caret was last left in a session's draft, as a character index.
+/// With a selection, its end, so nothing selected is replaced.
+pub(super) fn caret(ctx: &Context, idx: usize) -> Option<usize> {
+    let state = TextEdit::load_state(ctx, egui::Id::new(("prompt", idx)))?;
+    let range = state.cursor.char_range()?;
+    Some(range.primary.index.max(range.secondary.index))
+}
+
 // Keep short drafts compact. Longer drafts wrap with the same line spacing
 // as a message. The main and queue editors have independent scroll positions,
 // cursors and undo histories.
@@ -502,12 +517,15 @@ fn draft_field(
     lines: usize,
 ) -> Response {
     let line_height = (size * 1.6).round();
+    let at = ui.data_mut(|d| d.remove_temp::<usize>(id.with("focus at")));
     let appended = ui
         .data_mut(|d| d.remove_temp::<bool>(id.with("focus end")))
-        .is_some();
+        .is_some()
+        || at.is_some();
     if appended {
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let end = egui::text::CCursor::new(text.chars().count());
+        let count = text.chars().count();
+        let end = egui::text::CCursor::new(at.map_or(count, |at| at.min(count)));
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(end)));
