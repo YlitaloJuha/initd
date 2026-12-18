@@ -5,6 +5,7 @@ use egui::{Align2, FontId, Rect, Sense, vec2};
 
 mod cards;
 mod list;
+pub(super) use list::agent_list_takes_wheel;
 mod preview;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

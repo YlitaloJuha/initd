@@ -342,6 +342,68 @@ fn the_wheel_scrolls_the_chat_over_its_left_margin_and_the_messages_stay_put() -
 }
 
 #[test]
+fn the_wheel_over_a_long_agent_list_scrolls_the_list_and_not_the_chat() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    many_files(&mut app, dir.path());
+    let s = app.desk.session_mut();
+    for n in 0..10 {
+        s.subsessions.push_back(model::Subsession {
+            provider: Provider::Codex,
+            id: n.to_string(),
+            description: format!("Review {n}"),
+            status: "completed".into(),
+        });
+    }
+    let size = [1440, 900];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let finished = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().ends_with(" finished") => {
+                Some(t.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("finished agents fold into one row");
+    let fold = label_pos(&out, &finished);
+    let out = click(&mut app, &ctx, size, fold);
+    label_pos(&out, "Review 0");
+    assert!(app.stacks.at_bottom);
+    let visible = |out: &egui::FullOutput, text: &str| {
+        out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t)
+                if t.galley.text() == text && s.clip_rect.contains(t.pos))
+        })
+    };
+    let mut time = 0.5;
+    let mut wheel = |app: &mut App, delta: f32| {
+        for _ in 0..12 {
+            time += 0.05;
+            frame(app, &ctx, size, time, scroll(fold, delta));
+        }
+        for _ in 0..12 {
+            time += 0.05;
+            render(app, &ctx, size, time);
+            if ctx.input(|i| i.time_since_last_scroll() > 0.) {
+                break;
+            }
+        }
+        time += 0.3;
+        render(app, &ctx, size, time)
+    };
+    // Down first: the chat is already at its end, so only the list can move.
+    let out = wheel(&mut app, -110.);
+    assert!(!visible(&out, &finished), "the list scrolled down");
+    // Up is the direction the chat could also take.
+    let out = wheel(&mut app, 110.);
+    assert!(visible(&out, &finished), "the list scrolled back up");
+    assert!(app.stacks.at_bottom, "the chat stayed at its end");
+    Ok(())
+}
+
+#[test]
 #[ignore = "Compare CPU layout and tessellation with and without the stacks"]
 fn stack_scroll_cost() -> Result<()> {
     for visible in [false, true] {

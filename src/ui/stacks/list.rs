@@ -27,6 +27,25 @@ enum Pick {
     Fold,
 }
 
+fn wheel_id() -> egui::Id {
+    egui::Id::new("agent list wheel")
+}
+
+/// Whether the pointer is over an agent list that can scroll. The list sits
+/// in the conversation's margin and is drawn after the conversation, which
+/// would otherwise take every wheel movement over it. A short list leaves
+/// the wheel to the conversation.
+pub(in crate::ui) fn agent_list_takes_wheel(ctx: &Context) -> bool {
+    let list = ctx.data_mut(|d| {
+        let list = d.get_temp::<Rect>(wheel_id());
+        d.remove::<Rect>(wheel_id());
+        list
+    });
+    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    list.zip(pointer)
+        .is_some_and(|(list, at)| list.contains(at))
+}
+
 impl App {
     /// Draws the list and says whether there was anything to show.
     pub(in crate::ui) fn agent_list(&mut self, ui: &mut Ui) -> bool {
@@ -66,7 +85,7 @@ impl App {
             0
         };
         let rows = running.len() + usize::from(!finished.is_empty()) + shown;
-        ScrollArea::vertical()
+        let list = ScrollArea::vertical()
             .id_salt(("agent list", self.desk.active))
             .max_height(row * rows.min(5) as f32 + row * 0.5 * f32::from(rows > 5))
             .auto_shrink([false, true])
@@ -131,6 +150,9 @@ impl App {
                     }
                 }
             });
+        if list.content_size.y > list.inner_rect.height() + 0.5 {
+            ui.data_mut(|d| d.insert_temp(wheel_id(), list.inner_rect));
+        }
         ui.add_space(6.);
         if running.iter().any(|&n| agents[n].age.is_some()) {
             ui.ctx().request_repaint_after(Duration::from_secs(1));

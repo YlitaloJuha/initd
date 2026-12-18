@@ -60,11 +60,16 @@ impl App {
             anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
         }
         let probed = quote::begin(ctx);
+        let wheel = !super::stacks::agent_list_takes_wheel(ctx);
         let output = ScrollArea::vertical()
             .id_salt("messages")
             // Only programmatic offsets are immediate. Native wheel and
             // trackpad scrolling still use egui's usual smoothing.
             .animated(false)
+            .scroll_source(egui::scroll_area::ScrollSource {
+                mouse_wheel: wheel,
+                ..Default::default()
+            })
             .auto_shrink([false, false])
             .show_viewport(&mut viewport, |inner, view| {
                 let mut column = inner.max_rect();
