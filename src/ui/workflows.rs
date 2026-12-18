@@ -111,7 +111,7 @@ impl App {
     pub(super) fn workflow_bar(&mut self, ui: &mut Ui) {
         let i = self.desk.active;
         let s = self.desk.session();
-        if s.order.route == Route::Duet || s.folders.is_empty() {
+        if s.folders.is_empty() {
             return;
         }
         let board = self.workflows.entry(i).or_default();
@@ -246,10 +246,6 @@ fn configure_plan(
     info: &[Installation; 2],
     busy: bool,
 ) -> Result<Option<Flow>> {
-    ensure!(
-        s.order.route != Route::Duet,
-        "Select a single provider. Duet is independent."
-    );
     let p = &mut b.plan;
     ui.label("Use the current text draft as the objective. Your draft and queue stay separate.");
     ui.group(|ui| {
@@ -592,7 +588,7 @@ fn inspect(
  for d in c.flow.deliveries.iter().filter(|d|d.task==t.id){ui.monospace(format!("{} → {} · {:?}",d.result,d.recipient,d.state));}
  });
         if let Some(review) = c.copies.get(&i) {
-            for change in &review.changes[t.owner as usize] {
+            for change in &review.changes {
                 ui.label(&change.label);
                 ui.monospace(&change.diff);
             }
@@ -627,6 +623,7 @@ fn inspect(
 #[test]
 fn desktop_routes_reviews_and_parallel_workers_without_consuming_chat() -> Result<()> {
     for (lead, policy) in [
+        (Provider::Claude, Policy::Delegate),
         (Provider::Claude, Policy::Swarm),
         (Provider::Codex, Policy::Collaborate),
         (Provider::Claude, Policy::Council),
@@ -704,6 +701,16 @@ fn desktop_routes_reviews_and_parallel_workers_without_consuming_chat() -> Resul
             );
         } else {
             assert!(s.history[0].body.contains("Combined the evidence"));
+        }
+        if policy == Policy::Delegate {
+            let flow = &app.workflows[&0].controller.as_ref().unwrap().flow;
+            assert_eq!(flow.tasks[0].owner, Provider::Claude);
+            assert_eq!(flow.tasks.len(), 3);
+            assert!(
+                flow.tasks[1..]
+                    .iter()
+                    .all(|t| t.owner == Provider::Codex && t.state == State::Completed)
+            );
         }
         assert_eq!(s.queue[0].draft.text, "user queue");
         assert_eq!(s.draft.text, "my next draft");

@@ -411,7 +411,6 @@ impl App {
                 (None, "Last used"),
                 (Some(Route::Single(Provider::Claude)), "Claude"),
                 (Some(Route::Single(Provider::Codex)), "Codex"),
-                (Some(Route::Duet), "Duet"),
             ] {
                 changed |= ui
                     .selectable_value(&mut self.desk.default_route, route, name)
@@ -419,7 +418,7 @@ impl App {
             }
         });
         ui.label(label(
-            "Defaults affect new chats only. Full access always requires confirmation.",
+            "Model and permission defaults affect new chats only. Full access always requires confirmation.",
         ));
         for p in BOTH {
             let i = p as usize;
@@ -472,15 +471,16 @@ impl App {
                             }
                         });
                     }
-                    if model.fast.is_some() {
-                        ui.checkbox(&mut profile.fast, "Fast mode");
-                    }
                 } else if !profile.model.is_empty() {
                     ui.colored_label(
                         colors().warn,
                         "Model unavailable. Check your installation or choose CLI default.",
                     );
                 }
+                ui.horizontal_wrapped(|ui| {
+                    changed |=
+                        chat::model_modes(ui, profile, models, &mut self.desk.freehand_models[i]);
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Permissions");
                     for &(mode, label) in p.modes() {

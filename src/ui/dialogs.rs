@@ -6,6 +6,7 @@ impl App {
         let name = match &dialog {
             Dialog::None => return,
             Dialog::Stack => return self.stack_dialog(ctx),
+            Dialog::PromptPreview => "Prompt preview",
             Dialog::Palette => "Search everywhere",
             Dialog::Macro(_, _) => "Model macro",
             Dialog::Setup | Dialog::Appearance => "Settings",
@@ -69,7 +70,7 @@ impl App {
                     self.dialog_content(ui, ctx, &dialog);
                 } else {
                     ScrollArea::vertical()
-                        .max_height(ctx.content_rect().height() - 190.)
+                        .max_height(if dialog == Dialog::PromptPreview { room + 4. } else { room - 80. })
                         .id_salt((name, dialog == Dialog::Appearance))
                         .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                 }
@@ -84,6 +85,7 @@ impl App {
         match dialog {
             Dialog::None => {}
             Dialog::Stack => unreachable!(),
+            Dialog::PromptPreview => self.prompt_preview(ui),
             Dialog::Palette => self.palette(ui, ctx),
             Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
             Dialog::Setup => self.providers(ui, ctx),
@@ -127,7 +129,7 @@ impl App {
                         ui.label(action);
                     });
                 }
-                ui.label(label("Other Claude skill commands pass through unchanged. Unrecognised Codex and Duet commands stay in the draft."));
+                ui.label(label("Other Claude skill commands pass through unchanged. Unrecognised Codex commands stay in the draft."));
             }
             Dialog::Terminal(command) => {
                 ui.label(format!("{command} uses the provider’s interactive interface. Your draft is unchanged and no turn was sent."));
@@ -186,7 +188,7 @@ impl App {
             }
             Dialog::Unsafe(p, mode) => {
                 ui.colored_label(colors().warn,format!("{} can change files outside your working folders and run commands without asking. Only use this in a trusted, isolated environment.",p.name()));
-                ui.label("Duet and scheduled prompts cannot use this permission.");
+                ui.label("Scheduled prompts cannot use this permission.");
                 if ui.button("Allow in this session").clicked() {
                     self.desk.session_mut().order.profiles[*p as usize].mode = mode.clone();
                     self.changed(ctx);
@@ -206,7 +208,7 @@ impl App {
                     }
                 }
                 if !self.jobs.is_empty() {
-                    ui.label("Stop running sessions or finish reviewing Duet before closing.");
+                    ui.label("Stop running sessions before closing.");
                 }
                 if !self.background_jobs.is_empty() {
                     ui.label("Background agents need initd to stay open.");
@@ -307,7 +309,7 @@ impl App {
 
     fn model_macro(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
         ui.label(title(format!("{}  ·  {id}", p.name())));
-        ui.label("Your words go before a normal prompt, once per turn. Commands skip macros. In Duet only this provider sees this prefix.");
+        ui.label("Your words go before a normal prompt, once per turn. Commands skip macros.");
         ui.label(label("Saved for this model on this computer. New sessions and model changes start with the macro off. Queued and scheduled prompts keep their original settings."));
         ui.add(
             TextEdit::multiline(&mut self.macro_form.text)
@@ -558,11 +560,15 @@ impl App {
         ui.label("Runs locally while initd is open. Busy or paused sessions and missed times are skipped.");
         ui.label(label("Schedule the current draft with its selected provider, model and permissions. Times use this computer’s local clock."));
         let s = &self.desk.sessions[self.desk.active];
+        let mut order = self.desk.chat_order(s);
+        for profile in &mut order.profiles {
+            profile.freehand_meter.clear();
+        }
         let mut change = false;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(title(format!("{}  ·  {}", s.name(), s.order.route.name())));
-            ui.label(label(s.order.describe()));
+            ui.label(label(order.describe()));
             for d in &s.folders {
                 ui.label(label(d.display().to_string()));
             }
@@ -586,7 +592,7 @@ impl App {
                 );
             });
             let task = Pending {
-                order: s.order.clone(),
+                order,
                 draft: s.draft.clone(),
             };
             let valid = (|| -> Result<()> {

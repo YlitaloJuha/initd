@@ -192,55 +192,48 @@ impl App {
                     .map(|job| (Owner::Background(p), job))
             }));
         for (owner, job) in jobs {
-            // A Duet stops as a whole from its own controls.
-            let can_stop = job.route != Route::Duet && !job.stopping();
-            for &p in job.route.providers() {
-                let live = &job.sides[p as usize];
-                // Never offer files from the private comparison copies.
-                if job.route != Route::Duet {
-                    deck.extend(Source::Live(p), &live.files);
-                }
-                let waiting = !live.requests.is_empty();
-                let status = if job.stopping() {
-                    "Stopping"
-                } else if waiting {
-                    "Needs you"
-                } else if job.review.is_some() {
-                    "Review"
-                } else if job.background() {
-                    "Background"
-                } else if live.activity.is_empty() {
-                    "Working"
-                } else {
-                    &live.activity
-                };
+            let can_stop = !job.stopping();
+            let p = job.route.provider();
+            let live = &job.sides[p as usize];
+            deck.extend(Source::Live(p), &live.files);
+            let waiting = !live.requests.is_empty();
+            let status = if job.stopping() {
+                "Stopping"
+            } else if waiting {
+                "Needs you"
+            } else if job.background() {
+                "Background"
+            } else if live.activity.is_empty() {
+                "Working"
+            } else {
+                &live.activity
+            };
+            deck.agents.push(Agent {
+                provider: p,
+                id: None,
+                name: p.name().into(),
+                status: status.into(),
+                recent: false,
+                history: None,
+                waiting,
+                owner: Some(owner),
+                age: Some(job.elapsed()),
+                stoppable: can_stop,
+            });
+            for (id, (name, status)) in &live.agents {
+                let active = model::agent_active(status);
                 deck.agents.push(Agent {
                     provider: p,
-                    id: None,
-                    name: p.name().into(),
-                    status: status.into(),
+                    id: Some(id.clone()),
+                    name: if name.is_empty() { id } else { name }.clone(),
+                    status: status.clone(),
                     recent: false,
                     history: None,
-                    waiting,
+                    waiting: false,
                     owner: Some(owner),
-                    age: Some(job.elapsed()),
-                    stoppable: can_stop,
+                    age: live.since.get(id).filter(|_| active).map(Instant::elapsed),
+                    stoppable: can_stop && active && live.targets.contains_key(id),
                 });
-                for (id, (name, status)) in &live.agents {
-                    let active = model::agent_active(status);
-                    deck.agents.push(Agent {
-                        provider: p,
-                        id: Some(id.clone()),
-                        name: if name.is_empty() { id } else { name }.clone(),
-                        status: status.clone(),
-                        recent: false,
-                        history: None,
-                        waiting: false,
-                        owner: Some(owner),
-                        age: live.since.get(id).filter(|_| active).map(Instant::elapsed),
-                        stoppable: can_stop && active && live.targets.contains_key(id),
-                    });
-                }
             }
         }
         if !deck.at_bottom && deck.files.len() > old_count {

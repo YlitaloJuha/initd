@@ -94,7 +94,8 @@ pub struct Record {
     pub at: i64,
     pub provider: Provider,
     pub fast: bool,
-    pub duet: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub freehand: bool,
     #[serde(default)]
     pub background: bool,
     pub ms: u64,
@@ -260,10 +261,26 @@ pub fn merge_windows(dest: &mut Vec<Window>, incoming: impl IntoIterator<Item = 
 pub struct Ledger {
     #[serde(skip)]
     pub records: Vec<Record>,
-    pub codex_total: Option<Tokens>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub claude_totals: Vec<Charge>,
+    // Keep the original JSON keys for existing sessions. Each CLI thread
+    // reports its own running totals, while account limits are shared.
+    #[serde(flatten)]
+    regular: Baseline,
+    #[serde(default, skip_serializing_if = "Baseline::is_empty")]
+    freehand: Baseline,
     pub limits: [Vec<Window>; 2],
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+struct Baseline {
+    codex_total: Option<Tokens>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    claude_totals: Vec<Charge>,
+}
+
+impl Baseline {
+    fn is_empty(&self) -> bool {
+        self.codex_total.is_none() && self.claude_totals.is_empty()
+    }
 }
 
 #[derive(Debug)]
@@ -275,7 +292,7 @@ pub struct ClaudeReport {
 }
 
 impl ClaudeReport {
-    fn charges(mut self, ledger: &mut Ledger, model: &str, duet: bool) -> Vec<Charge> {
+    fn charges(mut self, baseline: &mut Baseline, model: &str) -> Vec<Charge> {
         if self.totals.len() == 1 && self.totals[0].usd.is_none() {
             self.totals[0].usd = self.usd;
         }
@@ -292,15 +309,11 @@ impl ClaudeReport {
         };
         // Recent CLIs restore modelUsage and cost across --resume, while
         // usage covers this turn. Never charge the whole history on upgrade.
-        let previous = if duet {
-            vec![]
-        } else {
-            std::mem::replace(&mut ledger.claude_totals, self.totals.clone())
-        };
+        let previous = std::mem::replace(&mut baseline.claude_totals, self.totals.clone());
         if self.totals.is_empty() || self.totals.iter().any(|c| c.tokens.is_none()) {
             return fallback();
         }
-        if !self.restored || duet {
+        if !self.restored {
             return self.totals;
         }
         if previous.is_empty()
@@ -347,6 +360,7 @@ impl ClaudeReport {
 pub struct Meter {
     pub model: String,
     pub fast: bool,
+    pub freehand: bool,
     pub background: bool,
     pub claude: Option<ClaudeReport>,
     total: Option<Tokens>,
@@ -361,9 +375,14 @@ impl Meter {
 
     pub fn codex_usage(&mut self, ledger: &Ledger, total: Option<Tokens>, last: Option<Tokens>) {
         if let Some(now) = total {
+            let baseline = if self.freehand {
+                &ledger.freehand
+            } else {
+                &ledger.regular
+            };
             let previous = self
                 .total
-                .or_else(|| self.resumed.then_some(ledger.codex_total).flatten());
+                .or_else(|| self.resumed.then_some(baseline.codex_total).flatten());
             let delta = match previous {
                 _ if last.is_some_and(|t| t.total() == 0) => last,
                 Some(before) => now.delta(before).or(last),
@@ -380,20 +399,22 @@ impl Meter {
         }
     }
 
-    pub fn finish(&mut self, p: Provider, ledger: &mut Ledger, duet: bool, ms: u64, failed: bool) {
+    pub fn finish(&mut self, p: Provider, ledger: &mut Ledger, ms: u64, failed: bool) {
+        let baseline = if self.freehand {
+            &mut ledger.freehand
+        } else {
+            &mut ledger.regular
+        };
         let charges = if let Some(report) = self.claude.take() {
-            report.charges(ledger, &self.model, duet)
+            report.charges(baseline, &self.model)
         } else {
             let tokens = self.accumulated.take().or(self.last);
-            if p == Provider::Codex
-                && !duet
-                && (failed || self.total.is_some() || self.last.is_some())
-            {
-                ledger.codex_total = self.total;
+            if p == Provider::Codex && (failed || self.total.is_some() || self.last.is_some()) {
+                baseline.codex_total = self.total;
             }
-            if p == Provider::Claude && !duet && failed {
+            if p == Provider::Claude && failed {
                 // An interrupted process may have recorded unseen usage.
-                ledger.claude_totals.clear();
+                baseline.claude_totals.clear();
             }
             vec![Charge {
                 model: self.model.clone(),
@@ -405,7 +426,7 @@ impl Meter {
             at: chrono::Utc::now().timestamp(),
             provider: p,
             fast: self.fast,
-            duet,
+            freehand: self.freehand,
             background: self.background,
             ms,
             failed,
@@ -419,7 +440,59 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn token_categories_are_disjoint_and_duet_does_not_change_the_thread_baseline() {
+    fn resumed_usage_isolated_by_mode_across_restarts() {
+        let tokens = |input| Tokens {
+            input,
+            ..Default::default()
+        };
+        let charge = |n| Charge {
+            model: "main".into(),
+            tokens: Some(tokens(n)),
+            usd: None,
+        };
+        // A ledger saved by an earlier release has only regular totals.
+        let mut ledger: Ledger = serde_json::from_value(json!({
+            "codex_total": tokens(100), "claude_totals": [charge(100)], "limits": [[], []]
+        }))
+        .unwrap();
+        for (freehand, resumed, total, delta) in [
+            (true, false, 500, 500),
+            (false, true, 110, 10),
+            (true, true, 522, 22),
+        ] {
+            for p in [Provider::Claude, Provider::Codex] {
+                let mut m = Meter {
+                    freehand,
+                    resumed,
+                    ..Default::default()
+                };
+                match p {
+                    Provider::Claude => {
+                        m.claude = Some(ClaudeReport {
+                            restored: resumed,
+                            totals: vec![charge(total)],
+                            turn: Some(tokens(1)),
+                            usd: None,
+                        })
+                    }
+                    Provider::Codex => m.codex_usage(&ledger, Some(tokens(total)), Some(tokens(1))),
+                }
+                m.finish(p, &mut ledger, 10, false);
+                let row = ledger.records.last().unwrap();
+                assert_eq!(row.charges[0].tokens, Some(tokens(delta)));
+                let saved = serde_json::to_value(row).unwrap();
+                assert_eq!(saved.get("freehand").is_some(), freehand);
+                assert_eq!(
+                    serde_json::from_value::<Record>(saved).unwrap().freehand,
+                    freehand
+                );
+            }
+            ledger = serde_json::from_value(serde_json::to_value(&ledger).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn token_categories_are_disjoint_and_repeated_totals_do_not_inflate_usage() {
         let t=Tokens::from_usage(Provider::Codex,&json!({"inputTokens":100,"cachedInputTokens":30,"outputTokens":40,"reasoningOutputTokens":7})).unwrap();
         assert_eq!((t.input, t.total(), t.reasoning), (70, 140, 7));
         let c=Tokens::from_usage(Provider::Claude,&json!({"input_tokens":70,"cache_read_input_tokens":20,"cache_creation_input_tokens":10,"output_tokens":40})).unwrap();
@@ -427,11 +500,8 @@ mod tests {
         let mut l = Ledger::default();
         let mut meter = Meter::default();
         meter.codex_usage(&l, Some(t), None);
-        meter.finish(Provider::Codex, &mut l, false, 1000, false);
-        let mut meter = Meter::default();
-        meter.codex_usage(&l, Some(c), None);
-        meter.finish(Provider::Codex, &mut l, true, 1200, false);
-        assert_eq!(l.codex_total, Some(t));
+        meter.finish(Provider::Codex, &mut l, 1000, false);
+        assert_eq!(l.regular.codex_total, Some(t));
         let mut meter = Meter {
             resumed: true,
             ..Default::default()
@@ -439,11 +509,11 @@ mod tests {
         let next = Tokens { output: 80, ..t };
         meter.codex_usage(&l, Some(next), Some(t));
         meter.codex_usage(&l, Some(next), Some(t));
-        meter.finish(Provider::Codex, &mut l, false, 2000, false);
-        assert_eq!(l.records[2].charges[0].tokens.unwrap().total(), 40);
+        meter.finish(Provider::Codex, &mut l, 2000, false);
+        assert_eq!(l.records[1].charges[0].tokens.unwrap().total(), 40);
         meter.codex_usage(&l, Some(next), Some(t));
-        meter.finish(Provider::Codex, &mut l, false, 100, false);
-        assert_eq!(l.records[3].charges[0].tokens.unwrap().total(), 0);
+        meter.finish(Provider::Codex, &mut l, 100, false);
+        assert_eq!(l.records[2].charges[0].tokens.unwrap().total(), 0);
     }
     #[test]
     fn reset_keeps_earlier_codex_work_and_cache_writes_are_part_of_input() {
@@ -459,7 +529,7 @@ mod tests {
             ..Default::default()
         };
         meter.codex_usage(&ledger, Some(smaller), Some(smaller));
-        meter.finish(Provider::Codex, &mut ledger, false, 1, false);
+        meter.finish(Provider::Codex, &mut ledger, 1, false);
         assert_eq!(ledger.records[0].charges[0].tokens.unwrap().total(), 115);
     }
     #[test]
@@ -472,22 +542,22 @@ mod tests {
         let mut meter = Meter::default();
         meter.codex_usage(&ledger, Some(count(40)), Some(count(40)));
         meter.codex_usage(&ledger, Some(count(400)), Some(count(0)));
-        meter.finish(Provider::Codex, &mut ledger, false, 1, false);
+        meter.finish(Provider::Codex, &mut ledger, 1, false);
         assert_eq!(ledger.records[0].charges[0].tokens, Some(count(40)));
-        assert_eq!(ledger.codex_total, Some(count(400)));
-        Meter::default().finish(Provider::Codex, &mut ledger, false, 1, true);
+        assert_eq!(ledger.regular.codex_total, Some(count(400)));
+        Meter::default().finish(Provider::Codex, &mut ledger, 1, true);
         let mut resumed = Meter {
             resumed: true,
             ..Default::default()
         };
         resumed.codex_usage(&ledger, Some(count(600)), Some(count(50)));
-        resumed.finish(Provider::Codex, &mut ledger, false, 1, false);
+        resumed.finish(Provider::Codex, &mut ledger, 1, false);
         assert_eq!(ledger.records[2].charges[0].tokens, Some(count(50)));
     }
 
     #[test]
-    fn restored_claude_ledger_does_not_charge_old_work_or_duet() {
-        let mut ledger = Ledger::default();
+    fn restored_claude_ledger_does_not_charge_old_work() {
+        let mut ledger = Baseline::default();
         let report = |n, cost, restored| ClaudeReport {
             restored,
             totals: vec![Charge {
@@ -504,17 +574,15 @@ mod tests {
             }),
             usd: Some(cost),
         };
-        let missing = report(100, 1., true).charges(&mut ledger, "main", false);
+        let missing = report(100, 1., true).charges(&mut ledger, "main");
         assert_eq!(missing[0].tokens.unwrap().input, 4);
         assert_eq!(missing[0].usd, None);
-        let side = report(300, 3., false).charges(&mut ledger, "main", true);
-        assert_eq!(side[0].tokens.unwrap().input, 300);
-        let resumed = report(110, 1.5, true).charges(&mut ledger, "main", false);
+        let resumed = report(110, 1.5, true).charges(&mut ledger, "main");
         assert_eq!(resumed[0].tokens.unwrap().input, 10);
         assert_eq!(resumed[0].usd, Some(0.5));
-        let reset = report(10, 0.1, true).charges(&mut ledger, "main", false);
+        let reset = report(10, 0.1, true).charges(&mut ledger, "main");
         assert_eq!(reset[0].tokens.unwrap().input, 4);
-        let old = report(300, 3., false).charges(&mut ledger, "main", false);
+        let old = report(300, 3., false).charges(&mut ledger, "main");
         assert_eq!(old[0].tokens.unwrap().input, 300);
     }
     #[test]

@@ -82,9 +82,9 @@ pub(crate) fn wait_for(
 }
 
 #[test]
-fn duet_preflight_needs_both_providers_before_starting_either() -> Result<()> {
+fn preflight_needs_only_the_selected_provider() -> Result<()> {
     let mut f = Fixture::new()?;
-    let s = Session::new(vec![f.root.clone()], Route::Duet);
+    let s = Session::new(vec![f.root.clone()], Route::Single(Provider::Codex));
     let mut task = Pending {
         order: s.order.clone(),
         draft: Draft {
@@ -94,22 +94,24 @@ fn duet_preflight_needs_both_providers_before_starting_either() -> Result<()> {
     };
     for p in BOTH {
         f.providers[p as usize].signed_in = false;
-        task.order.route = Route::Duet;
+        task.order.route = Route::Single(p);
         assert!(Prepared::from(&task, &s, &f.providers).is_err());
         let other = BOTH[1 - p as usize];
         task.order.route = Route::Single(other);
-        assert!(Prepared::from(&task, &s, &f.providers).is_ok());
+        let prepared = Prepared::from(&task, &s, &f.providers)?;
+        assert_eq!(prepared.turn.provider, other);
+        assert_eq!(prepared.turn.draft, task.draft);
         f.providers[p as usize].signed_in = true;
     }
     Ok(())
 }
 #[test]
-fn cli_update_after_inspection_prevents_both_duet_launches() -> Result<()> {
+fn cli_update_after_inspection_prevents_launch() -> Result<()> {
     let mut f = Fixture::new()?;
     f.providers[1].fingerprint.as_mut().unwrap().len += 1;
     let ctx = egui::Context::default();
-    let mut s = Session::new(vec![f.root.clone()], Route::Duet);
-    let mut job = f.launch(&mut s, Route::Duet, "Review", &ctx)?;
+    let mut s = Session::new(vec![f.root.clone()], Route::Single(Provider::Codex));
+    let mut job = f.launch(&mut s, Route::Single(Provider::Codex), "Review", &ctx)?;
     assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
     assert!(s.paused && s.ledger.records.is_empty());
     assert!(s.history.last().unwrap().body.contains("Codex CLI changed"));
@@ -117,10 +119,61 @@ fn cli_update_after_inspection_prevents_both_duet_launches() -> Result<()> {
     Ok(())
 }
 #[test]
+fn freehand_resumes_only_its_own_thread_and_preserves_literal_prompts() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        for (freehand, text) in [
+            (false, "regular"),
+            (true, "  literal prompt\n"),
+            (false, "resume"),
+            (true, "resume"),
+            (true, "/compact"),
+        ] {
+            let mut order = s.order.clone();
+            order.profiles[p as usize].freehand = freehand;
+            order.compact = text == "/compact";
+            let mut pending = Pending {
+                order,
+                draft: Draft {
+                    text: text.into(),
+                    ..Default::default()
+                },
+            };
+            if freehand && s.thread(p, true).id.is_none() {
+                assert!(s.thread(p, false).id.is_some());
+                pending.order.compact = true;
+                assert!(Prepared::from(&pending, &s, &f.providers).is_err());
+                pending.order.compact = false;
+            }
+            s.push(pending)?;
+            let task = s.take_turn().unwrap();
+            let prepared = Prepared::from(&task, &s, &f.providers)?;
+            assert_eq!(prepared.turn.resume, s.thread(p, freehand).id);
+            let mut job = Job::start(prepared, ctx.clone());
+            assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+            let line = s.history.last().unwrap();
+            assert!(!line.failed, "{p:?} · {text:?} · {}", line.body);
+            assert_eq!(line.body, text);
+            assert_eq!(line.freehand, freehand);
+            assert_eq!(s.ledger.records.last().unwrap().freehand, freehand);
+            assert_eq!(s.thread(p, freehand).usage.used, Some(42));
+        }
+        let restored: Session = serde_json::from_value(serde_json::to_value(&s)?)?;
+        for (mode, suffix) in [(false, "thread"), (true, "freehand")] {
+            let id = format!("{}-{suffix}", p.name().to_lowercase());
+            assert_eq!(restored.thread(p, mode).id.as_ref(), Some(&id));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn actual_pipes_resume_deny_image_and_compact() -> Result<()> {
     let f = Fixture::new()?;
     let ctx = egui::Context::default();
-    let mut s = Session::new(vec![f.root.clone()], Route::Duet);
+    let mut s = Session::new(vec![f.root.clone()], Route::Single(Provider::Codex));
     for text in ["  untouched\n", "resume", "image", "permission", "/compact"] {
         for p in BOTH {
             let i = p as usize;
@@ -152,108 +205,6 @@ fn actual_pipes_resume_deny_image_and_compact() -> Result<()> {
     let x = &s.ledger.records[1].charges[0];
     assert_eq!(x.model, "fixture-codex");
     assert_eq!(x.tokens.unwrap().total(), 42);
-    Ok(())
-}
-#[test]
-fn duet_refuses_callbacks_without_changing_permissions_or_waiting_for_input() -> Result<()> {
-    let f = Fixture::new()?;
-    let ctx = egui::Context::default();
-    let mut s = Session::new(vec![f.root.clone()], Route::Duet);
-    let mut job = f.launch(&mut s, Route::Duet, "duet-permission", &ctx)?;
-    assert!(!wait_for(&mut job, &mut s, &ctx, |j| j.review.is_some()
-        || j.sides.iter().any(|side| !side.requests.is_empty()))?);
-    let review = job
-        .review
-        .as_ref()
-        .expect("Duet must not ask for more access");
-    assert_eq!(review.errors, [None, None]);
-    assert!(review.changes.iter().all(Vec::is_empty));
-    assert!(s.threads.iter().all(|t| t.id.is_none()));
-    Ok(())
-}
-#[test]
-fn duet_keeps_background_agents_in_their_copies_until_review() -> Result<()> {
-    for prompt in ["bg-duet", "bg-disconnect"] {
-        let f = Fixture::new()?;
-        let ctx = egui::Context::default();
-        let mut s = Session::new(vec![f.root.clone()], Route::Duet);
-        let mut job = f.launch(&mut s, Route::Duet, prompt, &ctx)?;
-        assert!(!wait_for(&mut job, &mut s, &ctx, |j| j.review.is_some())?);
-        let review = job.review.as_ref().unwrap();
-        assert!(s.interrupted && !s.background.contains(&true));
-        assert!(s.history.is_empty() && s.subsessions.is_empty());
-        assert!(s.threads.iter().all(|t| t.id.is_none()));
-        assert_eq!(s.ledger.records.len(), 2);
-        assert!(s.ledger.records.iter().all(|r| r.duet));
-        let app = f.root.join("app.txt");
-        assert_eq!(fs::read_to_string(&app)?, "original\n");
-        if prompt == "bg-disconnect" {
-            assert!(review.errors.iter().all(Option::is_some));
-            continue;
-        }
-        assert_eq!(review.errors, [None, None]);
-        assert!(review.changes.iter().all(|changes| changes.len() == 1));
-        for side in &job.sides {
-            assert_eq!(
-                side.answer,
-                "Started the review.\n\nTotals verified.\n\nReview complete."
-            );
-        }
-        job.accept(Provider::Claude, ctx.clone())?;
-        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
-        assert_eq!(fs::read_to_string(app)?, "Claude after reply\n");
-    }
-    Ok(())
-}
-#[test]
-fn duet_waits_for_choice_and_applies_only_the_selected_provider() -> Result<()> {
-    let ctx = egui::Context::default();
-    for choice in [None, Some(Provider::Claude), Some(Provider::Codex)] {
-        let f = Fixture::new()?;
-        let app = f.root.join("app.txt");
-        let mut s = Session::new(vec![f.root.clone()], Route::Duet);
-        s.threads[0].id = Some("previous".into());
-        let mut j = f.launch(&mut s, Route::Duet, "Implement the change.\n", &ctx)?;
-        assert!(!wait_for(&mut j, &mut s, &ctx, |j| j.review.is_some())?);
-        let review = j.review.as_ref().unwrap();
-        assert_eq!(s.ledger.records.len(), 2);
-        assert!(s.ledger.records.iter().all(|r| r.duet));
-        assert_ne!(s.ledger.records[0].provider, s.ledger.records[1].provider);
-        assert_eq!(review.errors, [None, None]);
-        assert!(review.changes.iter().all(|c| c.len() == 1));
-        assert_eq!(s.threads[0].id.as_deref(), Some("previous"));
-        assert_eq!(s.threads[1].id, None);
-        assert!(s.interrupted);
-        assert_eq!(fs::read_to_string(&app)?, "original\n");
-        if let Some(p) = choice {
-            j.accept(p, ctx.clone())?;
-            assert!(wait_for(&mut j, &mut s, &ctx, |_| false)?);
-            assert!(s.history.iter().any(|entry| entry.files.contains(&app)));
-            assert_eq!(
-                fs::read_to_string(&app)?,
-                format!("solution from {}\n", p.name())
-            );
-        } else {
-            drop(j);
-            assert_eq!(fs::read_to_string(&app)?, "original\n");
-        }
-    }
-    Ok(())
-}
-#[test]
-fn delayed_accept_protects_external_edits_and_keeps_review() -> Result<()> {
-    let f = Fixture::new()?;
-    let ctx = egui::Context::default();
-    let mut s = Session::new(vec![f.root.clone()], Route::Duet);
-    let mut j = f.launch(&mut s, Route::Duet, "Implement the change.\n", &ctx)?;
-    assert!(!wait_for(&mut j, &mut s, &ctx, |j| j.review.is_some())?);
-    let file = f.root.join("app.txt");
-    fs::write(&file, "outside editor")?;
-    j.accept(Provider::Claude, ctx.clone())?;
-    assert!(!wait_for(&mut j, &mut s, &ctx, |j| j.review.is_some())?);
-    assert!(j.conflict.as_deref().unwrap().contains("Conflict"));
-    assert_eq!(fs::read_to_string(file)?, "outside editor");
-    assert!(s.interrupted);
     Ok(())
 }
 #[test]

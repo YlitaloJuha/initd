@@ -1,6 +1,7 @@
 //! Local, session-scoped orchestration. Only the desktop mutates this journal.
 //! Provider threads own their pipes, never the chat queue or the desk.
 pub(crate) mod commands;
+mod copy;
 mod evidence;
 pub(crate) mod harness;
 mod runner;
@@ -297,10 +298,6 @@ impl Flow {
                 "Narrow the request to fit the transfer"
             );
         }
-        ensure!(
-            s.order.route != model::Route::Duet,
-            "Duet cannot participate in a workflow"
-        );
         let mut profiles = s.order.profiles.clone();
         for p in BOTH {
             let profile = &mut profiles[p as usize];
@@ -800,7 +797,7 @@ impl Flow {
                 .iter()
                 .enumerate()
                 .rev()
-                .take_while(|(_, e)| e.cleared_route().is_none())
+                .take_while(|(_, e)| e.cleared_providers().is_none())
             {
                 let reference = format!("entry-{n}");
                 let text =

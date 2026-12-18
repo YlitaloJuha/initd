@@ -2,9 +2,9 @@
 
 The [shared Rust desktop app](../README.md) is the default on macOS and Windows. This page covers the original AppKit target in `Sources/`, which keeps separate app data.
 
-The original [AppKit editor](../Sources/) opens ordinary files and folders that span several Git repositories. For the Rust desktop app, Windows ARM64, [Duet](../README.md#duet) and [persistent background agents](../README.md#background-agents), see the [main README](../README.md).
+The original [AppKit editor](../Sources/) opens ordinary files and folders that span several Git repositories. For the Rust desktop app, Windows ARM64, [local workflows](../README.md#local-workflows) and [persistent background agents](../README.md#background-agents), see the [main README](../README.md).
 
-In the Swift editor, each chat tab belongs to one provider. **Council** asks the other provider to review an existing answer. In the Rust app, each session can hold a thread for each provider, **Ask** prepares a draft and **Duet** sends one request to two independent project copies.
+In the Swift editor, each chat tab belongs to one provider. **Council** asks the other provider to review an existing answer. In the Rust app, each provider has its own conversation in a session. **Ask** prepares a draft. **Delegate** assigns a worker to assist the lead provider in a local workflow.
 
 Open a file or folder with ⌘O. Files live in the centre, with the folder tree on the left.
 Click a file to keep it open. When you close the last tab, type in the untitled note and press ⌘S to save it.

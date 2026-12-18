@@ -61,7 +61,6 @@ pub(super) enum Flick {
     Tail,
     Working,
     Waiting,
-    Ready,
     Failed,
     #[cfg(any(windows, target_os = "macos"))]
     Shell,
@@ -81,7 +80,6 @@ impl Flick {
         };
         let accent = match self {
             Self::Waiting => colors().warn,
-            Self::Ready => colors().good,
             Self::Failed => colors().red,
             _ => Color32::from_rgb(67, 134, 255),
         };
@@ -175,6 +173,7 @@ pub(super) enum Icon {
     Media,
     Rules,
     Speed,
+    Paintbrush,
     Check,
     Info,
     Lock,
@@ -182,7 +181,6 @@ pub(super) enum Icon {
     Sparkle,
     Claude,
     Codex,
-    Duet,
     Highlighter,
     Eraser,
     Undo,
@@ -243,7 +241,6 @@ impl Icon {
         match route {
             Route::Single(Provider::Claude) => (Self::Claude, colors().claude),
             Route::Single(Provider::Codex) => (Self::Codex, colors().fg),
-            Route::Duet => (Self::Duet, colors().icon_purple),
         }
     }
 
@@ -525,6 +522,30 @@ impl Icon {
                     path(&[(2., y), (14., y)]);
                 }
             }
+            Self::Paintbrush => {
+                path(&[
+                    (5.7, 8.6),
+                    (7., 6.4),
+                    (12.6, 1.6),
+                    (13.7, 1.4),
+                    (14.6, 2.3),
+                    (14.4, 3.4),
+                    (9.6, 9.),
+                    (7.4, 10.3),
+                ]);
+                path(&[
+                    (1.3, 14.3),
+                    (2.5, 12.7),
+                    (3., 10.1),
+                    (4.1, 8.9),
+                    (5.7, 8.6),
+                    (7.4, 10.3),
+                    (7.1, 12.1),
+                    (6., 13.5),
+                    (4., 14.2),
+                    (1.3, 14.3),
+                ]);
+            }
             Self::Speed => path(&[
                 (9., 1.5),
                 (3., 9.),
@@ -584,10 +605,6 @@ impl Icon {
             }
             Self::Claude => provider_mark(p, center, size, color, Provider::Claude),
             Self::Codex => provider_mark(p, center, size, color, Provider::Codex),
-            Self::Duet => {
-                circle(5.6, 8., 4.1);
-                circle(10.4, 8., 4.1);
-            }
             Self::Highlighter => {
                 path(&[
                     (3.5, 10.5),

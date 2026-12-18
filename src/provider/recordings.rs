@@ -396,7 +396,6 @@ fn codex_recordings() -> Result<()> {
         resume: None,
         compact: false,
         draft: Draft::default(),
-        duet: false,
     };
     for (name, turns, prompts) in [
         ("simple", 1, 0),

@@ -54,13 +54,12 @@ impl App {
                     switch = Some(i);
                 }
                 for job in self.session_jobs(i) {
-                    for &p in job.route.providers() {
-                        ui.push_id(p, |ui| {
-                            if let Err(e) = provider_group(ui, job, p) {
-                                notice = Some(e.to_string());
-                            }
-                        });
-                    }
+                    let p = job.route.provider();
+                    ui.push_id(p, |ui| {
+                        if let Err(e) = provider_group(ui, job, p) {
+                            notice = Some(e.to_string());
+                        }
+                    });
                 }
                 ui.add_space(3.);
                 ui.separator();
@@ -179,8 +178,7 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
                 .on_hover_text(format!("{title}\n{id}"));
             ui.horizontal_wrapped(|ui| -> Result<()> {
                 ui.label(label(status));
-                if job.route != Route::Duet
-                    && !job.stopping()
+                if !job.stopping()
                     && let Some(target) = live.targets.get(id)
                     && art::named(ui.small_button("Stop"), &format!("Stop {title}")).clicked()
                 {

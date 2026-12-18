@@ -179,10 +179,6 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         if let Source::Entry(entry) = item.source
-                            && !self
-                                .jobs
-                                .get(&self.desk.active)
-                                .is_some_and(|j| j.route == Route::Duet)
                             && ui.button("Go to message").clicked()
                         {
                             self.stacks.jump = Some(entry);
@@ -202,10 +198,6 @@ impl App {
                 } else {
                     self.agent_details(ui, n);
                     if let Some(entry) = self.stacks.agents[n].history
-                        && !self
-                            .jobs
-                            .get(&self.desk.active)
-                            .is_some_and(|j| j.route == Route::Duet)
                         && ui.button("Go to message").clicked()
                     {
                         self.stacks.jump = Some(entry);
@@ -295,12 +287,11 @@ impl App {
         let mut error = None;
         if let Some(job) = self
             .session_jobs(self.desk.active)
-            .find(|j| j.route.providers().contains(&provider))
+            .find(|j| j.route.provider() == provider)
         {
             let live = &job.sides[provider as usize];
             if let Some(id) = &agent.id {
-                if job.route != Route::Duet
-                    && !job.stopping()
+                if !job.stopping()
                     && let Some(target) = live.targets.get(id)
                     && ui.button("Stop this agent").clicked()
                     && let Err(e) = job.stop_agent(target)
@@ -317,8 +308,7 @@ impl App {
                             .on_hover_text(step.title());
                     }
                 });
-                if job.route != Route::Duet
-                    && !job.stopping()
+                if !job.stopping()
                     && ui
                         .button(format!("Stop {} and its agents", provider.name()))
                         .clicked()

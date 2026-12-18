@@ -183,10 +183,7 @@ impl Runtime {
 }
 
 fn validate(t: &Turn, expected: &process::Fingerprint) -> Result<()> {
-    ensure!(
-        !t.duet && t.resume.is_some(),
-        "Cannot reuse this provider session"
-    );
+    ensure!(t.resume.is_some(), "Cannot reuse this provider session");
     ensure!(
         crate::model::folders(&t.folders)? == t.folders,
         "Session folders changed"

@@ -238,13 +238,11 @@ mod tests {
     #[test]
     fn scoped_host_requires_both_keys_and_expires_on_revoke() -> Result<()> {
         let id = Uuid::new_v4().to_string();
-        let route = Route::Single(Provider::Codex);
-        assert!(Grant::for_turn(&id, route).is_none());
+        assert!(Grant::for_turn(&id).is_none());
         let bridge = Bridge::new(&id, egui::Context::default())?;
-        assert!(Grant::for_turn(&id, Route::Duet).is_none());
-        assert!(Grant::for_turn("another", route).is_none());
+        assert!(Grant::for_turn("another").is_none());
         assert!(Bridge::new(&id, egui::Context::default()).is_err());
-        let grant = Grant::for_turn(&id, route).unwrap();
+        let grant = Grant::for_turn(&id).unwrap();
         let host = Host::start(&grant, Provider::Codex)?;
         let address = host.config["env"][CONNECTION].as_str().unwrap();
         for n in [1, 2] {
@@ -280,7 +278,7 @@ mod tests {
         request.reply(Ok("should not be shared".into()));
         assert!(answer(socket).is_err());
         let _next = Bridge::new(&id, egui::Context::default())?;
-        assert!(Grant::for_turn(&id, route).unwrap() != grant);
+        assert!(Grant::for_turn(&id).unwrap() != grant);
         assert!(Host::start(&grant, Provider::Codex).is_err());
         Ok(())
     }

@@ -248,9 +248,6 @@ impl Dock {
                 let index = app.desk.active;
                 app.desk.new_session(true);
                 let child = app.desk.active;
-                if app.desk.session().order.route == Route::Duet {
-                    app.desk.session_mut().order.route = Route::Single(Provider::Codex);
-                }
                 app.desk.active = index;
                 app.changed(ctx);
                 Kind::Chat(child)

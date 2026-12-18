@@ -208,43 +208,41 @@ fn choice(
 struct Filter {
     query: String,
     starred: bool,
-    side: usize,
 }
 
 pub(super) struct Picker<'a> {
     pub order: &'a mut model::Order,
     pub info: &'a [Installation; 2],
     pub stars: &'a mut [BTreeSet<String>; 2],
+    pub freehand_models: &'a mut [BTreeSet<String>; 2],
     pub dialog: &'a mut Dialog,
     pub edit_macro: &'a mut Option<Provider>,
 }
 impl Picker<'_> {
     pub fn show(&mut self, ui: &mut Ui, available: f32) -> bool {
-        let caption = match self.order.route {
-            Route::Duet => "Duet".to_string(),
-            Route::Single(p) => {
-                let prof = &self.order.profiles[p as usize];
-                let name = self.info[p as usize]
-                    .models
-                    .iter()
-                    .find(|m| m.id == prof.model)
-                    .map_or_else(
-                        || {
-                            if prof.model.is_empty() {
-                                p.name()
-                            } else {
-                                &prof.model
-                            }
-                        },
-                        |m| m.name.as_str(),
-                    );
-                let effort = if prof.effort.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", model::effort_name(&prof.effort))
-                };
-                format!("{name}{effort}{}", if prof.fast { " · Fast" } else { "" })
-            }
+        let caption = {
+            let p = self.order.primary();
+            let prof = &self.order.profiles[p as usize];
+            let name = self.info[p as usize]
+                .models
+                .iter()
+                .find(|m| m.id == prof.model)
+                .map_or_else(
+                    || {
+                        if prof.model.is_empty() {
+                            p.name()
+                        } else {
+                            &prof.model
+                        }
+                    },
+                    |m| m.name.as_str(),
+                );
+            let effort = if prof.effort.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", model::effort_name(&prof.effort))
+            };
+            format!("{name}{effort}{}", if prof.fast { " · Fast" } else { "" })
         };
         let mut name = caption.clone();
         let font = FontId::proportional(13.5);
@@ -280,15 +278,13 @@ impl Picker<'_> {
             .show(|ui| {
                 let w = (ui.ctx().content_rect().width() - 56.).clamp(290., 484.);
                 ui.set_width(w);
-                ui.horizontal(|ui| {
-                    for route in [
-                        Route::Single(Provider::Claude),
-                        Route::Single(Provider::Codex),
-                        Route::Duet,
-                    ] {
-                        let on = self.order.route == route;
-                        if choice(ui, Icon::route(route), route.name(), on, None).clicked() && !on {
-                            self.order.route = route;
+                ui.horizontal_wrapped(|ui| {
+                    for p in BOTH {
+                        let on = self.order.primary() == p;
+                        if choice(ui, Icon::route(Route::Single(p)), p.name(), on, None).clicked()
+                            && !on
+                        {
+                            self.order.set_primary(p);
                             filter = Filter::default();
                         }
                     }
@@ -301,22 +297,7 @@ impl Picker<'_> {
                         }
                     });
                 });
-                let p = match self.order.route {
-                    Route::Single(p) => p,
-                    Route::Duet => {
-                        ui.horizontal(|ui| {
-                            ui.label(label("Configure"));
-                            for p in BOTH {
-                                let on = filter.side == p as usize;
-                                let mark = Icon::route(Route::Single(p));
-                                if choice(ui, mark, p.name(), on, None).clicked() {
-                                    filter.side = p as usize;
-                                }
-                            }
-                        });
-                        BOTH[filter.side]
-                    }
-                };
+                let p = self.order.primary();
                 let i = p as usize;
                 let info = &self.info[i];
                 let profile = &mut self.order.profiles[i];
@@ -330,9 +311,10 @@ impl Picker<'_> {
                 );
                 ui.add_space(4.);
                 let query = filter.query.to_lowercase();
-                let rows = (info.models.len() + 1).clamp(5, 8);
+                // Leave room for the reasoning header, Default and four levels.
+                let rows = (info.models.len() + 1).clamp(6, 8);
                 let height =
-                    (ui.ctx().content_rect().height() - 300.).clamp(116., rows as f32 * 31.);
+                    (ui.ctx().content_rect().height() - 310.).clamp(96., rows as f32 * 31.);
                 ui.horizontal_top(|ui| {
                     ui.set_height(height);
                     let left = w * 0.61;
@@ -451,7 +433,7 @@ impl Picker<'_> {
                 });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    speed_button(ui, profile, info, true);
+                    changed |= model_modes(ui, profile, &info.models, &mut self.freehand_models[i]);
                     if macro_button(ui, profile, true) {
                         *self.edit_macro = Some(p);
                         ui.close();

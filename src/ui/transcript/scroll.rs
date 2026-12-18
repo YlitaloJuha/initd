@@ -79,13 +79,13 @@ impl Anchors {
         self.first.map(|(row, _)| row)
     }
 
-    pub(super) fn adjust(&mut self, ui: &Ui, duet: bool, jumping: bool) {
+    pub(super) fn adjust(&mut self, ui: &Ui, jumping: bool) {
         let clicked = ui
             .data_mut(|d| d.remove_temp::<bool>(Id::new("hold transcript")))
             .is_some();
         let hold = clicked || self.previous.hold;
         self.previous.hold = clicked;
-        if duet || jumping {
+        if jumping {
             return;
         }
         let delta = if hold || self.previous.away_since.is_some() {
@@ -235,7 +235,7 @@ mod tests {
             ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     app.sync_stacks();
-                    app.transcript(ui, ctx, false, 0.);
+                    app.transcript(ui, ctx, 0.);
                 });
             })
         };

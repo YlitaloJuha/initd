@@ -18,13 +18,13 @@ const COMMON: &[(&str, &str)] = &[
     ("/login", "Providers"),
     ("/stats", "View usage"),
     ("/quit", "Close tab"),
-];
-const SINGLE: &[(&str, &str)] = &[
     ("/model", "Choose a model"),
     ("/effort", "Reasoning effort"),
     ("/fast", "Fast mode"),
     ("/context", "Context usage"),
     ("/compact", "Compact context"),
+    ("/permissions", "Choose access"),
+    ("/skills", "Browse skills"),
 ];
 
 #[derive(Default)]
@@ -195,7 +195,6 @@ impl Suggestions {
                         dir.and_then(|d| provider::codex::skills(&provider, &d).ok())
                             .unwrap_or_default()
                     }
-                    Route::Duet => vec![],
                 };
                 let _ = tx.send(names);
                 repaint.request_repaint();
@@ -258,18 +257,11 @@ impl Suggestions {
                 for &(value, hint) in COMMON {
                     add(value, hint)
                 }
-                if t.route != Route::Duet {
-                    for &(value, hint) in SINGLE {
-                        add(value, hint)
-                    }
-                    add("/permissions", "Choose access");
-                    add("/skills", "Browse skills");
-                    if t.route == Route::Single(Provider::Codex) {
-                        add("/mention", "Reference a file");
-                    }
-                    for name in ["/mcp", "/plugins", "/status", "/plan", "/logout", "/theme"] {
-                        add(name, "Terminal")
-                    }
+                if t.route == Route::Single(Provider::Codex) {
+                    add("/mention", "Reference a file");
+                }
+                for name in ["/mcp", "/plugins", "/status", "/plan", "/logout", "/theme"] {
+                    add(name, "Terminal")
                 }
             }
             if let Some(c) = &self.catalog

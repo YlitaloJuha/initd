@@ -26,10 +26,7 @@ pub(super) struct Binding {
 
 impl Binding {
     pub fn from(plan: &Prepared) -> Option<Self> {
-        let Route::Single(p) = plan.route else {
-            return None;
-        };
-        let turn = &plan.turns[0];
+        let turn = &plan.turn;
         let mut profile = turn.profile.clone();
         // Macros are already part of this prompt. They are never a
         // process setting and must not spill over to a later submission.
@@ -38,7 +35,7 @@ impl Binding {
             exe: turn.exe.clone(),
             #[cfg(any(windows, target_os = "macos"))]
             browser: plan.browser.clone(),
-            stamp: plan.installations[p as usize].clone()?,
+            stamp: plan.installation.clone()?,
             folders: turn.folders.clone(),
             profile,
             fast: turn.fast.clone(),
@@ -48,7 +45,7 @@ impl Binding {
 }
 
 impl Live {
-    pub(super) fn checkpoint(&self, session: &mut Session, provider: Provider) {
+    fn checkpoint(&self, session: &mut Session, provider: Provider) {
         for (id, (name, status)) in &self.agents {
             session
                 .subsessions
@@ -63,25 +60,7 @@ impl Live {
         session.subsessions.truncate(50);
     }
 
-    // Duet retains ownership of its isolated copies through the last child.
-    // A replacement from a later notification can only rewrite its own text.
-    pub(super) fn hold_duet_reply(&mut self) {
-        self.activity = "Waiting for background work".into();
-        if self.answer.len() > self.duet_prefix {
-            self.answer.push_str("\n\n");
-            self.duet_prefix = self.answer.len();
-        }
-    }
-
-    pub(super) fn add_duet_report(&mut self, text: &str) {
-        if !text.trim().is_empty() {
-            let section = format!("{}\n\n", text.trim());
-            self.answer.insert_str(self.duet_prefix, &section);
-            self.duet_prefix += section.len();
-        }
-    }
-
-    pub(super) fn settle_agents(&mut self, status: &str) {
+    fn settle_agents(&mut self, status: &str) {
         for (_, state) in self.agents.values_mut() {
             if model::agent_active(state) {
                 *state = status.into();
@@ -150,7 +129,7 @@ impl Live {
         }
     }
 
-    pub(super) fn take_work(&mut self, worked: Option<Duration>) -> Option<model::Work> {
+    fn take_work(&mut self, worked: Option<Duration>) -> Option<model::Work> {
         let first = self.steps.first().map(|step| step.started.elapsed());
         let secs = worked
             .or(first)
@@ -186,6 +165,7 @@ impl Live {
         worked: Option<Duration>,
     ) -> Entry {
         let mut line = Entry::output(author, std::mem::take(&mut self.answer));
+        line.freehand = self.meter.freehand;
         line.work = self.take_work(worked);
         line.questions = std::mem::take(&mut self.questions);
         line.files = std::mem::take(&mut self.files);
@@ -206,10 +186,12 @@ impl Live {
 
     fn begin_meter(&mut self) {
         let fast = self.meter.fast;
+        let freehand = self.meter.freehand;
         let model = std::mem::take(&mut self.meter.model);
         self.meter = Default::default();
         self.meter.model = model;
         self.meter.fast = fast;
+        self.meter.freehand = freehand;
         self.meter.resumed = true;
     }
 }
@@ -226,17 +208,15 @@ impl Job {
     pub fn compatible(&self, next: &Prepared) -> bool {
         self.background()
             && !self.stopping()
-            && self.route == next.route
+            && self.route.provider() == next.turn.provider
             && self.binding.as_ref().is_some_and(|b| b.thread.is_some())
             && self.binding == Binding::from(next)
     }
 
-    pub fn follow_up(&mut self, mut plan: Prepared, pending: &Pending) -> Result<()> {
+    pub fn follow_up(&mut self, plan: Prepared, pending: &Pending) -> Result<()> {
         ensure!(self.compatible(&plan), "Wait for background work to finish");
-        let turn = plan.turns.pop().context("Missing next turn")?;
-        let stamp = plan.installations[turn.provider as usize]
-            .take()
-            .context("Missing CLI version")?;
+        let turn = plan.turn;
+        let stamp = plan.installation.context("Missing CLI version")?;
         self.controls
             .try_send(Control::Submit(Box::new(turn), stamp))
             .map_err(|_| {
@@ -255,10 +235,7 @@ impl Job {
     }
 
     pub fn stop_agent(&self, target: &Target) -> Result<()> {
-        ensure!(
-            self.route != Route::Duet && !self.stopping(),
-            "This session is stopping"
-        );
+        ensure!(!self.stopping(), "This session is stopping");
         self.controls
             .try_send(Control::Stop(target.clone()))
             .map_err(|_| anyhow::anyhow!("The agent is no longer connected"))
@@ -275,7 +252,7 @@ impl Job {
         let worked = self.started.elapsed();
         let live = &mut self.sides[p as usize];
         live.meter
-            .finish(p, &mut s.ledger, false, worked.as_millis() as u64, failed);
+            .finish(p, &mut s.ledger, worked.as_millis() as u64, failed);
         live.finished = !keep;
         s.background[p as usize] = keep;
         if keep {
@@ -339,7 +316,7 @@ impl Job {
             if failed
                 && s.queue
                     .front()
-                    .is_some_and(|next| next.order.route.providers().contains(&p))
+                    .is_some_and(|next| next.order.route.provider() == p)
             {
                 s.paused = true;
             }
@@ -353,7 +330,7 @@ impl Job {
             // A notification turn has no user-visible start time. Do not
             // count time spent waiting for the task as model latency.
             live.meter.background = true;
-            live.meter.finish(p, &mut s.ledger, false, 0, failed);
+            live.meter.finish(p, &mut s.ledger, 0, failed);
         }
         live.begin_meter();
         live.activity = if self.phase == Phase::Active {
@@ -380,13 +357,14 @@ impl Job {
         live.activity = "Working".into();
     }
 
-    pub(super) fn report(s: &mut Session, p: Provider, report: Report) {
+    pub(super) fn report(s: &mut Session, p: Provider, report: Report, freehand: bool) {
         let name = if report.name.is_empty() {
             "Background"
         } else {
             &report.name
         };
         let mut entry = Entry::output(format!("{} · {name}", p.name()), report.text);
+        entry.freehand = freehand;
         if let Some(step) = report.step {
             let mut background = Live::default();
             background.step(*step);
@@ -410,9 +388,11 @@ fn push_report(s: &mut Session, line: Entry) {
         && line.locations.is_empty()
         && line.questions.is_empty()
         && (line.body.trim().is_empty()
-            || s.history
-                .last()
-                .is_some_and(|last| last.author == line.author && last.body == line.body))
+            || s.history.last().is_some_and(|last| {
+                last.freehand == line.freehand
+                    && last.author == line.author
+                    && last.body == line.body
+            }))
     {
         return;
     }

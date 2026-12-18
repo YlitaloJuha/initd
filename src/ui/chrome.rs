@@ -184,11 +184,6 @@ pub(super) fn strip(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
 
 impl App {
     pub(super) fn show_tab(&mut self, ctx: &Context, tab: Tab) {
-        if let Some(job) = self.jobs.get_mut(&self.desk.active)
-            && job.review.is_some()
-        {
-            job.focus_review = false;
-        }
         self.sidebar = true;
         self.tab = tab;
         #[cfg(any(windows, target_os = "macos"))]
@@ -207,12 +202,6 @@ impl App {
             .any(|j| j.sides.iter().any(|s| !s.requests.is_empty()))
         {
             (Flick::Waiting, "Waiting for you")
-        } else if self
-            .jobs
-            .values()
-            .any(|j| j.review.is_some() && !j.applying)
-        {
-            (Flick::Ready, "Ready for review")
         } else if !self.jobs.is_empty() {
             (Flick::Working, "Working")
         } else if !self.background_jobs.is_empty() {

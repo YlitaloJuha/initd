@@ -1,5 +1,5 @@
 use super::*;
-use crate::{duet, process};
+use crate::process;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -72,7 +72,7 @@ pub(super) fn resolve(roots: &[PathBuf], name: &str) -> Result<(usize, PathBuf)>
     ensure!(
         i < roots.len()
             && !rel.as_os_str().is_empty()
-            && duet::allowed(rel)
+            && copy::allowed(rel)
             && !name.contains('\\')
             && !name.chars().any(char::is_control),
         "Invalid path {name}"
@@ -82,7 +82,7 @@ pub(super) fn resolve(roots: &[PathBuf], name: &str) -> Result<(usize, PathBuf)>
         let part = component.to_string_lossy();
         let lower = part.to_ascii_lowercase();
         ensure!(
-            !duet::excluded(&part)
+            !copy::excluded(&part)
                 && !part.ends_with(['.', ' '])
                 && ![
                     ".pem",
@@ -102,7 +102,7 @@ pub(super) fn resolve(roots: &[PathBuf], name: &str) -> Result<(usize, PathBuf)>
         );
         current.push(component);
         match current.symlink_metadata() {
-            Ok(md) => ensure!(!duet::link(&md), "Link in {name}"),
+            Ok(md) => ensure!(!copy::link(&md), "Link in {name}"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }

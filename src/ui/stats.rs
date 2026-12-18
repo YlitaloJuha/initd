@@ -497,7 +497,8 @@ impl App {
                     .desk
                     .sessions
                     .iter()
-                    .filter_map(|s| s.threads[p as usize].id.clone())
+                    .flat_map(|s| [s.thread(p, false), s.thread(p, true)])
+                    .filter_map(|thread| thread.id.clone())
                     .collect::<HashSet<_>>();
                 self.background(ctx, move || {
                     Message::Imported(
@@ -1063,9 +1064,9 @@ fn totals(ui: &mut Ui, r: &Report, metric: Metric) {
                 "initd turns",
                 number(r.total.requests - r.imported),
                 format!(
-                    "{} Fast · {} Duet sides · {} failed",
+                    "{} Fast · {} FreeHand · {} failed",
                     number(r.fast),
-                    number(r.duet),
+                    number(r.freehand),
                     number(r.failures)
                 ),
             ),

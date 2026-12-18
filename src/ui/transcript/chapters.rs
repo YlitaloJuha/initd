@@ -10,10 +10,10 @@ pub(super) struct Rail {
 }
 
 impl Rail {
-    pub(super) fn new(ui: &Ui, left: f32, count: usize, duet: bool) -> Option<Self> {
+    pub(super) fn new(ui: &Ui, left: f32, count: usize) -> Option<Self> {
         let clip = ui.clip_rect();
         let width = (left - clip.left()).min(38.);
-        if duet || count < 2 || width < 8. || clip.height() < 64. {
+        if count < 2 || width < 8. || clip.height() < 64. {
             return None;
         }
         let height = count as f32 * STEP;
@@ -129,11 +129,9 @@ fn excerpt(turn: &[Entry], live: Option<&Job>) -> String {
         .find(|e| e.author != "initd" && !e.author.ends_with("· Background") && !e.body.is_empty())
         .map(|e| e.body.as_str())
         .or_else(|| {
-            live?
-                .sides
-                .iter()
-                .map(|side| side.answer.as_str())
-                .find(|s| !s.is_empty())
+            let job = live?;
+            let answer = &job.sides[job.route.provider() as usize].answer;
+            (!answer.is_empty()).then_some(answer.as_str())
         });
     let Some(reply) = reply else {
         return if live.is_some() {

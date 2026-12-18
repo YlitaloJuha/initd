@@ -2,7 +2,7 @@
 //! the grant. Prepared turns and provider processes can never keep it alive.
 mod mcp;
 
-use crate::model::{Provider, Route};
+use crate::model::Provider;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -125,10 +125,7 @@ impl Grant {
             .is_some_and(|gate| gate.active.load(Ordering::Acquire))
     }
 
-    pub(crate) fn for_turn(session: &str, route: Route) -> Option<Self> {
-        if route == Route::Duet {
-            return None;
-        }
+    pub(crate) fn for_turn(session: &str) -> Option<Self> {
         GRANTS
             .lock()
             .ok()?

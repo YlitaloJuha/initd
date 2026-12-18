@@ -16,6 +16,7 @@ use hints::KeyHint;
 mod paint;
 mod panels;
 mod preferences;
+mod prompt_preview;
 mod session_tabs;
 mod stacks;
 mod stats;
@@ -87,6 +88,7 @@ enum Dialog {
     None,
     Palette,
     Macro(Provider, String),
+    PromptPreview,
     Appearance,
     Stack,
     Setup,
@@ -234,7 +236,6 @@ pub struct App {
     hide_editor: bool,
     hide_chat: bool,
     expand_settings: bool,
-    duet_composer: bool,
 }
 impl App {
     pub fn new(store: Store, mut desk: Desk) -> Self {
@@ -290,7 +291,6 @@ impl App {
             hide_editor: false,
             hide_chat: false,
             expand_settings: false,
-            duet_composer: false,
         }
     }
     fn background(&self, ctx: &Context, work: impl FnOnce() -> Message + Send + 'static) {
@@ -753,9 +753,6 @@ impl App {
                             if !self.hide_chat && !self.dock.fits(655.) {
                                 self.dock.toggle();
                             }
-                            if let Some(job) = self.jobs.get_mut(&i) {
-                                job.focus_review = false;
-                            }
                         }
                     }
                     Err(e) => self.notice = e,
@@ -765,29 +762,27 @@ impl App {
     }
     fn submit(&mut self, ctx: &Context, enqueue: bool) -> Result<()> {
         let s = self.desk.session();
-        let mut order = s.order.clone();
-        if let Route::Single(p) = order.route {
-            let shortcut = s.draft.text.trim().to_ascii_lowercase();
-            let replace = match shortcut.as_str() {
-                "/model" | "/effort" => {
-                    egui::Popup::open_id(ctx, egui::Id::new("composer models"));
-                    Some("")
-                }
-                "/permissions" => {
-                    egui::Popup::open_id(ctx, egui::Id::new("composer permissions"));
-                    Some("")
-                }
-                "/skills" => Some(if p == Provider::Codex { "$" } else { "/" }),
-                "/mention" if p == Provider::Codex => Some("@"),
-                _ => None,
-            };
-            if let Some(replacement) = replace {
-                self.desk.session_mut().draft.text = replacement.into();
-                self.focus_prompt = !replacement.is_empty();
-                self.notice.clear();
-                self.changed(ctx);
-                return Ok(());
+        let mut order = self.desk.chat_order(s);
+        let shortcut_text = s.draft.text.trim().to_ascii_lowercase();
+        let replace = match (shortcut_text.as_str(), order.route) {
+            ("/model" | "/effort", _) => {
+                egui::Popup::open_id(ctx, egui::Id::new("composer models"));
+                Some("")
             }
+            ("/permissions", Route::Single(_)) => {
+                egui::Popup::open_id(ctx, egui::Id::new("composer permissions"));
+                Some("")
+            }
+            ("/skills", Route::Single(p)) => Some(if p == Provider::Codex { "$" } else { "/" }),
+            ("/mention", Route::Single(Provider::Codex)) => Some("@"),
+            _ => None,
+        };
+        if let Some(replacement) = replace {
+            self.desk.session_mut().draft.text = replacement.into();
+            self.focus_prompt = !replacement.is_empty();
+            self.notice.clear();
+            self.changed(ctx);
+            return Ok(());
         }
         match model::command(&s.draft.text, order.route) {
             Command::Prompt => {}
@@ -801,8 +796,9 @@ impl App {
                 let idle = s.queue.is_empty()
                     && !s.interrupted
                     && self.session_jobs(self.desk.active).next().is_none();
-                if idle && !s.has_context(order.route) {
-                    self.desk.session_mut().draft.text.clear();
+                if idle && !s.has_context(&order) {
+                    let s = self.desk.session_mut();
+                    s.draft.text.clear();
                     self.notice = "No conversation to clear yet.".into();
                     self.changed(ctx);
                     return Ok(());
@@ -810,10 +806,6 @@ impl App {
                 order.clear = true;
             }
             Command::Context => {
-                ensure!(
-                    order.route != Route::Duet,
-                    "Duet starts both sides fresh. Choose Claude or Codex to see its context."
-                );
                 self.desk.session_mut().draft.text.clear();
                 self.expand_settings = true;
                 self.notice.clear();
@@ -821,10 +813,7 @@ impl App {
                 return Ok(());
             }
             Command::Set(setting, value) => {
-                let Route::Single(p) = order.route else {
-                    bail!("Choose Claude or Codex to change its settings")
-                };
-                let i = p as usize;
+                let i = order.primary() as usize;
                 let s = self.desk.session_mut();
                 s.order.profiles[i].set(setting, &value, &self.setup.info[i].models)?;
                 s.draft.text.clear();
@@ -905,7 +894,7 @@ impl App {
     }
     fn compact(&mut self, ctx: &Context) -> Result<()> {
         let s = self.desk.session();
-        let mut order = s.order.clone();
+        let mut order = self.desk.chat_order(s);
         order.compact = true;
         let pending = Pending {
             order,
@@ -947,23 +936,17 @@ impl App {
         let Some(next) = s.queue.front() else {
             return false;
         };
+        let p = next.order.primary();
+        let job = self.background_jobs.get(&(i, p));
         if next.order.clear {
-            // A live process still owns the old conversation and would report it again.
-            return next
-                .order
-                .route
-                .providers()
-                .iter()
-                .any(|&p| s.background[p as usize] || self.background_jobs.contains_key(&(i, p)));
+            // A live process still owns the old conversation.
+            return s.background[p as usize] || job.is_some();
         }
-        match next.order.route {
-            Route::Duet => s.background.contains(&true),
-            Route::Single(p) => self.background_jobs.get(&(i, p)).is_some_and(|job| {
-                !job.sides[p as usize].requests.is_empty()
-                    || Prepared::from(next, s, &self.setup.info)
-                        .is_ok_and(|plan| !job.compatible(&plan))
-            }),
-        }
+        job.is_some_and(|job| {
+            !job.sides[p as usize].requests.is_empty()
+                || Prepared::from(next, s, &self.setup.info)
+                    .is_ok_and(|plan| !job.compatible(&plan))
+        })
     }
 
     fn drain_background(&mut self, ctx: &Context, i: usize) {
@@ -1001,9 +984,8 @@ impl App {
                     chat::reset_activity(ctx, i);
                     if let Some(job) = self.jobs.remove(&i)
                         && job.background()
-                        && let Route::Single(p) = job.route
                     {
-                        self.background_jobs.insert((i, p), job);
+                        self.background_jobs.insert((i, job.route.provider()), job);
                     }
                     self.save_now();
                     self.refresh(ctx, i);
@@ -1031,7 +1013,7 @@ impl App {
             }
             if first.order.clear {
                 if let Some(clear) = s.take_turn() {
-                    s.clear_context(clear.order.route);
+                    s.clear_context(&clear.order);
                     s.finish(true);
                     self.save_now();
                     ctx.request_repaint();
@@ -1074,6 +1056,7 @@ impl App {
             };
             s.history.push(Entry {
                 author: format!("You  ·  {}", pending.order.route.name()),
+                freehand: pending.order.freehand(),
                 body: text,
                 files: pending.draft.inputs(),
                 macros: pending.macros(),
@@ -1091,9 +1074,8 @@ impl App {
                 s.finish(false);
                 continue;
             }
-            let job = if let Route::Single(p) = pending.order.route
-                && let Some(mut job) = self.background_jobs.remove(&(i, p))
-            {
+            let p = pending.order.primary();
+            let job = if let Some(mut job) = self.background_jobs.remove(&(i, p)) {
                 if let Err(e) = job.follow_up(prepared, &pending) {
                     self.background_jobs.insert((i, p), job);
                     let s = &mut self.desk.sessions[i];

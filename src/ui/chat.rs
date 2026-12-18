@@ -158,40 +158,61 @@ fn macro_button(ui: &mut Ui, profile: &model::Profile, full: bool) -> bool {
     };
     available && resp.clicked()
 }
-fn speed_button(ui: &mut Ui, profile: &mut model::Profile, info: &Installation, full: bool) {
-    if info
-        .models
-        .iter()
-        .any(|m| m.id == profile.model && m.fast.is_some())
-    {
-        let hint = "Fast mode · Additional usage or charges may apply";
-        let color = if profile.fast {
+
+fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
+    let caption = if active {
+        format!("{name} on")
+    } else {
+        name.into()
+    };
+    chrome::control(
+        ui,
+        Some(icon),
+        &caption,
+        if active {
             colors().warn
         } else {
             colors().muted
-        };
-        let resp = if full {
-            chrome::control(
-                ui,
-                Some(Icon::Speed),
-                if profile.fast { "Fast on" } else { "Fast" },
-                color,
-                false,
-                FontId::proportional(12.),
-            )
-            .on_hover_text(hint)
-        } else {
-            let r = Icon::Speed.button(ui, 22., profile.fast, hint);
-            if profile.fast {
-                Icon::Speed.draw(ui.painter(), r.rect.center(), 14., colors().warn);
-            }
-            r
-        };
-        if resp.clicked() {
-            profile.fast = !profile.fast;
-        }
+        },
+        false,
+        FontId::proportional(12.),
+    )
+    .on_hover_text(hint)
+    .clicked()
+}
+
+pub(super) const FREEHAND_HINT: &str = "FreeHand replaces the usual instructions with a short brief and favors shell commands. Permissions stay the same.\n\nFrom the next prompt, this model uses a separate conversation in each chat. Turn off to switch back.";
+
+pub(super) fn model_modes(
+    ui: &mut Ui,
+    profile: &mut model::Profile,
+    models: &[model::Model],
+    freehand_models: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    let fast_clicked = models
+        .iter()
+        .any(|m| m.id == profile.model && m.fast.is_some())
+        && mode_button(
+            ui,
+            Icon::Speed,
+            "Fast",
+            profile.fast,
+            "Fast mode · Additional usage or charges may apply",
+        );
+    if fast_clicked {
+        profile.fast = !profile.fast;
+    }
+    let enabled = freehand_models.contains(&profile.model);
+    if !mode_button(ui, Icon::Paintbrush, "FreeHand", enabled, FREEHAND_HINT) {
+        return fast_clicked;
+    }
+    if enabled {
+        freehand_models.remove(&profile.model)
+    } else {
+        freehand_models.insert(profile.model.clone())
     }
 }
+
 fn context_button(ui: &mut Ui, u: &model::Usage) -> Response {
     let fraction = match (u.used, u.limit) {
         (Some(used), Some(limit)) if limit > 0 => Some(used as f32 / limit as f32),
@@ -346,13 +367,9 @@ fn context_settings(
     });
     compact
 }
-/// The provider whose turn gets its own line above the composer. A Duet keeps
-/// its status at the top of the chat, because its composer can be hidden, and
-/// a turn left waiting for background agents stays in the agent list.
+/// A turn left waiting for background agents stays in the agent list.
 pub(super) fn turn_line(job: &Job) -> Option<Provider> {
-    let Route::Single(p) = job.route else {
-        return None;
-    };
+    let p = job.route.provider();
     (!job.sides[p as usize].finished && !job.background()).then_some(p)
 }
 
@@ -595,11 +612,7 @@ impl App {
         self.sync_stacks();
         let index = self.desk.active;
         let s = self.desk.session();
-        let show_file = self.explorer[&index].active.is_some()
-            && !self
-                .jobs
-                .get(&index)
-                .is_some_and(|j| j.focus_review && j.review.is_some());
+        let show_file = self.explorer[&index].active.is_some();
         chrome::strip(ui, |ui| {
             ui.set_height(32.);
             ui.add_space(16.);
@@ -644,23 +657,13 @@ impl App {
                 }
             });
         });
-        let review = self
-            .jobs
-            .get(&index)
-            .is_some_and(|j| j.route == Route::Duet);
         let width = ui.available_width();
-        let inset = if review {
-            12.
-        } else if width < 365. {
+        let inset = if width < 365. {
             9.
         } else {
             (width * 0.058).min(24.)
         };
-        let margin = if review {
-            inset
-        } else {
-            inset.max((width - self.desk.appearance.width as f32) * 0.5)
-        };
+        let margin = inset.max((width - self.desk.appearance.width as f32) * 0.5);
         let mut content = ui.available_rect_before_wrap().shrink2(vec2(margin, 0.));
         content.min.y += 2.;
         content.max.y -= 9.;
@@ -672,88 +675,44 @@ impl App {
             {
                 self.background_bar(ui, index, ctx);
             }
-            // A single provider's status and Stop sit above the composer. A
-            // Duet keeps its review controls here, where they stay visible
-            // while the composer is hidden.
-            if let Some(j) = self.jobs.get_mut(&index).filter(|j| j.route == Route::Duet) {
-                ui.horizontal_wrapped(|ui| {
-                    if j.review.is_some() {
-                        if ui
-                            .button(if j.focus_review {
-                                "Show workspace"
-                            } else {
-                                "Expand comparison"
-                            })
-                            .clicked()
-                        {
-                            j.focus_review = !j.focus_review;
-                            self.hide_chat = false;
-                        }
-                        ui.colored_label(colors().good, "Ready for review");
-                    }
-                    ui.toggle_value(&mut self.duet_composer, "Show composer");
-                    let waiting = j.sides.iter().any(|side| !side.requests.is_empty());
-                    if j.applying || (j.review.is_none() && !waiting) {
-                        Flick::busy(ui);
-                    }
-                    if j.applying {
-                        ui.colored_label(colors().blue, "Applying…");
-                    } else if j.review.is_none() {
-                        ui.label(label(if waiting {
-                            "Waiting for you"
-                        } else {
-                            "Duet running"
-                        }));
-                        if ui
-                            .button("Stop")
-                            .on_hover_text("Stop both providers and discard the copies")
-                            .clicked()
-                        {
-                            j.stop();
-                        }
-                    }
-                });
-            }
             if self.explorer[&index].docs.iter().any(Document::dirty) {
                 ui.colored_label(colors().warn, "Unsaved edits stay local");
             }
-            if !review || self.duet_composer {
-                let size_id = egui::Id::new(("composer height", index));
-                let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(108.);
-                let height = desired.min((ui.available_height() - 72.).max(170.));
-                // A chat with a right margin lists its agents there instead.
-                let agents_here = !super::transcript::beside(margin);
-                let panel = egui::TopBottomPanel::bottom("compose")
-                    .exact_height(height)
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .frame(
-                        Frame::new()
-                            .fill(colors().canvas)
-                            .inner_margin(egui::Margin {
-                                top: 7,
-                                ..Default::default()
-                            }),
-                    )
-                    .show_inside(ui, |ui| {
-                        let controls = ScrollArea::vertical()
-                            .id_salt(("controls", index))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                if agents_here {
-                                    self.agent_list(ui);
-                                }
-                                self.composer(ui, ctx, content.height() * 0.5)
-                            });
-                        let measured = controls.content_size.y.ceil() + 10.;
-                        if (desired - measured).abs() > 1. {
-                            ctx.data_mut(|d| d.insert_temp(size_id, measured));
-                            ctx.request_discard("composer resized");
-                        }
-                    });
-                self.composer_area = Some(panel.response.rect);
-            }
-            self.transcript(ui, ctx, review, margin);
+            let size_id = egui::Id::new(("composer height", index));
+            let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(108.);
+            let height = desired.min((ui.available_height() - 72.).max(170.));
+            // A chat with a right margin lists its agents there instead.
+            let agents_here = !super::transcript::beside(margin);
+            let panel = egui::TopBottomPanel::bottom("compose")
+                .exact_height(height)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(
+                    Frame::new()
+                        .fill(colors().canvas)
+                        .inner_margin(egui::Margin {
+                            top: 7,
+                            ..Default::default()
+                        }),
+                )
+                .show_inside(ui, |ui| {
+                    let controls = ScrollArea::vertical()
+                        .id_salt(("controls", index))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if agents_here {
+                                self.agent_list(ui);
+                            }
+                            self.composer(ui, ctx, content.height() * 0.5)
+                        });
+                    let measured = controls.content_size.y.ceil() + 10.;
+                    if (desired - measured).abs() > 1. {
+                        ctx.data_mut(|d| d.insert_temp(size_id, measured));
+                        ctx.request_discard("composer resized");
+                    }
+                });
+            self.composer_area = Some(panel.response.rect);
+            self.transcript(ui, ctx, margin);
         });
     }
 
@@ -943,7 +902,7 @@ impl App {
             if let Some(job) = self
                 .jobs
                 .get_mut(&idx)
-                .filter(|j| j.route.providers().contains(&p))
+                .filter(|j| j.route.provider() == p)
                 .or_else(|| self.background_jobs.get_mut(&(idx, p)))
             {
                 let requests = &mut job.sides[p as usize].requests;
@@ -1032,32 +991,42 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
-                let duet = s.order.route == Route::Duet;
-                if let Route::Single(p) = s.order.route
-                    && self.expand_settings
+                let p = s.order.route.provider();
+                let i = p as usize;
+                let freehand = self.desk.freehand_models[i].contains(&s.order.profiles[i].model);
+                if self.expand_settings {
+                    let thread = s.thread(p, freehand);
+                    let usage = thread.usage.clone();
+                    let has_thread = thread.id.is_some();
+                    compact = context_settings(ui, &usage, has_thread, &mut s.order.profiles[i]);
+                }
+                let profile = &s.order.profiles[i];
+                if freehand
+                    || !profile.steering.is_empty()
+                    || !s.draft.text.is_empty()
+                    || !s.draft.images.is_empty()
                 {
-                    let i = p as usize;
-                    compact = context_settings(
-                        ui,
-                        &s.threads[i].usage,
-                        s.threads[i].id.is_some(),
-                        &mut s.order.profiles[i],
-                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.;
+                        if ui
+                            .link(label("Preview prompt").color(colors().blue))
+                            .clicked()
+                        {
+                            self.dialog = Dialog::PromptPreview;
+                        }
+                        if freehand {
+                            ui.label(label("FreeHand").color(colors().fg));
+                        }
+                    });
                 }
-                if duet {
-                    ui.label(label("Compare before applying"));
-                }
-                for &p in s.order.route.providers() {
-                    let profile = &s.order.profiles[p as usize];
-                    if !profile.steering.is_empty() {
-                        let preview = if s.draft.text.trim_start().starts_with('/') {
-                            "Commands skip macros.".into()
-                        } else {
-                            format!("{} macro · {}", p.name(), profile.steering)
-                        };
-                        ui.add(egui::Label::new(label(preview)).truncate())
-                            .on_hover_text(&profile.steering);
-                    }
+                if !profile.steering.is_empty() {
+                    let preview = if s.draft.text.trim_start().starts_with('/') {
+                        "Commands skip macros.".into()
+                    } else {
+                        format!("{} macro · {}", p.name(), profile.steering)
+                    };
+                    ui.add(egui::Label::new(label(preview)).truncate())
+                        .on_hover_text(&profile.steering);
                 }
                 if !s.draft.images.is_empty() {
                     let mut remove = None;
@@ -1077,15 +1046,11 @@ impl App {
                 }
                 let compact_hint = width < chat_size * 21.;
                 let follow_up = format!("Follow up · {} to queue", shortcut("Enter"));
-                let hint = match s.order.route {
+                let hint = match p {
                     _ if must_wait && width < 340. => follow_up.as_str(),
-                    Route::Duet if compact_hint => "Ask both providers…",
                     _ if compact_hint => "Ask anything…",
-                    Route::Duet => "Ask both providers. @ files, / commands",
-                    Route::Single(Provider::Claude) => {
-                        "Ask anything. @ files, / skills and commands"
-                    }
-                    Route::Single(Provider::Codex) => "Ask anything. @ files, $ skills, / commands",
+                    Provider::Claude => "Ask anything. @ files, / skills and commands",
+                    Provider::Codex => "Ask anything. @ files, $ skills, / commands",
                 };
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
                 if self.focus_prompt {
@@ -1101,8 +1066,12 @@ impl App {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 5.;
-                        let paperclip =
-                            Icon::Paperclip.button(ui, 30., false, "Attach files or a folder");
+                        let paperclip = Icon::Paperclip.button(
+                            ui,
+                            30.,
+                            false,
+                            "Attach files or open a local workflow",
+                        );
                         egui::Popup::menu(&paperclip).show(|ui| {
                             for folder in [false, true] {
                                 if ui
@@ -1140,13 +1109,15 @@ impl App {
                                 ui.close();
                             }
                             ui.separator();
-                            if s.order.route != Route::Duet
-                                && ui.button("Local workflow…").clicked()
+                            if ui
+                                .button("Local workflow…")
+                                .on_hover_text(
+                                    "Delegate a task or request a review across Claude and Codex",
+                                )
+                                .clicked()
                             {
                                 let board = self.workflows.entry(idx).or_default();
-                                if let Route::Single(lead) = s.order.route {
-                                    board.set_lead(lead);
-                                }
+                                board.set_lead(p);
                                 board.open = true;
                                 ui.close();
                             }
@@ -1160,28 +1131,25 @@ impl App {
                         if must_wait && width >= 340. {
                             ui.label(label(format!("{} to queue", shortcut("Enter"))));
                         }
-                        if let Route::Single(p) = s.order.route
-                            && width >= 450.
-                            && context_button(ui, &s.threads[p as usize].usage).clicked()
+                        if width >= 450.
+                            && context_button(ui, &s.thread(p, freehand).usage).clicked()
                         {
                             self.expand_settings = !self.expand_settings;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if let Route::Single(p) = s.order.route {
-                                let i = p as usize;
-                                chooser::permissions(
-                                    ui,
-                                    p,
-                                    &mut s.order.profiles[i],
-                                    &self.setup.info[i],
-                                    &mut self.dialog,
-                                    width >= 585.,
-                                );
-                            }
+                            chooser::permissions(
+                                ui,
+                                p,
+                                &mut s.order.profiles[i],
+                                &self.setup.info[i],
+                                &mut self.dialog,
+                                width >= 585.,
+                            );
                             let mut picker = chooser::Picker {
                                 order: &mut s.order,
                                 info: &self.setup.info,
                                 stars: &mut self.desk.favorite_models,
+                                freehand_models: &mut self.desk.freehand_models,
                                 dialog: &mut self.dialog,
                                 edit_macro: &mut edit_macro,
                             };
@@ -1209,8 +1177,6 @@ impl App {
                     } else if wait {
                         queue_hint = format!("Busy · {} to queue", shortcut("Enter"));
                         queue_hint.as_str()
-                    } else if duet {
-                        "Start Duet"
                     } else {
                         "Send"
                     };

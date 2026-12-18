@@ -1,3 +1,4 @@
+mod legacy;
 use crate::{
     model::{Provider, Route, Schedule, Session},
     news::News,
@@ -87,6 +88,8 @@ pub struct Desk {
     #[serde(default)]
     pub favorite_models: [std::collections::BTreeSet<String>; 2],
     #[serde(default)]
+    pub freehand_models: [std::collections::BTreeSet<String>; 2],
+    #[serde(default)]
     pub prices: crate::usage::prices::Prices,
 }
 impl Default for Desk {
@@ -103,6 +106,7 @@ impl Default for Desk {
             news: News::default(),
             macros: Default::default(),
             favorite_models: Default::default(),
+            freehand_models: Default::default(),
             prices: Default::default(),
         }
     }
@@ -121,7 +125,10 @@ impl Desk {
             || !s.queue.is_empty()
             || s.interrupted
             || s.background.contains(&true)
-            || s.threads.iter().any(|t| t.id.is_some())
+            || s.threads
+                .iter()
+                .chain(&s.freehand_threads)
+                .any(|t| t.id.is_some())
             || self.schedules.iter().any(|a| a.session == s.id)
     }
     pub fn session(&self) -> &Session {
@@ -130,6 +137,23 @@ impl Desk {
     pub fn session_mut(&mut self) -> &mut Session {
         &mut self.sessions[self.active]
     }
+
+    // Snapshot once for preview, queue and automation. The empty ID is the
+    // provider's CLI default, separate from any explicitly selected model.
+    pub fn chat_order(&self, s: &Session) -> crate::model::Order {
+        let mut order = s.order.clone();
+        for p in crate::model::BOTH {
+            let i = p as usize;
+            let profile = &mut order.profiles[i];
+            profile.freehand_meter.clear();
+            profile.freehand = self.freehand_models[i].contains(&profile.model);
+            if profile.freehand && order.route == Route::Single(p) {
+                profile.freehand_meter = s.freehand_meter(p);
+            }
+        }
+        order
+    }
+
     pub fn new_session(&mut self, same: bool) {
         let s = self.session();
         let dirs = if same { s.folders.clone() } else { vec![] };
@@ -271,7 +295,7 @@ impl Store {
             history_index,
             usage_index,
         }: Snapshot<Desk> = if path.try_exists()? {
-            serde_json::from_reader(BufReader::new(File::open(&path)?)).with_context(|| {
+            legacy::read(BufReader::new(File::open(&path)?)).with_context(|| {
                 format!("Cannot read {}. The original is unchanged.", path.display())
             })?
         } else {
@@ -438,6 +462,40 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_chats_opt_out_and_new_chats_restore_the_primary_and_model_preference() -> Result<()> {
+        let mut saved = serde_json::to_value(Desk::default())?;
+        saved.as_object_mut().unwrap().remove("freehand_models");
+        let s = saved["sessions"][0].as_object_mut().unwrap();
+        s.remove("freehand_threads");
+        let mut desk: Desk = serde_json::from_value(saved)?;
+        assert!(!desk.chat_order(desk.session()).freehand());
+        desk.freehand_models[1].insert("sample".into());
+        let s = desk.session_mut();
+        s.order.set_primary(Provider::Codex);
+        s.order.profiles[1].model = "sample".into();
+        s.freehand_threads[1].id = Some("private".into());
+        s.freehand_threads[1].usage.used = Some(42);
+        s.threads[1].id = Some("ordinary".into());
+        assert!(desk.folders_locked(0));
+        let mut desk: Desk = serde_json::from_value(serde_json::to_value(&desk)?)?;
+        let order = desk.chat_order(desk.session());
+        assert_eq!(order.primary(), Provider::Codex);
+        assert!(order.freehand());
+        assert_eq!(
+            order.profiles[1].freehand_meter,
+            "At draft time, context 42 tokens."
+        );
+        desk.session_mut().clear_context(&order);
+        assert!(desk.session().freehand_threads[1].id.is_none());
+        assert_eq!(desk.session().threads[1].id.as_deref(), Some("ordinary"));
+        desk.new_session(true);
+        assert!(desk.chat_order(desk.session()).freehand());
+        assert!(desk.session().threads[1].id.is_none());
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn reopen_after_close_even_if_a_child_still_has_the_descriptor() -> Result<()> {
@@ -453,12 +511,12 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn usage_survives_reopen_including_discarded_duet_and_resumed_thread() -> Result<()> {
+    fn usage_survives_reopen_including_failed_and_resumed_turns() -> Result<()> {
         use crate::usage::{Meter, Tokens};
         let dir = tempfile::tempdir()?;
         let (mut store, mut desk) = Store::open(dir.path().into())?;
         let ledger = &mut desk.session_mut().ledger;
-        let record = |ledger: &mut crate::usage::Ledger, input, output, resumed, duet| {
+        let record = |ledger: &mut crate::usage::Ledger, input, output, resumed| {
             let mut meter = Meter::default();
             meter.model = "example".into();
             meter.resumed = resumed;
@@ -471,21 +529,19 @@ mod tests {
                 }),
                 None,
             );
-            meter.finish(Provider::Codex, ledger, duet, 1000, false);
+            meter.finish(Provider::Codex, ledger, 1000, false);
         };
-        record(ledger, 800, 12, false, false);
-        record(ledger, 5000, 0, false, true);
-        Meter::default().finish(Provider::Claude, ledger, true, 900, true);
-        desk.session_mut().note("Both results discarded.", false);
+        record(ledger, 800, 12, false);
+        Meter::default().finish(Provider::Claude, ledger, 900, true);
         store.save(&mut desk)?;
         store.save(&mut desk)?;
         drop(store);
         let (_, mut desk) = Store::open(dir.path().into())?;
         let ledger = &mut desk.session_mut().ledger;
-        assert_eq!(ledger.records.len(), 3);
-        assert_eq!(ledger.records.iter().filter(|r| r.duet).count(), 2);
-        record(ledger, 910, 22, true, false);
-        assert_eq!(ledger.records[3].charges[0].tokens.unwrap().total(), 120);
+        assert_eq!(ledger.records.len(), 2);
+        assert!(ledger.records[1].failed);
+        record(ledger, 910, 22, true);
+        assert_eq!(ledger.records[2].charges[0].tokens.unwrap().total(), 120);
         Ok(())
     }
     #[test]

@@ -119,14 +119,19 @@ if "role Review" in rules:
                            feedback="Verify zero.")))
 elif "No tools or delegation" in rules:
     finish("Independent evidence")
-elif '"policy":"Swarm"' in text or '"policy":"Collaborate"' in text:
+elif any(f'"policy":"{policy}"' in text for policy in ("Swarm", "Collaborate", "Delegate")):
+    swarm = '"policy":"Swarm"' in text
+    delegate = '"policy":"Delegate"' in text
     if "Quoted result" in text:
-        count = 3 if '"policy":"Swarm"' in text else 2
+        count = 3 if swarm else 2
         assert text.count("Independent evidence") == count
         finish("Combined the evidence")
     else:
-        if '"policy":"Swarm"' in text:
-            args = dict(request_key="extra", target="claude" if claude else "codex",
+        if swarm or delegate:
+            # Delegate starts with one worker. Ask Codex for an additional
+            # check, exercising the lead's real tool connection and delivery.
+            target = "claude" if claude and swarm else "codex"
+            args = dict(request_key="extra", target=target,
                         role="research", paths=["bounds.rs"], brief="Check duplicates",
                         access="read_only", acceptance=["report observations"])
             task = call(server, "initd_delegate", args)

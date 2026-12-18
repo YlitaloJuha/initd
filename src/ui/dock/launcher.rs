@@ -245,6 +245,7 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
         let pending = app
             .session_jobs(index)
             .any(|job| job.sides.iter().any(|side| !side.requests.is_empty()));
+        let mut order = app.desk.chat_order(&app.desk.sessions[index]);
         let s = &mut app.desk.sessions[index];
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -268,7 +269,6 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
         });
         let locked = s.interrupted
             || s.paused
-            || s.order.route == Route::Duet
             || s.order
                 .route
                 .providers()
@@ -319,7 +319,14 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
                                 .clicked();
                         });
                     });
-                    ui.add(egui::Label::new(label(s.order.describe())).truncate());
+                    if order.route != s.order.route {
+                        order.route = s.order.route;
+                        let p = order.primary();
+                        if order.freehand() {
+                            order.profiles[p as usize].freehand_meter = s.freehand_meter(p);
+                        }
+                    }
+                    ui.add(egui::Label::new(label(order.describe())).truncate());
                 });
         }
         ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
@@ -359,7 +366,7 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
                     "Open the main chat for slash commands."
                 );
                 let p = Pending {
-                    order: s.order.clone(),
+                    order,
                     draft: s.draft.clone(),
                 };
                 Prepared::from(&p, s, &app.setup.info)?;

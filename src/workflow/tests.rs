@@ -285,13 +285,37 @@ fn crash_recovery_freezes_dispatch_and_claims() -> Result<()> {
 }
 
 #[test]
+fn transfer_excludes_history_before_a_legacy_combined_clear() -> Result<()> {
+    let (_dir, flow) = setup(Provider::Claude, Policy::Delegate);
+    let mut s = session(&flow);
+    for p in BOTH {
+        s.history
+            .push(model::Entry::output(p.name(), "before clear"));
+    }
+    let marker = model::Entry::output(
+        "initd",
+        "Claude and Codex context cleared. The next prompt starts a new conversation.",
+    );
+    assert_eq!(marker.cleared_providers(), Some(BOTH.as_slice()));
+    s.history.push(marker);
+    s.history
+        .push(model::Entry::output("Claude", "after clear"));
+    let (preview, history) = flow.preview_transfer(&s, true)?;
+    assert!(!preview.contains("before clear"));
+    assert!(preview.contains("after clear"));
+    assert_eq!(history.len(), 1);
+    assert!(history["entry-3"].contains("after clear"));
+    Ok(())
+}
+
+#[test]
 fn transfers_are_atomic_scoped_and_fresh() -> Result<()> {
     for lead in BOTH {
         let (dir, mut f) = setup(lead, Policy::Delegate);
         let mut s = session(&f);
         s.history
             .push(model::Entry::output("Claude", "excluded before clear"));
-        s.clear_context(model::Route::Single(lead));
+        s.clear_context(&model::Order::new(model::Route::Single(lead)));
         s.history
             .push(model::Entry::output("user", "current decision"));
         s.draft.text = "unsent private draft".into();
@@ -443,20 +467,24 @@ fn saved_packets_include_dirty_deletions_and_untracked_across_roots() -> Result<
 
 #[test]
 fn isolated_writers_conflict_without_overwriting_or_sharing_unapproved_files() -> Result<()> {
-    use crate::duet::Copies;
+    use super::copy::WorkspaceCopy;
     let (dir, f) = setup(Provider::Claude, Policy::Swarm);
     let roots = &f.tasks[0].workspace;
     let path = roots[0].join("bounds.rs");
     fs::write(dir.path().join("unrelated"), "private")?;
-    let copy = Copies::scoped(roots, Some(std::slice::from_ref(&path)), || false)?;
-    assert!(!copy.sides[0][0].join("unrelated").exists());
-    for p in BOTH {
-        fs::write(copy.sides[p as usize][0].join("bounds.rs"), p.name())?;
-    }
-    let review = copy.review([None, None]);
-    assert!(review.within(Provider::Claude, std::slice::from_ref(&path)));
-    review.accept(Provider::Claude)?;
-    assert!(review.accept(Provider::Codex).is_err());
+    let allowed = std::slice::from_ref(&path);
+    let worker = |p: Provider| -> Result<_> {
+        let copy = WorkspaceCopy::scoped(roots, allowed, || false)?;
+        assert!(!copy.folders[0].join("unrelated").exists());
+        fs::write(copy.folders[0].join("bounds.rs"), p.name())?;
+        let review = copy.review()?;
+        assert!(review.within(allowed));
+        Ok(review)
+    };
+    let first = worker(Provider::Claude)?;
+    let second = worker(Provider::Codex)?;
+    first.accept()?;
+    assert!(second.accept().is_err());
     assert_eq!(fs::read_to_string(path)?, "Claude");
     Ok(())
 }

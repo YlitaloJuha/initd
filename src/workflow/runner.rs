@@ -1,11 +1,9 @@
+use super::copy::{Review, WorkspaceCopy};
 use super::*;
-use crate::{
-    duet::{Copies, Review},
-    provider::{
-        Turn,
-        interaction::Request,
-        runtime::{Control, Target},
-    },
+use crate::provider::{
+    Turn,
+    interaction::Request,
+    runtime::{Control, Target},
 };
 use eframe::egui;
 use std::{
@@ -301,7 +299,7 @@ impl Controller {
         let mut next = self.flow.clone();
         next.tasks[index].state = State::Running;
         next.settle(&key, &reply, None)?;
-        review.accept(job.owner)?;
+        review.accept()?;
         self.copies.remove(&index);
         self.flow = next;
         self.persist()
@@ -445,7 +443,7 @@ fn execute(
         .collect::<Result<Vec<_>>>()?;
     let copies = if task.access == Access::Copy {
         let baseline = flow.packet(i)?;
-        let copies = Copies::scoped(&task.workspace, Some(&allowed), stopped)?;
+        let copies = WorkspaceCopy::scoped(&task.workspace, &allowed, stopped)?;
         ensure!(
             flow.packet(i)?.revision == baseline.revision,
             "Saved files changed during isolation"
@@ -455,7 +453,7 @@ fn execute(
         None
     };
     let folders = if let Some(c) = &copies {
-        c.sides[p as usize].clone()
+        c.folders.clone()
     } else if task.access == Access::ReadOnly {
         vec![model::normalise(scratch.path())?]
     } else {
@@ -497,7 +495,6 @@ fn execute(
         },
         resume,
         compact: false,
-        duet: false,
     };
     flow.check(info)?;
     ensure!(!stopped(), "Stopped");
@@ -532,9 +529,9 @@ fn execute(
         }
     }
     let copy = if let Some(c) = copies {
-        let review = c.review([None, None]);
+        let review = c.review()?;
         ensure!(
-            review.errors[p as usize].is_none() && review.within(p, &allowed),
+            review.within(&allowed),
             "Copy failed inspection or wrote outside the approved paths"
         );
         Some(Box::new(review))

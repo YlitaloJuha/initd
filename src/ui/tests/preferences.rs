@@ -139,6 +139,42 @@ fn saved_provider_choices_are_for_new_chats_and_never_grant_full_access() -> Res
 }
 
 #[test]
+fn freehand_in_defaults_follows_the_model_in_existing_and_new_chats() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1240, 1100];
+    let mut profile = Profile::new(Provider::Claude);
+    profile.model = "sonnet".into();
+    app.setup.info[0].models.push(model::Model {
+        id: "sonnet".into(),
+        name: "Sonnet".into(),
+        fast: Some("fast".into()),
+        ..Default::default()
+    });
+    app.desk.defaults[0] = Some(profile);
+    app.desk.session_mut().order.profiles[0].model = "sonnet".into();
+    app.dialog = Dialog::Setup;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    click(&mut app, &ctx, size, label_pos(&out, "Claude defaults"));
+    let out = render(&mut app, &ctx, size, 0.9);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Fast"));
+    assert!(!app.desk.chat_order(app.desk.session()).freehand());
+    let out = click(&mut app, &ctx, size, label_pos(&out, "FreeHand"));
+    label_pos(&out, "Fast on");
+    label_pos(&out, "FreeHand on");
+    assert!(app.desk.defaults[0].as_ref().unwrap().fast);
+    assert!(app.desk.chat_order(app.desk.session()).freehand());
+    assert!(app.save_now());
+    drop(app);
+    let (_store, mut desk) = Store::open(dir.path().join("store"))?;
+    desk.new_session(false);
+    assert!(desk.chat_order(desk.session()).freehand());
+    assert!(desk.freehand_models[0].contains("sonnet"));
+    assert!(desk.freehand_models[1].is_empty());
+    Ok(())
+}
+
+#[test]
 fn interface_scale_follows_the_zoom_shortcuts_and_is_saved() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [1240, 800];

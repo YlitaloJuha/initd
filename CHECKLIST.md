@@ -22,6 +22,7 @@
 
 ### Live Windows verification · explicit account authorization required
 
+- [ ] Follow the [Delegate example](README.md#local-workflows) with Claude as lead and Codex as the managed worker. Verify the worker receives the selected evidence, the lead receives its report and the original draft stays intact.
 - [ ] In a disposable project use the [two Council runs](README.md#local-workflows). Verify the native worker and approval owner, saved revision, reported checks and a single final answer. Inspect actual tool registration, read-only policy and context after compaction.
 - [ ] Test Stop under load, hand off at a safe point, edit a reviewed file, then restart while a delivery is claimed. Verify no prompt runs before the user resolves uncertainty.
 
@@ -39,15 +40,13 @@ The [Rust guide](README.md) explains how to build and use this target. See [Wind
 - [x] Detect both CLIs, watch their local versions, refresh their model and effort catalogues, and surface provider-specific permissions and Fast options.
 - [x] Compare the Rust adapters with [T3 Code’s provider cases](docs/provider-compatibility.md) and replay 51 public recordings offline. Cover interrupted turns, delayed starts, retries, reroutes, background replies and nested approvals.
 - [x] Keep native background tasks and nested agents alive after a reply. Exercise same-process follow-ups, late files and approvals, single-agent and group cancellation, terminal discovery, separate usage, shutdown and recovery.
-- [x] Wait for background work in Duet copies. Check that the originals stay unchanged until acceptance and a disconnected side cannot be applied.
-- [x] Answer and skip provider questions, withdraw resolved requests and preserve the next draft. Check that Duet declines new permissions on both sides.
+- [x] Answer and skip provider questions, withdraw resolved requests and preserve the next draft.
 - [x] Preserve prompt text, resume independent threads, keep interactive commands local and send each queued follow-up in its own turn. Check Enter, Ctrl+Enter, Shift+Enter and old saved queues.
 - [x] Render thumbnail and agent stacks in chat. Check finished provider activity, restored attachments, narrow layouts and a jump into earlier history while new files arrive.
 - [x] Save appearance and per-provider defaults. Verify initd blue, light and dark modes, JetBrains Mono and explicit confirmation for unrestricted access.
 - [x] Keep macros optional and specific to the provider and model. Preview the prefix, preserve queued settings, reset on model changes and skip commands.
-- [x] Run Duet in independent copies and check the selected result against the saved baseline. Exercise both choices, discard, failure, links and conflicts.
 - [x] Reuse folders in a fresh session. Show repository trees, changed files, active agents, recent subsessions and input/output files.
-- [x] Show local Git line changes, upstream counts and generic file links. Test a failed save, a concurrent edit and a Duet conflict in another session.
+- [x] Show local Git line changes, upstream counts and generic file links. Test a failed save and a concurrent edit.
 - [x] Request permission for a GitHub scan and page through results by recent commits or accessible repositories. Test the command flow with an offline stand-in.
 - [x] Attach images, annotate a copy, undo strokes and apply or discard. Resolve generic file locations without compiler integrations.
 - [x] Save local schedules, skip duplicates and busy sessions and expose context usage and compaction.
@@ -56,6 +55,8 @@ The [Rust guide](README.md) explains how to build and use this target. See [Wind
 - [x] Check resumed Claude costs and Codex counter resets, forked histories, repeated snapshots, compaction markers and compressed archives.
 - [x] Reopen append-only histories and recover after an interrupted save. Measure local layout with 5,000 synthetic turns and a 1.8 MB document.
 - [x] On macOS, run [signed-in tests](README.md#signed-in-background-agent-tests) with Claude and Codex. Start two agents, switch sessions, check follow-ups before and after stopping one agent, verify only the survivor writes its result and confirm the session closes. Answer Claude’s live shell requests.
+
+The 17 December tests also covered the retired side-by-side comparison feature. They checked background work, rejected permissions, failures, discards, both choices of result and conflicts before applying changes.
 
 ### Rust 0.2.5 verification on 17 December 2026
 

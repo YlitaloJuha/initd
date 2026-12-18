@@ -42,28 +42,16 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
 
 fn configure(t: &Turn, cmd: &mut Command) {
     cmd.args(STREAM).arg("--include-partial-messages");
-    if t.duet {
-        // Restricted CLI file tools with no shell, plugins, hooks or external MCP.
-        // On unsupported versions the command must fail rather than retry unrestricted.
-        cmd.args([
-            "--restricted",
-            "--strict-mcp-config",
-            "--no-session-persistence",
-            "--disable-slash-commands",
-            "--tools",
-            "Read,Write,Edit,Glob,Grep",
-            "--permission-mode",
-            "acceptEdits",
-        ]);
-    } else {
-        #[cfg(test)]
-        if std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("claude") {
-            cmd.args(["--restricted", "--strict-mcp-config", "--tools", ""]);
-        }
-        cmd.args(["--permission-mode", &t.profile.mode]);
-        if let Some(id) = &t.resume {
-            cmd.args(["--resume", id]);
-        }
+    if t.freehand() {
+        cmd.args(["--strict-mcp-config", "--tools", "Bash"]);
+    }
+    #[cfg(test)]
+    if std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("claude") {
+        cmd.args(["--restricted", "--strict-mcp-config", "--tools", ""]);
+    }
+    cmd.args(["--permission-mode", &t.profile.mode]);
+    if let Some(id) = &t.resume {
+        cmd.args(["--resume", id]);
     }
     if let Some(h) = &t.managed {
         cmd.args([
@@ -84,6 +72,13 @@ fn configure(t: &Turn, cmd: &mut Command) {
                 },
             ]);
         }
+    } else if let Some(instructions) = t.profile.freehand_instructions() {
+        cmd.args([
+            "--system-prompt",
+            &instructions,
+            "--system-prompt-snapshot",
+            "off",
+        ]);
     }
     for dir in t.folders.iter().skip(1) {
         cmd.arg("--add-dir").arg(dir);
@@ -168,8 +163,7 @@ fn control(
     if let Some(agent) = &owner {
         detail = format!("Agent · {}\n{detail}", agent.title);
     }
-    let valid = !t.duet
-        && !t.managed.as_ref().is_some_and(|h| h.read_only)
+    let valid = !t.managed.as_ref().is_some_and(|h| h.read_only)
         && !owner.as_ref().is_some_and(|o| o.done)
         && t.profile.mode != "dontAsk"
         && request["subtype"] == "can_use_tool"
@@ -776,25 +770,6 @@ impl Stream {
         Ok(false)
     }
 }
-fn verify_duet(pipe: &mut Pipe, cancelled: impl Fn() -> bool) -> Result<()> {
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
-    pipe.send(
-        &json!({"type":"control_request","request_id":"duet","request":{"subtype":"initialize"}}),
-    )?;
-    loop {
-        let v = pipe.next(deadline, &cancelled)?;
-        let response = &v["response"];
-        if response["request_id"] == "duet" {
-            ensure!(
-                response["subtype"] == "success"
-                    && response["response"]["current_permission_mode"] == "acceptEdits",
-                "Claude did not confirm Duet permissions"
-            );
-            return Ok(());
-        }
-    }
-}
-
 #[cfg(any(windows, target_os = "macos"))]
 fn attach_server(pipe: &mut Pipe, name: &str, config: &Value, events: &Events) -> Result<()> {
     // Send only a dynamic server entry. Nothing is written to the user's
@@ -832,13 +807,8 @@ fn attach_server(pipe: &mut Pipe, name: &str, config: &Value, events: &Events) -
 pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runtime) -> Result<()> {
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
-    if t.duet {
-        verify_duet(&mut pipe, || events.stopped())?;
-    }
     #[cfg(any(windows, target_os = "macos"))]
-    if !t.duet
-        && let Some(host) = &runtime.browser
-    {
+    if let Some(host) = &runtime.browser {
         attach_server(&mut pipe, "initd_browser", &host.config, events)?;
     }
     #[cfg(any(windows, target_os = "macos"))]
@@ -848,7 +818,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     let message = prompt(t)?;
     let mut stream = Stream {
         prompt: message["uuid"].as_str().unwrap().into(),
-        requested_auto: !t.duet && t.profile.mode == "auto",
+        requested_auto: t.profile.mode == "auto",
         resume: t.resume.clone(),
         ..Default::default()
     };
@@ -1046,23 +1016,17 @@ mod tests {
         }
     }
 
+    fn arguments(t: &Turn) -> Vec<String> {
+        let mut cmd = cli(&t.exe);
+        configure(t, &mut cmd);
+        cmd.get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
     fn prompt_size_and_permissions() -> Result<()> {
-        let mut t = Turn {
-            managed: None,
-            provider: Provider::Claude,
-            exe: "claude".into(),
-            folders: vec!["a".into(), "b".into()],
-            profile: Profile::new(Provider::Claude),
-            fast: None,
-            resume: Some("previous".into()),
-            draft: Draft {
-                text: "user\n".into(),
-                ..Default::default()
-            },
-            compact: false,
-            duet: false,
-        };
+        let mut t = crate::provider::tests::sample_turn(Provider::Claude);
         let wire = prompt(&t)?;
         assert_eq!(wire["message"]["content"], "user\n");
         let bytes = serde_json::to_vec(&wire)?.len() + 1;
@@ -1070,12 +1034,7 @@ mod tests {
         assert!(bytes < 160);
         for &(mode, _) in Provider::Claude.modes() {
             t.profile.mode = mode.into();
-            let mut cmd = cli(&t.exe);
-            configure(&t, &mut cmd);
-            let args = cmd
-                .get_args()
-                .map(|arg| arg.to_string_lossy())
-                .collect::<Vec<_>>();
+            let args = arguments(&t);
             assert!(args.windows(2).any(|s| s == ["--permission-mode", mode]));
             assert!(args.windows(2).any(|s| s == ["--add-dir", "b"]));
             assert!(args.windows(2).any(|s| s == ["--resume", "previous"]));
@@ -1084,8 +1043,56 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn freehand_keeps_user_text_permissions_and_workflow_tools() -> Result<()> {
+        let mut t = crate::provider::tests::sample_turn(Provider::Claude);
+        t.profile.freehand = true;
+        t.profile.freehand_meter = "prior meter".into();
+        let instructions = t.profile.freehand_instructions().unwrap();
+        for &(mode, _) in t.provider.modes() {
+            t.profile.mode = mode.into();
+            let args = arguments(&t);
+            assert!(
+                args.windows(2)
+                    .any(|s| s == ["--system-prompt", &instructions])
+            );
+            assert!(
+                args.windows(2)
+                    .any(|s| s == ["--system-prompt-snapshot", "off"])
+            );
+            assert!(args.windows(2).any(|s| s == ["--tools", "Bash"]));
+            assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+            assert!(args.windows(2).any(|s| s == ["--permission-mode", mode]));
+            assert!(args.windows(2).any(|s| s == ["--resume", "previous"]));
+        }
+        assert_eq!(prompt(&t)?["message"]["content"], "user\n");
+        t.compact = true;
+        assert_eq!(prompt(&t)?["message"]["content"], "/compact");
+        t.compact = false;
+        t.resume = None;
+        t.managed = Some(crate::provider::tests::managed_copy());
+        let args = arguments(&t);
+        assert!(
+            args.windows(2)
+                .any(|s| s == ["--tools", "Read,Write,Edit,Glob,Grep"])
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "Bash" || a.contains("prior meter"))
+        );
+        t.managed = Some(crate::provider::tests::managed_review());
+        let args = arguments(&t);
+        assert!(
+            args.windows(2)
+                .any(|s| s == ["--append-system-prompt", "review only"])
+        );
+        assert!(args.windows(2).any(|s| s == ["--tools", ""]));
+        assert!(!args.iter().any(|a| a == "--system-prompt" || a == "Bash"));
+        Ok(())
+    }
+    #[test]
     #[ignore = "Uses installed Claude for a no-prompt restricted-mode handshake"]
-    fn installed_duet_handshake() -> Result<()> {
+    fn installed_workflow_copy_handshake() -> Result<()> {
         let home = tempfile::tempdir()?;
         let roots = [tempfile::tempdir()?, tempfile::tempdir()?];
         let folders = roots
@@ -1093,16 +1100,18 @@ mod tests {
             .map(|d| crate::model::normalise(d.path()))
             .collect::<Result<Vec<_>>>()?;
         let t = Turn {
-            managed: None,
+            managed: Some(crate::provider::tests::managed_copy()),
             provider: Provider::Claude,
             exe: process::locate("claude").context("Claude missing")?,
             folders,
-            profile: Profile::new(Provider::Claude),
+            profile: Profile {
+                mode: "acceptEdits".into(),
+                ..Profile::new(Provider::Claude)
+            },
             fast: None,
             resume: None,
             draft: Draft::default(),
             compact: false,
-            duet: true,
         };
         let mut cmd = cli(&t.exe);
         cmd.current_dir(&t.folders[0])
@@ -1110,7 +1119,22 @@ mod tests {
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
         configure(&t, &mut cmd);
         let mut pipe = Pipe::spawn(&mut cmd)?;
-        verify_duet(&mut pipe, || false)?;
+        let deadline = Some(Instant::now() + Duration::from_secs(30));
+        pipe.send(
+            &json!({"type":"control_request","request_id":"copy","request":{"subtype":"initialize"}}),
+        )?;
+        loop {
+            let frame = pipe.next(deadline, || false)?;
+            let response = &frame["response"];
+            if response["request_id"] == "copy" {
+                ensure!(
+                    response["subtype"] == "success"
+                        && response["response"]["current_permission_mode"] == "acceptEdits",
+                    "Claude did not confirm workflow permissions"
+                );
+                break;
+            }
+        }
         // Verify the native request shape with an unused ID in this empty,
         // isolated process. No model or task has been started.
         pipe.send(&json!({"type":"control_request","request_id":"unused",

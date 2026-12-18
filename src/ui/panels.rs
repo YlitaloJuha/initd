@@ -74,13 +74,9 @@ impl App {
         self.session_tabs(ctx);
         self.status(ctx);
         let idx = self.desk.active;
-        let focus = self
-            .jobs
-            .get(&idx)
-            .is_some_and(|j| j.focus_review && (j.review.is_some() || j.applying));
-        let editor = self.explorer[&idx].active.is_some() && !self.hide_editor && !focus;
+        let editor = self.explorer[&idx].active.is_some() && !self.hide_editor;
         let wide = ctx.content_rect().width() >= 1060.;
-        let sidebar = self.sidebar && !focus && (!editor || wide || self.hide_chat);
+        let sidebar = self.sidebar && (!editor || wide || self.hide_chat);
         #[cfg(not(any(windows, target_os = "macos")))]
         self.tools(ctx, sidebar, editor);
         #[cfg(any(windows, target_os = "macos"))]
@@ -198,14 +194,6 @@ impl App {
                 self.show_tab(ctx, self.tab);
                 return;
             }
-        }
-        if let Some(job) = self.jobs.get_mut(&self.desk.active)
-            && job.focus_review
-            && job.review.is_some()
-        {
-            job.focus_review = false;
-            self.sidebar = true;
-            return;
         }
         if ctx.content_rect().width() < 1060.
             && self.explorer[&self.desk.active].active.is_some()
@@ -407,12 +395,8 @@ impl App {
                             .any(|job| job.sides.iter().any(|side| !side.requests.is_empty()))
                         {
                             ("Needs you", colors().warn)
-                        } else if let Some(job) = self.jobs.get(&i) {
-                            if job.review.is_some() {
-                                ("Review", colors().warn)
-                            } else {
-                                ("Working", colors().good)
-                            }
+                        } else if self.jobs.contains_key(&i) {
+                            ("Working", colors().good)
                         } else if s.background.contains(&true) {
                             ("Background", colors().good)
                         } else if s.paused {

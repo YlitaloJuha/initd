@@ -64,8 +64,7 @@ impl Stream {
                 .get(target)
                 .and_then(|child| child.turn.as_deref())
         };
-        let matching = !t.duet
-            && !id.is_empty()
+        let matching = !id.is_empty()
             && current.is_some()
             && (turn == current || (legacy && id == target && turn.is_none()));
         let can_approve = matching && policy(t).1 != "never";
@@ -232,7 +231,6 @@ mod tests {
             fast: None,
             resume: None,
             compact: false,
-            duet: false,
             draft: Draft::default(),
         };
         let stream = Stream {

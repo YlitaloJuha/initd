@@ -1,0 +1,78 @@
+use super::*;
+
+fn recipient(ui: &mut Ui, task: &Pending, p: Provider, has_thread: bool) {
+    let profile = &task.order.profiles[p as usize];
+    let draft = task.for_provider(p);
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (icon, color) = Icon::route(Route::Single(p));
+            let (r, _) = ui.allocate_exact_size(egui::vec2(19., 19.), egui::Sense::hover());
+            icon.draw(ui.painter(), r.center(), 18., color);
+            ui.label(title(p.name()));
+            if profile.freehand {
+                ui.label(label("FreeHand").color(colors().blue));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !draft.text.is_empty()
+                    && Icon::Copy
+                        .button(ui, 24., false, "Copy prompt text")
+                        .clicked()
+                {
+                    ui.ctx().copy_text(draft.text.clone());
+                }
+            });
+        });
+        let name = if profile.model.is_empty() {
+            "CLI default"
+        } else {
+            &profile.model
+        };
+        let context = if has_thread {
+            "Resume conversation"
+        } else {
+            "New conversation"
+        };
+        ui.label(label(format!("{name}  ·  {context}")));
+        ui.separator();
+        if draft.text.is_empty() {
+            ui.label(label(if draft.images.is_empty() {
+                "Type a request in the composer."
+            } else {
+                "Image only"
+            }));
+        } else {
+            ui.add(egui::Label::new(draft.text).wrap().selectable(true));
+        }
+        for image in draft.images {
+            ui.label(label(format!("Image · {}", file_name(&image))))
+                .on_hover_text(image.display().to_string());
+        }
+        if let Some(text) = profile.freehand_instructions() {
+            ui.add_space(5.);
+            ui.collapsing("FreeHand instructions", |ui| {
+                ui.add(egui::Label::new(label(text)).wrap().selectable(true));
+            });
+        }
+    });
+}
+
+impl App {
+    pub(super) fn prompt_preview(&self, ui: &mut Ui) {
+        let s = self.desk.session();
+        if model::command(&s.draft.text, s.order.route) != Command::Prompt {
+            ui.label("This is a command. Enter a message to preview the outgoing prompt.");
+            return;
+        }
+        let task = Pending {
+            order: self.desk.chat_order(s),
+            draft: s.draft.clone(),
+        };
+        ui.add_space(6.);
+        let p = task.order.primary();
+        let thread = s.thread(p, task.order.freehand());
+        ui.push_id(p, |ui| recipient(ui, &task, p, thread.id.is_some()));
+        ui.add_space(4.);
+        ui.label(label("This is the message initd prepares, including any enabled macro. The CLI may load additional instructions."));
+    }
+}

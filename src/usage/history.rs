@@ -440,7 +440,7 @@ fn read_file(
             at,
             provider: p,
             fast,
-            duet: false,
+            freehand: false,
             background: false,
             ms: 0,
             failed: false,

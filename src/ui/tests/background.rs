@@ -271,7 +271,7 @@ fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> 
 }
 
 #[test]
-fn incompatible_permissions_duet_and_timers_wait_for_live_agents() -> Result<()> {
+fn incompatible_permissions_and_timers_wait_for_live_agents() -> Result<()> {
     for p in BOTH {
         let f = Fixture::new()?;
         let (_dir, mut app, ctx) = app()?;
@@ -289,9 +289,6 @@ fn incompatible_permissions_duet_and_timers_wait_for_live_agents() -> Result<()>
         send(&mut app, &ctx, p, "After the old session closes.")?;
         assert!(app.waiting_for_background(0) && app.jobs.is_empty());
         assert_eq!(app.desk.session().queue.len(), 1);
-        app.desk.session_mut().queue[0].order.route = Route::Duet;
-        assert!(app.waiting_for_background(0));
-        app.desk.session_mut().queue[0].order.route = Route::Single(p);
         app.background_jobs[&(0, p)].stop();
         until(&mut app, &ctx, idle);
         assert_eq!(

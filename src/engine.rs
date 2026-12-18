@@ -1,6 +1,5 @@
 use crate::{
-    duet::{Copies, Review},
-    model::{self, Entry, Pending, Provider, Route, Session, Usage},
+    model::{self, Entry, Pending, Provider, Route, Session},
     provider::runtime::{Control, Report, Target},
     provider::{Installation, Signal, StepUpdate, Turn},
 };
@@ -56,7 +55,6 @@ impl Step {
 pub struct Live {
     pub sign_in_required: bool,
     meter: crate::usage::Meter,
-    duet_prefix: usize,
     // Summaries and tool results are never part of a reply's message body.
     pub summary: String,
     pub steps: Vec<Step>,
@@ -72,7 +70,6 @@ pub struct Live {
     pub files: Vec<PathBuf>,
     pub locations: Vec<crate::locations::Location>,
     pub requests: VecDeque<crate::provider::interaction::Request>,
-    pub usage: Usage,
     pub finished: bool,
 }
 pub struct Job {
@@ -80,25 +77,19 @@ pub struct Job {
     pub route: Route,
     pub sides: [Live; 2],
     pub cancel: Arc<AtomicBool>,
-    pub review: Option<Box<Review>>,
-    pub focus_review: bool,
-    pub compare_file: usize,
-    pub conflict: Option<String>,
-    pub applying: bool,
     phase: Phase,
     binding: Option<Binding>,
     controls: SyncSender<Control>,
     rx: Receiver<Event>,
+    #[cfg(test)]
     tx: SyncSender<Event>,
 }
 enum Event {
     Stream(Provider, Signal),
     Finished(Provider, Option<String>),
     Failed(String),
-    Review(Box<Review>),
-    Applied(Provider, Result<[Option<String>; 2], (Box<Review>, String)>),
 }
-#[derive(Clone)]
+
 struct Bus {
     tx: SyncSender<Event>,
     ctx: egui::Context,
@@ -111,55 +102,51 @@ impl Bus {
 }
 
 pub struct Prepared {
-    turns: Vec<Turn>,
+    turn: Turn,
     #[cfg(any(windows, target_os = "macos"))]
     browser: Option<crate::browser_tools::Grant>,
-    installations: [Option<crate::process::Fingerprint>; 2],
-    route: Route,
+    installation: Option<crate::process::Fingerprint>,
 }
 impl Prepared {
     pub fn from(pending: &Pending, s: &Session, providers: &[Installation; 2]) -> Result<Self> {
         let route = pending.order.route;
-        let mut turns = vec![];
-        for &p in route.providers() {
-            let i = p as usize;
-            let installation = &providers[i];
+        let p = route.provider();
+        let i = p as usize;
+        let installation = &providers[i];
+        ensure!(
+            !installation.exe.as_os_str().is_empty(),
+            "{} CLI unavailable. Check Providers.",
+            p.name()
+        );
+        ensure!(
+            installation.signed_in,
+            "Check {} sign-in under Providers, then choose Check again.",
+            p.name()
+        );
+        let mut profile = pending.order.profiles[i].clone();
+        let fast = profile.check(p, &installation.models, !pending.draft.images.is_empty())?;
+        // A resumed Codex thread can inherit the previous model’s effort.
+        // Honour Default for the explicitly selected model at both stages.
+        if p == Provider::Codex
+            && profile.effort.is_empty()
+            && let Some(effort) = installation
+                .models
+                .iter()
+                .find(|m| m.id == profile.model)
+                .and_then(|m| m.default_effort.as_ref())
+        {
+            profile.effort.clone_from(effort);
+        }
+        let thread = s.thread(p, profile.freehand);
+        if pending.order.compact {
             ensure!(
-                !installation.exe.as_os_str().is_empty(),
-                "{} CLI unavailable. Check Providers.",
+                thread.id.is_some(),
+                "No {} conversation to compact yet",
                 p.name()
             );
-            ensure!(
-                installation.signed_in,
-                "Check {} sign-in under Providers, then choose Check again.",
-                p.name()
-            );
-            let mut profile = pending.order.profiles[i].clone();
-            let duet = route == Route::Duet;
-            if duet {
-                profile.mode = p.modes()[0].0.into();
-            }
-            let fast = profile.check(p, &installation.models, !pending.draft.images.is_empty())?;
-            // A resumed Codex thread can inherit the previous model’s effort.
-            // Honour Default for the explicitly selected model at both stages.
-            if p == Provider::Codex
-                && profile.effort.is_empty()
-                && let Some(effort) = installation
-                    .models
-                    .iter()
-                    .find(|m| m.id == profile.model)
-                    .and_then(|m| m.default_effort.as_ref())
-            {
-                profile.effort.clone_from(effort);
-            }
-            if pending.order.compact {
-                ensure!(
-                    !duet && s.threads[i].id.is_some(),
-                    "No {} conversation to compact yet",
-                    p.name()
-                );
-            }
-            turns.push(Turn {
+        }
+        Ok(Self {
+            turn: Turn {
                 managed: None,
                 provider: p,
                 exe: installation.exe.clone(),
@@ -167,111 +154,50 @@ impl Prepared {
                 fast,
                 folders: s.folders.clone(),
                 draft: pending.for_provider(p),
-                resume: if duet { None } else { s.threads[i].id.clone() },
+                resume: thread.id.clone(),
                 compact: pending.order.compact,
-                duet,
-            });
-        }
-        Ok(Self {
-            turns,
+            },
             #[cfg(any(windows, target_os = "macos"))]
-            browser: crate::browser_tools::Grant::for_turn(&s.id, route),
-            installations: std::array::from_fn(|i| providers[i].fingerprint.clone()),
-            route,
+            browser: if pending.order.freehand() {
+                None
+            } else {
+                crate::browser_tools::Grant::for_turn(&s.id)
+            },
+            installation: installation.fingerprint.clone(),
         })
     }
 
-    fn execute(
-        mut self,
-        bus: &Bus,
-        cancel: &AtomicBool,
-        controls: Receiver<Control>,
-    ) -> Result<()> {
-        let folders = &self.turns[0].folders;
+    fn execute(self, bus: &Bus, cancel: &AtomicBool, controls: Receiver<Control>) -> Result<()> {
+        let turn = self.turn;
+        let folders = &turn.folders;
         ensure!(
             model::folders(folders)? == *folders,
             "Session folders changed"
         );
-        for image in &self.turns[0].draft.images {
+        for image in &turn.draft.images {
             ensure!(image.is_file(), "A queued image is missing");
         }
-        let copies = if self.route == Route::Duet {
-            Some(Copies::create(folders, || cancel.load(Ordering::Acquire))?)
-        } else {
-            None
-        };
-        // The CLI can update while a prompt waits or Duet copies a large
-        // workspace. Check both installations before either sees the prompt.
-        for turn in &self.turns {
-            let expected = &self.installations[turn.provider as usize];
-            ensure!(
-                expected.is_some() && *expected == crate::process::fingerprint(&turn.exe),
-                "{} CLI changed. Check again in Providers before retrying.",
-                turn.provider.name()
-            );
-        }
-        let run = |mut turn: Turn, controls| {
-            let p = turn.provider;
-            if let Some(c) = &copies {
-                turn.folders.clone_from(&c.sides[p as usize]);
-            }
-            let failed_child = std::cell::Cell::new(false);
-            let emit = |v| {
-                if turn.duet
-                    && matches!(
-                        &v,
-                        Signal::Wake(Some(_)) | Signal::Report(Report { failed: true, .. })
-                    )
-                {
-                    failed_child.set(true);
-                }
-                bus.send(Event::Stream(p, v));
-            };
-            emit(Signal::Activity("Connecting".into()));
-            let error = turn
-                .run(
-                    cancel,
-                    &emit,
-                    controls,
-                    #[cfg(any(windows, target_os = "macos"))]
-                    self.browser.as_ref(),
-                )
-                .err()
-                .map(|e| format!("{e:#}"))
-                .or_else(|| {
-                    failed_child
-                        .get()
-                        .then(|| "Background work failed.".to_owned())
-                });
-            bus.send(Event::Finished(p, error.clone()));
-            error
-        };
-        if self.route == Route::Duet {
-            let errors = thread::scope(|scope| {
-                let right = self.turns.pop().unwrap();
-                let left = self.turns.pop().unwrap();
-                let handle = scope.spawn(|| run(left, None));
-                let b = run(right, None);
-                [
-                    handle
-                        .join()
-                        .unwrap_or(Some("Provider worker stopped".into())),
-                    b,
-                ]
-            });
-            ensure!(
-                !cancel.load(Ordering::Acquire),
-                "Duet stopped. Both copies discarded."
-            );
-            let review = copies.unwrap().review(errors);
-            ensure!(
-                !cancel.load(Ordering::Acquire),
-                "Duet stopped. Both copies discarded."
-            );
-            bus.send(Event::Review(Box::new(review)));
-        } else {
-            run(self.turns.pop().unwrap(), Some(controls));
-        }
+        // Recheck the selected CLI in case it updated while this turn was queued.
+        let p = turn.provider;
+        ensure!(
+            self.installation.is_some()
+                && self.installation == crate::process::fingerprint(&turn.exe),
+            "{} CLI changed. Check again in Providers before retrying.",
+            p.name()
+        );
+        let emit = |signal| bus.send(Event::Stream(p, signal));
+        emit(Signal::Activity("Connecting".into()));
+        let error = turn
+            .run(
+                cancel,
+                &emit,
+                Some(controls),
+                #[cfg(any(windows, target_os = "macos"))]
+                self.browser.as_ref(),
+            )
+            .err()
+            .map(|e| format!("{e:#}"));
+        bus.send(Event::Finished(p, error));
         Ok(())
     }
 }
@@ -281,20 +207,19 @@ impl Job {
         let (tx, rx) = mpsc::sync_channel(256);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
-        let bus = Bus {
-            tx: tx.clone(),
-            ctx,
-        };
-        let route = prepared.route;
+        #[cfg(test)]
+        let replay = tx.clone();
+        let bus = Bus { tx, ctx };
+        let route = Route::Single(prepared.turn.provider);
         let binding = Binding::from(&prepared);
         let (controls, commands) = mpsc::sync_channel(32);
         let mut sides: [Live; 2] = Default::default();
-        for t in &prepared.turns {
-            let m = &mut sides[t.provider as usize].meter;
-            m.fast = t.fast.is_some();
-            m.model = t.profile.model.clone();
-            m.resumed = t.resume.is_some();
-        }
+        let t = &prepared.turn;
+        let m = &mut sides[t.provider as usize].meter;
+        m.fast = t.fast.is_some();
+        m.freehand = t.profile.freehand;
+        m.model = t.profile.model.clone();
+        m.resumed = t.resume.is_some();
         thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 prepared.execute(&bus, &stop, commands)
@@ -314,12 +239,8 @@ impl Job {
             started: Instant::now(),
             cancel,
             rx,
-            tx,
-            review: None,
-            focus_review: true,
-            compare_file: 0,
-            conflict: None,
-            applying: false,
+            #[cfg(test)]
+            tx: replay,
         }
     }
     pub fn stop(&self) {
@@ -327,24 +248,6 @@ impl Job {
     }
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
-    }
-    pub fn accept(&mut self, p: Provider, ctx: egui::Context) -> Result<()> {
-        let review = self.review.take().context("Review still in progress")?;
-        self.sides[p as usize].files = review.output_paths(p);
-        self.conflict = None;
-        self.applying = true;
-        let bus = Bus {
-            tx: self.tx.clone(),
-            ctx,
-        };
-        thread::spawn(move || {
-            let applied = match review.accept(p) {
-                Ok(()) => Ok(review.errors),
-                Err(e) => Err((review, format!("{e:#}"))),
-            };
-            bus.send(Event::Applied(p, applied));
-        });
-        Ok(())
     }
     // A true result moves this job to the background pool or retires it.
     pub fn drain(&mut self, s: &mut Session, ctx: &egui::Context) -> bool {
@@ -363,15 +266,6 @@ impl Job {
                         Signal::SummaryDelta(text) => live.summary.push_str(&text),
                         Signal::SummaryReplace(text) => live.summary = text,
                         Signal::ToolDelta { id, text } => live.tool_delta(id, &text),
-                        Signal::Detached(_) | Signal::Wake(_) if self.route == Route::Duet => {
-                            live.hold_duet_reply();
-                        }
-                        Signal::Report(report) if self.route == Route::Duet => {
-                            if let Some(step) = report.step {
-                                live.step(*step);
-                            }
-                            live.add_duet_report(&report.text);
-                        }
                         Signal::Detached(error) => {
                             self.finish_turn(s, p, error, true);
                             return true;
@@ -387,7 +281,7 @@ impl Job {
                         Signal::Target(target) => {
                             live.targets.insert(target.id.clone(), target);
                         }
-                        Signal::Report(report) => Self::report(s, p, report),
+                        Signal::Report(report) => Self::report(s, p, report, live.meter.freehand),
                         Signal::Model(name) => live.meter.model = name,
                         Signal::CodexUsage { total, last } => {
                             live.meter.codex_usage(&s.ledger, total, last);
@@ -400,46 +294,32 @@ impl Job {
                             if let Some(binding) = &mut self.binding {
                                 binding.thread = Some(id.clone());
                             }
-                            if self.route != Route::Duet {
-                                s.threads[i].id = Some(id)
-                            }
+                            s.thread_mut(p, live.meter.freehand).id = Some(id);
                         }
                         Signal::Usage(u) => {
-                            if self.route != Route::Duet {
-                                s.threads[i].usage = u.clone();
-                            }
-                            live.usage = u;
+                            s.thread_mut(p, live.meter.freehand).usage = u;
                         }
                         Signal::Activity(a) => live.activity = a,
                         Signal::BackgroundResult => {
                             live.activity = "Waiting for your turn".into();
-                            live.answer.truncate(live.duet_prefix);
+                            live.answer.clear();
                             live.files.clear();
                             live.locations.clear();
                             live.summary.clear();
                             live.steps.clear();
-                            if !s.background[i] && live.duet_prefix == 0 {
+                            if !s.background[i] {
                                 live.agents.clear();
                                 live.since.clear();
                                 live.targets.clear();
                             }
                             live.questions.clear();
                         }
-                        Signal::Notice(text) => {
-                            if self.route == Route::Duet {
-                                live.activity = text;
-                            } else {
-                                s.note(text, false);
-                            }
-                        }
+                        Signal::Notice(text) => s.note(text, false),
                         Signal::Delta(text) => {
                             live.activity = "Responding".into();
                             live.answer.push_str(&text);
                         }
-                        Signal::Replace(text) => {
-                            live.answer.truncate(live.duet_prefix);
-                            live.answer.push_str(&text);
-                        }
+                        Signal::Replace(text) => live.answer = text,
                         Signal::FollowUp(question) => {
                             if live.questions.len() < 16 {
                                 live.questions.push(question);
@@ -487,25 +367,6 @@ impl Job {
                     }
                 }
                 Event::Finished(p, err) => {
-                    if self.route == Route::Duet {
-                        let live = &mut self.sides[p as usize];
-                        live.meter.finish(
-                            p,
-                            &mut s.ledger,
-                            true,
-                            self.started.elapsed().as_millis() as u64,
-                            err.is_some() || self.cancel.load(Ordering::Acquire),
-                        );
-                        live.finished = true;
-                        live.answer.truncate(live.answer.trim_end().len());
-                        live.settle_agents(if err.is_some() {
-                            "interrupted"
-                        } else {
-                            "finished"
-                        });
-                        live.activity = err.unwrap_or_else(|| "Complete".into());
-                        continue;
-                    }
                     if self.phase == Phase::Active {
                         self.finish_turn(s, p, err, false);
                     } else {
@@ -513,49 +374,9 @@ impl Job {
                     }
                     return true;
                 }
-                Event::Review(review) => {
-                    if self.cancel.load(Ordering::Acquire) {
-                        s.note("Stopped. Both copies discarded.", false);
-                        s.finish(false);
-                        return true;
-                    }
-                    self.review = Some(review);
-                }
-                Event::Applied(p, Ok(errors)) => {
-                    for &agent in self.route.providers() {
-                        let side = &mut self.sides[agent as usize];
-                        let mut line =
-                            Entry::output(format!("Duet · {}", agent.name()), side.answer.clone());
-                        line.work = side.take_work(None);
-                        if agent == p {
-                            line.files = side.files.clone();
-                        }
-                        if let Some(error) = &errors[agent as usize] {
-                            line.failed = true;
-                            if !line.body.is_empty() {
-                                line.body.push('\n');
-                            }
-                            line.body.push_str(error);
-                        }
-                        s.history.push(line);
-                    }
-                    s.note(
-                        format!("Kept {}’s changes. Both copies discarded.", p.name()),
-                        false,
-                    );
-                    s.finish(true);
-                    return true;
-                }
-                Event::Applied(_, Err((review, msg))) => {
-                    self.review = Some(review);
-                    self.applying = false;
-                    self.conflict = Some(msg);
-                }
                 Event::Failed(msg) => {
-                    if let Route::Single(p) = self.route
-                        && self.phase != Phase::Active
-                    {
-                        self.finish_background(s, p, Some(msg));
+                    if self.phase != Phase::Active {
+                        self.finish_background(s, self.route.provider(), Some(msg));
                         return true;
                     }
                     s.finish(false);
@@ -595,11 +416,6 @@ impl Job {
             cancel: Default::default(),
             rx,
             tx,
-            review: None,
-            focus_review: true,
-            compare_file: 0,
-            conflict: None,
-            applying: false,
         };
         job.drain(s, ctx);
         job
@@ -613,8 +429,5 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {
         self.stop();
-        if let Some(review) = self.review.take() {
-            thread::spawn(|| drop(review));
-        }
     }
 }

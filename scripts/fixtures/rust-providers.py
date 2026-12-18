@@ -15,14 +15,10 @@ def send(**msg):
     print(json.dumps(msg), flush=True)
 
 
-def edit(prompt, provider):
+def echo(prompt):
     if prompt == "stop":
         time.sleep(45)
         raise AssertionError("child should have been stopped")
-    if prompt == "Implement the change.\n":
-        assert Path("app.txt").read_text() == "original\n"
-        Path("app.txt").write_text(f"solution from {provider}\n")
-        return f"Updated the file with {provider}."
     return prompt
 
 
@@ -51,7 +47,7 @@ def claude_interaction(content):
         assert result["updatedInput"]["questions"][0]["multiSelect"]
 
 
-def claude_background(content, req):
+def claude_background(content, req, thread_id):
     def finish(reply, total, **extra):
         send(type="result", subtype="success", is_error=False, result=reply,
              usage=dict(input_tokens=8, output_tokens=2),
@@ -74,8 +70,6 @@ def claude_background(content, req):
         finish("", 1, user_message_uuid=req["uuid"], terminal_reason="api_error", api_error_status=429)
     else:
         finish("Started the review.", 1, user_message_uuid=req["uuid"])
-    if content == "bg-duet":
-        Path("app.txt").write_text("Claude after reply\n")
     if content == "bg-disconnect":
         return
     if content == "bg-stay":
@@ -142,7 +136,7 @@ def claude_background(content, req):
         send(type="system",subtype="task_notification",task_id="worker",run_id="run-worker",
              status="completed",summary="Totals verified.")
         send(type="system",subtype="task_progress",task_id="worker",run_id="run-worker")
-    send(type="system",subtype="init",session_id="claude-thread",claude_code_version="2.1.332")
+    send(type="system",subtype="init",session_id=thread_id,claude_code_version="2.1.332")
     send(type="assistant",message=dict(id="late",content=[dict(type="text",text="Review complete.")]))
     finish("Review complete.", {"bg-reuse": 3, "bg-batch": 4}.get(content, 2), origin=dict(kind="task-notification"))
     if content == "bg-standby":
@@ -170,6 +164,16 @@ def replay_background(req):
 
 def claude():
     assert "--append-system-prompt" not in sys.argv
+    freehand = "--system-prompt" in sys.argv
+    thread_id = "claude-freehand" if freehand else "claude-thread"
+    if freehand:
+        assert "FreeHand" in sys.argv[sys.argv.index("--system-prompt") + 1]
+        assert sys.argv[sys.argv.index("--system-prompt-snapshot") + 1] == "off"
+        assert "--strict-mcp-config" in sys.argv
+        assert sys.argv.count("--tools") == 1
+        tools = sys.argv[sys.argv.index("--tools") + 1]
+        assert tools == "Bash"
+        assert "--no-session-persistence" not in sys.argv
     req = read()
     if req.get("type") == "control_request":
         assert req["request"]["subtype"] == "initialize"
@@ -186,13 +190,8 @@ def claude():
     if isinstance(content, list):
         assert content[0]["source"]["data"].startswith("iVBOR")
         content = content[1]["text"]
-    if content == "Implement the change.\n":
-        assert "--restricted" in sys.argv
-        assert "--strict-mcp-config" in sys.argv
-        assert "--resume" not in sys.argv
-        assert "acceptEdits" in sys.argv
-    elif content == "resume":
-        assert sys.argv[sys.argv.index("--resume") + 1] == "claude-thread"
+    if content == "resume" or (freehand and content == "/compact"):
+        assert sys.argv[sys.argv.index("--resume") + 1] == thread_id
     if content == "never-started":
         send(type="command_lifecycle", command_uuid=req["uuid"], state="completed")
         return
@@ -212,9 +211,9 @@ def claude():
         send(type="assistant", message=dict(content=[dict(type="text", text="peer")]))
         send(type="result", subtype="success", user_message_uuid="peer", result="peer")
     send(type="command_lifecycle", command_uuid=req["uuid"], state="started")
-    send(type="system", subtype="init", session_id="claude-thread", claude_code_version="2.1.332")
+    send(type="system", subtype="init", session_id=thread_id, claude_code_version="2.1.332")
     if content.startswith("bg-"):
-        return claude_background(content, req)
+        return claude_background(content, req, thread_id)
     if content == "native-stop":
         stop = read()
         assert stop["request"]["subtype"] == "interrupt"
@@ -247,18 +246,14 @@ def claude():
             dict(type="tool_result", tool_use_id="e", is_error=True),
             dict(type="tool_result", tool_use_id="w", is_error=False)]))
     send(type="rate_limit_event", rate_limit_info=dict(rateLimitType="five_hour", utilization=.4,resetsAt=2000000000))
-    if content in ("permission", "duet-permission"):
+    if content == "permission":
         send(type="control_request", request_id="q", request=dict(
-            subtype="can_use_tool", tool_name="Edit", input=dict(file_path="app.txt")))
+            subtype="can_use_tool", tool_name="Bash" if freehand else "Edit",
+            input=dict(command="echo test") if freehand else dict(file_path="app.txt")))
         response = read()["response"]
         assert response["request_id"] == "q"
         assert response["response"]["behavior"] == "deny"
-        if content == "duet-permission":
-            send(type="control_request", request_id="ask", request=dict(
-                subtype="can_use_tool", tool_name="AskUserQuestion",
-                input=dict(questions=[dict(question="Which?", options=choices())])))
-            assert read()["response"]["response"]["behavior"] == "deny"
-    text = edit(content, "Claude")
+    text = echo(content)
     if content != "tools":
         send(type="system", subtype="task_started", task_id="child", description="Check")
         send(type="system", subtype="task_notification", task_id="child", status="completed")
@@ -440,8 +435,6 @@ def codex_background(content, info):
             id="turn", status="failed", error=dict(message="Model unavailable"))))
     else:
         finish("turn", "Started the review.", 1)
-    if content == "bg-duet":
-        Path("app.txt").write_text("Codex after reply\n")
     if content == "bg-disconnect":
         return
     if content == "bg-stay":
@@ -541,29 +534,44 @@ def codex():
         assert msg["params"]["cursor"] == "next"
         send(id=2, result=dict(data=[dict(model="second")]))
         return
-    if msg["method"] == "config/read":
+    config_read = msg if msg["method"] == "config/read" else None
+    if config_read:
         send(id=2, result=dict(config={"mcp_servers": {"extra": {}}}))
         msg = read()
     args = msg["params"]
     if args.get("threadId") == "closing":
         send(id=3, error=dict(code=-32600, message="thread closing is closing"))
         send(method="thread/closed", params=dict(threadId="closing"))
+        if config_read:
+            assert read() == config_read
+            send(id=2, result=dict(config={"mcp_servers": {"extra": {}}}))
         assert read() == msg
     if args.get("threadId") == "busy":
         send(id=3, error=dict(code=-32600, message="thread busy already has an active writer"))
         return
-    assert "developerInstructions" not in args and "baseInstructions" not in args
-    if args.get("ephemeral"):
-        assert args["approvalPolicy"] == "never"
-        assert args["config"]["mcp_servers"]["extra"]["enabled"] is False
-        assert msg["method"] == "thread/start"
-        assert "hooks" in sys.argv
-    thread_id = args.get("threadId", "codex-thread")
+    assert "developerInstructions" not in args
+    freehand = "baseInstructions" in args
+    if freehand:
+        assert "FreeHand" in args["baseInstructions"]
+        assert config_read and config_read["params"]["cwd"] == args["cwd"]
+        assert args["config"]["web_search"] == "disabled"
+        assert args["config"]["mcp_servers"] == {"extra": {"enabled": False}}
+        disabled = {v for k, v in zip(sys.argv, sys.argv[1:]) if k == "--disable"}
+        assert {"apps", "plugins", "computer_use", "in_app_browser", "multi_agent",
+                "multi_agent_v2", "image_generation", "view_image"} <= disabled
+        assert "hooks" not in disabled
+        assert "--enable" not in sys.argv
+    assert "ephemeral" not in args
+    expected_thread = "codex-freehand" if freehand else "codex-thread"
+    thread_id = args.get("threadId", expected_thread)
     send(id=3, result=dict(thread=dict(id=thread_id), model="fixture-codex",cwd=str(Path.cwd()), approvalPolicy=args["approvalPolicy"],
          sandbox=dict(type="workspaceWrite", networkAccess=False,
                       writableRoots=args.get("config",{}).get("sandbox_workspace_write",{}).get("writable_roots",[]),
                       excludeSlashTmp=True, excludeTmpdirEnvVar=True)))
     message = read()
+    assert message["params"]["threadId"] == thread_id
+    if freehand:
+        assert "summary" not in message["params"]
     if message["method"] == "thread/compact/start":
         content = "/compact"
     else:
@@ -574,12 +582,9 @@ def codex():
         content = parts[-1]["text"]
     if content == "replay-codex-children":
         return replay_codex_children(thread_id)
-    if content == "resume":
+    if content == "resume" or (freehand and content == "/compact"):
         assert msg["method"] == "thread/resume"
-        assert args["threadId"] == "codex-thread" and args["excludeTurns"]
-    if content == "Implement the change.\n":
-        assert args["ephemeral"]
-        assert message["params"]["sandboxPolicy"]["type"] == "workspaceWrite"
+        assert args["threadId"] == expected_thread and args["excludeTurns"]
     if content == "early":
         send(method="turn/started", params=dict(threadId=thread_id, turn=dict(id="turn")))
         send(method="turn/completed", params=dict(threadId=thread_id, turn=dict(id="turn",
@@ -588,7 +593,7 @@ def codex():
         return
     if content == "/compact":
         send(id=4, result={})
-        send(method="turn/started", params=dict(threadId="codex-thread", turn=dict(id="turn")))
+        send(method="turn/started", params=dict(threadId=thread_id, turn=dict(id="turn")))
     else:
         send(id=4, result={"turn": {"id": "turn"}})
     info = dict(threadId=thread_id, turnId="turn")
@@ -628,15 +633,11 @@ def codex():
              dict(id="question", type="agentMessage", text="Pick a folder", delivery="async",
                   questions=[dict(title="Which folder?", options=["Src", "Tests"])])])))
         return
-    if content in ("permission", "duet-permission"):
+    if content == "permission":
         send(id=73, method="item/commandExecution/requestApproval",
              params=dict(**info, command="check"))
         assert read() == {"id": 73, "result": {"decision": "decline"}}
-        if content == "duet-permission":
-            send(id=74, method="item/tool/requestUserInput", params=dict(**info,
-                questions=[dict(id="pick", question="Which?", options=choices())]))
-            assert read() == {"id": 74, "result": {"answers": {}}}
-    text = edit(content, "Codex")
+    text = echo(content)
     send(method="item/agentMessage/delta", params=dict(
         threadId="other", turnId="turn", itemId="x", delta="ignore"))
     send(method="item/agentMessage/delta", params=dict(**info, itemId="x", delta=text[:3]))

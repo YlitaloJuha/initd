@@ -1,6 +1,6 @@
-//! A Duet uses independent files, never worktrees, shared Git metadata or hardlinks.
-//! Store a third, immutable baseline for review. A failed side cannot be selected.
-use crate::model::{BOTH, Provider, normalise};
+//! One delegated writer gets a private copy of its approved files. A separate
+//! immutable baseline protects concurrent edits when applying the reviewed result.
+use crate::model::normalise;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -24,11 +24,11 @@ struct Stamp {
 }
 
 #[derive(Debug)]
-pub struct Copies {
+pub struct WorkspaceCopy {
     _temp: TempDir,
     originals: Vec<PathBuf>,
     base: Vec<PathBuf>,
-    pub sides: [Vec<PathBuf>; 2],
+    pub folders: Vec<PathBuf>,
     manifest: Index,
 }
 #[derive(Debug)]
@@ -39,17 +39,8 @@ pub struct Change {
     pub diff: String,
 }
 pub struct Review {
-    pub copies: Copies,
-    pub changes: [Vec<Change>; 2],
-    pub errors: [Option<String>; 2],
-    pub files: Vec<Compared>,
-}
-/// Match by project index and relative path. The row positions alone are
-/// unrelated when one side adds or deletes an extra file.
-pub struct Compared {
-    pub name: String,
-    pub sides: [Option<usize>; 2],
-    pub same: bool,
+    pub copies: WorkspaceCopy,
+    pub changes: Vec<Change>,
 }
 
 pub(crate) fn link(md: &fs::Metadata) -> bool {
@@ -111,22 +102,18 @@ pub(crate) fn excluded(name: &str) -> bool {
     generated(name) || name.to_ascii_lowercase().starts_with(".env.") || !allowed(Path::new(name))
 }
 
-impl Copies {
-    pub fn create(originals: &[PathBuf], cancelled: impl Fn() -> bool) -> Result<Self> {
-        Self::scoped(originals, None, cancelled)
-    }
-
+impl WorkspaceCopy {
     pub(crate) fn scoped(
         originals: &[PathBuf],
-        paths: Option<&[PathBuf]>,
+        paths: &[PathBuf],
         cancelled: impl Fn() -> bool,
     ) -> Result<Self> {
         let originals = crate::model::folders(originals)?;
-        let temp = tempfile::Builder::new().prefix("initd-duet-").tempdir()?;
+        let temp = tempfile::Builder::new().prefix("initd-worker-").tempdir()?;
         let root = normalise(temp.path())?;
         ensure!(
             !originals.iter().any(|d| root.starts_with(d)),
-            "Choose a project folder outside the Duet scratch directory"
+            "Choose a project folder outside the workflow scratch directory"
         );
         // Prefix all names if any clash. Prefixing just the duplicates can
         // alias a real third project, for instance src, src and 0-src.
@@ -150,15 +137,15 @@ impl Copies {
                 .collect::<Vec<_>>()
         };
         let base = trees("base");
-        let sides = BOTH.map(|p| trees(p.cli()));
+        let folders = trees("worker");
         let mut manifest = Index::new();
         let mut total = 0;
         for (i, src) in originals.iter().enumerate() {
-            let dirs = [&base[i], &sides[0][i], &sides[1][i]];
+            let dirs = [&base[i], &folders[i]];
             for d in dirs {
                 fs::create_dir_all(d)?;
             }
-            let include = paths.map(<[PathBuf]>::to_vec);
+            let include = paths.to_vec();
             let scan = ignore::WalkBuilder::new(src)
                 .hidden(false)
                 .parents(false)
@@ -168,9 +155,7 @@ impl Copies {
                 .filter_entry(move |e| {
                     e.depth() == 0
                         || (!excluded(&e.file_name().to_string_lossy())
-                            && include.as_ref().is_none_or(|paths| {
-                                paths.iter().any(|path| path.starts_with(e.path()))
-                            }))
+                            && include.iter().any(|path| path.starts_with(e.path())))
                 })
                 .build();
             for entry in scan {
@@ -181,7 +166,7 @@ impl Copies {
                     continue;
                 }
                 let md = entry.path().symlink_metadata()?;
-                ensure!(!link(&md), "Duet cannot safely copy link {}", rel.display());
+                ensure!(!link(&md), "Cannot copy link {}", rel.display());
                 if md.is_dir() {
                     for d in dirs {
                         fs::create_dir_all(d.join(rel))?;
@@ -196,14 +181,12 @@ impl Copies {
                 total += md.len();
                 ensure!(
                     total <= MAX_BYTES && manifest.len() < MAX_FILES,
-                    "Duet limit is 1 GiB or 60,000 files. Choose smaller folders or exclude generated files."
+                    "Workflow copy limit is 1 GiB or 60,000 files. Choose smaller folders or exclude generated files."
                 );
                 let copy = base[i].join(rel);
                 fs::copy(entry.path(), &copy)
                     .with_context(|| format!("Copying {}", rel.display()))?;
-                for side in &sides {
-                    fs::copy(&copy, side[i].join(rel))?;
-                }
+                fs::copy(&copy, folders[i].join(rel))?;
                 manifest.insert((i, rel.into()), stamp(&copy)?);
             }
         }
@@ -211,13 +194,13 @@ impl Copies {
             _temp: temp,
             originals,
             base,
-            sides,
+            folders,
             manifest,
         })
     }
 
-    fn changes(&self, p: Provider) -> Result<Vec<Change>> {
-        let dirs = &self.sides[p as usize];
+    fn changes(&self) -> Result<Vec<Change>> {
+        let dirs = &self.folders;
         let mut now = Index::new();
         let mut total = 0;
         for (i, d) in dirs.iter().enumerate() {
@@ -313,44 +296,11 @@ impl Copies {
         Ok(result)
     }
 
-    pub fn review(self, mut errors: [Option<String>; 2]) -> Review {
-        let changes = BOTH.map(|p| {
-            let i = p as usize;
-            if errors[i].is_some() {
-                return vec![];
-            }
-            self.changes(p).unwrap_or_else(|e| {
-                errors[i] = Some(e.to_string());
-                vec![]
-            })
-        });
-        let mut paths = BTreeMap::<&Key, [Option<usize>; 2]>::new();
-        for (i, side) in changes.iter().enumerate() {
-            for (j, change) in side.iter().enumerate() {
-                paths.entry(&change.key).or_default()[i] = Some(j);
-            }
-        }
-        let files = paths
-            .into_iter()
-            .map(|((i, path), sides)| {
-                let same = match sides {
-                    [Some(l), Some(r)] => changes[0][l].after == changes[1][r].after,
-                    _ => false,
-                };
-                let dir = self.sides[0][*i].file_name().unwrap().to_string_lossy();
-                Compared {
-                    name: format!("{dir}/{}", path.display()),
-                    sides,
-                    same,
-                }
-            })
-            .collect();
-        Review {
+    pub fn review(self) -> Result<Review> {
+        Ok(Review {
+            changes: self.changes()?,
             copies: self,
-            changes,
-            errors,
-            files,
-        }
+        })
     }
 }
 
@@ -359,7 +309,7 @@ impl Copies {
 fn verify(root: &Path, rel: &Path, want: Option<&Stamp>) -> Result<()> {
     ensure!(
         allowed(rel) && normalise(root)? == root && !link(&root.symlink_metadata()?),
-        "Folder changed since Duet began"
+        "Folder changed since the workflow copy was made"
     );
     let mut path = root.to_path_buf();
     for component in rel.components() {
@@ -375,7 +325,7 @@ fn verify(root: &Path, rel: &Path, want: Option<&Stamp>) -> Result<()> {
     }
     ensure!(
         Some(&stamp(&path)?) == want,
-        "File changed since Duet began"
+        "File changed since the workflow copy was made"
     );
     Ok(())
 }
@@ -402,46 +352,21 @@ fn install(src: Option<&Path>, dst: &Path, want: Option<&Stamp>, new: bool) -> R
 }
 
 impl Review {
-    /// Also includes deletions, which don't appear in the output file list.
-    pub fn affects(&self, p: Provider, path: &Path) -> bool {
-        self.copies.originals.iter().enumerate().any(|(i, root)| {
-            let Ok(relative) = path.strip_prefix(root) else {
-                return false;
-            };
-            // Changes are produced in (folder index, relative path) order.
-            self.changes[p as usize]
-                .binary_search_by(|change| {
-                    (change.key.0, change.key.1.as_path()).cmp(&(i, relative))
-                })
-                .is_ok()
-        })
-    }
-
-    pub(crate) fn within(&self, p: Provider, paths: &[PathBuf]) -> bool {
-        self.changes[p as usize]
+    pub(crate) fn within(&self, paths: &[PathBuf]) -> bool {
+        self.changes
             .iter()
             .all(|c| paths.contains(&self.copies.originals[c.key.0].join(&c.key.1)))
     }
 
-    pub fn output_paths(&self, p: Provider) -> Vec<PathBuf> {
-        self.changes[p as usize]
-            .iter()
-            .filter(|c| c.after.is_some())
-            .map(|change| self.copies.originals[change.key.0].join(&change.key.1))
-            .collect()
-    }
-
-    pub fn accept(&self, p: Provider) -> Result<()> {
-        let side = p as usize;
-        ensure!(self.errors[side].is_none(), "Cannot accept a failed result");
+    pub fn accept(&self) -> Result<()> {
         let c = &self.copies;
-        let items = &self.changes[side];
+        let items = &self.changes;
         let check = |item: &Change| -> Result<()> {
             let (i, r) = &item.key;
             let before = c.manifest.get(&item.key);
             verify(&c.originals[*i], r, before)?;
             verify(&c.base[*i], r, before)?;
-            verify(&c.sides[side][*i], r, item.after.as_ref())?;
+            verify(&c.folders[*i], r, item.after.as_ref())?;
             Ok(())
         };
         for item in items {
@@ -449,7 +374,7 @@ impl Review {
         }
         for (n, item) in items.iter().enumerate() {
             let (i, r) = &item.key;
-            let src = c.sides[side][*i].join(r);
+            let src = c.folders[*i].join(r);
             let dst = c.originals[*i].join(r);
             if let Err(e) = check(item).and_then(|_| {
                 install(
@@ -506,62 +431,61 @@ mod tests {
         fs::create_dir(d.path().join(".git")).unwrap();
         d
     }
+    fn worker(roots: &[PathBuf]) -> Result<WorkspaceCopy> {
+        let paths = roots
+            .iter()
+            .map(|root| Ok(normalise(root)?.join("app")))
+            .collect::<Result<Vec<_>>>()?;
+        WorkspaceCopy::scoped(roots, &paths, || false)
+    }
+
     #[test]
-    fn independent_inputs_accept_one_with_dirty_files_and_multiple_roots() -> Result<()> {
+    fn inspect_add_edit_and_delete_with_multiple_roots() -> Result<()> {
         let a = project();
         let b = project();
-        let c = Copies::create(&[a.path().into(), b.path().into()], || false)?;
-        for (i, side) in c.sides.iter().enumerate() {
-            assert!(!side[0].join("ignored").exists() && !side[0].join(".git").exists());
-            assert_eq!(
-                fs::read_to_string(side[0].join("app"))?,
-                "unsaved on branch"
-            );
-            fs::write(side[0].join("app"), i.to_string())?;
-            fs::write(side[1].join("new"), [0, 255, i as u8])?;
-            fs::remove_file(side[1].join("app"))?;
-        }
-        let review = c.review([None, None]);
-        assert_eq!(review.changes[0].len(), 3);
-        let b_root = normalise(b.path())?;
-        assert!(review.affects(Provider::Claude, &b_root.join("app")));
-        assert!(!review.affects(Provider::Claude, &b_root.join(".gitignore")));
+        let c = worker(&[a.path().into(), b.path().into()])?;
+        assert!(!c.folders[0].join("ignored").exists() && !c.folders[0].join(".git").exists());
+        assert_eq!(
+            fs::read_to_string(c.folders[0].join("app"))?,
+            "unsaved on branch"
+        );
+        fs::write(c.folders[0].join("app"), "edited")?;
+        fs::write(c.folders[1].join("new"), [0, 255, 1])?;
+        fs::remove_file(c.folders[1].join("app"))?;
+        let review = c.review()?;
+        assert_eq!(review.changes.len(), 3);
         assert_eq!(
             fs::read_to_string(a.path().join("app"))?,
             "unsaved on branch"
         );
         assert!(!b.path().join("new").exists());
-        review.accept(Provider::Codex)?;
-        assert_eq!(fs::read_to_string(a.path().join("app"))?, "1");
+        let mut allowed = vec![
+            normalise(a.path())?.join("app"),
+            normalise(b.path())?.join("app"),
+        ];
+        assert!(!review.within(&allowed));
+        allowed.push(normalise(b.path())?.join("new"));
+        assert!(review.within(&allowed));
+        review.accept()?;
+        assert_eq!(fs::read_to_string(a.path().join("app"))?, "edited");
         assert!(!b.path().join("app").exists());
         assert_eq!(fs::read(b.path().join("new"))?, [0, 255, 1]);
         Ok(())
     }
     #[test]
-    fn compare_by_project_and_path_including_identical_deletions() -> Result<()> {
+    fn repeated_root_names_are_disambiguated() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let roots = ["alpha/src", "bravo/src", "charlie/0-src"].map(|p| dir.path().join(p));
         for root in &roots {
             fs::create_dir_all(root)?;
             fs::write(root.join("app"), "original")?;
         }
-        let c = Copies::create(&roots, || false)?;
-        for (n, dirs) in c.sides.iter().enumerate() {
-            assert_ne!(dirs[0], dirs[2]);
-            fs::write(dirs[0].join("app"), n.to_string())?;
-            assert_eq!(fs::read_to_string(dirs[2].join("app"))?, "original");
-            fs::remove_file(dirs[1].join("app"))?;
-        }
-        fs::write(c.sides[0][0].join("aaa"), "unique")?;
-        fs::write(c.sides[1][0].join("bbb"), "other")?;
-        let r = c.review([None, None]);
-        assert_eq!(r.files.len(), 4);
-        assert_eq!(r.files[0].sides, [Some(0), None]);
-        assert_eq!(r.files[1].sides, [Some(1), Some(0)]);
-        assert!(!r.files[1].same);
-        assert_eq!(r.files[2].sides, [None, Some(1)]);
-        assert!(r.files[3].same);
-        assert_ne!(r.files[1].name, r.files[3].name);
+        let c = worker(&roots)?;
+        fs::write(c.folders[0].join("app"), "changed")?;
+        assert_eq!(fs::read_to_string(c.folders[2].join("app"))?, "original");
+        fs::remove_file(c.folders[1].join("app"))?;
+        let r = c.review()?;
+        assert_eq!(r.changes.len(), 2);
         drop(r);
         for root in &roots {
             assert_eq!(fs::read_to_string(root.join("app"))?, "original");
@@ -571,14 +495,12 @@ mod tests {
     #[test]
     fn conflict_blocks_whole_set_and_discard_is_inert() -> Result<()> {
         let d = project();
-        let c = Copies::create(&[d.path().into()], || false)?;
-        fs::write(c.sides[0][0].join("a"), "new")?;
-        fs::write(c.sides[0][0].join("app"), "edit")?;
-        let review = c.review([None, Some("failed".into())]);
+        let c = worker(&[d.path().into()])?;
+        fs::write(c.folders[0].join("a"), "new")?;
+        fs::write(c.folders[0].join("app"), "edit")?;
+        let review = c.review()?;
         fs::write(d.path().join("app"), "mine")?;
-        for p in BOTH {
-            assert!(review.accept(p).is_err());
-        }
+        assert!(review.accept().is_err());
         drop(review);
         assert!(!d.path().join("a").exists());
         assert_eq!(fs::read_to_string(d.path().join("app"))?, "mine");
@@ -589,12 +511,12 @@ mod tests {
     fn changed_parents_cannot_escape() -> Result<()> {
         let d = project();
         let other = project();
-        let c = Copies::create(&[d.path().into()], || false)?;
-        fs::create_dir(c.sides[0][0].join("nested"))?;
-        fs::write(c.sides[0][0].join("nested/new"), "edit")?;
-        let review = c.review([None, None]);
+        let c = worker(&[d.path().into()])?;
+        fs::create_dir(c.folders[0].join("nested"))?;
+        fs::write(c.folders[0].join("nested/new"), "edit")?;
+        let review = c.review()?;
         std::os::unix::fs::symlink(other.path(), d.path().join("nested"))?;
-        assert!(review.accept(Provider::Claude).is_err());
+        assert!(review.accept().is_err());
         assert!(!other.path().join("new").exists());
         Ok(())
     }

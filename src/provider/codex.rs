@@ -168,9 +168,6 @@ fn policy(t: &Turn) -> (&'static str, &str) {
     if t.managed.as_ref().is_some_and(|h| h.read_only) {
         return ("read-only", "never");
     }
-    if t.duet {
-        return ("workspace-write", "never");
-    }
     match t.profile.mode.as_str() {
         "read-only" => ("read-only", "never"),
         "danger-full-access" => ("danger-full-access", "never"),
@@ -193,12 +190,9 @@ fn thread(t: &Turn, config: &Value) -> Value {
     if sandbox == "workspace-write" {
         params["config"]["sandbox_workspace_write"] = json!({"writable_roots":t.folders[1..],"exclude_slash_tmp":true,"exclude_tmpdir_env_var":true,"network_access":false});
     }
-    if t.duet || t.managed.is_some() {
-        if t.duet || t.managed.as_ref().is_some_and(|h| h.read_only || h.copy) {
+    if let Some(h) = &t.managed {
+        if h.read_only || h.copy {
             params["ephemeral"] = json!(true);
-        }
-        if t.managed.is_some() {
-            params["config"]["web_search"] = json!("disabled");
         }
         params["config"]["notify"] = json!([]);
         // A fresh Windows CLI otherwise downgrades workspace-write to
@@ -211,6 +205,11 @@ fn thread(t: &Turn, config: &Value) -> Value {
         {
             params["config"]["windows"]["sandbox"] = json!("unelevated");
         }
+    } else if let Some(instructions) = t.profile.freehand_instructions() {
+        params["baseInstructions"] = json!(instructions);
+    }
+    if t.disable_external_tools() {
+        params["config"]["web_search"] = json!("disabled");
         if let Some(servers) = config["mcp_servers"].as_object() {
             for name in servers.keys() {
                 params["config"]["mcp_servers"][name]["enabled"] = json!(false);
@@ -258,17 +257,10 @@ fn start(t: &Turn, id: &str) -> Value {
     }
     if let Some(h) = &t.managed {
         params["additionalContext"] = h.context();
-    } else {
+    } else if !t.freehand() {
         params["summary"] = json!("detailed");
     }
     request(4, "turn/start", params)
-}
-fn verify_duet(t: &Turn, result: &Value) -> Result<()> {
-    ensure!(
-        result["approvalPolicy"] == "never",
-        "Codex did not confirm Duet approval policy"
-    );
-    verify_workspace(t, result)
 }
 fn verify_workspace(t: &Turn, result: &Value) -> Result<()> {
     let sb = &result["sandbox"];
@@ -277,14 +269,14 @@ fn verify_workspace(t: &Turn, result: &Value) -> Result<()> {
             && sb["networkAccess"] == false
             && sb["excludeSlashTmp"] == true
             && sb["excludeTmpdirEnvVar"] == true,
-        "Codex did not confirm Duet limits"
+        "Codex did not confirm workspace limits"
     );
     let cwd = result["cwd"]
         .as_str()
         .context("Codex did not confirm its working folder")?;
     ensure!(
         crate::model::normalise(Path::new(cwd))? == t.folders[0],
-        "Codex changed the Duet working folder"
+        "Codex changed the workflow working folder"
     );
     let mut confirmed = HashSet::new();
     for root in sb["writableRoots"]
@@ -300,7 +292,7 @@ fn verify_workspace(t: &Turn, result: &Value) -> Result<()> {
     }
     ensure!(
         t.folders.iter().skip(1).all(|d| confirmed.contains(d)),
-        "Codex did not confirm all Duet folders"
+        "Codex did not confirm all workflow folders"
     );
     Ok(())
 }
@@ -902,11 +894,24 @@ fn configure(t: &Turn, cmd: &mut Command) {
             cmd.args(["--disable", feature]);
         }
     }
-    let isolated = t.duet || t.managed.is_some();
+    let isolated = t.managed.is_some();
     #[cfg(test)]
     let isolated = isolated || std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("codex");
     if isolated {
-        for feature in ["apps", "hooks", "plugins", "computer_use", "in_app_browser"] {
+        cmd.args(["--disable", "hooks"]);
+    }
+    if isolated || t.freehand() {
+        for feature in ["apps", "plugins", "computer_use", "in_app_browser"] {
+            cmd.args(["--disable", feature]);
+        }
+    }
+    if t.freehand() {
+        for feature in [
+            "multi_agent",
+            "multi_agent_v2",
+            "image_generation",
+            "view_image",
+        ] {
             cmd.args(["--disable", feature]);
         }
     }
@@ -951,12 +956,13 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     let mut pipe = Pipe::spawn(&mut cmd)?;
     #[cfg(any(windows, target_os = "macos"))]
     let browser = runtime.browser.as_ref().map(|host| &host.config).cloned();
-    let load = |config: &Value| {
-        let request = thread(t, config);
+    let load = |config: Option<&Value>| {
+        if config.is_none() && t.disable_external_tools() {
+            return request(2, "config/read", json!({"cwd":t.folders[0]}));
+        }
+        let request = thread(t, config.unwrap_or(&Value::Null));
         #[cfg(any(windows, target_os = "macos"))]
-        if !t.duet
-            && let Some(server) = &browser
-        {
+        if let Some(server) = &browser {
             let mut request = request;
             request["params"]["config"]["mcp_servers"]["initd_browser"] = server.clone();
             return request;
@@ -1063,7 +1069,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 && v["params"]["threadId"].as_str() == t.resume.as_deref()
             {
                 closing = false;
-                pipe.send_owned(load(&Value::Null))?;
+                pipe.send_owned(load(None))?;
                 continue;
             }
             if !acknowledged
@@ -1153,20 +1159,14 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         match v["id"].as_u64() {
             Some(1) => {
                 pipe.send(&json!({"method":"initialized"}))?;
-                if t.duet || t.managed.is_some() {
-                    pipe.send(&request(2, "config/read", json!({})))?;
-                } else {
-                    pipe.send_owned(load(&Value::Null))?;
-                }
+                pipe.send_owned(load(None))?;
             }
             Some(2) => {
                 ensure!(r["config"].is_object(), "Cannot inspect Codex settings");
-                pipe.send_owned(load(&r["config"]))?;
+                pipe.send_owned(load(Some(&r["config"])))?;
             }
             Some(3) if stream.root.is_empty() && !closing => {
-                if t.duet {
-                    verify_duet(t, r)?;
-                } else if t.managed.is_some() {
+                if t.managed.is_some() {
                     let (sandbox, approval) = policy(t);
                     ensure!(
                         r["approvalPolicy"] == approval && r["sandbox"]["networkAccess"] == false,
@@ -1243,7 +1243,7 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "Uses installed Codex app-server for a no-prompt sandbox handshake"]
-    fn installed_duet_handshake() -> Result<()> {
+    fn installed_workflow_copy_handshake() -> Result<()> {
         let home = tempfile::tempdir()?;
         let roots = [tempfile::tempdir()?, tempfile::tempdir()?];
         let folders = roots
@@ -1251,16 +1251,18 @@ mod tests {
             .map(|d| crate::model::normalise(d.path()))
             .collect::<Result<Vec<_>>>()?;
         let t = Turn {
-            managed: None,
+            managed: Some(crate::provider::tests::managed_copy()),
             provider: Provider::Codex,
             exe: process::locate("codex").context("Codex missing")?,
             folders,
-            profile: Profile::new(Provider::Codex),
+            profile: Profile {
+                mode: "never".into(),
+                ..Profile::new(Provider::Codex)
+            },
             fast: None,
             resume: None,
             draft: Draft::default(),
             compact: false,
-            duet: true,
         };
         let mut cmd = cli(&t.exe);
         cmd.current_dir(&t.folders[0])
@@ -1282,7 +1284,11 @@ mod tests {
                 }
                 Some(2) => pipe.send(&thread(&t, &r["config"]))?,
                 Some(3) => {
-                    verify_duet(&t, r)?;
+                    ensure!(
+                        r["approvalPolicy"] == "never",
+                        "Codex changed the approval policy"
+                    );
+                    verify_workspace(&t, r)?;
                     ensure!(
                         r["sandbox"]["writableRoots"] == json!(t.folders[1..]),
                         "Second folder not writable"
@@ -1315,21 +1321,7 @@ mod tests {
     }
     #[test]
     fn no_instructions_and_explicit_turn_sandbox() {
-        let mut t = Turn {
-            managed: None,
-            provider: Provider::Codex,
-            exe: "codex".into(),
-            folders: vec!["a".into(), "b".into()],
-            profile: Profile::new(Provider::Codex),
-            fast: Some("priority".into()),
-            resume: Some("resume".into()),
-            draft: Draft {
-                text: "user\n".into(),
-                ..Draft::default()
-            },
-            compact: false,
-            duet: false,
-        };
+        let mut t = crate::provider::tests::sample_turn(Provider::Codex);
         let j = thread(&t, &Value::Null);
         assert!(j["params"]["config"]["windows"].is_null());
         #[cfg(windows)]
@@ -1349,6 +1341,7 @@ mod tests {
             );
         }
         assert!(j["params"].get("developerInstructions").is_none());
+        assert!(j["params"].get("baseInstructions").is_none());
         assert_eq!(j["params"]["excludeTurns"], true);
         let req = start(&t, "resume");
         let bytes = serde_json::to_vec(&req).unwrap().len() + 1;
@@ -1361,8 +1354,8 @@ mod tests {
         );
         assert_eq!(req["params"]["serviceTierForTurn"], "priority");
         assert_eq!(req["params"]["summary"], "detailed");
-        t.profile.mode = "danger-full-access".into();
-        t.duet = true;
+        t.profile.mode = "never".into();
+        t.managed = Some(crate::provider::tests::managed_copy());
         t.resume = None;
         assert_eq!(policy(&t), ("workspace-write", "never"));
         #[cfg(windows)]
@@ -1379,13 +1372,111 @@ mod tests {
                 assert!(thread(&t, &existing)["params"]["config"]["windows"].is_null());
             }
         }
-        assert!(verify_duet(&t, &json!({"approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}})).is_err());
+        assert!(verify_workspace(&t, &json!({"approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}})).is_err());
         assert!(
-            verify_duet(
+            verify_workspace(
                 &t,
                 &json!({"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}})
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn freehand_keeps_policy_input_and_workflow_isolation() {
+        let mut t = crate::provider::tests::sample_turn(Provider::Codex);
+        let config = json!({"mcp_servers":{"global":{}, "project":{"enabled":true}}});
+        t.profile.freehand_meter = "prior meter".into();
+        for &(mode, _) in t.provider.modes() {
+            t.profile.mode = mode.into();
+            t.profile.freehand = false;
+            let normal = thread(&t, &config);
+            assert!(normal["params"]["config"].get("mcp_servers").is_none());
+            let mut expected = start(&t, "previous");
+            expected["params"]
+                .as_object_mut()
+                .unwrap()
+                .remove("summary");
+            t.profile.freehand = true;
+            let resume = thread(&t, &config);
+            assert_eq!(resume["method"], "thread/resume");
+            let p = &resume["params"];
+            for key in [
+                "sandbox",
+                "approvalPolicy",
+                "approvalsReviewer",
+                "threadId",
+                "excludeTurns",
+            ] {
+                assert_eq!(p[key], normal["params"][key]);
+            }
+            assert_eq!(
+                p["baseInstructions"],
+                t.profile.freehand_instructions().unwrap()
+            );
+            assert_eq!(p["config"]["web_search"], "disabled");
+            assert_eq!(
+                p["config"]["mcp_servers"],
+                json!({"global":{"enabled":false},"project":{"enabled":false}})
+            );
+            assert_eq!(start(&t, "previous"), expected);
+        }
+        t.compact = true;
+        assert_eq!(
+            start(&t, "previous"),
+            request(4, "thread/compact/start", json!({"threadId":"previous"}))
+        );
+        t.compact = false;
+        t.resume = None;
+        let fresh = thread(&t, &config);
+        assert_eq!(fresh["method"], "thread/start");
+        assert!(
+            fresh["params"]["baseInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("prior meter")
+        );
+        t.profile.mode = "never".into();
+        t.managed = Some(crate::provider::tests::managed_copy());
+        let copy = thread(&t, &config);
+        assert_eq!(copy["params"]["ephemeral"], true);
+        assert_eq!(copy["params"]["sandbox"], "workspace-write");
+        assert_eq!(copy["params"]["approvalPolicy"], "never");
+        assert!(copy["params"].get("baseInstructions").is_none());
+        t.managed = Some(crate::provider::tests::managed_review());
+        let review = thread(&t, &config);
+        assert!(review["params"].get("baseInstructions").is_none());
+        assert_eq!(review["params"]["sandbox"], "read-only");
+        assert_eq!(
+            start(&t, "review")["params"]["additionalContext"],
+            t.managed.as_ref().unwrap().context()
+        );
+    }
+
+    #[test]
+    fn freehand_limits_features_without_enabling_shell_or_disabling_normal_hooks() {
+        let mut t = crate::provider::tests::sample_turn(Provider::Codex);
+        t.profile.freehand = true;
+        let mut cmd = cli(&t.exe);
+        configure(&t, &mut cmd);
+        let args = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>();
+        let disabled = |feature: &str| args.windows(2).any(|s| s == ["--disable", feature]);
+        assert!(!args.iter().any(|a| a == "--enable"));
+        assert!(!disabled("hooks"));
+        for feature in [
+            "apps",
+            "plugins",
+            "computer_use",
+            "in_app_browser",
+            "multi_agent",
+            "multi_agent_v2",
+            "image_generation",
+            "view_image",
+        ] {
+            assert!(disabled(feature), "{feature}");
+        }
     }
 }

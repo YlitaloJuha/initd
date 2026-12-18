@@ -16,12 +16,10 @@ enum Action {
     Share(Provider, String),
     Quote(String),
     QuoteSelection(String),
-    Discard,
-    Accept(Provider),
 }
 
 impl App {
-    pub(super) fn transcript(&mut self, ui: &mut Ui, ctx: &Context, duet: bool, margin: f32) {
+    pub(super) fn transcript(&mut self, ui: &mut Ui, ctx: &Context, margin: f32) {
         let index = self.desk.active;
         let mut action = None;
         let prefs = self.desk.appearance;
@@ -49,21 +47,19 @@ impl App {
             area.max.x += margin - 2.;
         }
         // Keep one scroll position per conversation as the chat moves between
-        // the centre pane and the side of the editor. Duet has its own view.
+        // the centre pane and the side of the editor.
         let mut viewport = ui.new_child(
             egui::UiBuilder::new()
-                .id(("transcript", &self.desk.session().id, duet))
+                .id(("transcript", &self.desk.session().id))
                 .max_rect(area),
         );
         viewport.set_clip_rect(area.intersect(ui.clip_rect()));
         let jump = self.stacks.jump.take();
         let mut anchors = scroll::Anchors::new(&viewport);
         let entries = self.desk.session().history.len();
-        if !duet {
-            anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
-        }
+        anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
         let probed = quote::begin(ctx);
-        let rail = chapters::Rail::new(&viewport, left, self.stacks.chapters.len(), duet);
+        let rail = chapters::Rail::new(&viewport, left, self.stacks.chapters.len());
         let wheel = !super::stacks::agent_list_takes_wheel(ctx)
             && !rail.as_ref().is_some_and(|r| r.takes_wheel(&viewport));
         let output = ScrollArea::vertical()
@@ -92,85 +88,34 @@ impl App {
                     egui::TextStyle::Monospace,
                     egui::FontId::monospace(prefs.code_size as f32),
                 );
-                if !duet && self.desk.session().history.is_empty() {
+                if self.desk.session().history.is_empty() {
                     self.welcome(ui, ctx);
                 }
                 let session = self.desk.session();
-                if !duet {
-                    self.stacks.reading = history(
-                        ui,
-                        session,
-                        &self.store.dir,
-                        self.show_history.entry(index).or_insert(60),
-                        &mut self.paint,
-                        &self.tx,
-                        &mut action,
-                        jump,
-                        prefs.reduce_motion,
-                        &mut anchors,
-                    );
-                }
+                self.stacks.reading = history(
+                    ui,
+                    session,
+                    &self.store.dir,
+                    self.show_history.entry(index).or_insert(60),
+                    &mut self.paint,
+                    &self.tx,
+                    &mut action,
+                    jump,
+                    prefs.reduce_motion,
+                    &mut anchors,
+                );
                 if let Some(job) = self.jobs.get_mut(&index) {
-                    if duet {
-                        ui.label(title("Duet"));
-                        if let Some(prompt) = session.history.iter().rev().find(|e| e.input) {
-                            ui.add(egui::Label::new(&prompt.body).wrap());
-                            macros(ui, prompt);
-                        }
-                        ui.add_space(6.);
-                        if let Some(r) = &job.review {
-                            if let Some(msg) = &job.conflict {
-                                ui.colored_label(colors().warn, msg);
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("Discard both").clicked() {
-                                    action = Some(Action::Discard);
-                                }
-                                ui.label(label(
-                                    "Keep applies the chosen provider’s complete set of changes.",
-                                ));
-                            });
-                            file_picker(ui, r, &mut job.compare_file);
-                        }
-                    }
-                    let mut tapped = None;
                     // The last prompt stays put as background messages arrive.
                     let prompt = session.history.iter().rposition(|entry| entry.input);
                     let live = ui.push_id(("active turn", prompt), |ui| {
-                        let mut draw = |ui: &mut Ui, p| {
-                            side(
-                                ui,
-                                p,
-                                job,
-                                &mut action,
-                                &mut tapped,
-                                prefs.reduce_motion,
-                                index,
-                            );
-                        };
-                        if duet && ui.available_width() >= 600. {
-                            ui.columns(2, |cols| {
-                                for p in BOTH {
-                                    draw(&mut cols[p as usize], p);
-                                }
-                            });
-                        } else {
-                            for &p in job.route.providers() {
-                                draw(ui, p);
-                            }
-                        }
+                        active_turn(ui, job, &mut action, prefs.reduce_motion, index);
                     });
                     anchors.row(entries, live.response.rect);
-                    if let Some((p, n)) = tapped {
-                        scroll::keep_place(ui);
-                        let step = &mut job.sides[p as usize].steps[n];
-                        step.shown = !step.shown;
-                    }
                 }
                 if jump == Some(session.history.len()) {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
-                anchors.adjust(ui, duet, jump.is_some());
+                anchors.adjust(ui, jump.is_some());
                 inner.advance_cursor_after_rect(ui.min_rect());
             });
         quote::end(ctx, probed);
@@ -180,40 +125,38 @@ impl App {
         if let Some(text) = quote::control(&viewport, output.state.offset.y, column) {
             action = Some(Action::QuoteSelection(text));
         }
-        self.stacks.at_bottom = duet
-            || output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
+        self.stacks.at_bottom =
+            output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
         if self.stacks.at_bottom {
             self.stacks.new_file = false;
         }
-        if !duet {
-            if let Some(rail) = rail
-                && let Some(row) = rail.show(
-                    &mut viewport,
-                    &self.stacks.chapters,
-                    &self.desk.session().history,
-                    self.jobs.get(&index),
-                    anchors.first_row().filter(|_| !self.stacks.at_bottom),
-                )
-            {
-                self.stacks.jump = Some(row);
-                ctx.request_repaint();
-            }
-            let streamed = self.jobs.get(&index).map_or(0, |job| {
-                job.sides.iter().map(|side| side.answer.len()).sum()
-            });
-            let new_reply = anchors.save(
-                &viewport,
-                self.stacks.at_bottom,
+        if let Some(rail) = rail
+            && let Some(row) = rail.show(
+                &mut viewport,
+                &self.stacks.chapters,
                 &self.desk.session().history,
-                streamed,
-            );
-            if self.notice.is_empty()
-                && let Some(new_reply) = new_reply
-                && scroll::jump_button(&viewport, column, new_reply)
-            {
-                scroll::follow(&viewport);
-                ctx.request_repaint();
-            }
+                self.jobs.get(&index),
+                anchors.first_row().filter(|_| !self.stacks.at_bottom),
+            )
+        {
+            self.stacks.jump = Some(row);
+            ctx.request_repaint();
+        }
+        let streamed = self.jobs.get(&index).map_or(0, |job| {
+            job.sides[job.route.provider() as usize].answer.len()
+        });
+        let new_reply = anchors.save(
+            &viewport,
+            self.stacks.at_bottom,
+            &self.desk.session().history,
+            streamed,
+        );
+        if self.notice.is_empty()
+            && let Some(new_reply) = new_reply
+            && scroll::jump_button(&viewport, column, new_reply)
+        {
+            scroll::follow(&viewport);
+            ctx.request_repaint();
         }
         if has_margin {
             // Drawn over the margin, so agents coming and going never move
@@ -277,38 +220,6 @@ impl App {
                 chat::focus_end(ctx, index);
                 self.changed(ctx);
             }
-            Some(Action::Discard) => {
-                let failed = self.jobs[&index]
-                    .review
-                    .as_ref()
-                    .is_some_and(|r| r.errors.iter().any(Option::is_some));
-                self.jobs.remove(&index);
-                let s = self.desk.session_mut();
-                s.note("Both results discarded.", false);
-                s.finish(!failed);
-                self.save_now();
-                ctx.request_repaint();
-            }
-            Some(Action::Accept(p)) => {
-                let review = self.jobs[&index].review.as_ref().unwrap();
-                let blocked = self.explorer.iter().find_map(|(&i, ex)| {
-                    ex.docs
-                        .iter()
-                        .filter(|d| d.dirty())
-                        .map(|d| &d.path)
-                        .chain(&ex.saving)
-                        .find(|path| review.affects(p, path))
-                        .map(|path| (self.desk.sessions[i].name(), file_name(path)))
-                });
-                if let Some((session, file)) = blocked {
-                    self.notice =
-                        format!("Save or close {file} in “{session}” before keeping this result.");
-                } else if let Err(e) = self.jobs.get_mut(&index).unwrap().accept(p, ctx.clone()) {
-                    self.notice = e.to_string();
-                } else {
-                    self.notice.clear();
-                }
-            }
         }
     }
 }
@@ -325,15 +236,20 @@ fn quiet(ui: &mut Ui, text: &str) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn context_divider(ui: &mut Ui, route: Route, detail: &str) {
-    let name = route.context_name();
+fn context_divider(ui: &mut Ui, providers: &[Provider], entry: &Entry) {
+    let name = providers
+        .iter()
+        .map(|p| p.name())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let mode = if entry.freehand { " FreeHand" } else { "" };
     ui.add_space(10.);
     let bounds = ui.available_rect_before_wrap().shrink2(egui::vec2(6., 0.));
-    let caption = label(format!("~~  {name} context cleared  ~~"));
+    let caption = label(format!("~~  {name}{mode} context cleared  ~~"));
     let text = ui
         .vertical_centered(|ui| {
             ui.add(egui::Label::new(caption).wrap().halign(egui::Align::Center))
-                .on_hover_text(detail)
+                .on_hover_text(&entry.body)
         })
         .inner
         .rect;
@@ -360,7 +276,6 @@ fn before_clear(entry: &Entry, n: usize, cleared: [usize; 2]) -> bool {
         parts.next()
     };
     match name {
-        Some("Duet") => cleared.iter().all(|&cut| n < cut),
         Some(name) => BOTH
             .iter()
             .any(|&p| p.name() == name && n < cleared[p as usize]),
@@ -389,22 +304,22 @@ fn history(
     }
     let start = s.history.len().saturating_sub(*show);
     let visible = s.history.iter().enumerate().skip(start);
-    let mut cleared = [0; 2];
+    let mut cleared = [[0; 2]; 2];
     for (n, entry) in visible.clone() {
-        if let Some(route) = entry.cleared_route() {
-            for &p in route.providers() {
-                cleared[p as usize] = n;
+        if let Some(providers) = entry.cleared_providers() {
+            for &p in providers {
+                cleared[entry.freehand as usize][p as usize] = n;
             }
         }
     }
     for (n, entry) in visible {
         let row = ui
             .push_id(n, |ui| {
-                if let Some(route) = entry.cleared_route() {
-                    context_divider(ui, route, &entry.body);
+                if let Some(providers) = entry.cleared_providers() {
+                    context_divider(ui, providers, entry);
                     return;
                 }
-                if before_clear(entry, n, cleared) {
+                if before_clear(entry, n, cleared[entry.freehand as usize]) {
                     ui.multiply_opacity(0.84);
                 }
                 let plain = entry.files.is_empty()
@@ -822,75 +737,6 @@ fn reply_actions(
     }
 }
 
-fn file_picker(ui: &mut Ui, review: &crate::duet::Review, selected: &mut usize) {
-    let files = &review.files;
-    if files.is_empty() {
-        return;
-    }
-    let total = files.len();
-    let status = |file: &crate::duet::Compared| {
-        if review.errors.iter().any(Option::is_some) {
-            "One result available"
-        } else if file.same {
-            "Same change"
-        } else if file.sides[0].is_none() {
-            "Codex only"
-        } else if file.sides[1].is_none() {
-            "Claude only"
-        } else {
-            "Different changes"
-        }
-    };
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        if total > 1 {
-            if ui.button("Previous").clicked() {
-                *selected = (*selected + total - 1) % total;
-            }
-            ui.label(label(format!("{} / {total}", *selected + 1)));
-            if ui.button("Next").clicked() {
-                *selected = (*selected + 1) % total;
-            }
-        }
-        let current = &files[*selected];
-        let name = chrome::short(
-            &current.name,
-            if ui.max_rect().width() < 580. { 29 } else { 52 },
-        );
-        let button = chrome::control(
-            ui,
-            Some(Icon::File),
-            &name,
-            colors().fg,
-            total > 1,
-            egui::FontId::monospace(12.),
-        )
-        .on_hover_text(&current.name);
-        if total > 1 {
-            egui::Popup::menu(&button).show(|ui| {
-                ui.set_width(430.);
-                ScrollArea::vertical()
-                    .max_height(280.)
-                    .show_rows(ui, 24., total, |ui, range| {
-                        for i in range {
-                            let file = &files[i];
-                            let name =
-                                format!("{}   ·   {}", chrome::short(&file.name, 40), status(file));
-                            if ui
-                                .selectable_value(selected, i, name)
-                                .on_hover_text(&file.name)
-                                .clicked()
-                            {
-                                ui.close();
-                            }
-                        }
-                    });
-            });
-        }
-        ui.label(label(status(&files[*selected])));
-    });
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {
     Done,
@@ -965,7 +811,13 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
 fn sent_text(entry: &Entry) -> Option<(String, String)> {
     let at = entry.sent_at()?;
     let full = at.format("%-d %B %Y, %H:%M").to_string();
-    Some((model::sent_time(at, chrono::Local::now()), full))
+    let time = model::sent_time(at, chrono::Local::now());
+    let caption = if entry.input && entry.freehand {
+        format!("FreeHand · {time}")
+    } else {
+        time
+    };
+    Some((caption, full))
 }
 
 fn sent(ui: &mut Ui, entry: &Entry) {
@@ -1015,6 +867,9 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
             colors().fg
         };
         ui.label(label(&entry.author).family(bold()).size(13.).color(ink));
+        if entry.freehand {
+            ui.label(label("FreeHand").color(colors().blue));
+        }
         match &entry.work {
             Some(work) if work.steps.is_empty() => {
                 ui.label(label(model::span(work.secs)));
@@ -1083,11 +938,9 @@ pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bo
     Some((text, idle && silent.is_some_and(|secs| secs >= 120)))
 }
 
-// Duet has two clocks, one in each column. A regular turn has a single
-// disclosure and current action in the composer, including while streaming.
-fn activity(ui: &mut Ui, live: &crate::engine::Live, duet: bool) -> Option<usize> {
+fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
     let mut tapped = None;
-    let mut rows = |ui: &mut Ui| {
+    ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 1.;
         let all = ui.id().with("all");
         let hidden = if ui.data(|d| d.get_temp(all).unwrap_or(false)) {
@@ -1128,189 +981,47 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live, duet: bool) -> Option<usize
                 });
             }
         }
-    };
-    if duet {
-        let current = live.steps.iter().rfind(|step| step.open());
-        let status = current.map_or_else(
-            || {
-                if live.activity.is_empty() {
-                    "Preparing…"
-                } else {
-                    &live.activity
-                }
-            },
-            |step| step.title(),
-        );
-        if live.steps.is_empty() {
-            if !live.finished {
-                step_row(ui, Mark::Running, status, "", None);
-            }
-        } else {
-            let mut head = model::count(live.steps.len(), "step");
-            let failures = live.steps.iter().filter(|s| s.failed).count();
-            if failures > 0 {
-                head.push_str(&format!(" · {failures} failed"));
-            }
-            if !live.finished {
-                head.push_str(&format!(" · {}", chrome::short(status, 42)));
-            }
-            egui::CollapsingHeader::new(head)
-                .id_salt("activity")
-                .show(ui, rows);
-        }
-    } else {
-        ui.scope(&mut rows);
-    }
+    });
     tapped
 }
 
-fn side(
+fn active_turn(
     ui: &mut Ui,
-    p: Provider,
-    job: &Job,
+    job: &mut Job,
     action: &mut Option<Action>,
-    tapped: &mut Option<(Provider, usize)>,
     reduce_motion: bool,
     session_index: usize,
 ) {
-    let i = p as usize;
-    let live = &job.sides[i];
+    let p = job.route.provider();
+    let live = &mut job.sides[p as usize];
     if !live.requests.is_empty() && live.answer.is_empty() {
         return;
     }
-    // Duet compares two cards. A single provider's turn reads like its replies.
-    let duet = job.route == Route::Duet;
-    let details = duet || chat::activity_expanded(ui.ctx(), session_index);
-    if !duet && !details && live.answer.is_empty() && live.summary.trim().is_empty() {
+    let details = chat::activity_expanded(ui.ctx(), session_index);
+    if !details && live.answer.is_empty() && live.summary.trim().is_empty() {
         return;
     }
-    let frame = if duet {
-        card()
-    } else {
-        Frame::new().inner_margin(egui::Margin::symmetric(6, 0))
-    };
     ui.push_id(p, |ui| {
-        if !duet {
-            ui.add_space(8.);
-        }
-        frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                if duet {
-                    ui.label(title(p.name()));
-                } else {
-                    ui.label(label(p.name()).family(bold()).size(13.).color(colors().fg));
+        ui.add_space(8.);
+        Frame::new()
+            .inner_margin(egui::Margin::symmetric(6, 0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(label(p.name()).family(bold()).size(13.).color(colors().fg));
+                details::summary(ui, &live.summary, action);
+                if !live.answer.is_empty() {
+                    ui.push_id("streaming reply", |ui| {
+                        markdown::answer(ui, &live.answer, action, !live.finished, reduce_motion);
+                    });
                 }
-                // A single provider's clock sits above the composer instead.
-                if duet && let Some((text, stalled)) = pulse(job, live) {
-                    let ink = if stalled {
-                        colors().warn
-                    } else {
-                        colors().muted
-                    };
-                    ui.label(label(text).color(ink));
-                    // The clock moves while the provider is silent.
-                    let second = std::time::Duration::from_secs(1);
-                    ui.ctx().request_repaint_after(second);
-                }
-                if let Some(r) = &job.review
-                    && r.errors[i].is_none()
+                // Keep the steps near the composer disclosure even for long answers.
+                if details
+                    && live.requests.is_empty()
+                    && let Some(n) = activity(ui, live)
                 {
-                    let count = r.changes[i].len();
-                    ui.label(label(if count == 1 {
-                        "1 changed file".into()
-                    } else {
-                        format!("{count} changed files")
-                    }));
+                    scroll::keep_place(ui);
+                    live.steps[n].shown = !live.steps[n].shown;
                 }
             });
-            // In a single chat, the disclosure is beside the composer. Keep
-            // its steps beside it even if the answer fills several screens.
-            if duet
-                && live.requests.is_empty()
-                && let Some(n) = activity(ui, live, true)
-            {
-                *tapped = Some((p, n));
-            }
-            if let Some(r) = &job.review {
-                if let Some(err) = &r.errors[i] {
-                    ui.colored_label(colors().warn, err);
-                } else if let Some(file) = r.files.get(job.compare_file) {
-                    if let Some(n) = file.sides[i] {
-                        let item = &r.changes[i][n];
-                        ui.add(egui::Label::new(label(&item.label)).truncate())
-                            .on_hover_text(&item.label);
-                        let mut layout = egui::text::LayoutJob::default();
-                        for line in item.diff.split_inclusive('\n') {
-                            let ink = if line.starts_with('+') {
-                                colors().good
-                            } else if line.starts_with('-') {
-                                colors().red
-                            } else {
-                                colors().muted
-                            };
-                            layout.append(
-                                line,
-                                0.,
-                                egui::TextFormat {
-                                    font_id: egui::TextStyle::Monospace.resolve(ui.style()),
-                                    color: ink,
-                                    line_height: Some(
-                                        egui::TextStyle::Monospace.resolve(ui.style()).size * 1.5,
-                                    ),
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                        Frame::new()
-                            .fill(colors().canvas)
-                            .corner_radius(5)
-                            .inner_margin(8)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ScrollArea::vertical()
-                                    .id_salt(("diff", n))
-                                    .max_height(320.)
-                                    .show(ui, |ui| {
-                                        if layout.text.is_empty() {
-                                            ui.label(label("Empty file"));
-                                        } else {
-                                            ui.add(
-                                                egui::Label::new(layout).wrap().selectable(true),
-                                            );
-                                        }
-                                    });
-                            });
-                    } else {
-                        ui.label(label("No changes to this file."));
-                    }
-                }
-            } else if duet && live.finished && live.requests.is_empty() {
-                ui.label(label(&live.activity));
-            }
-            details::summary(ui, &live.summary, action);
-            if !live.answer.is_empty() {
-                ui.push_id("streaming reply", |ui| {
-                    markdown::answer(ui, &live.answer, action, !live.finished, reduce_motion);
-                });
-            }
-            if !duet
-                && details
-                && live.requests.is_empty()
-                && let Some(n) = activity(ui, live, false)
-            {
-                *tapped = Some((p, n));
-            }
-            if let Some(r) = &job.review
-                && r.errors[i].is_none()
-            {
-                ui.add_space(4.);
-                ui.horizontal(|ui| {
-                    if ui.add(primary(&format!("Keep {}", p.name()))).clicked() {
-                        *action = Some(Action::Accept(p));
-                    }
-                });
-            }
-        });
     });
 }

@@ -9,6 +9,7 @@ mod commits;
 mod live_chat;
 mod onboarding;
 mod preferences;
+mod prompt_preview;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
@@ -222,10 +223,12 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
             .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Queue")))
     );
     let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
-    let out = click(&mut app, &ctx, size, label_pos(&menu, "Duet"));
-    assert_eq!(app.desk.session().order.route, Route::Duet);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Done"));
-    assert!(label_pos(&out, "Compare before applying").y > 350.);
+    let out = click(&mut app, &ctx, size, label_pos(&menu, "Claude"));
+    assert_eq!(
+        app.desk.session().order.route,
+        Route::Single(Provider::Claude)
+    );
+    click(&mut app, &ctx, size, label_pos(&out, "Done"));
     app.show_tab(&ctx, Tab::Sessions);
     let t = ctx.input(|i| i.time);
     let out = render(&mut app, &ctx, size, t + 0.1);
@@ -262,6 +265,103 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     assert!(app.jobs.is_empty());
     Ok(())
 }
+#[test]
+fn the_model_picker_keeps_the_draft_available_for_local_delegation() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1060, 730];
+    let request = "Ask Codex to check shipping tests.";
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.order.route = Route::Single(Provider::Codex);
+    s.draft.text = request.into();
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
+    let menu = click(&mut app, &ctx, size, label_pos(&menu, "Claude"));
+    let out = click(&mut app, &ctx, size, label_pos(&menu, "Done"));
+    assert_eq!(
+        app.desk.session().order.route,
+        Route::Single(Provider::Claude)
+    );
+    let row = label_below(&out, "Claude", 360.);
+    // The paperclip is the first 30-point control below the draft.
+    let left = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == request => Some(t.pos.x),
+            _ => None,
+        })
+        .expect("draft text");
+    let paperclip = egui::pos2(left + 15., row.y);
+    let menu = click(&mut app, &ctx, size, paperclip);
+    let board = click(&mut app, &ctx, size, label_pos(&menu, "Local workflow…"));
+    label_pos(&board, "Lead");
+    label_pos(&board, "Managed worker");
+    let board = click(&mut app, &ctx, size, label_pos(&board, "Delegate"));
+    label_pos(&board, "Worker brief");
+    assert!(app.workflows[&0].open);
+    assert!(app.workflows[&0].controller.is_none());
+    assert_eq!(app.desk.session().draft.text, request);
+    assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1100, 720];
+    app.expand_settings = true;
+    app.setup.info[0].models.push(model::Model {
+        id: "sonnet".into(),
+        name: "Sonnet".into(),
+        ..Default::default()
+    });
+    let s = app.desk.session_mut();
+    s.threads[0].usage = model::Usage {
+        used: Some(200),
+        limit: Some(1000),
+    };
+    s.freehand_threads[0].usage = model::Usage {
+        used: Some(300),
+        limit: Some(1000),
+    };
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    label_pos(&out, "200 / 1K tokens");
+    let menu = click(&mut app, &ctx, size, label_below(&out, "Claude", 360.));
+    let target = label_pos(&menu, "FreeHand");
+    let hint = |out: &egui::FullOutput| {
+        out.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == chat::FREEHAND_HINT),
+        )
+    };
+    assert!(!hint(&menu));
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        0.5,
+        vec![egui::Event::PointerMoved(target)],
+    );
+    render(&mut app, &ctx, size, 1.5);
+    assert!(hint(&render(&mut app, &ctx, size, 1.7)));
+    let menu = click(&mut app, &ctx, size, target);
+    assert!(app.desk.chat_order(app.desk.session()).freehand());
+    assert!(app.desk.freehand_models[0].contains(""));
+    assert!(app.desk.freehand_models[1].is_empty());
+    label_pos(&menu, "300 / 1K tokens");
+    let menu = click(&mut app, &ctx, size, label_pos(&menu, "Sonnet"));
+    assert!(!app.desk.chat_order(app.desk.session()).freehand());
+    let menu = click(&mut app, &ctx, size, label_pos(&menu, "CLI default"));
+    assert!(app.desk.chat_order(app.desk.session()).freehand());
+    let menu = click(&mut app, &ctx, size, label_pos(&menu, "FreeHand on"));
+    assert!(app.desk.freehand_models[0].is_empty());
+    let out = click(&mut app, &ctx, size, label_pos(&menu, "Done"));
+    label_pos(&out, "200 / 1K tokens");
+    Ok(())
+}
+
 #[test]
 fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
@@ -633,11 +733,7 @@ fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
 #[test]
 fn commands_do_not_spend_a_turn() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
-    for route in [
-        Route::Duet,
-        Route::Single(Provider::Claude),
-        Route::Single(Provider::Codex),
-    ] {
+    for route in BOTH.map(Route::Single) {
         app.dialog = Dialog::None;
         let session = app.desk.session_mut();
         session.draft.text = "/plugins".into();
@@ -669,7 +765,10 @@ fn clean_marks_the_break_and_only_dims_the_cleared_conversation() -> Result<()> 
     app.dispatch(&ctx);
     let s = app.desk.session_mut();
     assert_eq!(s.history.len(), 3);
-    assert_eq!(s.history[2].cleared_route(), Some(s.order.route));
+    assert_eq!(
+        s.history[2].cleared_providers(),
+        Some(s.order.route.providers())
+    );
     s.history.push(Entry::output("Codex", "Fresh reply"));
     app.store.save(&mut app.desk)?;
     drop(app);
@@ -712,11 +811,7 @@ fn clear_and_typed_settings_need_no_terminal_or_provider() -> Result<()> {
     submit(&mut app, "/clear")?;
     assert!(app.notice.starts_with("No conversation"));
     assert!(app.desk.session().queue.is_empty() && app.desk.session().draft.text.is_empty());
-    for route in [
-        Route::Single(Provider::Claude),
-        Route::Single(Provider::Codex),
-        Route::Duet,
-    ] {
+    for route in BOTH.map(Route::Single) {
         let s = app.desk.session_mut();
         s.order.route = route;
         for thread in &mut s.threads {
@@ -728,7 +823,8 @@ fn clear_and_typed_settings_need_no_terminal_or_provider() -> Result<()> {
         assert_eq!(app.desk.session().queue.len(), 1);
         app.desk.session_mut().paused = true;
         app.dispatch(&ctx);
-        assert!(app.desk.session().has_context(route));
+        let s = app.desk.session();
+        assert!(s.has_context(&s.order));
         app.desk.session_mut().paused = false;
         app.dispatch(&ctx);
         let s = app.desk.session();
@@ -736,19 +832,15 @@ fn clear_and_typed_settings_need_no_terminal_or_provider() -> Result<()> {
         assert!(s.title.is_empty() && s.history.last().unwrap().body.contains("context cleared"));
         for p in BOTH {
             let kept = s.threads[p as usize].id.is_some();
-            assert_eq!(kept, !route.providers().contains(&p));
+            assert_eq!(kept, route.provider() != p);
         }
     }
-    assert_eq!(app.desk.session().history.len(), 3);
+    assert_eq!(app.desk.session().history.len(), 2);
 
     let fails = |app: &mut App, text: &str| {
         let failed = submit(app, text).is_err();
         failed && app.desk.session().draft.text == text && app.desk.session().queue.is_empty()
     };
-    for text in ["/model large", "/fast", "/context"] {
-        assert!(fails(&mut app, text), "{text} in Duet");
-    }
-    app.desk.session_mut().order.route = Route::Single(Provider::Codex);
     app.setup.info[1].models = vec![model::Model {
         id: "large".into(),
         name: "Large".into(),
@@ -1242,7 +1334,7 @@ fn macro_is_an_explicit_provider_model_snapshot_and_commands_skip_it() -> Result
     let (_dir, mut app, ctx) = app()?;
     let s = app.desk.session_mut();
     s.folders = vec!["project".into()];
-    s.order.route = Route::Duet;
+    s.order.route = Route::Single(Provider::Codex);
     for profile in &mut s.order.profiles {
         profile.model = "chosen".into();
     }
@@ -1293,56 +1385,6 @@ fn macro_is_an_explicit_provider_model_snapshot_and_commands_skip_it() -> Result
     batch.order.compact = true;
     batch.draft.text.clear();
     assert!(batch.for_provider(Provider::Codex).text.is_empty());
-    Ok(())
-}
-#[test]
-#[cfg(unix)]
-fn duet_review_protects_other_sessions_edits_only_on_affected_files() -> Result<()> {
-    let f = crate::engine::tests::Fixture::new()?;
-    let path = f.root.join("app.txt");
-    let other = f.root.join("untouched.txt");
-    std::fs::write(&other, "keep")?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
-    app.desk.session_mut().folders = vec![f.root.clone()];
-    app.desk.session_mut().title = "Editing".into();
-    let docs = &mut app.explorer.get_mut(&0).unwrap().docs;
-    for file in [&path, &other] {
-        let mut d = Document::open(file.clone(), std::slice::from_ref(&f.root))?;
-        d.edit(|text| text.push_str(" unsaved"));
-        docs.push(d);
-    }
-    app.new_chat(&ctx, true);
-    let s = app.desk.session_mut();
-    s.order.route = Route::Duet;
-    s.draft.text = "Implement the change.\n".into();
-    app.submit(&ctx, false)?;
-    app.dispatch(&ctx);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !app.jobs.get(&1).is_some_and(|j| j.review.is_some()) {
-        app.dispatch(&ctx);
-        assert!(Instant::now() < deadline, "Duet did not reach review");
-        thread::sleep(Duration::from_millis(5));
-    }
-    let size = [790, 570];
-    render(&mut app, &ctx, size, 0.1);
-    let out = render(&mut app, &ctx, size, 0.3);
-    assert!(label_pos(&out, "Keep Claude").x < label_pos(&out, "Keep Codex").x);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Keep Codex"));
-    assert!(app.notice.contains("Editing") && app.notice.contains("app.txt"));
-    assert!(app.jobs[&1].review.is_some());
-    assert_eq!(std::fs::read_to_string(&path)?, "original\n");
-    app.explorer.get_mut(&0).unwrap().docs.remove(0);
-    click(&mut app, &ctx, size, label_pos(&out, "Keep Codex"));
-    while !app.jobs.is_empty() {
-        app.dispatch(&ctx);
-        assert!(Instant::now() < deadline, "Duet did not finish applying");
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(std::fs::read_to_string(&path)?, "solution from Codex\n");
-    assert_eq!(std::fs::read_to_string(&other)?, "keep");
-    assert!(app.explorer[&0].docs[0].dirty());
-    assert_eq!(app.desk.session().ledger.records.len(), 2);
     Ok(())
 }
 #[test]
@@ -1566,6 +1608,7 @@ fn previews() -> Result<()> {
             1.
         };
         let expected = match name {
+            "freehand-tooltip" => Some(chat::FREEHAND_HINT),
             "commit-tree" => Some("Merge cart totals"),
             "commit-details" => Some("diff --git a/src/cart.ts b/src/cart.ts"),
             _ => None,
@@ -1587,6 +1630,9 @@ fn previews() -> Result<()> {
                 vec![]
             };
             let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
+            if name == "freehand-tooltip" {
+                marker = (pass == 2).then(|| label_pos(&out, "FreeHand on"));
+            }
             if name.starts_with("chapters") && marker.is_none() {
                 marker = chat_transcript::chapter_marks(&out).get(3).copied();
             }
@@ -1607,7 +1653,7 @@ fn previews() -> Result<()> {
                 thread::sleep(Duration::from_millis(12));
                 continue;
             }
-            if pass < 3 {
+            if pass < 3 || (name == "freehand-tooltip" && pass < 12) {
                 continue;
             }
             if let Some(text) = expected
@@ -1728,6 +1774,24 @@ fn previews() -> Result<()> {
         app.focus_prompt = true;
         app.desk.session_mut().draft.text = "/".into();
         draw(&mut app, "completion", size)?;
+        egui::Popup::close_all(&ctx);
+        app.desk.freehand_models[0].insert("fable 5.2".into());
+        let s = app.desk.session_mut();
+        s.history.clear();
+        s.title = "Free shipping threshold".into();
+        s.draft.text =
+            "Add tests for orders just below and exactly at the free shipping threshold.".into();
+        egui::Popup::open_id(&ctx, egui::Id::new("composer models"));
+        draw(&mut app, "freehand-picker", [1060, 730])?;
+        draw(&mut app, "freehand-picker-small", [790, 570])?;
+        draw(&mut app, "freehand-tooltip", [790, 570])?;
+        egui::Popup::close_all(&ctx);
+        let s = app.desk.session_mut();
+        s.order.profiles[0].steering = "Use the existing test helpers.".into();
+        app.dialog = Dialog::PromptPreview;
+        draw(&mut app, "freehand-prompt", [1060, 730])?;
+        draw(&mut app, "freehand-prompt-small", [790, 570])?;
+        app.dialog = Dialog::None;
         return Ok(());
     }
     #[cfg(any(windows, target_os = "macos"))]
@@ -1838,6 +1902,7 @@ fn previews() -> Result<()> {
     s.title = "Review the cart changes".into();
     s.history.push(Entry {
         author: "You  ·  Codex".into(),
+        freehand: false,
         body: "How is the total calculated?".into(),
         work: None,
         files: vec![],
@@ -2045,7 +2110,7 @@ fn previews() -> Result<()> {
                         provider: p,
                         at: now - day * 86400 - 3600,
                         ms: 6000 + n as u64 * 1800,
-                        duet: n < 2,
+                        freehand: false,
                         background: n == 4,
                         failed: false,
                         fast: n == 3,
@@ -2099,8 +2164,6 @@ fn previews() -> Result<()> {
     app.dialog = Dialog::None;
     app.desk.session_mut().draft.text.clear();
     app.hide_editor = true;
-    app.desk.session_mut().order.route = Route::Duet;
-    draw(&mut app, "duet-composer", [1100, 720])?;
     app.dialog = Dialog::Terminal("/plugins".into());
     draw(&mut app, "plugins", [920, 635])?;
     app.desk.news.items.push(news::Item {
@@ -2152,36 +2215,6 @@ fn previews() -> Result<()> {
         &mut app.notice,
     );
     draw(&mut app, "attachment", [1100, 720])?;
-    #[cfg(unix)]
-    {
-        use crate::engine::tests::{Fixture, wait_for};
-        let fixtures = Fixture::new()?;
-        let session = app.desk.session_mut();
-        session.folders = vec![fixtures.root.clone()];
-        session.title = "Implement the change".into();
-        session.history.clear();
-        session.history.push(Entry {
-            author: "You".into(),
-            body: "Implement the change.".into(),
-            work: None,
-            files: vec![],
-            failed: false,
-            input: true,
-            locations: vec![],
-            macros: vec![],
-            questions: vec![],
-            sent: None,
-        });
-        let mut job = fixtures.launch(session, Route::Duet, "Implement the change.\n", &ctx)?;
-        assert!(!wait_for(&mut job, session, &ctx, |j| j.review.is_some())?);
-        let ex = app.explorer.get_mut(&0).unwrap();
-        ex.workspace = workspace::scan(session.folders.clone());
-        ex.active = None;
-        ex.docs.clear();
-        app.tab = Tab::Sessions;
-        app.jobs.insert(0, job);
-        draw(&mut app, "compare", [1140, 700])?;
-    }
     // The exact same demo and window dimensions as scripts/shot.sh, when
     // the existing fixture is supplied. This is read-only and test-only.
     if let Some(path) = std::env::var_os("INITD_PREVIEW_FIXTURE") {

@@ -202,9 +202,16 @@ pub struct Turn {
     pub draft: Draft,
     pub resume: Option<String>,
     pub compact: bool,
-    pub duet: bool,
 }
 impl Turn {
+    fn freehand(&self) -> bool {
+        self.managed.is_none() && self.profile.freehand
+    }
+
+    fn disable_external_tools(&self) -> bool {
+        self.managed.is_some() || self.profile.freehand
+    }
+
     pub(crate) fn run(
         &self,
         cancel: &AtomicBool,
@@ -213,10 +220,6 @@ impl Turn {
         #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
-        ensure!(
-            !self.duet || (self.resume.is_none() && !self.compact && self.managed.is_none()),
-            "Duet requires fresh sessions"
-        );
         let mut cmd = cli(&self.exe);
         cmd.current_dir(cwd);
         let events = Events::new(send, cancel);
@@ -224,8 +227,7 @@ impl Turn {
         #[cfg(any(windows, target_os = "macos"))]
         let runtime = {
             let mut runtime = runtime;
-            if !self.duet
-                && self.managed.is_none()
+            if !self.disable_external_tools()
                 && let Some(grant) = browser
             {
                 runtime.browser = Some(crate::browser_tools::Host::start(grant, self.provider)?);
@@ -382,6 +384,43 @@ impl<'a> Events<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn sample_turn(provider: Provider) -> Turn {
+        Turn {
+            managed: None,
+            provider,
+            exe: provider.cli().into(),
+            folders: vec!["a".into(), "b".into()],
+            profile: Profile::new(provider),
+            fast: (provider == Provider::Codex).then(|| "priority".into()),
+            resume: Some("previous".into()),
+            draft: Draft {
+                text: "user\n".into(),
+                ..Draft::default()
+            },
+            compact: false,
+        }
+    }
+
+    pub(super) fn managed_copy() -> crate::workflow::harness::Harness {
+        crate::workflow::harness::Harness {
+            rules: "work on a project copy".into(),
+            read_only: false,
+            copy: true,
+            ..managed_review()
+        }
+    }
+
+    pub(super) fn managed_review() -> crate::workflow::harness::Harness {
+        crate::workflow::harness::Harness {
+            rules: "review only".into(),
+            quoted: "evidence".into(),
+            server: None,
+            read_only: true,
+            copy: false,
+        }
+    }
+
     #[test]
     fn burst_text_is_coalesced_without_reordering_or_losing_the_tail() {
         let received = std::cell::RefCell::new(Vec::new());
