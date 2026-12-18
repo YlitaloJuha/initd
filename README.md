@@ -7,7 +7,7 @@ initd is a desktop workspace for Claude Code and Codex. Windows and macOS build 
 ## Start
 
 1. On Windows, run the setup EXE for your CPU (ARM64 or x64) and open **initd** from Start. On macOS, unzip the setup ZIP and open **initd Setup.app**. These local builds are unsigned on Windows and ad hoc signed on macOS. Install the CLI tools inside the same OS as initd.
-2. Install [Claude Code](https://code.claude.com/docs/en/setup) or the [Codex CLI](https://developers.openai.com/codex/cli/). Use `claude auth login` or `codex login` in your terminal. Open **Providers → Check again** to refresh sign-in, versions and model options. Use both CLIs for Duet.
+2. Choose **Claude Code** or **Codex** on the welcome screen or in **Settings → Providers**. Select **Install & sign in** to run the provider’s official installer for your account. If the CLI is already installed, choose **Sign in**. Follow the prompts in your browser. Once initd verifies the account and loads the models, select **Use Claude** or **Use Codex**. Set up both for Duet.
 3. Use **+** in the top tab bar to start a new session. In the **Files** sidebar, choose one or more project folders or clone a repository. The first folder is the working directory. To reuse an existing project, open **Sessions** on the left and right-click a session to choose **New session with same folders**. A new session resets elevated permissions.
 4. Choose Claude, Codex or Duet. Enter sends and Shift+Enter inserts a newline. You can pick a different provider for each turn. Each provider has its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft. You decide what to send.
 
@@ -188,6 +188,14 @@ Open the chart icon, `/usage` or `/stats` for a dashboard inspired by [T3 Code�
 - **Limits** or `/usage-limits` shows each CLI’s last reported account windows and reset times. Where the window length is known, a mark on the bar shows where even spending would be and an arrow shows whether you are ahead of or under that pace. Signed-in Codex can refresh on demand with the refresh button. Claude updates on rate limit events. [Claude Code’s terminal commands](https://code.claude.com/docs/en/commands) also include `/usage`. Snapshots can go stale after an account switch.
 - **Local history** is optional. Grant a single scan per provider to include other CLI sessions on this computer. The scan reads Claude project logs or Codex sessions and archives, including compressed `.jsonl.zst` rollouts. These files can contain prompts and replies. The scan keeps usage metadata in memory, skips known initd threads and uploads nothing. The limits are 90 days, 20,000 files, 512 MiB of data including decompression and 250,000 records. Use **Forget imported counts** or quit to clear them.
 
+## Setting up a provider
+
+On macOS and Windows, setup checks for an existing CLI and login before each attempt. The [Claude Code](https://code.claude.com/docs/en/setup) and [Codex](https://developers.openai.com/codex/cli/) installers may update your user PATH. You can start chatting in initd without restarting it. The CLI handles sign-in and stores its credentials.
+
+If the browser doesn’t open, choose **Open sign-in page** when the CLI supplies a link. If Claude displays a one-time code, paste it into the masked field and choose **Submit code**. Setup continues automatically after sign-in. **Hide** keeps setup running. Return through **Settings → Providers → View setup**. **Cancel setup** leaves completed installations in place. **Retry setup** picks up from the installed CLI or existing login.
+
+For a manual installation, expand **Set up manually**. Follow the vendor instructions, run `claude auth login` or `codex login` in a terminal, then use **Providers → Check again**.
+
 ## Keeping up with providers
 
 **Providers** watches the installed executables for changes once a minute. On Windows, initd also checks `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` when the standalone Codex CLI is missing from PATH. A successful discovery refreshes the menus and records newly available models, efforts and modes.
@@ -269,6 +277,8 @@ rustup component add clippy rustfmt
 sh scripts/check-rust.sh
 sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 ```
+
+Run `cargo test --locked --lib -- onboarding provider::setup setup_does_not_wait` for the setup tests alone. They run the [welcome screen and settings](src/ui/tests/onboarding.rs) offscreen and compile a [local stand-in](scripts/fixtures/provider-setup.rs) into temporary storage. No provider download, browser session, user account or model usage is needed.
 
 With a local T3 Code checkout, run `INITD_T3_SOURCE=/path/to/t3code sh scripts/check-rust.sh --t3` to replay the [selected public recordings](docs/provider-compatibility.md#replay-the-recordings). This test reads JSON and runs the Rust adapters offline.
 

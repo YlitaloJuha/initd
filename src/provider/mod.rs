@@ -6,6 +6,7 @@ pub mod interaction;
 #[cfg(test)]
 mod recordings;
 pub(crate) mod runtime;
+pub(crate) mod setup;
 mod transcript;
 use crate::{
     model::{Draft, Model, Profile, Provider, Usage},
@@ -46,44 +47,25 @@ impl Installation {
     }
 }
 pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
-    let fingerprint = process::fingerprint(&exe);
-    let version = String::from_utf8_lossy(&process::output(
-        process::command(&exe).arg("--version"),
-        10,
-        2048,
-    )?)
-    .trim()
-    .to_owned();
-    let mut status = cli(&exe);
-    status.args(if p == Provider::Claude {
-        &["auth", "status"]
-    } else {
-        &["login", "status"]
+    let dir = tempfile::tempdir()?;
+    let cancel = AtomicBool::new(false);
+    let mut info = setup::probe(p, exe, dir.path(), &cancel)?;
+    info.signed_in = setup::signed_in(p, &info.exe, dir.path(), &cancel).unwrap_or_else(|e| {
+        info.notice = e.to_string();
+        false
     });
-    let signed_in = process::output(&mut status, 12, 16 * 1024).is_ok_and(|bytes| {
-        p != Provider::Claude
-            || serde_json::from_slice::<Value>(&bytes).is_ok_and(|s| s["loggedIn"] == true)
-    });
-    let mut notice = String::new();
-    let mut commands = vec![];
-    let models = discover(p, &exe, &mut commands).unwrap_or_else(|e| {
-        notice = format!("Model list unavailable · {e}");
-        vec![]
-    });
+    if info.signed_in {
+        info.models = discover(p, &info.exe, &mut info.commands, || false).unwrap_or_else(|e| {
+            info.notice = format!("Model list unavailable · {e}");
+            vec![]
+        });
+    }
     ensure!(
-        fingerprint.is_some() && fingerprint == process::fingerprint(&exe),
+        info.fingerprint == process::fingerprint(&info.exe),
         "{} CLI changed during the check. Check again in Providers.",
         p.name()
     );
-    Ok(Installation {
-        exe,
-        fingerprint,
-        version,
-        models,
-        commands,
-        signed_in,
-        notice,
-    })
+    Ok(info)
 }
 
 pub(crate) fn cli(exe: &Path) -> Command {
@@ -108,7 +90,12 @@ pub(crate) fn cli(exe: &Path) -> Command {
     cmd
 }
 
-fn discover(p: Provider, exe: &Path, commands: &mut Vec<String>) -> Result<Vec<Model>> {
+fn discover(
+    p: Provider,
+    exe: &Path,
+    commands: &mut Vec<String>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<Model>> {
     let dir = tempfile::tempdir()?;
     let mut cmd = cli(exe);
     cmd.current_dir(dir.path());
@@ -124,7 +111,7 @@ fn discover(p: Provider, exe: &Path, commands: &mut Vec<String>) -> Result<Vec<M
             ]))?;
             pipe.send(&json!({"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}))?;
             loop {
-                let v = pipe.next(deadline, || false)?;
+                let v = pipe.next(deadline, &cancelled)?;
                 if v["response"]["request_id"] == "catalog" {
                     ensure!(
                         v["response"]["subtype"] == "success",
@@ -149,7 +136,7 @@ fn discover(p: Provider, exe: &Path, commands: &mut Vec<String>) -> Result<Vec<M
             let mut cursors = std::collections::HashSet::new();
             pipe.send(&codex::init())?;
             loop {
-                let v = pipe.next(deadline, || false)?;
+                let v = pipe.next(deadline, &cancelled)?;
                 if let Some(msg) = v["error"]["message"].as_str() {
                     bail!("{msg}")
                 }
@@ -456,7 +443,7 @@ mod tests {
     fn installed_catalogues() -> Result<()> {
         for p in crate::model::BOTH {
             let exe = process::locate(p.cli()).context("CLI unavailable")?;
-            let models = discover(p, &exe, &mut vec![])?;
+            let models = discover(p, &exe, &mut vec![], || false)?;
             assert!(!models.is_empty());
             assert!(models.iter().all(|m| !m.id.is_empty()));
             println!("{} · {} models", p.name(), models.len());

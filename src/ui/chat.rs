@@ -773,7 +773,9 @@ impl App {
             .iter()
             .map(|r| r.changes.count)
             .sum::<usize>();
-        let summary = if empty {
+        let summary = if empty && BOTH.iter().all(|&p| !self.setup.ready(p)) {
+            "Choose a provider to get started.".to_owned()
+        } else if empty {
             "Start in the Files sidebar.".to_string()
         } else if ex.loading {
             "Reading folders…".into()
@@ -818,13 +820,17 @@ impl App {
             for p in BOTH {
                 let index = p as usize;
                 let info = &self.setup.info[index];
-                let ready = info.signed_in;
-                let state = if self.setup.updating[index] {
+                let ready = self.setup.ready(p);
+                let state = if self.setup.connections[index].running() {
+                    "Setting up…"
+                } else if self.setup.updating[index] {
                     "Updating"
                 } else if self.setup.checking[index] {
                     "Checking"
                 } else if ready {
                     "Ready"
+                } else if self.setup.needs_models(p) {
+                    "Load models"
                 } else if info.exe.as_os_str().is_empty() {
                     "Set up"
                 } else {
@@ -842,13 +848,12 @@ impl App {
                     },
                 );
                 let mark = r.left_center() + vec2(16., 0.);
-                painter.circle_filled(
-                    mark,
-                    6.3,
-                    if ready { colors().good } else { colors().faint },
-                );
                 if ready {
+                    painter.circle_filled(mark, 6.3, colors().good);
                     Icon::Check.draw(painter, mark, 11., colors().canvas);
+                } else {
+                    let (icon, ink) = Icon::route(Route::Single(p));
+                    icon.draw(painter, mark, 16., ink);
                 }
                 painter.text(
                     r.left_center() + vec2(30., 0.),
@@ -875,7 +880,11 @@ impl App {
                     colors().muted,
                 );
                 if art::named(resp, &format!("{} · {state}", p.name())).clicked() {
-                    self.dialog = Dialog::Setup;
+                    self.dialog = if self.setup.connect_action(p).is_some() {
+                        Dialog::Connect(p)
+                    } else {
+                        Dialog::Setup
+                    };
                 }
             }
             if suggest {

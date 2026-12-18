@@ -246,6 +246,92 @@ fn capture(mut input: impl Read + Send + 'static, limit: usize) -> Receiver<Vec<
     });
     rx
 }
+// Setup needs the actual exit code (signed out versus a failed status
+// check), and browser links before the login process exits. Never include
+// this output in errors. It may contain a private sign-in link.
+pub(crate) fn setup_output(
+    cmd: &mut Command,
+    seconds: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+    code: Option<&Receiver<String>>,
+    mut on_line: impl FnMut(&str),
+) -> Result<std::process::Output> {
+    let cancelled = || cancel.load(std::sync::atomic::Ordering::Acquire);
+    ensure!(!cancelled(), "Cancelled");
+    // Keep Claude's input open while it waits for the browser callback.
+    let mut group = Group::start(cmd.stdin(if code.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    }))?;
+    let (tx, rx) = mpsc::sync_channel(32);
+    fn drain(
+        mut stream: impl Read + Send + 'static,
+        index: usize,
+        tx: SyncSender<(usize, Vec<u8>)>,
+    ) {
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stream.by_ref().take(64 * 1024));
+            loop {
+                let mut line = Vec::new();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if tx.send((index, line)).is_err() => return,
+                    _ => {}
+                }
+            }
+            drop(tx);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        });
+    }
+    drain(group.child.stdout.take().unwrap(), 0, tx.clone());
+    drain(group.child.stderr.take().unwrap(), 1, tx);
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut streams = [Vec::new(), Vec::new()];
+    let mut exited = None;
+    let status = loop {
+        ensure!(!cancelled(), "Cancelled");
+        if let Some((status, until)) = exited {
+            // A browser helper can inherit a pipe and keep writing long
+            // after login succeeds. Allow a short final drain, then move on.
+            if Instant::now() >= until {
+                break status;
+            }
+        } else if let Some(status) = group.child.try_wait()? {
+            exited = Some((status, Instant::now() + Duration::from_secs(1)));
+        } else if Instant::now() >= deadline {
+            bail!("Timed out. Try again.");
+        } else if let Some(code) = code
+            && let Ok(value) = code.try_recv()
+            && let Some(mut stdin) = group.child.stdin.take()
+        {
+            // A stalled CLI must not block cancellation on a pipe write.
+            thread::spawn(move || {
+                let _ = writeln!(stdin, "{value}");
+            });
+        }
+        match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok((index, bytes)) => {
+                on_line(&String::from_utf8_lossy(&bytes));
+                streams[index].extend(bytes);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Some((status, _)) = exited {
+                    break status;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+        }
+    };
+    let [stdout, stderr] = streams;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 pub fn output(cmd: &mut Command, seconds: u64, limit: usize) -> Result<Vec<u8>> {
     let mut group = Group::start(cmd.stdin(Stdio::null()))?;
     let out = capture(group.child.stdout.take().unwrap(), limit);
@@ -508,6 +594,23 @@ mod tests {
         ] {
             assert!(!failure_detail(line).contains("private"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_does_not_wait_for_a_browser_helper_to_close_its_pipes() -> Result<()> {
+        let start = Instant::now();
+        let out = setup_output(
+            command(Path::new("/bin/sh")).args(["-c", "echo done; /bin/sleep 30 & exit 0"]),
+            5,
+            &std::sync::atomic::AtomicBool::new(false),
+            None,
+            |_| {},
+        )?;
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"done\n");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        Ok(())
     }
 
     #[cfg(unix)]

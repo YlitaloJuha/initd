@@ -9,6 +9,8 @@ impl App {
             Dialog::Palette => "Search everywhere",
             Dialog::Macro(_, _) => "Model macro",
             Dialog::Setup | Dialog::Appearance => "Settings",
+            Dialog::Connect(Provider::Claude) => "Set up Claude Code",
+            Dialog::Connect(Provider::Codex) => "Set up Codex",
             Dialog::Stats => "Usage",
             Dialog::Commit => "Commit details",
             Dialog::Schedule => "Automations",
@@ -46,6 +48,11 @@ impl App {
                     return;
                 }
                 ui.horizontal(|ui| {
+                    if let Dialog::Connect(p) = &dialog {
+                        let (icon, ink) = Icon::route(Route::Single(*p));
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(22., 22.), egui::Sense::hover());
+                        icon.draw(ui.painter(), rect.center(), 20., ink);
+                    }
                     ui.label(title(name));
                     if matches!(dialog, Dialog::Appearance | Dialog::Setup) {
                         ui.add_space(12.);
@@ -53,7 +60,8 @@ impl App {
                         ui.selectable_value(&mut self.dialog, Dialog::Setup, "Providers");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui.button("Close").clicked();
+                        let running = matches!(dialog, Dialog::Connect(p) if self.setup.connections[p as usize].running());
+                        close = ui.button(if running { "Hide" } else { "Close" }).clicked();
                     });
                 });
                 ui.separator();
@@ -79,6 +87,7 @@ impl App {
             Dialog::Palette => self.palette(ui, ctx),
             Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
             Dialog::Setup => self.providers(ui, ctx),
+            Dialog::Connect(p) => self.connect_dialog(ui, ctx, *p),
             Dialog::Appearance => self.appearance(ui, ctx),
             Dialog::Stats => self.usage(ui, ctx),
             Dialog::Commit => {
@@ -226,6 +235,14 @@ impl App {
                 }
                 if self.setup.updating.contains(&true) {
                     ui.label("Wait for the CLI update to finish.");
+                }
+                for p in BOTH {
+                    let connection = &self.setup.connections[p as usize];
+                    if connection.running()
+                        && ui.button(format!("Cancel {} setup", p.name())).clicked()
+                    {
+                        connection.cancel();
+                    }
                 }
                 if self.github.busy {
                     ui.label("Wait for the GitHub request to finish.");
@@ -421,6 +438,7 @@ impl App {
             let check = &self.setup.versions[i];
             if !self.setup.info[i].version.is_empty()
                 && !self.setup.updating[i]
+                && !self.setup.connections[i].running()
                 && matches!(check, VersionCheck::Unchecked | VersionCheck::Checked(_))
                 && !check.fresh()
             {
@@ -439,7 +457,9 @@ impl App {
                 let tags = &self.desk.news.channels[i];
                 ui.horizontal_wrapped(|ui| {
                     ui.label(title(p.name()));
-                    if self.setup.updating[i] {
+                    if self.setup.connections[i].running() {
+                        ui.label("Setup in progress");
+                    } else if self.setup.updating[i] {
                         ui.label("Updating…");
                     } else if checking {
                         ui.label("Checking…");
@@ -484,36 +504,21 @@ impl App {
                             });
                         }
                     }
-                    if !info.signed_in {
-                        copy(
-                            ui,
-                            ctx,
-                            if p == Provider::Claude {
-                                "claude auth login"
-                            } else {
-                                "codex login"
-                            },
-                        );
-                    }
                     if bundled {
                         ui.label(label(
                             "Bundled CLI. Update the desktop app that supplied it.",
                         ));
                     }
-                } else if !checking {
-                    ui.hyperlink_to(
-                        "Installation instructions",
-                        if p == Provider::Claude {
-                            "https://code.claude.com/docs/en/setup"
-                        } else {
-                            "https://developers.openai.com/codex/cli/"
-                        },
-                    );
                 }
                 if !info.notice.is_empty() {
                     ui.colored_label(colors().warn, &info.notice);
                 }
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(action) = self.setup.connect_action(p)
+                        && ui.add(primary(action)).clicked()
+                    {
+                        self.dialog = Dialog::Connect(p);
+                    }
                     if ui
                         .add_enabled(!checking && !fetching, Button::new("Check again"))
                         .clicked()

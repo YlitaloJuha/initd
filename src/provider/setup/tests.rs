@@ -1,0 +1,159 @@
+use super::*;
+use crate::model::BOTH;
+use std::{
+    env::consts::EXE_SUFFIX,
+    fs,
+    process::Command,
+    sync::{OnceLock, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+pub(crate) fn fixture() -> Result<TempDir> {
+    // Keep only the bytes between tests so even the compiler's scratch
+    // directory is cleaned up. Each installation gets a fresh login store.
+    static BINARY: OnceLock<Vec<u8>> = OnceLock::new();
+    let name = format!("fixture{EXE_SUFFIX}");
+    let bytes = BINARY.get_or_init(|| {
+        let build = tempfile::tempdir().unwrap();
+        let path = build.path().join(&name);
+        let status = Command::new("rustc")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--edition=2024", "scripts/fixtures/provider-setup.rs", "-o"])
+            .arg(&path)
+            .status()
+            .expect("compile the setup fixture");
+        assert!(status.success());
+        fs::read(path).unwrap()
+    });
+    let dir = tempfile::Builder::new()
+        .prefix("setup & user's test ")
+        .tempdir()?;
+    let path = dir.path().join(name);
+    fs::write(&path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+fn connect(root: &Path, p: Provider, install: bool, cancel: &AtomicBool) -> Result<Installation> {
+    let env = Environment {
+        fixture: Some(root.into()),
+    };
+    env.connect(p, install, cancel, mpsc::channel().1, |_| {})
+}
+
+pub(crate) fn calls(root: &Path, p: Provider) -> Result<String> {
+    let log = fs::read_to_string(root.join("calls"))?;
+    let prefix = format!("{} ", p.cli());
+    Ok(log
+        .lines()
+        .map(|line| line.strip_prefix(&prefix).unwrap())
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+#[test]
+fn sign_in_alone_never_installs_or_replaces_a_working_login() -> Result<()> {
+    for p in BOTH {
+        let dir = fixture()?;
+        let root = dir.path();
+        let cancel = AtomicBool::new(false);
+        let error = connect(root, p, false, &cancel).err().expect("missing CLI");
+        assert!(error.to_string().contains("missing"));
+        assert!(!root.join("calls").exists());
+        fs::copy(
+            root.join(format!("fixture{EXE_SUFFIX}")),
+            root.join(format!("{}{EXE_SUFFIX}", p.cli())),
+        )?;
+        fs::write(root.join("signed-in"), "")?;
+        let info = connect(root, p, false, &cancel)?;
+        assert!(info.signed_in);
+        assert_eq!(info.models[0].id, format!("fixture-{}", p.cli()));
+        assert_eq!(calls(root, p)?, "version status models");
+    }
+    Ok(())
+}
+
+#[test]
+fn retries_resume_at_the_installed_cli_and_never_treat_an_error_as_sign_out() -> Result<()> {
+    for p in BOTH {
+        let dir = fixture()?;
+        let root = dir.path();
+        let cancel = AtomicBool::new(false);
+        fs::write(root.join("approve"), "")?;
+        // Keep the installed executable and any completed login across retries.
+        for (marker, expected, message) in [
+            ("fail-download", "download", "download"),
+            ("fail-install", "download install", "installer failed"),
+            ("fail-version", "download install version", "version"),
+            ("bad-status", "version status", "verify"),
+            ("fail-status", "version status", "verify"),
+            ("fail-login", "version status login", "Sign-in"),
+            ("refuse-login", "version status login status", "signed out"),
+            (
+                "fail-models",
+                "version status login status models",
+                "model list",
+            ),
+        ] {
+            fs::write(root.join("calls"), "")?;
+            fs::write(root.join(marker), "")?;
+            let error = connect(root, p, true, &cancel).err().expect(marker);
+            assert_eq!(calls(root, p)?, expected, "{p:?} {marker}");
+            assert!(error.to_string().contains(message), "{marker}: {error}");
+            assert!(!format!("{error:#}").contains("fixture-private"));
+            fs::remove_file(root.join(marker))?;
+        }
+        fs::write(root.join("calls"), "")?;
+        let info = connect(root, p, false, &cancel)?;
+        assert_eq!(calls(root, p)?, "version status models");
+        assert!(info.signed_in && !info.models.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_interrupts_running_installers_and_model_discovery() -> Result<()> {
+    for (p, action) in [(Provider::Claude, "install"), (Provider::Codex, "models")] {
+        let dir = fixture()?;
+        let root = dir.path();
+        let cancel = AtomicBool::new(false);
+        fs::write(root.join("signed-in"), "")?;
+        fs::write(root.join(format!("hang-{action}")), "")?;
+        thread::scope(|scope| {
+            let run = scope.spawn(|| connect(root, p, true, &cancel));
+            let until = Instant::now() + Duration::from_secs(10);
+            // Wait for the process itself, not just the preceding progress event.
+            let started = format!("{} {action}\n", p.cli());
+            while !fs::read_to_string(root.join("calls")).is_ok_and(|s| s.ends_with(&started)) {
+                assert!(
+                    Instant::now() < until && !run.is_finished(),
+                    "{action} did not start"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            let stop = Instant::now();
+            cancel.store(true, Ordering::Release);
+            let error = run.join().unwrap().err().expect("cancelled");
+            assert!(matches!(
+                error.root_cause().to_string().as_str(),
+                "Cancelled" | "Stopped"
+            ));
+            assert!(stop.elapsed() < Duration::from_secs(5), "stuck in {action}");
+        });
+        assert_eq!(
+            calls(root, p)?,
+            if action == "install" {
+                "download install"
+            } else {
+                "download install version status models"
+            }
+        );
+    }
+    Ok(())
+}

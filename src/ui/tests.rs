@@ -7,6 +7,7 @@ mod chat_stacks;
 mod chat_transcript;
 mod commits;
 mod live_chat;
+mod onboarding;
 mod preferences;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
@@ -1652,6 +1653,9 @@ fn previews() -> Result<()> {
         return Ok(());
     }
     draw(&mut app, "welcome", [1100, 720])?;
+    app.dialog = Dialog::Connect(Provider::Claude);
+    draw(&mut app, "provider-setup", [790, 570])?;
+    app.dialog = Dialog::None;
     if std::env::var_os("INITD_CHAT_PREVIEW").is_some() {
         use crate::provider::{Signal, StepUpdate};
         chat_transcript::example(&mut app, dir.path());

@@ -11,6 +11,7 @@ mod dock;
 mod editor;
 mod hints;
 mod history;
+mod onboarding;
 use hints::KeyHint;
 mod paint;
 mod panels;
@@ -56,6 +57,8 @@ use theme::*;
 type Reply<T> = std::result::Result<T, String>;
 enum Message {
     Provider(Provider, Option<Reply<Installation>>),
+    Connecting(Provider, provider::setup::Event),
+    Connected(Provider, Reply<Installation>),
     Updated(Provider, Reply<String>),
     Imported(Provider, Reply<crate::usage::history::Imported>),
     Quota(Reply<Vec<crate::usage::Window>>),
@@ -87,6 +90,7 @@ enum Dialog {
     Appearance,
     Stack,
     Setup,
+    Connect(Provider),
     Stats,
     Commit,
     Schedule,
@@ -122,6 +126,8 @@ impl VersionCheck {
 }
 struct Setup {
     info: [Installation; 2],
+    environment: provider::setup::Environment,
+    connections: [onboarding::Connection; 2],
     checking: [bool; 2],
     updating: [bool; 2],
     next_poll: Instant,
@@ -146,6 +152,8 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             info: Default::default(),
+            environment: Default::default(),
+            connections: Default::default(),
             checking: [false; 2],
             updating: [false; 2],
             next_poll: Instant::now(),
@@ -316,11 +324,12 @@ impl App {
         let last = &self.setup.info[i];
         let previous_path = last.exe.clone();
         let previous_stamp = last.fingerprint.clone();
+        let environment = self.setup.environment.clone();
         self.setup.checking[i] = true;
         self.background(ctx, move || {
             // PATH can contain slow network shares in a VM. Do all metadata
             // work here and keep the last good catalogue until the reply.
-            let exe = process::locate(p.cli());
+            let exe = environment.locate(p);
             if !force
                 && previous_path == exe.clone().unwrap_or_default()
                 && previous_stamp == exe.as_deref().and_then(process::fingerprint)
@@ -513,19 +522,18 @@ impl App {
             match m {
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
+                Message::Connecting(p, event) => self.setup.progress(p, event),
+                Message::Connected(p, result) => self.finish_setup(ctx, p, result),
                 Message::Provider(p, result) => {
                     let i = p as usize;
                     self.setup.checking[i] = false;
                     let Some(result) = result else { continue };
-                    if let Ok(info) = &result
-                        && self.desk.news.record(p, &info.version, &info.models)
-                    {
-                        self.changed(ctx);
-                    }
-                    self.setup.info[i] = result.unwrap_or_else(|notice| Installation {
+                    self.setup.connections[i] = Default::default();
+                    let info = result.unwrap_or_else(|notice| Installation {
                         notice,
                         ..Default::default()
                     });
+                    self.set_provider(ctx, p, info);
                 }
                 Message::Updated(p, res) => {
                     self.setup.updating[p as usize] = false;
@@ -1225,6 +1233,11 @@ impl App {
             && self.explorer.values().all(|ex| ex.saving.is_empty())
             && !self.paint.busy()
             && !self.setup.updating.contains(&true)
+            && !self
+                .setup
+                .connections
+                .iter()
+                .any(onboarding::Connection::running)
             && !self.github.busy
     }
     fn dirty(&self) -> bool {
