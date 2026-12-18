@@ -2,7 +2,7 @@
 
 initd is a desktop workspace for Claude Code and Codex. Windows and macOS build the same Rust and egui app from `src/`. The editor, chat, shortcuts, split panel, annotations and browser tools share one implementation. Small native adapters host the system browser and shell. The default build uses the artwork in `assets/` and needs no Swift sources. The original [Swift editor](docs/macos-editor.md) remains available as a legacy project with separate data.
 
-[Background agents](#background-agents) · [FreeHand](#freehand) · [Local workflows](#local-workflows) · [Build and verify](#build-and-verify) · [CLI compatibility](docs/provider-compatibility.md) · [Verification checklist](CHECKLIST.md)
+[Background agents](#background-agents) · [FreeHand](#freehand) · [SkillOpt and Sleep](#skillopt-and-sleep) · [Local workflows](#local-workflows) · [Build and verify](#build-and-verify) · [CLI compatibility](docs/provider-compatibility.md) · [Verification checklist](CHECKLIST.md)
 
 ## Start
 
@@ -167,6 +167,23 @@ This is an adaptation of [Microsoft FreeHand](https://github.com/microsoft/FreeH
 
 Each provider has two conversations in a session. Switching FreeHand on starts or resumes its own conversation. Switching it off returns to the ordinary conversation. They share the project on disk. To carry a decision across, include it in your next prompt or use **Reply** to quote an earlier message. The context display, `/compact` and `/clear` follow the selected conversation. When available, FreeHand includes numeric context and prior-turn usage for that provider and mode as of draft time. Scheduled prompts omit that snapshot.
 
+## SkillOpt and Sleep
+
+Choose an explicit model and open **Macro**. Your handwritten text stays in its own editor. Sleep, idle runs and sending project rules are all off by default.
+
+1. Open **Sleep**. The selected model runs the analysis through its installed CLI. Choose Claude, Codex or both as the source. It starts with the same provider. Select at least four distinct completed turns. Choose **View** to inspect the full prompt and reply.
+2. Check the destination and usage warning, confirm sharing and select **Run Sleep now**. Choosing the other provider or both can send Claude conversations to Codex or Codex conversations to Claude. The same transfer applies to idle runs. **Stop Sleep** cancels remaining work. Calls already made can still incur charges.
+3. Open **Review changes**. Inspect the diff and **Evidence** before accepting or discarding each proposal. A learned rule belongs to this provider and model in this project. The shared skill has one approved copy for the whole project. **Review rollback** lets you step back through up to ten previous versions, including an empty starting version.
+4. On **Macro**, enable the macro for this session and check **Include approved model rules and the shared project skill**, then **Save**. Do this for each model that should receive them. **Preview prompt** shows your text, model rules and shared skill before the request. They apply in ordinary and FreeHand chats and once for a local workflow lead. Commands skip them. Queued and scheduled prompts keep their original snapshot. Approving a change never turns a macro on.
+
+**Scope and privacy.** A project means exactly the same working folders in the same order. Sleep offers up to 12 recent pairs across matching initd sessions, in the selected model’s ordinary or FreeHand mode. Each provider’s latest `/clear` in that chat and mode excludes earlier turns from future analysis. It leaves reviewed rules intact. Sleep skips failed, incomplete and oversized pairs (over 16 KiB per message). It uses message text only, excluding attachments, step details, injected macro prefixes and external CLI logs. It also supplies the approved target rules and shared skill. Message text may itself contain sensitive material. Redaction is best effort. Review it before sharing.
+
+**When idle** is separate, recurring consent for the newest eligible turns, including future ones. One configuration is saved on this computer. While initd is open, it requires 30 minutes without activity in initd, no jobs or queue, new replies and at least 24 hours since the last Sleep launch. A manual, cancelled or failed run also starts that cooldown. Disable it in **Macro → Sleep**. No change is adopted automatically.
+
+This adaptation of [Microsoft SkillOpt](https://github.com/microsoft/SkillOpt) and [SkillOpt-Sleep](https://github.com/microsoft/SkillOpt/blob/main/docs/sleep/README.md) runs in Rust. It asks for one recurring correction supported by multiple requests, compares text replies with and without the change on held-out turns, and asks the same model to score both orders. These scores are estimates. The [Sleep engine](docs/sleep-engine.md) makes at most five CLI calls per run. Provider usage and retention policies apply. Sleep uses separate temporary conversations and does not add these calls to the chat usage ledger.
+
+Project rules, proposals, version history and idle preferences stay in initd’s local `sessions.json`. **Export SKILL.md…** saves the approved shared skill with front matter to a new file you choose, for example `initd-project/SKILL.md`. It never overwrites an existing file or installs a skill automatically. An exported copy is independent. Avoid loading it through the CLI as well as enabling the same macro.
+
 ## Files and repositories
 
 Install Git for **Git** status. **Files** and **Git** have separate trees for repositories, including nested repositories. The status bar shows changes and upstream counts for the selected repository. Saved, modified text files show changes against HEAD beside the line numbers. The editor wraps narrow panes automatically until you choose **Wrap** yourself.
@@ -277,6 +294,8 @@ rustup component add clippy rustfmt
 sh scripts/check-rust.sh
 sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 ```
+
+Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and Sleep panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`.
 
 Run `cargo test --locked --lib -- onboarding provider::setup setup_does_not_wait` for the setup tests alone. They run the [welcome screen and settings](src/ui/tests/onboarding.rs) offscreen and compile a [local stand-in](scripts/fixtures/provider-setup.rs) into temporary storage. No provider download, browser session, user account or model usage is needed.
 

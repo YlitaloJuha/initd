@@ -7,6 +7,7 @@ mod model;
 mod news;
 mod process;
 mod provider;
+pub mod sleep;
 mod store;
 mod ui;
 mod usage;

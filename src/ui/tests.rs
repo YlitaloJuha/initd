@@ -13,6 +13,7 @@ mod prompt_preview;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
+mod skillopt;
 use egui::{
     ColorImage, TextureId,
     epaint::{ImageData, Primitive},
@@ -1680,6 +1681,18 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
+    if std::env::var_os("INITD_SKILLOPT_PREVIEW").is_some() {
+        skillopt::example(&mut app, PathBuf::from("/Projects/tea-shop"));
+        app.open_macro(Provider::Codex);
+        draw(&mut app, "macro", [1100, 720])?;
+        skillopt::open_sleep(&mut app);
+        draw(&mut app, "sleep", [1100, 720])?;
+        draw(&mut app, "sleep-small", [790, 570])?;
+        skillopt::open_review(&mut app);
+        draw(&mut app, "skillopt", [1100, 720])?;
+        draw(&mut app, "skillopt-small", [790, 570])?;
+        return Ok(());
+    }
     if std::env::var_os("INITD_STACK_PREVIEW").is_some() {
         chat_stacks::example(&mut app, &ctx, dir.path())?;
         draw(&mut app, "stacks", [1440, 900])?;
@@ -1902,6 +1915,7 @@ fn previews() -> Result<()> {
     s.title = "Review the cart changes".into();
     s.history.push(Entry {
         author: "You  ·  Codex".into(),
+        model: String::new(),
         freehand: false,
         body: "How is the total calculated?".into(),
         work: None,

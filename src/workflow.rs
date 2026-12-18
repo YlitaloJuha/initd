@@ -248,7 +248,12 @@ struct Ticket {
     provider: Provider,
 }
 impl Flow {
+    #[cfg(test)]
     pub fn new(s: &Session, plan: Plan) -> Result<Self> {
+        Self::with_profiles(s, plan, s.order.profiles.clone())
+    }
+
+    pub fn with_profiles(s: &Session, plan: Plan, mut profiles: [Profile; 2]) -> Result<Self> {
         ensure!(
             !s.draft.text.trim().is_empty()
                 && !s.draft.text.trim_start().starts_with('/')
@@ -298,13 +303,12 @@ impl Flow {
                 "Narrow the request to fit the transfer"
             );
         }
-        let mut profiles = s.order.profiles.clone();
         for p in BOTH {
             let profile = &mut profiles[p as usize];
             if p == plan.lead {
                 evidence::safe(&profile.steering)?;
-            }
-            if p != plan.lead {
+            } else {
+                profile.project_rules.clear();
                 profile.steering.clear();
             }
             ensure!(

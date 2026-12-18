@@ -72,6 +72,9 @@ pub struct Profile {
     pub compact: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub steering: String,
+    // Opt in only for this exact set of working folders, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_rules: Vec<PathBuf>,
 }
 
 impl Profile {
@@ -85,7 +88,14 @@ impl Profile {
             mode: p.modes()[0].0.into(),
             compact: None,
             steering: String::new(),
+            project_rules: vec![],
         }
+    }
+    pub fn includes_project(&self, folders: &[PathBuf]) -> bool {
+        !folders.is_empty()
+            && self.project_rules == folders
+            && !self.model.is_empty()
+            && self.model != "default"
     }
     pub fn unrestricted(&self) -> bool {
         matches!(
@@ -118,6 +128,7 @@ impl Profile {
         self.freehand = false;
         self.freehand_meter.clear();
         self.steering.clear();
+        self.project_rules.clear();
         if self.mode == "auto" {
             self.mode = "manual".into();
         }
@@ -175,13 +186,19 @@ impl Profile {
     }
 
     pub fn check(&self, p: Provider, models: &[Model], images: bool) -> Result<Option<String>> {
+        // Up to 4,000 characters per section, separated by two newlines.
+        let limit = if self.project_rules.is_empty() {
+            4000
+        } else {
+            12004
+        };
         ensure!(
             self.steering.is_empty()
                 || (!self.model.is_empty()
                     && self.model != "default"
                     && !self.steering.trim_start().starts_with('/')
-                    && self.steering.chars().count() <= 4000),
-            "Choose an explicit model and a text macro of at most 4,000 characters"
+                    && self.steering.chars().count() <= limit),
+            "Choose an explicit model and a text macro of at most {limit} characters"
         );
         ensure!(
             p.modes().iter().any(|(m, _)| *m == self.mode),
@@ -354,7 +371,7 @@ pub struct Pending {
 }
 impl Pending {
     fn steering(&self, p: Provider) -> &str {
-        if self.order.compact || self.draft.text.trim_start().starts_with('/') {
+        if self.order.compact || self.order.clear || self.draft.text.trim_start().starts_with('/') {
             return "";
         }
         &self.order.profiles[p as usize].steering
@@ -413,6 +430,8 @@ fn follow_up_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Strin
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub author: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub freehand: bool,
     pub body: String,
@@ -454,6 +473,7 @@ impl Entry {
         let body = body.into();
         Self {
             author: author.into(),
+            model: String::new(),
             freehand: false,
             locations: crate::locations::find(&body, None),
             body,

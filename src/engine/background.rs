@@ -31,6 +31,7 @@ impl Binding {
         // Macros are already part of this prompt. They are never a
         // process setting and must not spill over to a later submission.
         profile.steering.clear();
+        profile.project_rules.clear();
         Some(Self {
             exe: turn.exe.clone(),
             #[cfg(any(windows, target_os = "macos"))]

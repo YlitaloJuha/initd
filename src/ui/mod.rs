@@ -18,6 +18,7 @@ mod panels;
 mod preferences;
 mod prompt_preview;
 mod session_tabs;
+mod skillopt;
 mod stacks;
 mod stats;
 mod suggest;
@@ -219,6 +220,7 @@ pub struct App {
     github: GithubView,
     schedule: ScheduleForm,
     macro_form: MacroForm,
+    learning: skillopt::Learning,
     dialog: Dialog,
     paint: paint::Images,
     stacks: stacks::Stacks,
@@ -272,6 +274,7 @@ impl App {
                 ..Default::default()
             },
             macro_form: Default::default(),
+            learning: Default::default(),
             schedule: ScheduleForm {
                 hour: 9,
                 ..Default::default()
@@ -309,7 +312,10 @@ impl App {
     fn save_now(&mut self) -> bool {
         self.save_at = None;
         match self.store.save(&mut self.desk) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.learning.unsaved_disable = false;
+                true
+            }
             Err(e) => {
                 self.notice = format!("Could not save session · {e:#}");
                 false
@@ -911,7 +917,8 @@ impl App {
     }
 
     fn provider_busy(&self, p: Provider) -> bool {
-        self.workflows.values().any(workflows::Board::busy)
+        self.learning.running_for(p)
+            || self.workflows.values().any(workflows::Board::busy)
             || self.all_jobs().any(|j| j.route.providers().contains(&p))
     }
 
@@ -1015,6 +1022,7 @@ impl App {
                 if let Some(clear) = s.take_turn() {
                     s.clear_context(&clear.order);
                     s.finish(true);
+                    self.learning.context_cleared(&self.desk);
                     self.save_now();
                     ctx.request_repaint();
                 }
@@ -1056,6 +1064,9 @@ impl App {
             };
             s.history.push(Entry {
                 author: format!("You  ·  {}", pending.order.route.name()),
+                model: pending.order.profiles[pending.order.primary() as usize]
+                    .model
+                    .clone(),
                 freehand: pending.order.freehand(),
                 body: text,
                 files: pending.draft.inputs(),
@@ -1178,6 +1189,7 @@ impl App {
         }
         self.pump_workflows(ctx);
         self.dispatch(ctx);
+        self.poll_sleep(ctx);
         if self.save_at.is_some_and(|t| Instant::now() >= t) {
             self.save_now();
         }
@@ -1209,7 +1221,8 @@ impl App {
         );
     }
     fn ready_to_exit(&self) -> bool {
-        !self.workflows.values().any(workflows::Board::busy)
+        !self.learning.running()
+            && !self.workflows.values().any(workflows::Board::busy)
             && self.jobs.is_empty()
             && self.background_jobs.is_empty()
             && self.explorer.values().all(|ex| ex.saving.is_empty())
@@ -1273,6 +1286,7 @@ impl eframe::App for App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        self.learning.stop();
         let _ = self.store.save(&mut self.desk);
     }
 }

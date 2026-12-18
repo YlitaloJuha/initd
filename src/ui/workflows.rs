@@ -195,6 +195,7 @@ impl App {
                         ui,
                         &mut board,
                         self.desk.session(),
+                        self.desk.skills.order(self.desk.session()),
                         &self.setup.info,
                         dirty || busy,
                     )
@@ -243,6 +244,7 @@ fn configure_plan(
     ui: &mut Ui,
     b: &mut Board,
     s: &Session,
+    snapshot: model::Order,
     info: &[Installation; 2],
     busy: bool,
 ) -> Result<Option<Flow>> {
@@ -274,8 +276,11 @@ fn configure_plan(
  _=>"A focused assignment. The lead keeps responsibility."});
     }
     for provider in BOTH {
-        let mut order = s.order.clone();
+        let mut order = snapshot.clone();
         order.route = Route::Single(provider);
+        if provider != p.lead {
+            order.profiles[provider as usize].steering.clear();
+        }
         ui.label(order.describe());
     }
     for (n, path) in s.folders.iter().enumerate() {
@@ -357,7 +362,7 @@ fn configure_plan(
         );
     });
     ui.label("Each launch may use your account. Native agent calls and actual charges inside a turn cannot be capped. Limits stop new managed launches.");
-    let selection = serde_json::to_string(&(&p, &s.draft, &s.order, &s.folders))?;
+    let selection = serde_json::to_string(&(&p, &s.draft, &snapshot, &s.folders))?;
     if b.selection != selection {
         b.selection = selection;
         b.preparing = None;
@@ -384,7 +389,7 @@ fn configure_plan(
     } else if ui.button("Preview saved evidence").clicked() {
         b.preview.clear();
         b.consent = false;
-        let flow = Flow::new(s, p.clone())?;
+        let flow = Flow::with_profiles(s, p.clone(), snapshot.profiles)?;
         let info = info.clone();
         let ctx = ui.ctx().clone();
         let (tx, rx) = mpsc::channel();

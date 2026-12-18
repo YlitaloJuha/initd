@@ -212,6 +212,7 @@ struct Filter {
 
 pub(super) struct Picker<'a> {
     pub order: &'a mut model::Order,
+    pub folders: &'a [PathBuf],
     pub info: &'a [Installation; 2],
     pub stars: &'a mut [BTreeSet<String>; 2],
     pub freehand_models: &'a mut [BTreeSet<String>; 2],
@@ -434,7 +435,7 @@ impl Picker<'_> {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     changed |= model_modes(ui, profile, &info.models, &mut self.freehand_models[i]);
-                    if macro_button(ui, profile, true) {
+                    if macro_button(ui, profile, self.folders, true) {
                         *self.edit_macro = Some(p);
                         ui.close();
                     }

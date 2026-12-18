@@ -196,6 +196,7 @@ impl App {
                 }
             }
             Dialog::Closing => {
+                self.learning.stop_button(ui);
                 if self.workflows.values().any(workflows::Board::busy)
                     && ui.button("Stop active workflows").clicked()
                 {
@@ -268,99 +269,6 @@ impl App {
                 }
             }
         }
-    }
-
-    pub(super) fn open_macro(&mut self, p: Provider) {
-        let i = p as usize;
-        let profile = &self.desk.session().order.profiles[i];
-        let id = &profile.model;
-        if id.is_empty() || id == "default" {
-            return;
-        }
-        let enabled = !profile.steering.is_empty();
-        let text = if enabled {
-            profile.steering.clone()
-        } else {
-            self.desk.macros[i].get(id).cloned().unwrap_or_default()
-        };
-        self.macro_form = MacroForm { text, enabled };
-        self.dialog = Dialog::Macro(p, id.clone());
-    }
-
-    pub(super) fn save_macro(&mut self, ctx: &Context, p: Provider, id: &str) {
-        let i = p as usize;
-        if self.desk.session().order.profiles[i].model != id || id.is_empty() || id == "default" {
-            return;
-        }
-        let MacroForm { text, enabled } = std::mem::take(&mut self.macro_form);
-        if text.trim().is_empty() {
-            self.desk.macros[i].remove(id);
-        } else {
-            self.desk.macros[i].insert(id.to_owned(), text.clone());
-        }
-        self.desk.session_mut().order.profiles[i].steering = if enabled && !text.trim().is_empty() {
-            text
-        } else {
-            String::new()
-        };
-        self.dialog = Dialog::None;
-        self.changed(ctx);
-    }
-
-    fn model_macro(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
-        ui.label(title(format!("{}  ·  {id}", p.name())));
-        ui.label("Your words go before a normal prompt, once per turn. Commands skip macros.");
-        ui.label(label("Saved for this model on this computer. New sessions and model changes start with the macro off. Queued and scheduled prompts keep their original settings."));
-        ui.add(
-            TextEdit::multiline(&mut self.macro_form.text)
-                .id_salt(("macro", p, id))
-                .desired_width(f32::INFINITY)
-                .desired_rows(5)
-                .char_limit(4000)
-                .hint_text("Write your own guidance for this model…"),
-        );
-        let valid = !self.macro_form.text.trim_start().starts_with('/');
-        if !valid {
-            ui.colored_label(colors().warn, "Use text instead of a slash command.");
-        }
-        ui.checkbox(
-            &mut self.macro_form.enabled,
-            "Use for this model in this session",
-        );
-        if self.macro_form.enabled && !self.macro_form.text.trim().is_empty() {
-            let draft = &self.desk.session().draft.text;
-            if draft.trim_start().starts_with('/') {
-                ui.label(label("The current command will be sent without a macro."));
-            } else {
-                ui.label(label("Prompt preview"));
-                card().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(&self.macro_form.text).wrap());
-                    ui.add_space(5.);
-                    ui.add(
-                        egui::Label::new(if draft.is_empty() {
-                            label("Your prompt")
-                        } else {
-                            RichText::new(draft)
-                        })
-                        .wrap(),
-                    );
-                });
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(valid, primary("Save")).clicked() {
-                self.save_macro(ctx, p, id);
-            }
-            if ui.button("Cancel").clicked() {
-                self.dialog = Dialog::None;
-            }
-            if self.desk.macros[p as usize].contains_key(id) && ui.button("Remove macro").clicked()
-            {
-                self.macro_form = MacroForm::default();
-                self.save_macro(ctx, p, id);
-            }
-        });
     }
 
     fn appearance(&mut self, ui: &mut Ui, ctx: &Context) {

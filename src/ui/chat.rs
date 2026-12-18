@@ -128,11 +128,11 @@ pub(super) fn provider_request(
     .inner
 }
 
-fn macro_button(ui: &mut Ui, profile: &model::Profile, full: bool) -> bool {
-    let active = !profile.steering.is_empty();
+fn macro_button(ui: &mut Ui, profile: &model::Profile, folders: &[PathBuf], full: bool) -> bool {
+    let active = !profile.steering.is_empty() || profile.includes_project(folders);
     let available = !profile.model.is_empty() && profile.model != "default";
     let hint = if available {
-        "Edit this model’s optional macro"
+        "Edit this model’s macro, review project skills or run Sleep"
     } else {
         "Choose a model to add a macro"
     };
@@ -895,6 +895,9 @@ impl App {
     }
     fn composer(&mut self, ui: &mut Ui, ctx: &Context, max_question_height: f32) {
         self.workflow_bar(ui);
+        if self.dialog == Dialog::None {
+            self.learning.stop_button(ui);
+        }
         let chat_size = self.desk.appearance.chat_size as f32;
         let idx = self.desk.active;
         let mut changed = false;
@@ -1001,8 +1004,15 @@ impl App {
                     compact = context_settings(ui, &usage, has_thread, &mut s.order.profiles[i]);
                 }
                 let profile = &s.order.profiles[i];
+                let text = if profile.includes_project(&s.folders) {
+                    self.desk
+                        .skills
+                        .compose(&s.folders, p, &profile.model, &profile.steering)
+                } else {
+                    profile.steering.clone()
+                };
                 if freehand
-                    || !profile.steering.is_empty()
+                    || !text.is_empty()
                     || !s.draft.text.is_empty()
                     || !s.draft.images.is_empty()
                 {
@@ -1019,14 +1029,14 @@ impl App {
                         }
                     });
                 }
-                if !profile.steering.is_empty() {
+                if !text.is_empty() {
                     let preview = if s.draft.text.trim_start().starts_with('/') {
                         "Commands skip macros.".into()
                     } else {
-                        format!("{} macro · {}", p.name(), profile.steering)
+                        format!("{} macro · {}", p.name(), text)
                     };
                     ui.add(egui::Label::new(label(preview)).truncate())
-                        .on_hover_text(&profile.steering);
+                        .on_hover_text(text);
                 }
                 if !s.draft.images.is_empty() {
                     let mut remove = None;
@@ -1147,6 +1157,7 @@ impl App {
                             );
                             let mut picker = chooser::Picker {
                                 order: &mut s.order,
+                                folders: &s.folders,
                                 info: &self.setup.info,
                                 stars: &mut self.desk.favorite_models,
                                 freehand_models: &mut self.desk.freehand_models,

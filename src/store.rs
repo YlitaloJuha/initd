@@ -1,4 +1,5 @@
 mod legacy;
+pub(crate) mod skills;
 use crate::{
     model::{Provider, Route, Schedule, Session},
     news::News,
@@ -86,6 +87,8 @@ pub struct Desk {
     #[serde(default)]
     pub macros: [std::collections::BTreeMap<String, String>; 2],
     #[serde(default)]
+    pub skills: skills::Skills,
+    #[serde(default)]
     pub favorite_models: [std::collections::BTreeSet<String>; 2],
     #[serde(default)]
     pub freehand_models: [std::collections::BTreeSet<String>; 2],
@@ -105,6 +108,7 @@ impl Default for Desk {
             schedules: vec![],
             news: News::default(),
             macros: Default::default(),
+            skills: Default::default(),
             favorite_models: Default::default(),
             freehand_models: Default::default(),
             prices: Default::default(),
@@ -141,7 +145,7 @@ impl Desk {
     // Snapshot once for preview, queue and automation. The empty ID is the
     // provider's CLI default, separate from any explicitly selected model.
     pub fn chat_order(&self, s: &Session) -> crate::model::Order {
-        let mut order = s.order.clone();
+        let mut order = self.skills.order(s);
         for p in crate::model::BOTH {
             let i = p as usize;
             let profile = &mut order.profiles[i];

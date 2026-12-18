@@ -1,0 +1,166 @@
+//! Approved project text lives in initd's local store. Only a snapshot ever
+//! enters a queued turn. Never fold learned text into the handwritten library.
+use crate::model::{BOTH, Order, Provider, Session};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub folders: Vec<PathBuf>,
+    pub provider: Provider,
+    pub model: String,
+    pub source: Option<Provider>,
+    pub freehand: bool,
+}
+
+impl Plan {
+    pub fn sources(&self) -> &'static str {
+        self.source.map_or("Claude and Codex", Provider::name)
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Skills {
+    projects: Vec<Project>,
+    pub idle: Option<Plan>,
+    pub last_run: Option<i64>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Project {
+    folders: Vec<PathBuf>,
+    pub shared: Rules,
+    learned: [BTreeMap<String, Rules>; 2],
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Rules {
+    pub version: u64,
+    pub text: String,
+    pub earlier: Vec<(u64, String)>,
+    pub pending: Option<Change>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Change {
+    pub text: String,
+    pub base: u64,
+    pub origin: String,
+    pub evidence: String,
+}
+
+impl Rules {
+    pub fn propose(&mut self, text: String, origin: &str, evidence: &str) -> bool {
+        if self.pending.is_some() || text.trim().is_empty() || text.trim() == self.text.trim() {
+            return false;
+        }
+        self.pending = Some(Change {
+            text,
+            base: self.version,
+            origin: origin.to_owned(),
+            evidence: evidence.to_owned(),
+        });
+        true
+    }
+
+    pub fn accept(&mut self) {
+        if let Some(change) = self.pending.take_if(|c| c.base == self.version) {
+            self.earlier
+                .push((self.version, std::mem::replace(&mut self.text, change.text)));
+            if self.earlier.len() > 10 {
+                self.earlier.remove(0);
+            }
+            self.version += 1;
+        }
+    }
+
+    pub fn rollback(&mut self) {
+        if self.pending.is_none()
+            && let Some((_, text)) = self.earlier.pop()
+        {
+            self.text = text;
+            // Keep the generation monotonic, even when returning to empty.
+            self.version += 1;
+        }
+    }
+
+    pub fn portable(&self) -> String {
+        format!(
+            "---\nname: initd-project\ndescription: Follow the reviewed instructions for this project when working in it.\n---\n\n{}\n",
+            self.text
+        )
+    }
+}
+
+impl Project {
+    pub fn learned(&self, p: Provider, id: &str) -> Option<&Rules> {
+        self.learned[p as usize].get(id)
+    }
+
+    pub fn learned_mut(&mut self, p: Provider, id: &str) -> &mut Rules {
+        self.learned[p as usize].entry(id.to_owned()).or_default()
+    }
+
+    pub fn versions(&self, plan: &Plan) -> [u64; 2] {
+        [
+            self.learned(plan.provider, &plan.model)
+                .map_or(0, |rules| rules.version),
+            self.shared.version,
+        ]
+    }
+
+    pub fn pending(&self, p: Provider, id: &str) -> bool {
+        self.shared.pending.is_some() || self.learned(p, id).is_some_and(|r| r.pending.is_some())
+    }
+}
+
+impl Skills {
+    pub fn project(&self, folders: &[PathBuf]) -> Option<&Project> {
+        if folders.is_empty() {
+            return None;
+        }
+        self.projects.iter().find(|p| p.folders == folders)
+    }
+
+    pub fn project_mut(&mut self, folders: &[PathBuf]) -> &mut Project {
+        let index = self
+            .projects
+            .iter()
+            .position(|p| p.folders == folders)
+            .unwrap_or_else(|| {
+                self.projects.push(Project {
+                    folders: folders.to_vec(),
+                    ..Default::default()
+                });
+                self.projects.len() - 1
+            });
+        &mut self.projects[index]
+    }
+
+    pub fn compose(&self, folders: &[PathBuf], p: Provider, id: &str, written: &str) -> String {
+        let Some(project) = self.project(folders) else {
+            return written.to_owned();
+        };
+        let learned = project
+            .learned(p, id)
+            .map_or("", |rules| rules.text.as_str());
+        let mut parts = Vec::new();
+        for part in [written, learned, &project.shared.text] {
+            if !part.trim().is_empty() && !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        parts.join("\n\n")
+    }
+
+    pub fn order(&self, s: &Session) -> Order {
+        let mut order = s.order.clone();
+        for p in BOTH {
+            let profile = &mut order.profiles[p as usize];
+            if profile.includes_project(&s.folders) {
+                profile.steering = self.compose(&s.folders, p, &profile.model, &profile.steering);
+            }
+        }
+        order
+    }
+}
