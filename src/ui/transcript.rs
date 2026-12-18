@@ -1,5 +1,6 @@
 use super::*;
 use crate::{locations::Location, model::Session};
+mod chapters;
 mod details;
 mod markdown;
 mod quote;
@@ -60,7 +61,9 @@ impl App {
             anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
         }
         let probed = quote::begin(ctx);
-        let wheel = !super::stacks::agent_list_takes_wheel(ctx);
+        let rail = chapters::Rail::new(&viewport, left, self.stacks.chapters.len(), duet);
+        let wheel = !super::stacks::agent_list_takes_wheel(ctx)
+            && !rail.as_ref().is_some_and(|r| r.takes_wheel(&viewport));
         let output = ScrollArea::vertical()
             .id_salt("messages")
             // Only programmatic offsets are immediate. Native wheel and
@@ -181,6 +184,18 @@ impl App {
             self.stacks.new_file = false;
         }
         if !duet {
+            if let Some(rail) = rail
+                && let Some(row) = rail.show(
+                    &mut viewport,
+                    &self.stacks.chapters,
+                    &self.desk.session().history,
+                    self.jobs.get(&index),
+                    anchors.first_row().filter(|_| !self.stacks.at_bottom),
+                )
+            {
+                self.stacks.jump = Some(row);
+                ctx.request_repaint();
+            }
             let streamed = self.jobs.get(&index).map_or(0, |job| {
                 job.sides.iter().map(|side| side.answer.len()).sum()
             });

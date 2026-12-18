@@ -1463,6 +1463,7 @@ fn previews() -> Result<()> {
             _ => None,
         };
         let deadline = Instant::now() + Duration::from_secs(12);
+        let mut marker = None;
         for pass in 0.. {
             time += 0.12;
             let modifiers = if name.starts_with("shortcuts") {
@@ -1472,10 +1473,15 @@ fn previews() -> Result<()> {
             };
             let events = if name == "polish-hover" {
                 vec![egui::Event::PointerMoved(egui::pos2(300., 465.))]
+            } else if let Some(at) = marker {
+                vec![egui::Event::PointerMoved(at)]
             } else {
                 vec![]
             };
             let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
+            if name.starts_with("chapters") && marker.is_none() {
+                marker = chat_transcript::chapter_marks(&out).get(3).copied();
+            }
             for (id, delta) in out.textures_delta.set {
                 let ImageData::Color(img) = delta.image;
                 if let Some([x, y]) = delta.pos {
@@ -1569,6 +1575,17 @@ fn previews() -> Result<()> {
         draw(&mut app, "polish-light", [1130, 890])?;
         app.desk.appearance.scheme = crate::store::Scheme::Dark;
         draw(&mut app, "polish-hover", [1130, 890])?;
+        app.jobs.clear();
+        app.desk.session_mut().history.clear();
+        for _ in 0..6 {
+            chat_transcript::example(&mut app, dir.path());
+        }
+        let history = &mut app.desk.session_mut().history;
+        history[6].body = "What happens when a coupon brings an order below the threshold?".into();
+        history[7].body = "Shipping uses the discounted subtotal. A €5 coupon on a €52 order brings the total below €50, so the €4.99 shipping charge applies.".into();
+        draw(&mut app, "chapters-small", [790, 570])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut app, "chapters-light", [1130, 890])?;
         return Ok(());
     }
     if std::env::var_os("INITD_COMPOSER_PREVIEW").is_some() {

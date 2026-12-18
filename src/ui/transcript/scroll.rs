@@ -75,6 +75,10 @@ impl Anchors {
         }
     }
 
+    pub(super) fn first_row(&self) -> Option<usize> {
+        self.first.map(|(row, _)| row)
+    }
+
     pub(super) fn adjust(&mut self, ui: &Ui, duet: bool, jumping: bool) {
         let clicked = ui
             .data_mut(|d| d.remove_temp::<bool>(Id::new("hold transcript")))

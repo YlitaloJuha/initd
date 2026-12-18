@@ -49,6 +49,105 @@ pub(super) fn example(app: &mut App, root: &Path) {
     s.history.push(answer);
 }
 
+pub(super) fn chapter_marks(out: &egui::FullOutput) -> Vec<egui::Pos2> {
+    out.shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.rect.height() == 2.
+                    && r.rect.width() == 9.
+                    && s.clip_rect.width() <= 38.
+                    && s.clip_rect.contains(r.rect.center()) =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn chapter_preview_and_jump_reach_unloaded_turns() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.sidebar = false;
+    let size = [1130, 890];
+    let s = app.desk.session_mut();
+    for i in 0..45 {
+        s.history
+            .push(prompt(&format!("Prompt {i}"), Provider::Codex));
+        s.note("Status", false);
+        s.history.push(Entry::output(
+            "Codex",
+            format!("Reply **{i}** with `code`."),
+        ));
+    }
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let marks = chapter_marks(&out);
+    assert_eq!(marks.len(), 45);
+    assert!(app.stacks.at_bottom && app.show_history[&0] == 60);
+    let at = marks[2];
+    let hover = frame(
+        &mut app,
+        &ctx,
+        size,
+        0.2,
+        vec![egui::Event::PointerMoved(at)],
+    );
+    label_pos(&hover, "Prompt 2");
+    label_pos(&hover, "Reply 2 with code.");
+    assert!(app.stacks.at_bottom);
+    click(&mut app, &ctx, size, at);
+    let out = frame(
+        &mut app,
+        &ctx,
+        size,
+        0.6,
+        vec![egui::Event::PointerMoved(egui::pos2(350., 150.))],
+    );
+    label_pos(&out, "Prompt 2");
+    assert!(!app.stacks.at_bottom);
+    assert!(app.show_history[&0] >= 129);
+    assert_eq!(chapter_marks(&out), marks);
+    // At a smaller height the rail scrolls without moving the message.
+    let size = [790, 570];
+    render(&mut app, &ctx, size, 0.7);
+    let out = render(&mut app, &ctx, size, 0.8);
+    let marks = chapter_marks(&out);
+    assert!(!marks.is_empty() && marks.len() < 45);
+    let at = marks[3];
+    let before = label_pos(&out, "Prompt 2");
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        0.9,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -600.),
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    for i in 1..=8 {
+        render(&mut app, &ctx, size, 0.9 + i as f64 * 0.05);
+    }
+    let out = render(&mut app, &ctx, size, 1.4);
+    assert_eq!(label_pos(&out, "Prompt 2"), before);
+    let last = *chapter_marks(&out).last().unwrap();
+    let out = frame(
+        &mut app,
+        &ctx,
+        size,
+        1.5,
+        vec![egui::Event::PointerMoved(last)],
+    );
+    label_pos(&out, "Reply 44 with code.");
+    Ok(())
+}
+
 #[test]
 fn pending_images_stay_ordered_and_never_block_a_different_composer() -> Result<()> {
     let (dir, mut app, ctx) = app()?;

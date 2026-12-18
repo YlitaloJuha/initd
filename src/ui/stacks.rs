@@ -87,6 +87,8 @@ pub(super) struct Stacks {
     saved: usize,
     pub(super) files: Vec<Item>,
     pub(super) agents: Vec<Agent>,
+    /// Absolute prompt rows, including turns before "Load earlier messages".
+    pub(super) chapters: Vec<usize>,
     pub(super) jump: Option<usize>,
     pub(super) reading: Option<usize>,
     pub(super) at_bottom: bool,
@@ -159,6 +161,9 @@ impl App {
         deck.files.truncate(deck.saved);
         for (i, e) in s.history.iter().enumerate().skip(deck.entries) {
             deck.extend(Source::Entry(i), &e.files);
+            if e.input {
+                deck.chapters.push(i);
+            }
             if !e.input
                 && e.work.is_some()
                 && let Some(p) = BOTH.into_iter().find(|p| e.author == p.name())
