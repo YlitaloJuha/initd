@@ -272,7 +272,6 @@ fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> 
 
 #[test]
 fn incompatible_permissions_duet_and_timers_wait_for_live_agents() -> Result<()> {
-    use chrono::Timelike;
     for p in BOTH {
         let f = Fixture::new()?;
         let (_dir, mut app, ctx) = app()?;
@@ -282,23 +281,8 @@ fn incompatible_permissions_duet_and_timers_wait_for_live_agents() -> Result<()>
         until(&mut app, &ctx, |a| !a.background_jobs.is_empty());
         let s = app.desk.session();
         let now = Local::now();
-        app.desk.schedules.push(Schedule {
-            session: s.id.clone(),
-            task: Pending {
-                order: s.order.clone(),
-                draft: Draft {
-                    text: "timer".into(),
-                    ..Default::default()
-                },
-            },
-            hour: now.hour(),
-            minute: now.minute(),
-            weekdays: false,
-            enabled: true,
-            last_day: None,
-            status: String::new(),
-        });
-        app.timers(&ctx);
+        app.desk.schedules.push(schedule_for(s, now));
+        app.timers(&ctx, now);
         assert!(app.desk.schedules[0].status.contains("Skipped"));
         assert!(app.desk.session().queue.is_empty());
         app.desk.session_mut().order.profiles[p as usize].mode = p.modes()[1].0.into();

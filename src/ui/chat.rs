@@ -955,11 +955,12 @@ impl App {
         if !self.desk.session().paused && self.waiting_for_background(idx) {
             ui.label(label("Queue waiting for background work"));
         }
-        let s = &mut self.desk.sessions[idx];
         let session_id = egui::Id::new(("prompt", idx));
         let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
-        let queue = queue::show(ui, s, session_id, chat_size, keys);
+        let queue = queue::show(ui, self.desk.session_mut(), session_id, chat_size, keys);
         changed |= queue.changed;
+        let must_wait = self.prompt_must_wait() || queue.editing;
+        let s = &mut self.desk.sessions[idx];
         turn_status(
             ui,
             idx,
@@ -977,7 +978,6 @@ impl App {
         let mut compact = false;
         let mut edit_macro = None;
         let before = s.order.clone();
-        let must_wait = self.jobs.contains_key(&idx) || s.must_wait() || queue.editing;
         let mut submit = false;
         let mut enqueue = false;
         let mut preview = None;

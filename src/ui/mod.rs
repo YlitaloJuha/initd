@@ -1103,7 +1103,7 @@ impl App {
             ctx.request_repaint();
         }
     }
-    fn timers(&mut self, ctx: &Context) {
+    fn timers(&mut self, ctx: &Context, now: chrono::DateTime<Local>) {
         if self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
@@ -1113,7 +1113,6 @@ impl App {
             }
             self.setup.next_poll = Instant::now() + Duration::from_secs(60);
         }
-        let now = Local::now();
         if self.tick != now.timestamp() / 60 {
             self.tick = now.timestamp() / 60;
             if self.desk.news.watch && now.timestamp() - self.desk.news.checked >= 24 * 3600 {
@@ -1125,7 +1124,13 @@ impl App {
                     continue;
                 }
                 a.last_day = Some(now.num_days_from_ce());
-                let Some(s) = self.desk.sessions.iter_mut().find(|s| s.id == a.session) else {
+                let Some((i, s)) = self
+                    .desk
+                    .sessions
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, s)| s.id == a.session)
+                else {
                     a.enabled = false;
                     continue;
                 };
@@ -1133,6 +1138,7 @@ impl App {
                     || s.interrupted
                     || !s.queue.is_empty()
                     || s.background.contains(&true)
+                    || self.workflows.get(&i).is_some_and(workflows::Board::active)
                 {
                     "Skipped · session busy or paused".to_owned()
                 } else if a
@@ -1176,7 +1182,7 @@ impl App {
             return;
         }
         self.messages(ctx);
-        self.timers(ctx);
+        self.timers(ctx, Local::now());
         if !self.explorer.contains_key(&self.desk.active) {
             self.refresh(ctx, self.desk.active);
         }

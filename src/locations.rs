@@ -9,6 +9,15 @@ pub struct Location {
     pub column: usize,
 }
 
+// Recognize the same names with and without a line suffix, while keeping
+// arbitrary words followed by a number (e.g. "step:42") out of file links.
+pub(crate) fn known_extensionless_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Dockerfile" | "Makefile" | "LICENSE" | "README" | ".gitignore" | ".env"
+    )
+}
+
 // Quoted paths and Markdown targets can contain spaces. Parse the same
 // suffix in each case and leave workspace membership to the file opener.
 fn words(mut line: &str) -> impl Iterator<Item = (&str, bool)> {
@@ -123,7 +132,8 @@ pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
             || file.contains("://")
             || file.starts_with("//")
             || file.starts_with(r"\\")
-            || Path::new(file).extension().is_none()
+            || (Path::new(file).extension().is_none()
+                && !known_extensionless_name(file.rsplit(['/', '\\']).next().unwrap_or_default()))
             || address_or_version(file)
             || line == 0
             || column == 0
@@ -171,7 +181,10 @@ mod tests {
     use super::*;
     #[test]
     fn server_addresses_and_versions_are_not_file_locations() {
-        assert!(find("127.0.0.1:3000 localhost:80 example.com:8080 10.0.0.1:80:1 v1.2.3:9 example.uk/index.html:12", None).is_empty());
+        let text = "127.0.0.1:3000 localhost:80 example.com:8080 10.0.0.1:80:1 \
+                    v1.2.3:9 example.uk/index.html:12 https://example.com/Makefile#L2 \
+                    example.com/.env:1 //server/Dockerfile:3";
+        assert!(find(text, None).is_empty());
         let hits = find(
             "main.rs:2 allocator.cc:217 ./example.com:12 [ref](dir/a%20b.rs#L18C3-L21C5)",
             None,

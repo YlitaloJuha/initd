@@ -81,6 +81,49 @@ fn launcher_and_split_work_at_minimum_width() -> Result<()> {
 }
 
 #[test]
+fn side_chat_enter_never_queues_behind_a_workflow() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    app.setup.info = crate::workflow::tests::fixtures();
+    // Keep dispatch from starting a process after the successful Enter.
+    app.setup.checking = [true; 2];
+    app.desk.session_mut().folders = model::folders(&[dir.path().to_owned()])?;
+    app.dock.launch(dock::Launch::Chat);
+    let size = [1170, 730];
+    render(&mut app, &ctx, size, 0.);
+    let controller = attach_workflow(&mut app, 1)?;
+    controller.flow.paused = "Waiting for review".into();
+    app.desk.sessions[1].draft.text = "Keep this draft".into();
+    let enter = |app: &mut App, time: f64| {
+        let out = render(app, &ctx, size, time);
+        click(app, &ctx, size, label_pos(&out, "Keep this draft"));
+        frame(
+            app,
+            &ctx,
+            size,
+            time + 0.4,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    };
+    enter(&mut app, 0.1);
+    assert!(app.desk.sessions[1].queue.is_empty());
+    assert_eq!(app.desk.sessions[1].draft.text, "Keep this draft");
+    assert!(app.notice.contains("workflow"));
+    app.workflows.remove(&1);
+    enter(&mut app, 0.6);
+    assert_eq!(app.desk.sessions[1].queue.len(), 1);
+    assert_eq!(app.desk.sessions[1].queue[0].draft.text, "Keep this draft");
+    assert!(app.desk.sessions[1].draft.text.is_empty());
+    assert!(app.desk.session().queue.is_empty());
+    Ok(())
+}
+
+#[test]
 fn side_chat_preserves_the_main_session() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     app.desk.session_mut().folders = vec![dir.path().to_owned()];

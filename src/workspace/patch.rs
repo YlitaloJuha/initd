@@ -45,9 +45,7 @@ pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
             ])
             .arg(format!("{id}^{{commit}}"))
             .arg("--")
-            .arg(format!(":(top,literal){path}"))
-            // A file can become a directory in the same commit. Exclude its children.
-            .arg(format!(":(top,literal,exclude){path}/")),
+            .args(super::file_pathspecs(Path::new(path))),
         8,
         2 * 1024 * 1024,
     )?;
@@ -57,18 +55,27 @@ pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::fixture_git;
     use std::fs;
 
     #[test]
     fn rejects_revisions_and_non_file_paths() {
         let root = Path::new(".");
         for id in ["HEAD", "--all", &"1".repeat(39), &"z".repeat(64)] {
-            assert!(patch(root, id, "file").is_err());
+            assert_eq!(
+                patch(root, id, "file").unwrap_err().to_string(),
+                "Invalid commit ID",
+                "{id:?}"
+            );
         }
         for path in [
             "", ".", "/abs", "C:/abs", "../a", "a/../b", "a\\..\\b", "a\0b", "a/",
         ] {
-            assert!(patch(root, &"1".repeat(40), path).is_err());
+            assert_eq!(
+                patch(root, &"1".repeat(40), path).unwrap_err().to_string(),
+                "Expected a repository-relative file path",
+                "{path:?}"
+            );
         }
     }
 
@@ -76,25 +83,7 @@ mod tests {
     fn root_binary_and_first_parent_file_diffs() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-        let git = process::locate("git").context("Git is missing")?;
-        let run = |args: &[&str]| -> Result<String> {
-            let bytes = process::output(
-                process::command(&git)
-                    .current_dir(root)
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_CONFIG_GLOBAL", root.join(".git/no-global-config"))
-                    .args([
-                        "-c",
-                        "user.name=Fixture",
-                        "-c",
-                        "user.email=fixture@example.invalid",
-                    ])
-                    .args(args),
-                10,
-                4096,
-            )?;
-            Ok(String::from_utf8(bytes)?.trim().to_owned())
-        };
+        let run = |args: &[&str]| fixture_git(root, args);
         run(&["init", "-q", "-b", "main"])?;
         fs::write(root.join("[x].txt"), "one\n")?;
         fs::write(root.join("x.txt"), "unrelated\n")?;

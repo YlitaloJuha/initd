@@ -66,6 +66,24 @@ fn send_and_queue_shortcuts_keep_prompts_distinct() -> Result<()> {
 }
 
 #[test]
+fn active_workflow_shows_the_queue_shortcut_and_keeps_the_draft_until_queued() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = crate::model::normalise(dir.path())?;
+    prepare(&root, &mut app, &ctx);
+    attach_workflow(&mut app, 0)?.flow.paused = "Waiting for review".into();
+    app.desk.session_mut().draft.text = "Follow up".into();
+    let out = render(&mut app, &ctx, [1240, 800], 0.3);
+    label_pos(&out, &format!("{} to queue", shortcut("Enter")));
+    let error = app.submit(&ctx, false).unwrap_err();
+    assert!(error.to_string().contains(&shortcut("Enter")));
+    assert_eq!(app.desk.session().draft.text, "Follow up");
+    assert!(app.desk.session().queue.is_empty());
+    enter(&mut app, &ctx, "Follow up", command());
+    assert_eq!(app.desk.session().queue[0].draft.text, "Follow up");
+    Ok(())
+}
+
+#[test]
 fn start_queue_runs_one_turn_at_a_time_even_for_an_old_batch_session() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     prepare(dir.path(), &mut app, &ctx);

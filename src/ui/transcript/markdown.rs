@@ -26,10 +26,7 @@ fn looks_like_file(path: &str) -> bool {
         return false;
     }
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    if matches!(
-        name,
-        "Dockerfile" | "Makefile" | "LICENSE" | "README" | ".gitignore" | ".env"
-    ) {
+    if crate::locations::known_extensionless_name(name) {
         return true;
     }
     let Some((stem, ext)) = name.rsplit_once('.') else {
@@ -56,13 +53,16 @@ fn looks_like_file(path: &str) -> bool {
 // delimiters so link ranges are byte offsets in the original text.
 fn tokens(mut text: &str, mono: bool) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
-        let first = text.chars().next()?;
+        if text.is_empty() {
+            return None;
+        }
+        let start = text.trim_start_matches(['(', '[']);
         let len = if mono {
             text.len()
-        } else if matches!(first, '"' | '\'')
-            && let Some(end) = text[1..].find(first)
+        } else if let Some(quote @ ('"' | '\'')) = start.chars().next()
+            && let Some((_, tail)) = start[1..].split_once(quote)
         {
-            end + 2
+            text.len() - tail.len()
         } else {
             text.split_inclusive(char::is_whitespace).next()?.len()
         };
@@ -893,23 +893,29 @@ mod tests {
 
     #[test]
     fn file_paths_without_line_numbers_link_only_the_filename_and_path() {
-        let source = "Read src/β.rs, (README.md) and \x60docs/Release notes.md\x60. See \x60src\\ui\\chat.rs\x60 and [tests](tests/main.rs) or \"assets/old logo.png\". Skip v1.2.3, example.com, x.y, a/b and \x60\\\\server\\share\\secret.txt\x60.";
+        let source = "Read src/β.rs, (README.md) and `docs/Release notes.md`. \
+                      See `src\\ui\\chat.rs` and [tests](tests/main.rs) or \"assets/old logo.png\" \
+                      (\"assets/new logo.png\"). Skip v1.2.3, example.com, x.y, a/b and `\\\\server\\share\\secret.txt`.";
         let reply = Builder::parse(source, 15, 13);
         let line = prose(&reply.blocks[0]);
         let files = line
             .links
             .iter()
-            .map(|(_, t)| t.file().unwrap().to_str().unwrap())
+            .map(|(range, t)| {
+                let label = &line.job.text[range.clone()];
+                (label, t.file().unwrap().to_str().unwrap())
+            })
             .collect::<Vec<_>>();
         assert_eq!(
             files,
             [
-                "src/β.rs",
-                "README.md",
-                "docs/Release notes.md",
-                r"src\ui\chat.rs",
-                "tests/main.rs",
-                "assets/old logo.png"
+                ("src/β.rs", "src/β.rs"),
+                ("README.md", "README.md"),
+                ("docs/Release notes.md", "docs/Release notes.md"),
+                (r"src\ui\chat.rs", r"src\ui\chat.rs"),
+                ("tests", "tests/main.rs"),
+                ("assets/old logo.png", "assets/old logo.png"),
+                ("assets/new logo.png", "assets/new logo.png")
             ]
         );
         assert!(reply.locations.is_empty());
@@ -920,6 +926,34 @@ mod tests {
                 .file(),
             Some(Path::new(r"C:\My Project\src\ui.rs"))
         );
+    }
+
+    #[test]
+    fn line_references_jump_to_known_files_without_extensions() {
+        let text = "See Dockerfile:12, `build/Makefile:7:2` and [ignore](config/.gitignore#L3C5-L6). \
+                    Skip step:42.";
+        let reply = Builder::parse(text, 15, 13);
+        let jumps = prose(&reply.blocks[0])
+            .links
+            .iter()
+            .map(|(_, target)| match target.action() {
+                Action::Jump(loc) => loc,
+                _ => panic!("expected a jump for {target:?}"),
+            })
+            .collect::<Vec<_>>();
+        let expected = [
+            ("Dockerfile", 12, 1),
+            ("build/Makefile", 7, 2),
+            ("config/.gitignore", 3, 5),
+        ]
+        .map(|(path, line, column)| Location {
+            path: path.into(),
+            line,
+            column,
+        });
+        assert_eq!(jumps, expected);
+        assert_eq!(reply.locations, expected);
+        assert_eq!(Entry::output("Codex", text).locations, expected);
     }
 
     #[test]

@@ -600,24 +600,31 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
 }
 
 #[test]
-fn panels_can_be_drawn_at_minimum_size() -> Result<()> {
+fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
-    for (n, d) in [
-        Dialog::None,
-        Dialog::Help,
-        Dialog::Setup,
-        Dialog::Schedule,
-        Dialog::Updates,
-        Dialog::Stats,
-        Dialog::GitHub,
-        Dialog::Terminal("/plugins".into()),
+    let size = [790, 570];
+    for (n, (dialog, heading, content)) in [
+        (Dialog::Help, "Commands", "/permissions"),
+        (Dialog::Setup, "Settings", "Check again"),
+        (Dialog::Schedule, "Automations", "Schedule draft"),
+        (Dialog::Updates, "Provider updates", "Check now"),
+        (Dialog::GitHub, "Clone from GitHub", "Allow scan"),
+        (
+            Dialog::Terminal("/plugins".into()),
+            "Open in your terminal",
+            "claude plugin list",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
-        app.dialog = d;
-        let output = render(&mut app, &ctx, [790, 570], n as f64);
-        assert!(output.shapes.len() > 20);
+        app.dialog = dialog;
+        render(&mut app, &ctx, size, n as f64);
+        let output = render(&mut app, &ctx, size, n as f64 + 0.1);
+        label_pos(&output, heading);
+        label_pos(&output, content);
+        click(&mut app, &ctx, size, label_pos(&output, "Close"));
+        assert!(app.dialog == Dialog::None, "{heading} did not close");
         assert!(app.jobs.is_empty());
     }
     Ok(())
@@ -630,11 +637,16 @@ fn commands_do_not_spend_a_turn() -> Result<()> {
         Route::Single(Provider::Claude),
         Route::Single(Provider::Codex),
     ] {
+        app.dialog = Dialog::None;
         let session = app.desk.session_mut();
         session.draft.text = "/plugins".into();
         session.order.route = route;
         app.submit(&ctx, false)?;
-        assert!(matches!(app.dialog, Dialog::Terminal(_)));
+        assert!(
+            app.dialog == Dialog::Terminal("/plugins".into()),
+            "{route:?}"
+        );
+        assert!(app.jobs.is_empty() && app.desk.session().history.is_empty());
         assert!(app.desk.session().queue.is_empty());
         assert_eq!(app.desk.session().draft.text, "/plugins");
     }
@@ -1373,14 +1385,9 @@ fn waiting_prompts_run_separately_after_a_running_turn_in_the_selected_session()
     }
     Ok(())
 }
-#[test]
-fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<()> {
+fn schedule_for(s: &model::Session, now: chrono::DateTime<Local>) -> Schedule {
     use chrono::Timelike;
-    let (dir, mut app, ctx) = app()?;
-    let now = Local::now();
-    let s = app.desk.session_mut();
-    s.folders = vec![dir.path().to_owned()];
-    let schedule = Schedule {
+    Schedule {
         session: s.id.clone(),
         task: Pending {
             order: s.order.clone(),
@@ -1395,15 +1402,82 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
         enabled: true,
         last_day: None,
         status: String::new(),
-    };
-    app.desk.schedules = vec![schedule.clone(), schedule];
-    app.timers(&ctx);
-    assert_eq!(app.desk.session().queue.len(), 1);
-    assert!(app.desk.schedules[1].status.contains("Skipped"));
-    app.desk.session_mut().queue.clear();
-    app.tick = 0;
-    app.timers(&ctx);
-    assert!(app.desk.session().queue.is_empty());
+    }
+}
+
+#[test]
+fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let now = Local::now();
+    app.desk.session_mut().folders = vec![dir.path().to_owned()];
+    let schedule = schedule_for(app.desk.session(), now);
+    let mut second = schedule.clone();
+    second.task.draft.text = "must be skipped".into();
+    app.desk.schedules = vec![schedule.clone(), second];
+    app.timers(&ctx, now);
+    // App::drop saves again. Reopen the timer's checkpoint before shutdown.
+    let checkpoint = dir.path().join("checkpoint");
+    std::fs::create_dir(&checkpoint)?;
+    std::fs::copy(
+        app.store.dir.join("sessions.json"),
+        checkpoint.join("sessions.json"),
+    )?;
+    let (store, desk) = Store::open(checkpoint)?;
+    assert_eq!(desk.session().queue, [schedule.task]);
+    assert!(desk.session().paused);
+    assert!(desk.schedules[0].status.ends_with("Queued"));
+    assert!(desk.schedules[1].status.contains("Skipped"));
+    for saved in &desk.schedules {
+        assert_eq!(saved.last_day, Some(now.num_days_from_ce()));
+    }
+    let mut restored = App::new(store, desk);
+    restored.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    restored.desk.session_mut().queue.clear();
+    restored.desk.session_mut().paused = false;
+    restored.timers(&ctx, now);
+    assert!(restored.desk.session().queue.is_empty());
+    Ok(())
+}
+
+fn attach_workflow(app: &mut App, index: usize) -> Result<&mut crate::workflow::Controller> {
+    use crate::workflow::{Controller, Flow, Plan};
+    let s = &mut app.desk.sessions[index];
+    std::fs::write(s.folders[0].join("task.rs"), "before")?;
+    s.draft.text = "Check task.rs".into();
+    let flow = Flow::new(
+        s,
+        Plan {
+            paths: vec!["task.rs".into()],
+            ..Plan::default()
+        },
+    )?;
+    let path = Controller::path(&app.store.dir, &s.id);
+    let board = app.workflows.entry(index).or_default();
+    Ok(board.controller.insert(Controller::create(path, flow)?))
+}
+
+#[test]
+fn timers_skip_only_the_session_with_an_active_workflow() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    app.desk.session_mut().folders = model::folders(&[dir.path().to_owned()])?;
+    attach_workflow(&mut app, 0)?;
+    app.desk.new_session(true);
+    let now = Local::now();
+    app.desk.schedules = app
+        .desk
+        .sessions
+        .iter()
+        .map(|s| schedule_for(s, now))
+        .collect();
+    app.timers(&ctx, now);
+
+    assert!(app.desk.sessions[0].queue.is_empty());
+    assert!(app.desk.schedules[0].status.contains("Skipped"));
+    assert_eq!(app.desk.schedules[0].last_day, Some(now.num_days_from_ce()));
+    assert_eq!(
+        app.desk.sessions[1].queue,
+        [app.desk.schedules[1].task.clone()]
+    );
     Ok(())
 }
 #[test]

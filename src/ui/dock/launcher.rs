@@ -346,6 +346,12 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
         if send && !s.draft.text.trim().is_empty() {
             let result = (|| -> Result<()> {
                 ensure!(
+                    !app.workflows
+                        .get(&index)
+                        .is_some_and(workflows::Board::active),
+                    "A workflow is active. Open the main chat to review it or queue this prompt."
+                );
+                ensure!(
                     matches!(
                         model::command(&s.draft.text, s.order.route),
                         Command::Prompt

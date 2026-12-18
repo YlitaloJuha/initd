@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -203,15 +204,28 @@ impl LineChanges {
     }
 }
 
+// A file can replace a directory, or vice versa. A literal Git pathspec
+// still matches children, so exclude them from single-file diffs.
+fn file_pathspecs(path: &Path) -> [OsString; 2] {
+    let path = path.iter().collect::<Vec<_>>().join(OsStr::new("/"));
+    let mut include = OsString::from(":(top,literal)");
+    include.push(&path);
+    let mut exclude = OsString::from(":(top,literal,exclude)");
+    exclude.push(path);
+    exclude.push("/");
+    [include, exclude]
+}
+
 pub fn line_changes(root: &Path, path: &Path) -> Result<LineChanges> {
     let git = process::locate("git").context("Git is missing")?;
     let bytes = process::output(
         process::command(&git)
             .current_dir(root)
             .env("GIT_NO_LAZY_FETCH", "1")
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .env_remove("GIT_ICASE_PATHSPECS")
             .args([
                 "--no-optional-locks",
-                "--literal-pathspecs",
                 "-c",
                 "core.fsmonitor=false",
                 "diff",
@@ -220,10 +234,12 @@ pub fn line_changes(root: &Path, path: &Path) -> Result<LineChanges> {
                 "--no-textconv",
                 "--no-renames",
                 "--unified=0",
+                // LineChanges treats every line in a hunk as changed.
+                "--inter-hunk-context=0",
                 "HEAD",
                 "--",
             ])
-            .arg(path.strip_prefix(root)?),
+            .args(file_pathspecs(path.strip_prefix(root)?)),
         8,
         2 * 1024 * 1024,
     )?;
@@ -519,6 +535,27 @@ impl Document {
     }
 }
 #[cfg(test)]
+fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
+    let git = process::locate("git").context("Git is missing")?;
+    let bytes = process::output(
+        process::command(&git)
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join(".git/no-global-config"))
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args),
+        10,
+        4096,
+    )?;
+    Ok(String::from_utf8(bytes)?.trim().to_owned())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(unix)]
@@ -576,6 +613,39 @@ else:
         assert_eq!(lines.at(3), None);
         assert_eq!(lines.at(8), Some(Mark::Modified));
         assert_eq!(lines.at(14), Some(Mark::Removed));
+    }
+    #[test]
+    fn editor_marks_only_changed_lines_in_the_selected_file() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |args: &[&str]| fixture_git(root, args);
+        run(&["init", "-q"])?;
+        run(&["config", "diff.interHunkContext", "4"])?;
+        let src = root.join("src");
+        let file = src.join("[a].rs");
+        let replacement = src.join("item");
+        fs::create_dir_all(&replacement)?;
+        fs::write(&file, "old\nkeep\nremove\nlast\n")?;
+        fs::write(src.join("a.rs"), "unrelated\n")?;
+        fs::write(replacement.join("child"), "one\ntwo\n")?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+
+        fs::write(&file, "new\nkeep\nlast\n")?;
+        fs::write(src.join("a.rs"), "still unrelated\n")?;
+        let lines = line_changes(root, &file)?;
+        assert_eq!((lines.added, lines.removed), (1, 2));
+        assert_eq!(lines.at(1), Some(Mark::Modified));
+        assert_eq!(lines.at(2), None);
+        assert_eq!(lines.at(3), Some(Mark::Removed));
+
+        fs::rename(&replacement, src.join("moved"))?;
+        fs::write(&replacement, "now a file\n")?;
+        run(&["add", "src/item"])?;
+        let lines = line_changes(root, &replacement)?;
+        assert_eq!((lines.added, lines.removed), (1, 0));
+        assert_eq!(lines.at(1), Some(Mark::Added));
+        Ok(())
     }
     #[test]
     fn separate_nested_and_sibling_trees() -> Result<()> {

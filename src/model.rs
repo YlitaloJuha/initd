@@ -214,7 +214,9 @@ impl Draft {
             bail!("Choose a file inside the working folders")
         };
         let relative = path.strip_prefix(dir)?;
-        let display = if index == 0 {
+        let display = if index == 0 && relative.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else if index == 0 {
             relative.to_owned()
         } else {
             PathBuf::from(dir.file_name().unwrap()).join(relative)
@@ -703,7 +705,9 @@ pub fn command(text: &str, route: Route) -> Command {
     }
     let set = |setting| Command::Set(setting, words.collect::<Vec<_>>().join(" "));
     match first.as_str() {
-        "/compact" if text.trim() == first && route != Route::Duet => Command::Compact,
+        "/compact" if text.trim().eq_ignore_ascii_case(&first) && route != Route::Duet => {
+            Command::Compact
+        }
         "/clear" | "/clean" | "/reset" => Command::Clear,
         "/new" => Command::New,
         "/same" => Command::Same,
@@ -800,6 +804,22 @@ mod tests {
         .unwrap();
     }
     #[test]
+    fn referencing_the_working_folder_inserts_a_visible_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let roots = folders(&[dir.path().to_owned()])?;
+        let mut draft = Draft {
+            text: "Review".into(),
+            ..Draft::default()
+        };
+        draft.mention(dir.path(), &roots)?;
+        assert_eq!(draft.text, "Review `.` ");
+        assert_eq!(draft.inputs(), roots);
+        draft.text = "Review".into();
+        assert!(draft.inputs().is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn sequential_never_steers_or_skips_failures() {
         let mut s = session();
         enqueue(&mut s, "one");
@@ -870,17 +890,32 @@ mod tests {
     #[test]
     fn turns_keep_active_model_and_compaction_boundaries() {
         let mut s = session();
+        let codex = Provider::Codex as usize;
+        s.order.profiles[codex].model = "first".into();
         enqueue(&mut s, "one");
-        s.order.profiles[0].model = "other provider".into();
+        s.order.profiles[codex].model = "second".into();
         enqueue(&mut s, "two");
-        s.order.profiles[1].mode = "read-only".into();
+        s.order.profiles[codex].mode = "read-only".into();
         enqueue(&mut s, "three");
         s.order.compact = true;
         enqueue(&mut s, "/compact");
         s.order.compact = false;
         enqueue(&mut s, "four");
-        for expected in ["one", "two", "three", "/compact", "four"] {
-            assert_eq!(s.take_turn().unwrap().draft.text, expected);
+        s.order.route = Route::Single(Provider::Claude);
+        for (text, model, mode, compact) in [
+            ("one", "first", "untrusted", false),
+            ("two", "second", "untrusted", false),
+            ("three", "second", "read-only", false),
+            ("/compact", "second", "read-only", true),
+            ("four", "second", "read-only", false),
+        ] {
+            let turn = s.take_turn().unwrap();
+            let profile = &turn.order.profiles[codex];
+            assert_eq!(turn.draft.text, text);
+            assert_eq!(turn.order.route, Route::Single(Provider::Codex));
+            assert_eq!(profile.model, model);
+            assert_eq!(profile.mode, mode);
+            assert_eq!(turn.order.compact, compact);
             s.finish(true);
         }
         assert!(s.queue.is_empty());
@@ -919,6 +954,19 @@ mod tests {
         saved.as_object_mut().unwrap().remove("clear");
         assert!(!serde_json::from_value::<Order>(saved).unwrap().clear);
     }
+    #[test]
+    fn compact_accepts_mixed_case_only_as_a_standalone_single_provider_command() {
+        let terminal = Command::Terminal("/compact".into());
+        for route in [
+            Route::Single(Provider::Claude),
+            Route::Single(Provider::Codex),
+        ] {
+            assert_eq!(command(" /CoMPact  ", route), Command::Compact);
+            assert_eq!(command("/compact details", route), terminal);
+        }
+        assert_eq!(command("/compact", Route::Duet), terminal);
+    }
+
     #[test]
     fn commands_without_a_terminal_menu_stay_in_initd() {
         for route in [
