@@ -1266,8 +1266,6 @@ impl eframe::App for App {
                     _ => 0,
                 };
             }
-            #[cfg(windows)]
-            hints::watch_ctrl(ctx, self.dock.native_parent);
         }
         self.render(ctx);
     }

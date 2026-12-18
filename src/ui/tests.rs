@@ -132,45 +132,6 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
     )));
     Ok(())
 }
-
-#[test]
-fn shortcut_hints_follow_ctrl_from_the_key_state_when_the_window_missed_it() -> Result<()> {
-    let (_dir, mut app, ctx) = app()?;
-    let size = [790, 570];
-    let shown = |out: &egui::FullOutput| {
-        out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "N"))
-    };
-    render(&mut app, &ctx, size, 0.);
-    assert!(!shown(&render(&mut app, &ctx, size, 0.1)));
-    // The window's own input says no modifier and not even focus, as when the
-    // Ctrl press never reached its key messages.
-    hints::note_watched(&ctx, true);
-    let unfocused = |app: &mut App, time, modifiers| {
-        let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(size[0] as f32, size[1] as f32),
-            )),
-            time: Some(time),
-            modifiers,
-            focused: false,
-            ..Default::default()
-        };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .native_pixels_per_point = Some(1.);
-        ctx.run(input, |ctx| app.render(ctx))
-    };
-    assert!(shown(&unfocused(&mut app, 0.2, egui::Modifiers::NONE)));
-    assert!(!shown(&unfocused(&mut app, 0.3, egui::Modifiers::ALT)));
-    hints::note_watched(&ctx, false);
-    assert!(!shown(&render(&mut app, &ctx, size, 0.4)));
-    Ok(())
-}
 // Exercise the real popup widgets and hit regions in an in-memory egui
 // context. No window, OS input or provider process is involved.
 fn label_pos(out: &egui::FullOutput, caption: &str) -> egui::Pos2 {

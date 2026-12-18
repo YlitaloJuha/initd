@@ -27,13 +27,11 @@ fn state(ctx: &Context) -> Hints {
 
 pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool) {
     let (focused, held, alt) = ctx.input(|i| (i.focused, i.modifiers.command, i.modifiers.alt));
-    // Only ever true while initd's window is in front.
-    let watched = ctx.data(|d| d.get_temp::<bool>(watched_id()).unwrap_or(false));
-    let available = enabled && (focused || watched) && !egui::Popup::is_any_open(ctx);
+    let available = enabled && focused && !egui::Popup::is_any_open(ctx);
     let pinned = available
         && state(ctx).pinned
         && !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
-    let visible = available && !alt && (held || watched || pinned);
+    let visible = available && !alt && (held || pinned);
     ctx.data_mut(|d| {
         d.insert_temp(
             id(),
@@ -44,81 +42,6 @@ pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool) {
             },
         )
     });
-}
-
-fn watched_id() -> Id {
-    Id::new("ctrl held, from the key state")
-}
-
-/// Records whether Ctrl is held according to the key state, not the window's
-/// key messages, and redraws so the hints follow straight away.
-#[cfg(any(windows, test))]
-pub(super) fn note_watched(ctx: &Context, held: bool) {
-    ctx.data_mut(|d| d.insert_temp(watched_id(), held));
-    ctx.request_repaint();
-}
-
-/// Decides from regular samples of the key state whether Ctrl is being held
-/// on its own. Windows reports AltGr as Ctrl and Alt together, and its fake
-/// Ctrl arrives a moment before the Alt, so Ctrl counts only once two samples
-/// in a row saw it without Alt.
-#[cfg(any(windows, test))]
-#[derive(Default)]
-struct CtrlWatch {
-    streak: u8,
-}
-
-#[cfg(any(windows, test))]
-impl CtrlWatch {
-    fn sample(&mut self, front: bool, ctrl: bool, alt: bool) -> bool {
-        self.streak = if front && ctrl && !alt {
-            self.streak.saturating_add(1)
-        } else {
-            0
-        };
-        self.streak >= 2
-    }
-}
-
-/// On Windows a lone Ctrl press can fail to reach the window's key messages
-/// even though Windows has the key down (seen in a Parallels VM, where Ctrl
-/// with a click worked and Ctrl alone did not). A small thread reads the key
-/// state while initd is in front and wakes the interface when it changes.
-#[cfg(windows)]
-pub(super) fn watch_ctrl(ctx: &Context, window: isize) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    static STARTED: AtomicBool = AtomicBool::new(false);
-    if window == 0 || STARTED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new()
-        .name("ctrl watch".into())
-        .spawn(move || {
-            let mut watch = CtrlWatch::default();
-            let mut shown = false;
-            loop {
-                let front = unsafe { GetForegroundWindow() }.0 as isize == window;
-                let down = |key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe {
-                    GetAsyncKeyState(i32::from(key.0)) < 0
-                };
-                let held = watch.sample(front, front && down(VK_CONTROL), front && down(VK_MENU));
-                if held != shown {
-                    shown = held;
-                    note_watched(&ctx, held);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(if front {
-                    30
-                } else {
-                    250
-                }));
-            }
-        });
-    if spawned.is_err() {
-        STARTED.store(false, Ordering::Relaxed);
-    }
 }
 
 fn keycap(p: &egui::Painter, center: Pos2, key: &str, active: bool) {
@@ -253,31 +176,4 @@ fn legend(ui: &mut Ui, key: &str, text: &str) {
     keycap(ui.painter(), rect.center(), key, true);
     ui.label(label(text).size(11.5));
     ui.add_space(4.);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::CtrlWatch;
-
-    #[test]
-    fn a_lone_ctrl_counts_on_the_second_sample_and_altgr_never_does() {
-        let mut watch = CtrlWatch::default();
-        assert!(!watch.sample(true, true, false));
-        assert!(watch.sample(true, true, false));
-        assert!(watch.sample(true, true, false));
-        assert!(!watch.sample(true, false, false), "released");
-
-        // AltGr: Windows reports a fake Ctrl just before the Alt.
-        let mut watch = CtrlWatch::default();
-        assert!(!watch.sample(true, true, false));
-        for _ in 0..5 {
-            assert!(!watch.sample(true, true, true));
-        }
-        assert!(!watch.sample(true, true, false), "the count starts again");
-
-        let mut watch = CtrlWatch::default();
-        for _ in 0..3 {
-            assert!(!watch.sample(false, true, false), "another app is in front");
-        }
-    }
 }
