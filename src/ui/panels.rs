@@ -569,44 +569,94 @@ impl App {
     pub(super) fn open_file(&mut self, ctx: &Context, path: PathBuf) {
         self.open_at(ctx, path, None);
     }
-    pub(super) fn open_at(
-        &mut self,
-        ctx: &Context,
-        mut path: PathBuf,
-        jump: Option<crate::locations::Location>,
-    ) {
+    fn session_file(&self, mut path: PathBuf) -> Result<PathBuf> {
         let i = self.desk.active;
-        let roots = self.desk.session().folders.clone();
+        let roots = &self.desk.session().folders;
         // A provider often cites only "cart.rs:42". Keep explicit relative
         // paths literal. For a bare filename, prefer the working folder and
         // fall back only when the workspace index has one unambiguous match.
-        let candidates = if jump.is_some()
-            && path
-                .file_name()
-                .is_some_and(|name| path.as_os_str() == name)
-            && let Some(ex) = self.explorer.get(&i)
-            && !ex.workspace.truncated
-            && ex.workspace.roots == roots
-        {
-            ex.workspace
-                .files
-                .iter()
-                .filter(|f| f.file_name() == path.file_name())
-                .take(2)
-                .cloned()
-                .collect::<Vec<_>>()
-        } else {
-            vec![]
-        };
+        let bare = path
+            .file_name()
+            .is_some_and(|name| path.as_os_str() == name);
         if path.is_relative()
             && let Some(base) = roots.first()
         {
             path = base.join(path);
         }
-        if !path.starts_with(&self.store.media) && !roots.iter().any(|d| path.starts_with(d)) {
-            self.notice = "Outside the session folders.".into();
-            return;
+        ensure!(
+            path.starts_with(&self.store.media) || roots.iter().any(|d| path.starts_with(d)),
+            "Outside the session folders."
+        );
+        if bare
+            && let Some(ex) = self.explorer.get(&i)
+            && !ex.workspace.truncated
+            && &ex.workspace.roots == roots
+            && !path.try_exists()?
+        {
+            let mut candidates = ex
+                .workspace
+                .files
+                .iter()
+                .filter(|f| f.file_name() == path.file_name());
+            if let Some(first) = candidates.next() {
+                ensure!(
+                    candidates.next().is_none(),
+                    "Several files named {}. Use a project-relative path.",
+                    file_name(&path)
+                );
+                return Ok(first.clone());
+            }
         }
+        Ok(path)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn open_with(&self, path: PathBuf) -> Result<()> {
+        use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+        use windows::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
+        use windows::core::{HRESULT, HSTRING, PCWSTR};
+
+        let file = model::normalise(&self.session_file(path)?)?;
+        ensure!(
+            self.desk
+                .session()
+                .folders
+                .iter()
+                .any(|root| file.starts_with(root)),
+            "Outside the session folders."
+        );
+        ensure!(file.is_file(), "Choose a file to open.");
+        let name = HSTRING::from(file.as_os_str());
+        let info = OPENASINFO {
+            pcszFile: PCWSTR(name.as_ptr()),
+            oaifInFlags: OAIF_EXEC,
+            ..Default::default()
+        };
+        let owner = HWND(self.dock.native_parent as *mut _);
+        // The UTF-16 filename stays alive for the synchronous Windows picker.
+        if let Err(e) = unsafe { SHOpenWithDialog(Some(owner), &info) }
+            && e.code() != HRESULT::from_win32(ERROR_CANCELLED.0)
+        {
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_at(
+        &mut self,
+        ctx: &Context,
+        path: PathBuf,
+        jump: Option<crate::locations::Location>,
+    ) {
+        let i = self.desk.active;
+        let roots = self.desk.session().folders.clone();
+        let path = match self.session_file(path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.notice = error.to_string();
+                return;
+            }
+        };
         if paint::is_image(&path) {
             if let Ok(p) = model::normalise(&path)
                 && (p.starts_with(&self.store.media) || roots.iter().any(|r| p.starts_with(r)))
@@ -619,18 +669,7 @@ impl App {
         }
         self.background(ctx, move || {
             let mut jump = jump;
-            let open = || -> Result<Document> {
-                if !candidates.is_empty() && !path.try_exists()? {
-                    ensure!(
-                        candidates.len() == 1,
-                        "Several files named {}. Use a project-relative path.",
-                        file_name(&path)
-                    );
-                    path = candidates[0].clone();
-                }
-                Document::open(path, &roots)
-            };
-            let doc = open();
+            let doc = Document::open(path, &roots);
             if let (Ok(doc), Some(loc)) = (&doc, &mut jump) {
                 loc.path.clone_from(&doc.path);
             }

@@ -17,6 +17,61 @@ enum Target {
     File(PathBuf),
 }
 
+// Avoid filesystem probes as replies stream. A path component disambiguates
+// unusual extensions. Bare filenames need a recognizable name or extension.
+fn looks_like_file(path: &str) -> bool {
+    if path.contains(['<', '>', '|', '*', '?', '"', '='])
+        || crate::locations::address_or_version(path)
+    {
+        return false;
+    }
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    if matches!(
+        name,
+        "Dockerfile" | "Makefile" | "LICENSE" | "README" | ".gitignore" | ".env"
+    ) {
+        return true;
+    }
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty()
+        || !ext.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !ext
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+    {
+        return false;
+    }
+    if path != name {
+        return true;
+    }
+    let ext = ext.to_ascii_lowercase();
+    language_tile(&ext).is_some()
+        || "txt json jsonl csv toml lock yaml yml xml html css scss tsx jsx swift java sql sh ps1 bat ini log pdf png jpg jpeg webp svg zip docx xlsx pptx"
+            .split_ascii_whitespace().any(|e| e == ext)
+}
+
+// Keep paths with spaces together in inline code and quoted prose. Retain
+// delimiters so link ranges are byte offsets in the original text.
+fn tokens(mut text: &str, mono: bool) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let first = text.chars().next()?;
+        let len = if mono {
+            text.len()
+        } else if matches!(first, '"' | '\'')
+            && let Some(end) = text[1..].find(first)
+        {
+            end + 2
+        } else {
+            text.split_inclusive(char::is_whitespace).next()?.len()
+        };
+        let (token, rest) = text.split_at(len);
+        text = rest;
+        Some(token)
+    })
+}
+
 impl Target {
     fn parse(value: &str, explicit: bool) -> Option<Self> {
         if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
@@ -36,16 +91,28 @@ impl Target {
         let path = value.replace("%20", " ");
         // Quote the whole path for the same parser as Entry::output. It
         // recognises Windows drives, file:line:column and file#L123.
-        if let Some(loc) = crate::locations::find(&format!("\x60{path}\x60"), None).pop() {
+        if path.contains([':', '#'])
+            && let Some(loc) = crate::locations::find(&format!("\x60{path}\x60"), None).pop()
+        {
             return Some(Self::Line(loc));
         }
-        // Bare words that resemble domains or file names aren't links.
-        // Only Markdown links may point at a file without a line number.
+        if !explicit && !looks_like_file(&path) {
+            return None;
+        }
         let path = path.split(['#', '?']).next()?;
-        if !explicit || path.is_empty() || (path.contains(':') && !Path::new(path).is_absolute()) {
+        if path.is_empty() || (path.contains(':') && !Path::new(path).is_absolute()) {
             return None;
         }
         Some(Self::File(PathBuf::from(path)))
+    }
+
+    fn file(&self) -> Option<&Path> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Line(loc) => Some(&loc.path),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Web(_) => None,
+        }
     }
 
     fn hint(&self) -> String {
@@ -133,12 +200,54 @@ impl Line {
         if self.links.is_empty() {
             return;
         }
-        let Some(pos) = response.hover_pos() else {
-            return;
-        };
+        let hovered = response
+            .hover_pos()
+            .and_then(|pos| self.target_at(&galley, (pos - response.rect.min).to_pos2()));
+        if let Some(target) = hovered {
+            if response.clicked() {
+                *action = Some(target.action());
+            }
+            response
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(target.hint());
+        }
+        // A paragraph has one selectable label. Remember which link was
+        // right-clicked while the pointer moves onto the popup.
+        let id = response.id.with("file menu");
+        if response.secondary_clicked() {
+            ui.data_mut(|d| {
+                d.remove::<Target>(id);
+                if let Some(target) = hovered.filter(|t| t.file().is_some()) {
+                    d.insert_temp(id, target.clone());
+                }
+            });
+        }
+        if (response.secondary_clicked() || response.context_menu_opened())
+            && let Some(target) = ui.data(|d| d.get_temp::<Target>(id))
+            && let Some(path) = target.file()
+        {
+            response.context_menu(|ui| {
+                if ui.button("Open in initd").clicked() {
+                    *action = Some(target.action());
+                    ui.close();
+                }
+                #[cfg(windows)]
+                if ui.button("Open with…").clicked() {
+                    *action = Some(Action::OpenWith(path.to_owned()));
+                    ui.close();
+                }
+                if ui.button("Copy path").clicked() {
+                    ui.ctx().copy_text(path.display().to_string());
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn target_at(&self, galley: &egui::Galley, point: egui::Pos2) -> Option<&Target> {
         // Selectable labels remain one galley across links. Hit-test glyphs
         // to keep a wrapped line's trailing whitespace non-interactive.
-        let point = (pos - response.rect.min).to_pos2();
         let mut offset = 0;
         for row in &galley.rows {
             if row.rect().contains(point) {
@@ -149,17 +258,13 @@ impl Line {
                     && let Some((byte, _)) = galley.text().char_indices().nth(offset + i)
                     && let Some((_, target)) = self.links.iter().find(|(r, _)| r.contains(&byte))
                 {
-                    if response.clicked() {
-                        *action = Some(target.action());
-                    }
-                    response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(target.hint());
+                    return Some(target);
                 }
                 break;
             }
             offset += row.glyphs.len() + usize::from(row.ends_with_newline);
         }
+        None
     }
 }
 
@@ -278,7 +383,7 @@ impl Builder {
     }
 
     fn text(&mut self, text: &str, mono: bool) {
-        if self.link.is_some() || self.image > 0 || !text.contains([':', '#']) {
+        if self.link.is_some() || self.image > 0 {
             self.append(
                 text,
                 mono,
@@ -290,10 +395,10 @@ impl Builder {
         let mut scanned = 0;
         // Inline code may be a path containing spaces, but a code sample
         // containing a URL should not turn into a browser action.
-        for token in text.split_inclusive(|c: char| !mono && c.is_whitespace()) {
+        for token in tokens(text, mono) {
             let start = scanned;
             scanned += token.len();
-            if !token.contains([':', '#']) || (mono && token.contains("://")) {
+            if mono && token.contains("://") {
                 continue;
             }
             let trimmed = token.trim_start_matches(['(', '[', '\'', '"']);
@@ -312,7 +417,9 @@ impl Builder {
                     word = &word[..word.len() - suffix.min(trailing)];
                 }
             }
-            if let Some(target) = Target::parse(word, false) {
+            if (word.contains([':', '#', '.', '/', '\\']) || looks_like_file(word))
+                && let Some(target) = Target::parse(word, false)
+            {
                 let begin = start + token.len() - trimmed.len();
                 self.append(&text[offset..begin], mono, false);
                 let index = self.line.job.text.len();
@@ -785,6 +892,37 @@ mod tests {
     }
 
     #[test]
+    fn file_paths_without_line_numbers_link_only_the_filename_and_path() {
+        let source = "Read src/β.rs, (README.md) and \x60docs/Release notes.md\x60. See \x60src\\ui\\chat.rs\x60 and [tests](tests/main.rs) or \"assets/old logo.png\". Skip v1.2.3, example.com, x.y, a/b and \x60\\\\server\\share\\secret.txt\x60.";
+        let reply = Builder::parse(source, 15, 13);
+        let line = prose(&reply.blocks[0]);
+        let files = line
+            .links
+            .iter()
+            .map(|(_, t)| t.file().unwrap().to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            files,
+            [
+                "src/β.rs",
+                "README.md",
+                "docs/Release notes.md",
+                r"src\ui\chat.rs",
+                "tests/main.rs",
+                "assets/old logo.png"
+            ]
+        );
+        assert!(reply.locations.is_empty());
+        #[cfg(windows)]
+        assert_eq!(
+            Target::parse(r"C:\My Project\src\ui.rs", false)
+                .unwrap()
+                .file(),
+            Some(Path::new(r"C:\My Project\src\ui.rs"))
+        );
+    }
+
+    #[test]
     fn addresses_and_versions_are_plain_text_even_next_to_real_file_links() {
         let text = "`127.0.0.1:3000` example.com:8080 `v1.2.3:9` [source](src/a%20b.rs#L12-L14)";
         let reply = Builder::parse(text, 15, 13);
@@ -893,7 +1031,7 @@ mod tests {
         configure(&ctx);
         let snippet = "const SHIPPING: u32 = 5_000; // cents at checkout";
         let source = format!(
-            "cart.rs:42\n\n~~~rust\n{snippet}\n~~~\n\n| Total | Shipping | Notes |\n|---|---|---|\n| €50 | Free | Test |"
+            "cart.rs:42\n\nsrc/cart.rs\n\n~~~rust\n{snippet}\n~~~\n\n| Total | Shipping | Notes |\n|---|---|---|\n| €50 | Free | Test |"
         );
         let frame = |events| {
             let mut action = None;
@@ -914,13 +1052,13 @@ mod tests {
             });
             (out, action)
         };
-        let click = |p| {
+        let press = |p, button| {
             let events = |pressed| {
                 vec![
                     egui::Event::PointerMoved(p),
                     egui::Event::PointerButton {
                         pos: p,
-                        button: egui::PointerButton::Primary,
+                        button,
                         pressed,
                         modifiers: Default::default(),
                     },
@@ -929,6 +1067,7 @@ mod tests {
             frame(events(true));
             frame(events(false))
         };
+        let click = |p| press(p, egui::PointerButton::Primary);
         let find = |out: &egui::FullOutput, text: &str| {
             out.shapes
                 .iter()
@@ -948,6 +1087,23 @@ mod tests {
         assert!(galley.job.sections.len() > 1);
         let (_, action) = click(find(&out, "cart.rs:42").0);
         assert!(matches!(action, Some(Action::Jump(loc)) if loc.line == 42));
+        let file = find(&out, "src/cart.rs").0;
+        let (_, action) = click(file);
+        assert!(matches!(action, Some(Action::Open(path)) if path == Path::new("src/cart.rs")));
+        let (_, action) = press(file, egui::PointerButton::Secondary);
+        assert!(action.is_none());
+        let (menu, _) = frame(vec![]);
+        #[cfg(windows)]
+        find(&menu, "Open with…");
+        let (copied_path, _) = click(find(&menu, "Copy path").0);
+        assert!(
+            copied_path
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == "src/cart.rs"))
+        );
+        frame(vec![]);
         let (wrap, label) = find(&out, "Wrap");
         let (copied, _) = click(wrap + vec2(label.size().x * 0.5 + 22., 0.));
         assert!(

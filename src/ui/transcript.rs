@@ -10,6 +10,8 @@ enum Action {
     #[cfg(any(windows, target_os = "macos"))]
     Browse(String),
     Open(PathBuf),
+    #[cfg(windows)]
+    OpenWith(PathBuf),
     Jump(Location),
     Share(Provider, String),
     Quote(String),
@@ -245,6 +247,12 @@ impl App {
             Some(Action::Browse(address)) => self.dock.open_url(address),
             Some(Action::Jump(loc)) => self.open_at(ctx, loc.path.clone(), Some(loc)),
             Some(Action::Open(p)) => self.open_file(ctx, p),
+            #[cfg(windows)]
+            Some(Action::OpenWith(path)) => {
+                if let Err(e) = self.open_with(path) {
+                    self.notice = e.to_string();
+                }
+            }
             Some(Action::Quote(quote)) => {
                 let draft = &mut self.desk.session_mut().draft.text;
                 if !draft.trim().is_empty() {
