@@ -21,6 +21,8 @@ use std::{
 };
 use uuid::Uuid;
 
+const WORKFLOW_MODE: &str = "--initd-workflow-mcp";
+const WORKFLOW_CONNECTION: &str = "INITD_WORKFLOW_CONNECTION";
 const MODE: &str = "--initd-browser-mcp";
 const CONNECTION: &str = "INITD_BROWSER_CONNECTION";
 const MAX_REPLY: usize = 12 * 1024 * 1024;
@@ -188,19 +190,8 @@ pub(crate) struct Host {
 impl Host {
     pub fn start(grant: &Grant, provider: Provider) -> Result<Self> {
         ensure!(grant.active(), "Agent access has been turned off");
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
-        let client_key = Uuid::new_v4();
-        let server_key = Uuid::new_v4();
-        let credential = format!("{port}:{client_key}:{server_key}");
-        let config = json!({
-            "command": std::env::current_exe()?.to_str().context("Invalid executable path")?,
-            "args":[MODE],
-            "env":{(CONNECTION): credential}
-        });
-        let alive = Arc::new(());
-        let live = Arc::downgrade(&alive);
+        let (listener, client_key, server_key, host) = endpoint(MODE, CONNECTION)?;
+        let live = Arc::downgrade(&host._live);
         let grant = grant.clone();
         thread::Builder::new()
             .name("browser requests".into())
@@ -218,10 +209,7 @@ impl Host {
                     }
                 }
             })?;
-        Ok(Self {
-            config,
-            _live: alive,
-        })
+        Ok(host)
     }
 }
 
@@ -233,15 +221,7 @@ fn serve(
     live: &Weak<()>,
     provider: Provider,
 ) -> Result<()> {
-    // Accepted sockets can inherit the listener's nonblocking mode.
-    socket.set_nonblocking(false)?;
-    let handshake = Some(Duration::from_secs(2));
-    socket.set_read_timeout(handshake)?;
-    socket.set_write_timeout(handshake)?;
-    let mut key = [0; 16];
-    socket.read_exact(&mut key)?;
-    ensure!(key == *client_key.as_bytes(), "Invalid browser connection");
-    socket.write_all(server_key.as_bytes())?;
+    authenticate(&mut socket, client_key, server_key)?;
     let action: Action = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
     action.validate()?;
     let client = Arc::new(());
@@ -306,5 +286,108 @@ fn read_line(reader: &mut impl BufRead, limit: u64) -> Result<Vec<u8>> {
 }
 
 pub fn serve_if_requested() -> Option<Result<()>> {
-    (std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(MODE))).then(mcp::run)
+    match std::env::args_os().nth(1)?.to_str()? {
+        MODE => Some(mcp::run(false)),
+        WORKFLOW_MODE => Some(mcp::run(true)),
+        _ => None,
+    }
+}
+
+fn endpoint(mode: &str, connection: &str) -> Result<(TcpListener, Uuid, Uuid, Host)> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let client_key = Uuid::new_v4();
+    let server_key = Uuid::new_v4();
+    let credential = format!("{port}:{client_key}:{server_key}");
+    let config = json!({
+        "command": std::env::current_exe()?.to_str().context("Invalid executable path")?,
+        "args":[mode],
+        "env":{(connection): credential}
+    });
+    let alive = Arc::new(());
+
+    Ok((
+        listener,
+        client_key,
+        server_key,
+        Host {
+            config,
+            _live: alive,
+        },
+    ))
+}
+
+fn authenticate(socket: &mut TcpStream, client_key: &Uuid, server_key: &Uuid) -> Result<()> {
+    // Accepted sockets can inherit the listener's nonblocking mode.
+    socket.set_nonblocking(false)?;
+    let handshake = Some(Duration::from_secs(2));
+    socket.set_read_timeout(handshake)?;
+    socket.set_write_timeout(handshake)?;
+    let mut key = [0; 16];
+    socket.read_exact(&mut key)?;
+    ensure!(key == *client_key.as_bytes(), "Invalid local connection");
+    socket.write_all(server_key.as_bytes())?;
+
+    Ok(())
+}
+
+// The callback captures a single dispatch ticket. Neither the request body
+// nor the stdio peer selects the workflow, owner or attempt.
+pub(crate) fn workflow_host(
+    send: impl Fn(Value, SyncSender<Answer>) -> bool + Send + 'static,
+) -> Result<Host> {
+    let (listener, client, server, host) = endpoint(WORKFLOW_MODE, WORKFLOW_CONNECTION)?;
+    let live = Arc::downgrade(&host._live);
+    thread::Builder::new()
+        .name("workflow requests".into())
+        .spawn(move || {
+            while live.strong_count() > 0 {
+                match listener.accept() {
+                    Ok((socket, _)) => {
+                        let _ = workflow_call(socket, &client, &server, &live, &send);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        })?;
+    Ok(host)
+}
+
+fn workflow_call(
+    mut socket: TcpStream,
+    client: &Uuid,
+    server: &Uuid,
+    live: &Weak<()>,
+    send: &impl Fn(Value, SyncSender<Answer>) -> bool,
+) -> Result<()> {
+    authenticate(&mut socket, client, server)?;
+    let params = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    if live.strong_count() == 0 || !send(params, tx) {
+        return Ok(());
+    }
+    socket.set_nonblocking(true)?;
+    let start = Instant::now();
+    while live.strong_count() > 0 && start.elapsed() < Duration::from_secs(12) {
+        match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok(answer) => {
+                socket.set_nonblocking(false)?;
+                serde_json::to_writer(&socket, &answer)?;
+                socket.write_all(b"\n")?;
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !matches!(socket.peek(&mut [0]),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock)
+                {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }

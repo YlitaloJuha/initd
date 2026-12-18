@@ -166,6 +166,9 @@ pub fn limits(exe: &Path) -> Result<Vec<crate::usage::Window>> {
 }
 
 fn policy(t: &Turn) -> (&'static str, &str) {
+    if t.managed.as_ref().is_some_and(|h| h.read_only) {
+        return ("read-only", "never");
+    }
     if t.duet {
         return ("workspace-write", "never");
     }
@@ -191,14 +194,33 @@ fn thread(t: &Turn, config: &Value) -> Value {
     if sandbox == "workspace-write" {
         params["config"]["sandbox_workspace_write"] = json!({"writable_roots":t.folders[1..],"exclude_slash_tmp":true,"exclude_tmpdir_env_var":true,"network_access":false});
     }
-    if t.duet {
-        params["ephemeral"] = json!(true);
+    if t.duet || t.managed.is_some() {
+        if t.duet || t.managed.as_ref().is_some_and(|h| h.read_only || h.copy) {
+            params["ephemeral"] = json!(true);
+        }
+        if t.managed.is_some() {
+            params["config"]["web_search"] = json!("disabled");
+        }
         params["config"]["notify"] = json!([]);
+        // A fresh Windows CLI otherwise downgrades workspace-write to
+        // read-only. Select the non-admin sandbox for this temporary thread
+        // only, leaving explicit settings and normal conversations alone.
+        #[cfg(windows)]
+        if t.managed.is_some()
+            && sandbox == "workspace-write"
+            && config["windows"]["sandbox"].is_null()
+            && config["sandbox_mode"].is_null()
+        {
+            params["config"]["windows"]["sandbox"] = json!("unelevated");
+        }
         if let Some(servers) = config["mcp_servers"].as_object() {
             for name in servers.keys() {
                 params["config"]["mcp_servers"][name]["enabled"] = json!(false);
             }
         }
+    }
+    if let Some(server) = t.managed.as_ref().and_then(|h| h.server.as_ref()) {
+        params["config"]["mcp_servers"]["initd"] = server.clone();
     }
     if let Some(id) = &t.resume {
         params["threadId"] = json!(id);
@@ -236,13 +258,22 @@ fn start(t: &Turn, id: &str) -> Value {
     if !t.profile.model.is_empty() {
         params["model"] = json!(t.profile.model);
     }
+    if let Some(h) = &t.managed {
+        params["additionalContext"] = h.context();
+    }
     request(4, "turn/start", params)
 }
 fn verify_duet(t: &Turn, result: &Value) -> Result<()> {
+    ensure!(
+        result["approvalPolicy"] == "never",
+        "Codex did not confirm Duet approval policy"
+    );
+    verify_workspace(t, result)
+}
+fn verify_workspace(t: &Turn, result: &Value) -> Result<()> {
     let sb = &result["sandbox"];
     ensure!(
-        result["approvalPolicy"] == "never"
-            && sb["type"] == "workspaceWrite"
+        sb["type"] == "workspaceWrite"
             && sb["networkAccess"] == false
             && sb["excludeSlashTmp"] == true
             && sb["excludeTmpdirEnvVar"] == true,
@@ -291,6 +322,7 @@ pub(super) struct Stream {
     pub(super) root: String,
     transcript: Transcript,
     children: HashMap<String, Agent>,
+    managed: bool,
     terminals: terminals::Terminals,
     changes: HashMap<String, HashMap<String, Vec<String>>>,
     done: HashSet<(String, String)>,
@@ -535,6 +567,9 @@ impl Stream {
                     limit: u["modelContextWindow"].as_u64(),
                 }));
             }
+            "thread/compacted" if root && self.managed => {
+                events.emit(Signal::Notice("Context compacted.".into()));
+            }
             "thread/compacted" if root => {
                 self.transcript
                     .complete("compact", "Context compacted.", events)
@@ -562,6 +597,10 @@ impl Stream {
                 }
                 let completed = method == "item/completed";
                 if item["type"] == "commandExecution"
+                    && !(self.managed
+                        && item["awaited"] != true
+                        && (matches!(item["purpose"].as_str(), Some("monitor" | "dev_server"))
+                            || runtime::development_server(&item["command"])))
                     && (!completed || item["status"] == "inProgress")
                     && let Some(tid) = turn_id.or(active)
                 {
@@ -779,8 +818,26 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
 }
 
 fn configure(t: &Turn, cmd: &mut Command) {
+    // A standalone app-server does not own the parent desktop runtime's
+    // provisioning connection. Let the CLI provision its configured Windows
+    // sandbox itself, even when initd was started from a Codex terminal.
+    #[cfg(windows)]
+    if t.managed.is_some() {
+        cmd.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
+    }
     cmd.args(SERVER);
-    if t.duet {
+    if t.managed.as_ref().is_some_and(|h| h.read_only) {
+        for feature in [
+            "shell_tool",
+            "unified_exec",
+            "multi_agent",
+            "multi_agent_v2",
+        ] {
+            cmd.args(["--disable", feature]);
+        }
+    }
+    let isolated = t.duet || t.managed.is_some();
+    if isolated {
         for feature in ["apps", "hooks", "plugins", "computer_use", "in_app_browser"] {
             cmd.args(["--disable", feature]);
         }
@@ -806,7 +863,12 @@ fn receive_frame(
         Err(e) => return Err(e),
     };
     if runtime.foreground {
-        if !runtime.detach(events, queue, stream.live_children(), result)? {
+        if !runtime.detach(
+            events,
+            queue,
+            stream.live_children() || stream.managed && queue.pending(),
+            result,
+        )? {
             return Ok(true);
         }
     } else {
@@ -833,7 +895,10 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         }
         request
     };
-    let mut stream = Stream::default();
+    let mut stream = Stream {
+        managed: t.managed.is_some(),
+        ..Default::default()
+    };
     let mut queue = Requests::default();
     let mut closing = false;
     let mut retried_resume = false;
@@ -1020,7 +1085,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         match v["id"].as_u64() {
             Some(1) => {
                 pipe.send(&json!({"method":"initialized"}))?;
-                if t.duet {
+                if t.duet || t.managed.is_some() {
                     pipe.send(&request(2, "config/read", json!({})))?;
                 } else {
                     pipe.send_owned(load(&Value::Null))?;
@@ -1033,6 +1098,28 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             Some(3) if stream.root.is_empty() && !closing => {
                 if t.duet {
                     verify_duet(t, r)?;
+                } else if t.managed.is_some() {
+                    let (sandbox, approval) = policy(t);
+                    ensure!(
+                        r["approvalPolicy"] == approval && r["sandbox"]["networkAccess"] == false,
+                        "Codex did not confirm the workflow policy"
+                    );
+                    ensure!(
+                        t.profile.model.is_empty() || r["model"] == t.profile.model,
+                        "Codex returned a different model"
+                    );
+                    if sandbox == "read-only" {
+                        ensure!(
+                            r["sandbox"]["type"] == "readOnly"
+                                && r["cwd"]
+                                    .as_str()
+                                    .is_some_and(|cwd| crate::model::normalise(Path::new(cwd))
+                                        .is_ok_and(|dir| dir == t.folders[0])),
+                            "Codex did not confirm read-only access"
+                        );
+                    } else {
+                        verify_workspace(t, r)?;
+                    }
                 }
                 let id = r["thread"]["id"]
                     .as_str()
@@ -1096,6 +1183,7 @@ mod tests {
             .map(|d| crate::model::normalise(d.path()))
             .collect::<Result<Vec<_>>>()?;
         let t = Turn {
+            managed: None,
             provider: Provider::Codex,
             exe: process::locate("codex").context("Codex missing")?,
             folders,
@@ -1160,6 +1248,7 @@ mod tests {
     #[test]
     fn no_instructions_and_explicit_turn_sandbox() {
         let mut t = Turn {
+            managed: None,
             provider: Provider::Codex,
             exe: "codex".into(),
             folders: vec!["a".into(), "b".into()],

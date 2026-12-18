@@ -1,5 +1,28 @@
 # initd · Implementation checklist
 
+## Rust desktop · local workflows · 18 December 2026
+
+### Deterministic Windows ARM64 verification
+
+- [x] Run `cargo test --locked workflow` with Python 3 and Git. The local fixture in `scripts/fixtures/workflow.py` simulates stream-JSON and app-server. No account prompts.
+- [x] Test Claude → Codex and Codex → Claude. Hold the native writer after the first reply, leave a development server open, release the writer, inspect the last saved edit, return the zero-case finding, apply the lead fix and require a fresh agreement.
+- [x] Simulate compaction on each provider turn and check that resume and fresh worker calls receive one harness. Keep compaction notices outside the verdict and lead reply.
+- [x] Exercise authenticated capabilities and repeated delegate calls, stale attempts, unauthorized paths, sibling delivery and separate acknowledgement, timeouts, approval state, isolated copy conflicts and nested capacity.
+- [x] Verify dirty and deleted Git files, multiple roots, ignored secrets, malformed and stale verdicts, both handoff directions after clear, interrupted dispatch, claimed delivery, a change before final publication and cancellation of a held writer.
+- [x] Run headless egui with both Council directions, Collaborate and Swarm. Confirm one final chat entry and unchanged draft, queue and ordinary provider IDs.
+- [x] Launch the built Windows executable with --initd-workflow-mcp, initialize stdio JSON-RPC, list all seven tools and round-trip an authenticated capabilities call with a local mock endpoint.
+- [x] Check installed client metadata with `cargo test --locked --lib installed_workflow_protocols -- --ignored`.
+
+### Live Windows verification · explicit account authorization required
+
+- [ ] In a disposable project use the [two Council runs](README.md#local-workflows). Verify the native worker and approval owner, saved revision, reported checks and a single final answer. Inspect actual tool registration, read-only policy and context after compaction.
+- [ ] Test Stop under load, hand off at a safe point, edit a reviewed file, then restart while a delivery is claimed. Verify no prompt runs before the user resolves uncertainty.
+
+### macOS verification · pending
+
+- [ ] Run the pinned Rust checks and offline fixtures on macOS with Git and Python 3.
+- [ ] With explicit account authorization, repeat both live Council directions, approval, compaction, transfer, copy conflict, Stop and recovery checks on macOS. Historical signed-in results below cover earlier features only.
+
 ## Rust desktop · 17 December 2026
 
 The [Rust guide](README.md) explains how to build and use this target. See [Windows ARM64 and other manual checks](#windows-arm64-and-other-manual-checks) for outstanding verification. The [Swift editor](#swift-editor) has a separate checklist and test history.

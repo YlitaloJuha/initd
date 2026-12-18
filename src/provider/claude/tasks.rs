@@ -38,6 +38,9 @@ pub(super) struct Owner<'a> {
 #[derive(Default)]
 pub(super) struct Tasks {
     entries: HashMap<String, Task>,
+    pub managed: bool,
+    services: HashSet<String>,
+    service_tools: HashSet<String>,
     retired: HashMap<String, HashSet<String>>,
     by_tool: HashMap<String, String>,
     hints: HashSet<String>,
@@ -106,6 +109,12 @@ impl Tasks {
         let id = self.by_tool.get(parent.as_str()?)?;
         let task = self.entries.get_mut(id)?;
         (task.detached && !task.notified).then_some(&mut task.report)
+    }
+
+    pub fn service(&mut self, tool: &str) {
+        if self.managed {
+            self.service_tools.insert(tool.to_owned());
+        }
     }
 
     pub fn hint(&mut self, tool: &str) {
@@ -180,6 +189,28 @@ impl Tasks {
         }
         let sub = v["subtype"].as_str().unwrap_or("snapshot");
         let starts = matches!(sub, "task_started" | "snapshot");
+        // Only explicit service metadata or a known monitor launch exempts
+        // a native task. Descriptions can contain arbitrary agent prose.
+        if self.managed {
+            if v["awaited"] == true {
+                self.services.remove(id);
+            } else if matches!(v["task_type"].as_str(), Some("monitor" | "dev_server"))
+                || v["tool_use_id"]
+                    .as_str()
+                    .is_some_and(|tool| self.service_tools.contains(tool))
+            {
+                self.services.insert(id.into());
+                events.emit(Signal::Activity(
+                    "Native service · outside the review".into(),
+                ));
+                return;
+            } else if self.services.contains(id) {
+                if sub != "task_started" {
+                    return;
+                }
+                self.services.remove(id);
+            }
+        }
         let native = v["run_id"].as_str().filter(|r| !r.is_empty());
         if native.is_some_and(|run| self.retired.get(id).is_some_and(|past| past.contains(run))) {
             return;

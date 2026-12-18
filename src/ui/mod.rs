@@ -3,6 +3,7 @@ mod art;
 mod chat;
 mod chrome;
 mod palette;
+mod workflows;
 use art::{Flick, Icon};
 mod dialogs;
 #[cfg(any(windows, target_os = "macos"))]
@@ -184,6 +185,7 @@ pub struct App {
     desk: Desk,
     tx: Sender<Message>,
     rx: Receiver<Message>,
+    workflows: HashMap<usize, workflows::Board>,
     jobs: HashMap<usize, Job>,
     background_jobs: HashMap<(usize, Provider), Job>,
     setup: Setup,
@@ -224,7 +226,9 @@ impl App {
             desk.appearance.theme = 0;
         }
         let (tx, rx) = mpsc::channel();
+        let workflows = workflows::restore(&store, &desk);
         Self {
+            workflows,
             #[cfg(any(windows, target_os = "macos"))]
             dock: dock::Dock::for_session(desk.active),
             store,
@@ -870,6 +874,14 @@ impl App {
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
         }
+        ensure!(
+            enqueue
+                || !self
+                    .workflows
+                    .get(&self.desk.active)
+                    .is_some_and(workflows::Board::active),
+            "A workflow is running. Queue the prompt or wait until it finishes."
+        );
         let idle = !self.jobs.contains_key(&self.desk.active)
             && s.queue.is_empty()
             && !s.interrupted
@@ -909,7 +921,8 @@ impl App {
     }
 
     fn provider_busy(&self, p: Provider) -> bool {
-        self.all_jobs().any(|j| j.route.providers().contains(&p))
+        self.workflows.values().any(workflows::Board::busy)
+            || self.all_jobs().any(|j| j.route.providers().contains(&p))
     }
 
     fn session_jobs(&self, index: usize) -> impl Iterator<Item = &Job> {
@@ -993,6 +1006,9 @@ impl App {
             let Some(first) = s.queue.front() else {
                 continue;
             };
+            if self.workflows.get(&i).is_some_and(workflows::Board::active) {
+                continue;
+            }
             if first.order.clear {
                 if let Some(clear) = s.take_turn() {
                     s.clear_context(clear.order.route);
@@ -1151,6 +1167,7 @@ impl App {
         if !self.explorer.contains_key(&self.desk.active) {
             self.refresh(ctx, self.desk.active);
         }
+        self.pump_workflows(ctx);
         self.dispatch(ctx);
         if self.save_at.is_some_and(|t| Instant::now() >= t) {
             self.save_now();
@@ -1167,6 +1184,9 @@ impl App {
         self.frame(ctx);
         self.dialogs(ctx);
         if self.dialog == Dialog::None {
+            self.workflow_window(ctx);
+        }
+        if self.dialog == Dialog::None {
             self.annotation(ctx);
         }
         #[cfg(any(windows, target_os = "macos"))]
@@ -1179,7 +1199,8 @@ impl App {
         );
     }
     fn ready_to_exit(&self) -> bool {
-        self.jobs.is_empty()
+        !self.workflows.values().any(workflows::Board::busy)
+            && self.jobs.is_empty()
             && self.background_jobs.is_empty()
             && self.explorer.values().all(|ex| ex.saving.is_empty())
             && self.paint.busy == 0

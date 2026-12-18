@@ -156,6 +156,7 @@ impl Prepared {
                 );
             }
             turns.push(Turn {
+                managed: None,
                 provider: p,
                 exe: installation.exe.clone(),
                 profile,

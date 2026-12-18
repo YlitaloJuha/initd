@@ -358,6 +358,7 @@ fn codex_children_with_an_earlier_parent_completion() -> Result<()> {
 #[ignore = "Reads public T3 Code recordings from INITD_T3_SOURCE"]
 fn codex_recordings() -> Result<()> {
     let task = Turn {
+        managed: None,
         provider: Provider::Codex,
         exe: PathBuf::new(),
         folders: vec![],

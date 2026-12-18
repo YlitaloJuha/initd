@@ -36,6 +36,13 @@ pub(super) enum Input {
 // separate notification turn. Only the gap between the two is bounded.
 const SETTLE: Duration = Duration::from_secs(3);
 
+pub(super) fn development_server(command: &Value) -> bool {
+    matches!(
+        command.as_str(),
+        Some("npm run dev" | "pnpm dev" | "yarn dev")
+    )
+}
+
 pub(super) struct Runtime {
     #[cfg(any(windows, target_os = "macos"))]
     pub browser: Option<crate::browser_tools::Host>,

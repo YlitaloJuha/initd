@@ -101,6 +101,30 @@ Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss
 - The **thumbnail stack** follows the files in the conversation. Attach a file reference with **paperclip → Insert file path** or paste an image. Its thumbnail has a remove button in the corner and opens a viewer over the dimmed window. Choose **Annotate** there to mark it with Marker or Highlight in five colours, with Undo. Apply saves a new attachment. Discard preserves the previous one. Images you sent show as thumbnails above your message in the conversation and open in the same preview. Attachments are resized to at most 2,048 pixels on the longest side and limited to 5 MiB per PNG.
 - **Automations** saves the current text prompt, destination and options for a local time, daily or on weekdays. initd must be open. It skips busy sessions and missed times. Unrestricted access is unavailable and scheduled Duets still need review.
 
+## Local workflows
+
+Use the installed Claude Code and Codex accounts on this computer. Both clients must be available under **Providers**. Ordinary chat, **Ask Claude**, **Ask Codex** and Duet don't start a workflow. The two Ask actions still prepare editable drafts.
+
+1. Save your changes. In a single-provider chat, type a text request and leave it unsent. For example, “Fix the bounds check. Verify the zero case and run the project tests.”
+2. Open **Paperclip → Local workflow**. Pick a lead and a policy. Check each provider's model, mode, effort and Fast setting. To change one, use the normal chat controls before authorizing. The lead gets its own fresh conversation, the current request and the selected macro once.
+3. List the text files that workers may see, one relative path per line. With multiple folders use `1/src/lib.rs`, `2/tests/bounds.rs` and so on. Specify the brief, constraints and acceptance criteria. The original workspace is available to the lead under its CLI permissions. File assignments guide the lead and do not confine its tools.
+4. Set limits and select **Preview saved evidence**. Inspect the content for secrets, including deleted lines. Consent covers later saved revisions of these files. **Authorize and start** allows both providers to take additional turns within the grant. The workflow never submits your normal draft or takes a prompt from the queue.
+5. Select the workflow status above the composer or in **Agents** to inspect tasks, answer permissions, review isolated edits or stop work. The lead's final answer goes to the originating chat. An active workflow holds this chat's queue. Other chats remain usable.
+
+| Policy | What happens |
+| --- | --- |
+| Delegate | A worker investigates a focused assignment. Enable isolated copies for an implementation assignment. The lead remains responsible. |
+| Request review | A fresh reviewer assesses the saved revision after the lead's writers settle. The lead verifies the report. |
+| Council | A fresh reviewer checks each revision. Concerns go back to the lead for verification and fixes. Insufficient evidence pauses the workflow. Agreement requires a current verdict and the lead's final verification. |
+| Collaborate | The lead's provider designs a change and the other provider looks for test cases in parallel. The lead synthesizes their reports. |
+| Swarm | Start with the two complementary assignments. The lead can add scoped tasks through the local tools, including same-provider workers. Depth above one allows narrower read-only subassignments. |
+
+**Try the review in both directions.** Choose **Council**, **Claude** as lead and **Codex** as worker. Ask for the zero-case fix above, name the affected source and test files and set a brief such as “Check negative, zero and upper bounds. Cite the line and a reproducible case.” Allow five or more launches and two reviews for one fix-and-recheck round. Repeat in a separate test folder with **Codex** leading and **Claude** reviewing. The offline equivalent is `cargo test --locked adapter_round_trips_with_detached_writers_and_servers`. It uses local fixtures and never sends an account prompt.
+
+**Hand off lead** holds new launches. Wait for in-flight work, copy decisions and approvals, inspect the preview and explicitly transfer to the other provider. Recent chat is optional and stops at the last clear. The destination starts a fresh workflow thread. Ordinary conversations stay separate.
+
+**Limits and recovery.** Worker and turn limits count managed launches. The lead has its own slot. The dollar limit uses your per-turn reservation and available provider reports. It cannot cap actual charges, internal model calls or native agents. Stop revokes new launches. Saved changes remain. After interruption, examine the local journal details and files before choosing **Resume and authorize retries** or **Discard workflow**. A retry can repeat an accepted turn. A lost temporary copy cannot be recovered. The latest workflow per session is saved under `workflows/` in initd's local data folder, including briefs, selected history, reports and receipts. See [provider requirements and boundaries](docs/provider-compatibility.md#local-workflow-protocols).
+
 ## Background agents
 
 Ask Claude or Codex to run a task in the background. When the CLI reports ongoing work, initd keeps that process open after the reply. Switch sessions or keep chatting. Late answers, file changes and permission requests stay with the original session. **Needs you** marks a request waiting for an answer.

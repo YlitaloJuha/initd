@@ -84,8 +84,13 @@ pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
     })
 }
 
-fn cli(exe: &Path) -> Command {
+pub(crate) fn cli(exe: &Path) -> Command {
     let mut cmd = process::command(exe);
+    #[cfg(test)]
+    if exe == Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fixtures/workflow.py") {
+        cmd = process::command(Path::new(if cfg!(windows) { "python" } else { "python3" }));
+        cmd.arg(exe);
+    }
     // Keep CLI subscription sign-in under provider control. Never fall back
     // to metered API credentials inherited from a development shell.
     for key in [
@@ -199,6 +204,7 @@ fn run_update(installation: &Installation, located: Option<&Path>) -> Result<Str
 }
 
 pub struct Turn {
+    pub managed: Option<crate::workflow::harness::Harness>,
     pub provider: Provider,
     pub exe: PathBuf,
     pub profile: Profile,
@@ -219,7 +225,7 @@ impl Turn {
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         ensure!(
-            !self.duet || (self.resume.is_none() && !self.compact),
+            !self.duet || (self.resume.is_none() && !self.compact && self.managed.is_none()),
             "Duet requires fresh sessions"
         );
         let mut cmd = cli(&self.exe);
@@ -230,6 +236,7 @@ impl Turn {
         let runtime = {
             let mut runtime = runtime;
             if !self.duet
+                && self.managed.is_none()
                 && let Some(grant) = browser
             {
                 runtime.browser = Some(crate::browser_tools::Host::start(grant, self.provider)?);

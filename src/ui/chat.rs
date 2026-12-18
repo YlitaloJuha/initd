@@ -2,7 +2,7 @@ mod chooser;
 use super::*;
 use egui::{FontId, Response, vec2};
 
-fn provider_request(
+pub(super) fn provider_request(
     ui: &mut Ui,
     provider: Provider,
     request: &mut provider::interaction::Request,
@@ -772,6 +772,7 @@ impl App {
         }
     }
     fn composer(&mut self, ui: &mut Ui, ctx: &Context) {
+        self.workflow_bar(ui);
         let chat_size = self.desk.appearance.chat_size as f32;
         let idx = self.desk.active;
         let mut changed = false;
@@ -1002,6 +1003,16 @@ impl App {
                                 ui.close();
                             }
                             ui.separator();
+                            if s.order.route != Route::Duet
+                                && ui.button("Local workflow…").clicked()
+                            {
+                                let board = self.workflows.entry(idx).or_default();
+                                if let Route::Single(lead) = s.order.route {
+                                    board.set_lead(lead);
+                                }
+                                board.open = true;
+                                ui.close();
+                            }
                             if ui.button("Commands").clicked() {
                                 self.dialog = Dialog::Help;
                                 ui.close();

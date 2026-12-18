@@ -260,6 +260,12 @@ impl Route {
             Self::Duet => "Duet",
         }
     }
+    pub fn context_name(self) -> &'static str {
+        match self {
+            Self::Single(p) => p.name(),
+            Self::Duet => "Claude and Codex",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,7 +403,21 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
 }
+// Keep the original note format so existing transcripts get dividers too.
+const CLEAR_NOTE: &str = " context cleared. The next prompt starts a new conversation.";
+
 impl Entry {
+    pub fn cleared_route(&self) -> Option<Route> {
+        if self.author != "initd" || self.input || self.failed {
+            return None;
+        }
+        let name = self.body.strip_suffix(CLEAR_NOTE)?;
+        BOTH.into_iter()
+            .map(Route::Single)
+            .chain([Route::Duet])
+            .find(|route| name == route.context_name())
+    }
+
     pub fn output(author: impl Into<String>, body: impl Into<String>) -> Self {
         let body = body.into();
         Self {
@@ -568,14 +588,7 @@ impl Session {
         for &p in route.providers() {
             self.threads[p as usize] = Thread::default();
         }
-        let names: Vec<_> = route.providers().iter().map(|p| p.name()).collect();
-        self.note(
-            format!(
-                "{} context cleared. The next prompt starts a new conversation.",
-                names.join(" and ")
-            ),
-            false,
-        );
+        self.note(format!("{}{CLEAR_NOTE}", route.context_name()), false);
     }
 }
 

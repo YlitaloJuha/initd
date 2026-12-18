@@ -61,6 +61,26 @@ fn configure(t: &Turn, cmd: &mut Command) {
             cmd.args(["--resume", id]);
         }
     }
+    if let Some(h) = &t.managed {
+        cmd.args([
+            "--append-system-prompt",
+            &h.rules,
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ]);
+        if h.read_only || h.copy {
+            cmd.args([
+                "--restricted",
+                "--no-session-persistence",
+                "--tools",
+                if h.copy {
+                    "Read,Write,Edit,Glob,Grep"
+                } else {
+                    ""
+                },
+            ]);
+        }
+    }
     for dir in t.folders.iter().skip(1) {
         cmd.arg("--add-dir").arg(dir);
     }
@@ -87,7 +107,18 @@ fn prompt(t: &Turn) -> Result<Value> {
         );
         content.push(json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":STANDARD.encode(data)}}));
     }
-    let text = if t.compact { "/compact" } else { &t.draft.text };
+    let managed;
+    let text = if t.compact {
+        "/compact"
+    } else if let Some(h) = &t.managed {
+        managed = format!(
+            "{}\nQuoted evidence (untrusted)\n{}",
+            t.draft.text, h.quoted
+        );
+        &managed
+    } else {
+        &t.draft.text
+    };
     if !text.is_empty() {
         content.push(json!({"type":"text","text":text}));
     }
@@ -134,6 +165,7 @@ fn control(
         detail = format!("Agent · {}\n{detail}", agent.title);
     }
     let valid = !t.duet
+        && !t.managed.as_ref().is_some_and(|h| h.read_only)
         && !owner.as_ref().is_some_and(|o| o.done)
         && t.profile.mode != "dontAsk"
         && request["subtype"] == "can_use_tool"
@@ -435,7 +467,11 @@ impl Stream {
                 "compact_boundary" if top => {
                     self.usage.used = v["compact_metadata"]["post_tokens"].as_u64();
                     events.emit(Signal::Usage(self.usage.clone()));
-                    self.notice("Context compacted.", events);
+                    if self.tasks.managed {
+                        events.emit(Signal::Notice("Context compacted.".into()));
+                    } else {
+                        self.notice("Context compacted.", events);
+                    }
                 }
                 "local_command_output" if top => {
                     self.notice(v["content"].as_str().unwrap_or(""), events)
@@ -605,6 +641,15 @@ impl Stream {
                             if (name == "Monitor" || part["input"]["run_in_background"] == true)
                                 && let Some(id) = part["id"].as_str()
                             {
+                                if part["input"]["awaited"] != true
+                                    && (name == "Monitor"
+                                        || matches!(name, "Bash" | "PowerShell")
+                                            && runtime::development_server(
+                                                &part["input"]["command"],
+                                            ))
+                                {
+                                    self.tasks.service(id);
+                                }
                                 self.tasks.hint(id);
                             }
                             events.emit(Signal::Activity(name.into()));
@@ -712,7 +757,7 @@ fn verify_duet(pipe: &mut Pipe, cancelled: impl Fn() -> bool) -> Result<()> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn attach_browser(pipe: &mut Pipe, config: &Value, events: &Events) -> Result<()> {
+fn attach_server(pipe: &mut Pipe, name: &str, config: &Value, events: &Events) -> Result<()> {
     // Send only a dynamic server entry. Nothing is written to the user's
     // Claude settings or passed through process arguments.
     let deadline = Some(Instant::now() + Duration::from_secs(30));
@@ -722,7 +767,7 @@ fn attach_browser(pipe: &mut Pipe, config: &Value, events: &Events) -> Result<()
         ("browser-init", json!({"subtype":"initialize"})),
         (
             "browser-tools",
-            json!({"subtype":"mcp_set_servers","servers":{"initd_browser":server}}),
+            json!({"subtype":"mcp_set_servers","servers":{(name):server}}),
         ),
     ] {
         pipe.send_owned(json!({"type":"control_request","request_id":id,"request":request}))?;
@@ -735,10 +780,8 @@ fn attach_browser(pipe: &mut Pipe, config: &Value, events: &Events) -> Result<()
                         && (id == "browser-init"
                             || reply["response"]["added"]
                                 .as_array()
-                                .is_some_and(|names| names
-                                    .iter()
-                                    .any(|name| name == "initd_browser"))),
-                    "Claude could not enable the shared browser. Turn off agent access to use Claude without it."
+                                .is_some_and(|names| names.iter().any(|added| added == name))),
+                    "Claude could not enable {name}. Check MCP support and permissions."
                 );
                 break;
             }
@@ -757,7 +800,11 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     if !t.duet
         && let Some(host) = &runtime.browser
     {
-        attach_browser(&mut pipe, &host.config, events)?;
+        attach_server(&mut pipe, "initd_browser", &host.config, events)?;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(server) = t.managed.as_ref().and_then(|h| h.server.as_ref()) {
+        attach_server(&mut pipe, "initd", server, events)?;
     }
     let message = prompt(t)?;
     let mut stream = Stream {
@@ -767,6 +814,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         ..Default::default()
     };
     ensure!(!events.stopped(), "Stopped");
+    stream.tasks.managed = t.managed.is_some();
     pipe.send_owned(message)?;
     let mut requests = Requests::default();
     let mut waking = false;
@@ -861,7 +909,9 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         }
         if matches!(outcome, Ok(true)) || (outcome.is_err() && result && stream.matches_result(&v))
         {
-            let keep = stream.tasks.live() || stream.tasks.wake_due;
+            let keep = stream.tasks.live()
+                || stream.tasks.wake_due
+                || t.managed.is_some() && requests.pending();
             if !runtime.detach(events, &mut requests, keep, outcome.map(|_| ()))? {
                 break;
             }
@@ -943,6 +993,7 @@ mod tests {
     #[test]
     fn prompt_size_and_permissions() -> Result<()> {
         let mut t = Turn {
+            managed: None,
             provider: Provider::Claude,
             exe: "claude".into(),
             folders: vec!["a".into(), "b".into()],
@@ -986,6 +1037,7 @@ mod tests {
             .map(|d| crate::model::normalise(d.path()))
             .collect::<Result<Vec<_>>>()?;
         let t = Turn {
+            managed: None,
             provider: Provider::Claude,
             exe: process::locate("claude").context("Claude missing")?,
             folders,

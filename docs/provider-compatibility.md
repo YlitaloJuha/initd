@@ -6,6 +6,27 @@ Reviewed the Rust desktop adapters against [T3 Code at `8d0b009`](https://github
 
 The most consequential problems involved associating a result or approval with the wrong turn. A queue can silently advance when an unrelated background reply arrives, or a stale approval can appear to authorise a different file. initd now checks the identities supplied by each protocol before releasing a turn or returning a decision.
 
+## Local workflow protocols
+
+The December 18 implementation uses the [pinned T3 Code examples](https://github.com/pingdotgg/t3code/tree/c210c26b0f2f97a201f2fe3aef61865aab2bbf04) as design references for caller checks, command receipts, context delivery, waits and launch pressure. There is no T3 build or runtime dependency. The shared Rust desktop process owns scheduling, permissions, the journal and the result outbox.
+
+| Client | Local compatibility check | Managed delivery |
+| --- | --- | --- |
+| Claude Code | Windows ARM64 help for 2.1.351 listed `--append-system-prompt`, `--restricted`, `--strict-mcp-config` and `--tools`. | A fresh stream-JSON process appends one current application harness to the native preset. It receives the scoped MCP server through `mcp_set_servers`. The user assignment and quoted evidence travel in the user frame. A session ID alone never acknowledges a report. A successful matching result and settled work do. |
+| Codex | Windows ARM64 codex-cli 0.178.0 generated the experimental `v2/TurnStartParams.json` schema with typed `additionalContext`. | Each managed `turn/start` replaces a map of numbered `application` and `untrusted` entries of at most 4,000 UTF-8 bytes. The app verifies the returned sandbox and approval policy. A matching start reply with a turn ID confirms delivery. Unsupported schemas block the workflow. |
+
+Run `cargo test --locked --lib installed_workflow_protocols -- --ignored` to check CLI metadata only. It doesn't submit a prompt. The stand-ins model the provider frames and use the authenticated loopback connection. They do not prove that signed-in clients expose every tool, preserve instructions through native compaction, or behave identically on each OS.
+
+### Grants and evidence
+
+- `--initd-workflow-mcp` serves stdio JSON-RPC for a single dispatch using a separate authenticated localhost connection. The desktop binds workflow, task, attempt, run and provider. No credentials enter the prompt or journal through server configuration. Browser sharing and Duet have no workflow grant.
+- `initd_capabilities` lists the two authorized profiles and remaining limits. `initd_delegate` accepts a scoped request key, target, role, brief, paths, acceptance criteria, optional earlier sibling dependencies, mode and access. Roles are implementation, research, review, design, test and general. Access defaults to `read_only`. Explicit `copy` requires user consent. Arbitrary settings and broader permissions fail.
+- `initd_status` inspects children and authorized history references. `initd_send` follows up on a settled managed assignment using its prior report and a new attempt. Reviews always start fresh. Native corrections stay with the native parent. `initd_wait` observes a condition for at most five seconds. Approval or timeout releases the wait. Reports use the durable asynchronous route. `initd_complete` submits evidence. `initd_cancel` stops a child and its dependent subtree.
+- A native foreground reply alone cannot release a review. Native status, command completion and approval signals come from the owning adapter. Ambient monitors and recognized development servers are exempt. Unknown or missing terminal status can block completion. Native Stop depends on a current provider-reported target.
+- Saved evidence covers 1–32 explicit regular UTF-8 paths, up to 128 KiB per file and per packet. It includes SHA-256 hashes, Git HEAD-to-disk diffs, tracked deletions and untracked files. Unchanged text is included for context. Duet exclusions and additional credential checks apply. Detection is heuristic. Review the preview and avoid secret-bearing paths. Unsaved initd buffers block launches. External editor buffers are invisible.
+- Reviewers have no workflow grant. Claude uses restricted mode and an empty tool list. Codex uses a fresh ephemeral thread in an empty directory, read-only sandbox, no network, disabled shell and agent features and configured MCP servers turned off. This relies on the CLI enforcing its sandbox. Isolated writers use scoped Duet copies. Applying a copy requires user selection, path validation and a fresh baseline check.
+- Each launch reserves estimated spend before dispatch. Provider pressure reduces that provider's worker slots for 30 seconds. Successful launches restore capacity one slot at a time. Rate errors never trigger automatic paid retries. Uncertain local calls remain paused. Recovery checks the journal and local revisions, without querying private provider history. Explicit retries use fresh attempts. Native timers, internal retries and actual subscription charges remain provider-controlled.
+
 ## What changed
 
 | Case in T3 | Behaviour in initd |

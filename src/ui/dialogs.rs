@@ -174,6 +174,17 @@ impl App {
                 }
             }
             Dialog::Closing => {
+                if self.workflows.values().any(workflows::Board::busy)
+                    && ui.button("Stop active workflows").clicked()
+                {
+                    for board in self.workflows.values_mut() {
+                        if let Some(c) = &mut board.controller
+                            && c.busy()
+                        {
+                            let _ = c.stop(0);
+                        }
+                    }
+                }
                 if !self.jobs.is_empty() {
                     ui.label("Stop running sessions or finish reviewing Duet before closing.");
                 }

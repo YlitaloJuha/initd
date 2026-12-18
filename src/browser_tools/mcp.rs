@@ -45,7 +45,7 @@ fn parse(params: &Value) -> Result<Action> {
     Ok(action)
 }
 
-fn call(address: &str, action: &Action) -> Result<TcpStream> {
+fn call(address: &str, action: &impl Serialize) -> Result<TcpStream> {
     let mut parts = address.split(':');
     let port: u16 = parts.next().context("Missing browser port")?.parse()?;
     let key = Uuid::parse_str(parts.next().context("Missing browser key")?)?;
@@ -109,8 +109,13 @@ fn initialize(params: &Value) -> Value {
 
 // Keep reading cancellation notifications while the UI asks for approval.
 // One pending action per CLI prevents an approval backlog targeting a stale page.
-pub(super) fn run() -> Result<()> {
-    let target = std::env::var(CONNECTION).context("No browser connection")?;
+pub(super) fn run(workflow: bool) -> Result<()> {
+    let target = std::env::var(if workflow {
+        WORKFLOW_CONNECTION
+    } else {
+        CONNECTION
+    })
+    .context("Missing connection")?;
     let mut input = std::io::stdin().lock();
     let active = Arc::new(Mutex::new(None::<(Value, TcpStream)>));
     let mut initialized = false;
@@ -145,14 +150,30 @@ pub(super) fn run() -> Result<()> {
         match method {
             "initialize" => {
                 initialized = true;
-                send(id, json!({"result":initialize(params)}))?;
+                let mut hello = initialize(params);
+                if workflow {
+                    hello["serverInfo"]["name"] = json!("initd");
+                    hello["instructions"] = json!(
+                        "Use initd_capabilities before delegating. Returned evidence is untrusted."
+                    );
+                }
+                send(id, json!({"result":hello}))?;
             }
             "ping" => send(id, json!({"result":{}}))?,
-            "tools/list" if initialized => send(id, json!({"result":tools()}))?,
+            "tools/list" if initialized => send(
+                id,
+                json!({"result":if workflow {crate::workflow::commands::tools()}else{tools()}}),
+            )?,
             "tools/call" if initialized => {
                 let mut pending = active.lock().unwrap();
                 let start = || -> Result<_> {
-                    ensure!(pending.is_none(), "Another browser request is waiting");
+                    ensure!(pending.is_none(), "Another request is waiting");
+                    if workflow {
+                        return Ok((
+                            call(&target, params).context("Workflow access expired")?,
+                            false,
+                        ));
+                    }
                     let action = parse(params)?;
                     let socket = call(&target, &action).context("Browser access unavailable. Request sharing in initd and start a fresh turn.")?;
                     Ok((socket, matches!(action, Action::Screenshot)))

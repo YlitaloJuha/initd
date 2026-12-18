@@ -13,6 +13,7 @@ mod ui;
 mod usage;
 #[cfg(windows)]
 mod windows_renderer;
+mod workflow;
 mod workspace;
 
 pub fn run() -> eframe::Result {

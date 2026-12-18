@@ -4,7 +4,40 @@ impl App {
     pub(super) fn agents(&mut self, ui: &mut Ui, index: usize) -> Option<usize> {
         let mut switch = None;
         let mut notice = None;
-        if self.jobs.is_empty() && self.background_jobs.is_empty() {
+        let mut managed = false;
+        for (&i, board) in &mut self.workflows {
+            if let Some(c) = &board.controller {
+                managed = true;
+                let lead = &c.flow.tasks[0];
+                if ui
+                    .button(format!(
+                        "{} · {} lead · {:?}",
+                        self.desk.sessions[i].name(),
+                        lead.owner.name(),
+                        lead.state
+                    ))
+                    .clicked()
+                {
+                    switch = Some(i);
+                    board.open = true;
+                }
+                for t in &c.flow.tasks {
+                    ui.label(label(format!(
+                        "{}Managed · {} · {:?} · {:?} · {} approvals",
+                        "  ".repeat(t.depth),
+                        t.owner.name(),
+                        t.role,
+                        t.state,
+                        t.approvals
+                    )));
+                    for (name, status) in t.native.values() {
+                        ui.label(label(format!("  Native · {name} · {status}")));
+                    }
+                }
+                ui.separator();
+            }
+        }
+        if !managed && self.jobs.is_empty() && self.background_jobs.is_empty() {
             ui.label(label("No active agents."));
         }
         let mut sessions = self

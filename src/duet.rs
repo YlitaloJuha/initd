@@ -52,7 +52,7 @@ pub struct Compared {
     pub same: bool,
 }
 
-fn link(md: &fs::Metadata) -> bool {
+pub(crate) fn link(md: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -88,7 +88,7 @@ fn stamp(path: &Path) -> Result<Stamp> {
         mode: mode(&md),
     })
 }
-fn allowed(path: &Path) -> bool {
+pub(crate) fn allowed(path: &Path) -> bool {
     path.components().all(|c| {
         let Component::Normal(n) = c else {
             return false;
@@ -107,12 +107,20 @@ fn generated(name: &str) -> bool {
         "target" | "node_modules" | ".venv" | ".cache" | "DerivedData" | ".DS_Store"
     )
 }
-fn excluded(name: &str) -> bool {
+pub(crate) fn excluded(name: &str) -> bool {
     generated(name) || name.to_ascii_lowercase().starts_with(".env.") || !allowed(Path::new(name))
 }
 
 impl Copies {
     pub fn create(originals: &[PathBuf], cancelled: impl Fn() -> bool) -> Result<Self> {
+        Self::scoped(originals, None, cancelled)
+    }
+
+    pub(crate) fn scoped(
+        originals: &[PathBuf],
+        paths: Option<&[PathBuf]>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
         let originals = crate::model::folders(originals)?;
         let temp = tempfile::Builder::new().prefix("initd-duet-").tempdir()?;
         let root = normalise(temp.path())?;
@@ -150,13 +158,20 @@ impl Copies {
             for d in dirs {
                 fs::create_dir_all(d)?;
             }
+            let include = paths.map(<[PathBuf]>::to_vec);
             let scan = ignore::WalkBuilder::new(src)
                 .hidden(false)
                 .parents(false)
                 .git_global(false)
                 .git_exclude(true)
                 .require_git(false)
-                .filter_entry(|e| e.depth() == 0 || !excluded(&e.file_name().to_string_lossy()))
+                .filter_entry(move |e| {
+                    e.depth() == 0
+                        || (!excluded(&e.file_name().to_string_lossy())
+                            && include.as_ref().is_none_or(|paths| {
+                                paths.iter().any(|path| path.starts_with(e.path()))
+                            }))
+                })
                 .build();
             for entry in scan {
                 ensure!(!cancelled(), "Stopped");
@@ -400,6 +415,12 @@ impl Review {
                 })
                 .is_ok()
         })
+    }
+
+    pub(crate) fn within(&self, p: Provider, paths: &[PathBuf]) -> bool {
+        self.changes[p as usize]
+            .iter()
+            .all(|c| paths.contains(&self.copies.originals[c.key.0].join(&c.key.1)))
     }
 
     pub fn output_paths(&self, p: Provider) -> Vec<PathBuf> {

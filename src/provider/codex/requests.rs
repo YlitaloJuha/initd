@@ -224,6 +224,7 @@ mod tests {
     #[test]
     fn unavailable_confirmation_interfaces_do_not_become_generic_approvals() -> Result<()> {
         let task = Turn {
+            managed: None,
             provider: Provider::Codex,
             exe: PathBuf::new(),
             profile: Profile::new(Provider::Codex),
