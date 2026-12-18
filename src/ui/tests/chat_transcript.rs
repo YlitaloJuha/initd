@@ -197,6 +197,172 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
     Ok(())
 }
 
+fn text_rect(out: &egui::FullOutput, part: &str) -> (egui::Rect, String) {
+    out.shapes
+        .iter()
+        .rev()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(part) => Some((
+                egui::Rect::from_min_size(t.pos, t.galley.size()),
+                t.galley.text().to_owned(),
+            )),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing text {part}"))
+}
+
+fn copied(out: &egui::FullOutput) -> bool {
+    out.platform_output
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
+}
+
+// Drag from one point to another like a mouse selecting text.
+fn select(
+    app: &mut App,
+    ctx: &Context,
+    size: [u32; 2],
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> egui::FullOutput {
+    let t = ctx.input(|i| i.time);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let steps = [
+        vec![egui::Event::PointerMoved(from)],
+        vec![button(from, true)],
+        vec![egui::Event::PointerMoved(from.lerp(to, 0.5))],
+        vec![egui::Event::PointerMoved(to)],
+        vec![button(to, false)],
+        vec![],
+    ];
+    let mut last = None;
+    for (n, events) in steps.into_iter().enumerate() {
+        let out = frame(app, ctx, size, t + 0.05 * (n + 1) as f64, events);
+        assert!(!copied(&out), "selecting never writes the clipboard");
+        last = Some(out);
+    }
+    last.unwrap()
+}
+
+fn set_caret(ctx: &Context, at: usize) {
+    let prompt = egui::Id::new(("prompt", 0usize));
+    let mut state = TextEdit::load_state(ctx, prompt).unwrap();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(at),
+        )));
+    state.store(ctx, prompt);
+}
+
+#[test]
+fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    example(&mut app, dir.path());
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Quote")),
+        "no Quote control without a selection"
+    );
+
+    // A Codex reply, quoted with the Quote control by the selection.
+    let (rect, codex) = text_rect(&out, "Every order pays");
+    let out = select(
+        &mut app,
+        &ctx,
+        size,
+        rect.left_top() + egui::vec2(0.5, 4.),
+        rect.right_bottom() - egui::vec2(0.5, 4.),
+    );
+    let pill = label_pos(&out, "Quote");
+    assert!(
+        pill.y > rect.bottom(),
+        "the control sits below the selection"
+    );
+    let out = click(&mut app, &ctx, size, pill);
+    assert!(!copied(&out));
+    assert_eq!(app.desk.session().draft.text, format!("> {codex}\n\n"));
+    let t = ctx.input(|i| i.time);
+    let out = frame(
+        &mut app,
+        &ctx,
+        size,
+        t + 0.1,
+        vec![egui::Event::Text("Agreed".into())],
+    );
+    let codex_quote = format!("> {codex}\n\n");
+    assert_eq!(
+        app.desk.session().draft.text,
+        format!("{codex_quote}Agreed"),
+        "the caret waits after the quote"
+    );
+
+    // A Claude reply across several blocks, quoted with the shortcut at
+    // the caret in the existing draft.
+    set_caret(&ctx, codex_quote.chars().count());
+    let (first, _) = text_rect(&out, "Shipping is now free");
+    let (last, _) = text_rect(&out, "€50.00 ships free.");
+    select(
+        &mut app,
+        &ctx,
+        size,
+        first.left_top() + egui::vec2(0.5, 4.),
+        last.right_bottom() - egui::vec2(0.5, 4.),
+    );
+    let t = ctx.input(|i| i.time);
+    let shortcut = egui::Event::Key {
+        key: Key::R,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            shift: true,
+            ..command()
+        },
+    };
+    let out = frame(&mut app, &ctx, size, t + 0.1, vec![shortcut]);
+    assert!(!copied(&out));
+    render(&mut app, &ctx, size, t + 0.2);
+    let draft = app.desk.session().draft.text.clone();
+    let claude = draft
+        .strip_prefix(&codex_quote)
+        .and_then(|rest| rest.strip_suffix("\n\nAgreed"))
+        .unwrap_or_else(|| panic!("draft kept around the quote: {draft:?}"));
+    assert!(claude.starts_with("> Shipping is now free"), "{claude:?}");
+    assert!(claude.contains("FREE_SHIPPING_FROM") && claude.ends_with("€50.00 ships free."));
+    assert!(
+        claude.lines().all(|line| line.starts_with('>')),
+        "{claude:?}"
+    );
+
+    // The user's own prompt, quoted into an empty draft.
+    app.desk.session_mut().draft.text.clear();
+    let out = render(&mut app, &ctx, size, t + 0.3);
+    let (rect, prompt) = text_rect(&out, "Make shipping free");
+    let out = select(
+        &mut app,
+        &ctx,
+        size,
+        rect.left_top() + egui::vec2(0.5, 4.),
+        rect.right_bottom() - egui::vec2(0.5, 4.),
+    );
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    assert_eq!(app.desk.session().draft.text, format!("> {prompt}\n\n"));
+    assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
 #[test]
 fn expanded_activity_stays_in_view_below_a_long_streaming_reply() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
