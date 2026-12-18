@@ -35,8 +35,6 @@ enum OneShotRunner {
         failedAt[key].map { Date().timeIntervalSince($0) < backOff } ?? false
     }
 
-    static func markFailed(_ key: String) { failedAt[key] = Date() }
-
     // MARK: The process
 
     /// An empty folder of its own, so nothing in the working folder can reach the call.

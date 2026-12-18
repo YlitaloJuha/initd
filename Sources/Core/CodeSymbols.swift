@@ -180,7 +180,6 @@ private enum Words {
     static let def = PackedWord("def"), struct_ = PackedWord("struct"), funcWord = PackedWord("func"), fn = PackedWord("fn")
     static let trait = PackedWord("trait"), impl = PackedWord("impl"), mod = PackedWord("mod"), union = PackedWord("union"), staticWord = PackedWord("static")
     static let macroRules = PackedWord("macro_rules"), forWord = PackedWord("for"), mutWord = PackedWord("mut"), pubWord = PackedWord("pub")
-    static let whereWord = PackedWord("where")
 }
 
 // MARK: - The scanner

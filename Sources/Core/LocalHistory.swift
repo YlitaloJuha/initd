@@ -504,8 +504,6 @@ final class LocalHistoryStore {
         return Self.unpack(packed)
     }
 
-    func hasBlob(_ hash: String) -> Bool { FileManager.default.fileExists(atPath: blobURL(hash).path) }
-
     /// LZFSE when that is smaller, the bytes as they are when not (tiny files); one byte says which.
     static func pack(_ data: Data) -> Data {
         if !data.isEmpty, let compressed = try? (data as NSData).compressed(using: .lzfse) as Data, compressed.count < data.count {

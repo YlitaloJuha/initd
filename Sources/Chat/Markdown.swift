@@ -65,9 +65,6 @@ enum ChatStyle {
 
     // MARK: Rendering
 
-    /// Fence info given to code blocks that name no language, so every block has a caption line for its Copy action.
-    private static let plainFence = "initd-plain"
-
     /// The style for replies: the reader's, with headings sized for a conversation rather than a document.
     @MainActor
     static var markdownStyle: ReaderMarkdownStyle {

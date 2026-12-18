@@ -20,12 +20,6 @@ final class HealthStore: ObservableObject {
     /// Repo -> where a secret may be committed (`tools/upload.py:3`). The only health state shown outside Health.
     @Published private(set) var alarms: [Repo.ID: String] = [:]
     @Published private(set) var hidden: HealthHidden
-    /// The repo whose health is in front.
-    @Published var shownRepoID: Repo.ID?
-    /// Check ids whose "Why?" is open in the health view.
-    @Published var openWhy: Set<String> = []
-    /// Groups whose passing checks are listed.
-    @Published var expandedPassing: Set<String> = []
 
     private var secretsQueue: [Repo] = []
     private var scanningSecrets = false

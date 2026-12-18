@@ -501,9 +501,6 @@ final class ComposerView: NSView, NSTextViewDelegate {
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: done) } else { done(panel.runModal()) }
     }
-
-    /// True while the command list is showing (for tests and launch actions).
-    var isCompleting: Bool { !commandList.isHidden }
 }
 
 final class ComposerTextView: NSTextView {

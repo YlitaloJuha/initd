@@ -238,7 +238,6 @@ struct FindResults: Equatable {
     var limited = false
 
     var isEmpty: Bool { files.isEmpty }
-    var hitCount: Int { files.reduce(0) { $0 + $1.hits.count } }
     var matchCount: Int { files.reduce(0) { $0 + $1.matchCount } }
 
     mutating func add(_ hits: [FindHit]) {

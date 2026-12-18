@@ -348,8 +348,6 @@ enum RenameJudge {
         let items: [Item]
         /// Places that did not fit in the call: Claude does not judge them.
         let left: Int
-
-        var judged: Set<String> { Set(items.flatMap { $0.places.map(\.id) }) }
     }
 
     /// The call for `files` (every file with places, as `RenamePlaces.grouped` orders them); `lines` holds each

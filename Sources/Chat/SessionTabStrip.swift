@@ -68,9 +68,8 @@ final class SessionTabStrip: NSView {
         refit()
     }
 
-    /// The tabs on the strip, left to right; the others (`overflow`) are only in the ⋯ menu, for want of room.
+    /// The tabs on the strip, left to right; the others are only in the ⋯ menu, for want of room.
     private(set) var shown: [String] = []
-    var overflow: [String] { tabs.map(\.id).filter { !shown.contains($0) } }
     /// The room the tabs were fitted to; they are fitted again when it changes.
     private var fittedRoom: CGFloat = -1
 
@@ -133,9 +132,9 @@ final class SessionTabStrip: NSView {
     @objc private func morePressed() { onMore?(more) }
 }
 
-/// A session's state in the 16 pt box of a tab's icon, the marks `StatusDot` draws: an arc that turns while Claude
-/// works, the accent (pulsing) while it needs you, a dot in the text colour for a result you have not read yet, and
-/// one in `removed` for a turn that failed. Nothing while quiet. Reduce Motion stills them.
+/// A session's state in the 16 pt box of a tab's icon: an arc that turns while Claude works, the accent (pulsing)
+/// while it needs you, a dot in the text colour for a result you have not read yet, and one in `removed` for a turn
+/// that failed. Nothing while quiet. Reduce Motion stills them.
 final class SessionStateMark: NSView {
     var state: Glim.State = .quiet { didSet { if state != oldValue { restyle() } } }
     private let shape = CAShapeLayer()
@@ -193,7 +192,7 @@ final class SessionStateMark: NSView {
         animate("spin", spins) {
             let turn = CABasicAnimation(keyPath: "transform.rotation.z")
             turn.fromValue = 0
-            turn.toValue = -2 * Double.pi // clockwise, as `StatusDot` turns
+            turn.toValue = -2 * Double.pi // clockwise, as a spinner turns
             turn.duration = Motion.spin
             return turn
         }

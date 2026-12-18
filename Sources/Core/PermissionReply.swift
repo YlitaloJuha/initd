@@ -27,8 +27,6 @@ enum PermissionReply: Equatable {
             "response": .object(["subtype": .string("success"), "request_id": .string(requestID), "response": decision]),
         ])
     }
-
-    var isAllow: Bool { if case .allow = self { return true } else { return false } }
 }
 
 /// The messages initd sends back to Claude when the user says no, in one place so tests can pin them.

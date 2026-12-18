@@ -1,47 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// One line of what something needs, with the command to copy and "Check again". Muted, never red: a missing
-/// tool is a fact to act on, not an error. Used for the requirements on first launch, the GitHub CLI wherever pull
-/// requests would show, and Claude Code in the empty conversation.
-struct RequirementRow: View {
-    let tool: Requirements.Tool
-    let state: Requirements.State
-    /// Show "Check again" beside the command (a list shows it once instead).
-    var checkAgain: (() -> Void)?
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Metric.iconGap) {
-            glyph.frame(width: IconSize.box)
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(Requirements.line(tool, state))
-                    .textStyle(TextStyle.body)
-                    .foregroundStyle(state.isReady ? Color.themeText : Color.themeMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                if let command = Requirements.command(tool, state) {
-                    HStack(spacing: Space.m) {
-                        CopyCommandButton(command: command)
-                        if let checkAgain { CheckAgainButton(action: checkAgain) }
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    @ViewBuilder private var glyph: some View {
-        switch state {
-        case .checking: ProgressView().controlSize(.mini)
-        case .ready, .unclear:
-            Image(systemName: "checkmark").font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeAdded).accessibilityLabel("Ready")
-        case .missing, .signedOut:
-            Image(systemName: "circle").font(.system(size: IconSize.glyph)).foregroundStyle(Color.themeMuted).accessibilityLabel("Needs setting up")
-        }
-    }
-}
-
 /// "Copy commands": puts the command on the clipboard, so it can be pasted into Terminal.
 struct CopyCommandButton: View {
     let command: String

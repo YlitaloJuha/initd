@@ -54,12 +54,6 @@ final class BranchController: NSObject, NSMenuDelegate {
         reload()
     }
 
-    /// Call after leaving a read-only branch by other means.
-    func clearViewing() {
-        viewing = nil
-        updateTitle()
-    }
-
     private func updateTitle() {
         onChange?()
     }
@@ -99,7 +93,7 @@ final class BranchController: NSObject, NSMenuDelegate {
     }
 
     static func load(_ repo: Repo) async -> ([Branch], [Branch]) {
-        // The full SHA: a short one can become ambiguous, and summaries are looked up by what the branch holds.
+        // The full SHA: a short one can become ambiguous.
         let format = ["%(refname)", "%(authorname)", "%(authoremail:trim)", "%(committerdate:relative)", "%(subject)", "%(objectname)", "%(HEAD)"].joined(separator: "%09")
         async let refsResult = Shell.run("git", ["for-each-ref", "--sort=-committerdate", "--format=\(format)", "refs/heads", "refs/remotes"], in: repo.url)
         async let emailResult = Shell.run("git", ["config", "user.email"], in: repo.url)
@@ -197,61 +191,7 @@ final class BranchController: NSObject, NSMenuDelegate {
         onViewReadOnly?(branch)
     }
 
-    // MARK: Summaries
-
-    /// Each branch's data for the model, by repo, branch, branch SHA and base SHA. The data follows from those
-    /// alone, so git is asked for it once per launch.
-    private static var items: [String: ItemsJob.Item] = [:]
-
-    /// Written summaries of colleagues' branches, by ref. A branch whose data was summarised before is answered from
-    /// the cache; the rest (up to eight) share one model call. An answer only ever goes to the branch it names exactly.
-    static func summarise(_ branches: [Branch], in repo: Repo) async -> [String: String] {
-        guard !branches.isEmpty else { return [:] }
-        let base = await baseBranch(of: repo)
-        let baseSHA = await Shell.run("git", ["rev-parse", "--verify", "--quiet", base + "^{commit}"], in: repo.url)
-            .output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !baseSHA.isEmpty else { return [:] }
-
-        let job = BranchSummaries.job
-        var found: [String: String] = [:]
-        var missing: [(ref: String, item: ItemsJob.Item, key: String)] = []
-        for branch in branches {
-            guard let item = await item(for: branch, base: baseSHA, in: repo) else { continue }
-            let key = job.key(item)
-            if let text = OneShotCache.shared.value(for: key) {
-                found[branch.ref] = text
-            } else if !OneShotRunner.recentlyFailed(key) {
-                missing.append((branch.ref, item, key))
-            }
-        }
-        let batch = Array(missing.prefix(8))
-        guard !batch.isEmpty, case .success(let reply) = await OneShotRunner.run(job.request(batch.map(\.item))) else { return found }
-
-        let answers = job.answers(reply.object, for: batch.map(\.item))
-        let share = reply.costUSD.map { $0 / Double(batch.count) }
-        for entry in batch {
-            if let text = answers[entry.item.name] {
-                OneShotCache.shared.set(text, for: entry.key, job: job.job, model: reply.model, costUSD: share)
-                found[entry.ref] = text
-            } else {
-                OneShotRunner.markFailed(entry.key) // left out of the answer: not asked for again straight away
-            }
-        }
-        return found
-    }
-
-    private static func item(for branch: Branch, base: String, in repo: Repo) async -> ItemsJob.Item? {
-        let memo = [repo.id, branch.name, branch.sha, base].joined(separator: "\u{1F}")
-        if let item = items[memo] { return item }
-        // By SHA, not by name: the data must be exactly what the memo says it is.
-        let log = await Shell.run("git", ["log", "--format=%s", "-n", "12", "\(base)..\(branch.sha)"], in: repo.url)
-        let stat = await Shell.run("git", ["diff", "--stat", "\(base)...\(branch.sha)"], in: repo.url)
-        guard log.ok, stat.ok else { return nil }
-        let files = stat.output.split(separator: "\n").suffix(12).joined(separator: "\n")
-        let item = BranchSummaries.item(name: branch.name, commits: log.output, files: files)
-        items[memo] = item
-        return item
-    }
+    // MARK: Base branch
 
     static func baseBranch(of repo: Repo) async -> String {
         let head = await Shell.run("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], in: repo.url)

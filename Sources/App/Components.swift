@@ -104,7 +104,7 @@ struct ClaudeMark: View {
     }
 }
 
-// MARK: - Badges, dots and keycaps
+// MARK: - Badges and keycaps
 
 /// A count in a capsule: changes, pins, things that need you. Hidden at zero.
 /// `neutral` (grey) for plain counts; `attention` (accent) only for counts of things that need you.
@@ -124,45 +124,6 @@ struct CountBadge: View {
                 .frame(minWidth: Metric.badge, minHeight: Metric.badge, maxHeight: Metric.badge)
                 .background(Capsule().fill(tone == .attention ? Color.themeAccent : .themeBadge))
                 .fixedSize()
-        }
-    }
-}
-
-/// Claude's state on a row. `waiting` (needs you) is always the heaviest mark: a filled accent dot that pulses.
-/// `working` is a quiet turning arc; `review` a small dot in `text`. With Reduce Motion nothing moves.
-/// Keep at most one looping mark in view: show `working` only where the work is.
-struct StatusDot: View {
-    enum State { case working, waiting, review }
-
-    let state: State
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @SwiftUI.State private var looping = false
-
-    var body: some View {
-        mark
-            .frame(width: IconSize.stateDot, height: IconSize.stateDot)
-            .onAppear { looping = true }
-            .accessibilityElement()
-            .accessibilityLabel(state == .waiting ? "Waiting for you" : state == .working ? "Working" : "Ready for review")
-    }
-
-    @ViewBuilder private var mark: some View {
-        switch state {
-        case .waiting:
-            Circle()
-                .fill(Color.themeAccent)
-                .opacity(looping && !reduceMotion ? Motion.pulseLow : 1)
-                .animation(reduceMotion ? nil : .token(Motion.easeInOut, Motion.pulse / 2).repeatForever(autoreverses: true), value: looping)
-        case .working where reduceMotion:
-            Circle().fill(Color.themeMuted).frame(width: IconSize.dot, height: IconSize.dot)
-        case .working:
-            Circle()
-                .trim(from: 0, to: 0.7)
-                .stroke(Color.themeMuted, style: StrokeStyle(lineWidth: Stroke.ring, lineCap: .round))
-                .rotationEffect(.degrees(looping ? 360 : 0))
-                .animation(.linear(duration: Motion.spin).repeatForever(autoreverses: false), value: looping)
-        case .review:
-            Circle().fill(Color.themeText).frame(width: IconSize.dot, height: IconSize.dot)
         }
     }
 }

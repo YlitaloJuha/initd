@@ -71,9 +71,6 @@ enum Swatch {
     static let inputBorder = Hex(dark: 0x303030, light: 0xCECECE)
     /// The outline of a field while you type in it.
     static let inputBorderFocused = Hex(dark: 0x346BF1, light: 0x8A8A8A)
-    /// The frame's one colour detail: a soft mint glow from its top-left corner, behind the toolbar and the left strip,
-    /// as JetBrains tints its toolbar with a project colour. Green-cyan, far from the blue accent; only ever a glow.
-    static let mint = Hex(dark: 0x3FD9AE, light: 0x2FBF95)
     /// The glass edge round each island, as JetBrains' islands have: a hairline lit from above, lighter at the top and
     /// fading towards the frame at the bottom. Solid colours, no translucency.
     static let edgeTop = Hex(dark: 0x202020, light: 0xFFFFFF)
@@ -154,12 +151,6 @@ enum Swatch {
     static let iconSlate = Hex(dark: 0x8DA3B0, light: 0x56707E)
     /// Folders and files of unknown type.
     static let iconNeutral = Hex(dark: 0x8C8C8C, light: 0x6E6E6E)
-}
-
-/// Diff line bands are a status colour at this alpha over `background`.
-enum DiffAlpha {
-    static let dark: Double = 0.13
-    static let light: Double = 0.10
 }
 
 /// Saved transcripts (RTF) keep only the plain colour that was showing when they were written.

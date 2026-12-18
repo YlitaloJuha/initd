@@ -451,8 +451,6 @@ final class PaletteController: NSObject, NSTextFieldDelegate, NSTableViewDataSou
         return row
     }
 
-    private var firstSelectable: Int? { lines.firstIndex { selectableID($0) != nil } }
-
     private func selectableID(_ line: Line) -> String? {
         guard case .row(let row) = line, row.item.enabled else { return nil }
         return row.item.id

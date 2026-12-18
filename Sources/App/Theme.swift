@@ -22,7 +22,7 @@ enum Theme {
 
     // Lines. With Increase Contrast on, borders take the field-outline value.
     static let border = color(Swatch.border, increasedContrast: Swatch.inputBorder)
-    /// The toolbar's search field at rest: a faint see-through hairline over the frosted frame, a touch lighter than
+    /// The toolbar's search field at rest: a faint see-through hairline over the frame, a touch lighter than
     /// what is under it (darker in light), so it reads as an edge, never as a dark line. The field outline with
     /// Increase Contrast.
     static let quietBorder = NSColor(name: nil) { appearance in
@@ -32,14 +32,6 @@ enum Theme {
     }
     static let inputBorder = color(Swatch.inputBorder)
     static let inputBorderFocused = color(Swatch.inputBorderFocused)
-    static let mint = color(Swatch.mint)
-    /// The frame as frosted glass: the frame colour, a little see-through over the window's blur of what lies behind
-    /// it, as the JetBrains IDEs' window frame is. Solid with Reduce Transparency or Increase Contrast.
-    static let frameGlass = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let solid = DisplayOptions.shared.increaseContrast(appearance) || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        return srgb(Swatch.frame.value(dark: dark)).withAlphaComponent(solid ? 1 : dark ? Opacity.frameGlassDark : Opacity.frameGlassLight)
-    }
     // With Increase Contrast the glass edges become one solid outline.
     static let edgeTop = color(Swatch.edgeTop, increasedContrast: Swatch.inputBorderFocused)
     static let edgeBottom = color(Swatch.edgeBottom, increasedContrast: Swatch.inputBorderFocused)
@@ -322,19 +314,15 @@ enum Settings {
     static let ownPrompts = "ownPermissionPrompts"
 }
 
-/// Every `Theme` colour for SwiftUI: `Theme.<name>` is `Color.theme<Name>`. What each is for is documented in `Swatch`.
+/// The `Theme` colours SwiftUI views use: `Theme.<name>` is `Color.theme<Name>`. Add another the same way when a view
+/// needs it. What each is for is documented in `Swatch`.
 extension Color {
     static let themeBackground = Color(nsColor: Theme.background)
     static let themeSide = Color(nsColor: Theme.side)
-    static let themeFrame = Color(nsColor: Theme.frame)
     static let themeRaised = Color(nsColor: Theme.raised)
     static let themeControl = Color(nsColor: Theme.control)
-    static let themeControlHover = Color(nsColor: Theme.controlHover)
     static let themeHover = Color(nsColor: Theme.hover)
     static let themeSelection = Color(nsColor: Theme.selection)
-    static let themePromptFill = Color(nsColor: Theme.promptFill)
-    static let themeCodeBackground = Color(nsColor: Theme.codeBackground)
-    static let themeAccentWash = Color(nsColor: Theme.accentWash)
     static let themeTextSelection = Color(nsColor: Theme.textSelection)
 
     static let themeBorder = Color(nsColor: Theme.border)
@@ -344,10 +332,7 @@ extension Color {
     /// The floating panels' glass edge, top to bottom.
     static let themeRaisedEdge = LinearGradient(colors: [Color(nsColor: Theme.raisedEdgeTop), Color(nsColor: Theme.raisedEdgeBottom)],
                                                 startPoint: .top, endPoint: .bottom)
-    static let themeAccentBorder = Color(nsColor: Theme.accentBorder)
     static let themeFocusRing = Color(nsColor: Theme.focusRing)
-    static let themeIndentGuide = Color(nsColor: Theme.indentGuide)
-    static let themeQuoteBar = Color(nsColor: Theme.quoteBar)
 
     static let themeText = Color(nsColor: Theme.text)
     static let themeStrong = Color(nsColor: Theme.strong)
@@ -358,8 +343,6 @@ extension Color {
 
     /// Claude and things that need you, nothing else. Never as a `.tint`.
     static let themeAccent = Color(nsColor: Theme.accent)
-    static let themeAccentHover = Color(nsColor: Theme.accentHover)
-    static let themeAccentPressed = Color(nsColor: Theme.accentPressed)
 
     static let themeAdded = Color(nsColor: Theme.added)
     static let themeModified = Color(nsColor: Theme.modified)
@@ -367,15 +350,7 @@ extension Color {
     static let themeBadge = Color(nsColor: Theme.badge)
     static let themeOnBadge = Color(nsColor: Theme.onBadge)
 
-    static let themeIconBlue = Color(nsColor: Theme.iconBlue)
-    static let themeIconYellow = Color(nsColor: Theme.iconYellow)
-    static let themeIconAmber = Color(nsColor: Theme.iconAmber)
     static let themeIconPurple = Color(nsColor: Theme.iconPurple)
-    static let themeIconRed = Color(nsColor: Theme.iconRed)
-    static let themeIconGreen = Color(nsColor: Theme.iconGreen)
-    static let themeIconPink = Color(nsColor: Theme.iconPink)
-    static let themeIconSlate = Color(nsColor: Theme.iconSlate)
-    static let themeIconNeutral = Color(nsColor: Theme.iconNeutral)
 }
 
 /// A flat one-pixel rule in the theme's border colour.

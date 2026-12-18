@@ -154,26 +154,6 @@ extension ReaderViewController {
         reloadActive()
     }
 
-    /// Asks for the story of the review in front. When it comes, the review is shown by purpose if the reader is
-    /// still at its top; further down, the page stays as it is and "By purpose" waits in the head.
-    private func tellStory(_ request: OneShotRequest, hunks: [StoryHunk], tab: String) {
-        Task { @MainActor in
-            guard case .success(let reply) = await OneShotRunner.run(request) else {
-                if self.loaded?.id == tab { self.reloadActive() } // drops "Grouping…" now that the try failed
-                return
-            }
-            guard let story = ReviewStories.story(reply.object, hunks: hunks), let text = ReviewStories.encode(story) else {
-                OneShotRunner.markFailed(request.key)
-                if self.loaded?.id == tab { self.reloadActive() }
-                return
-            }
-            OneShotCache.shared.set(text, for: request.key, job: request.job, model: reply.model, costUSD: reply.costUSD)
-            guard self.loaded?.id == tab, self.reviewModel?.storyRequest?.key == request.key else { return }
-            if self.document.topLine > 1 && self.reviewPresentation.byPurpose { self.reviewHeld = true }
-            self.reloadActive()
-        }
-    }
-
     // Revert hunk (after asking, through the save rules) is `revertHunk` in ReaderViewController+Hunks.swift.
 
     func alert(_ title: String, _ text: String, buttons: [String], then: @escaping (Bool) -> Void) {

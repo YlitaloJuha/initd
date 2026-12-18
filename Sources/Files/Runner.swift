@@ -48,7 +48,6 @@ final class RunManager: ObservableObject {
         configurations.choose(configuration.id)
     }
     private var running: [UUID: Process] = [:]
-    var runningCount: Int { running.count }
 
     /// Each run's last lines and how many went before them, for Claude's `run_output` (the Run window keeps its own).
     private(set) var tails: [UUID: (lines: [String], dropped: Int)] = [:]

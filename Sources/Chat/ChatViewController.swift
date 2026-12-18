@@ -56,9 +56,6 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     /// The composer's border sits `blockPadH` outside the text column, so its text can start on the column's edge.
     private static let bottomWidth = Metric.readingWidth + 2 * Metric.blockPadH
 
-    var runningCount: Int { conversations.values.filter { $0.isRunning && $0.pending == nil }.count }
-    var waitingCount: Int { conversations.values.filter { $0.pending != nil }.count }
-
     // MARK: View
 
     override func loadView() {
@@ -189,17 +186,6 @@ final class ChatViewController: NSViewController, NSTextViewDelegate {
     }
 
     // MARK: Switching
-
-    /// Nothing to show: no repo is picked.
-    func showNothing() {
-        loadViewIfNeeded()
-        current?.unsentText = composer.text
-        composer.text = ""
-        current = nil
-        selector.reset()
-        table.reloadData()
-        refresh()
-    }
 
     /// Brings a session forward, making its conversation (and restoring what it said) the first time.
     func show(session record: SessionRecord, repo: Repo) {

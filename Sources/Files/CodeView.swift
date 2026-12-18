@@ -1,36 +1,5 @@
 import AppKit
 
-extension NSAttributedString.Key {
-    /// A background colour for the whole line, edge to edge, not just behind its text.
-    static let lineBackground = NSAttributedString.Key("initd.lineBackground")
-}
-
-/// Paints `.lineBackground` across the full width of the view (diffs). Lays out only what is on screen, so a
-/// 20,000-line file opens and scrolls without laying out everything above the visible part first.
-final class LineBackgroundLayoutManager: NSLayoutManager {
-    override init() {
-        super.init()
-        allowsNonContiguousLayout = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-        guard let storage = textStorage else { return }
-        let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        storage.enumerateAttribute(.lineBackground, in: characters) { value, range, _ in
-            guard let color = value as? NSColor else { return }
-            let glyphs = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            self.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, _, _ in
-                color.setFill()
-                NSRect(x: 0, y: rect.minY + origin.y, width: 20_000, height: rect.height).fill()
-            }
-        }
-    }
-}
-
 /// Line numbers down the left edge of a text view, in VS Code's gutter grey. The line holding the selection is
 /// brighter while the text view has focus. Line starts are indexed once per text change, so drawing is a binary
 /// search, not a count from the top of the file.

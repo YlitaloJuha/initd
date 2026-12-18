@@ -87,7 +87,6 @@ final class RenameModel: ObservableObject {
     /// Something is under way: the search, Claude's check, the writing or its undo.
     var working: Bool { finding || check == .checking || stage == .applying || undoing }
     var files: [RenameFile] { survey?.files ?? [] }
-    var placeCount: Int { survey?.count ?? 0 }
     var tickedCount: Int { ticked.count }
     /// Places Claude was not shown: there were too many for one call.
     var unjudged: Int { if case .answered = check { survey?.judge?.left ?? 0 } else { 0 } }

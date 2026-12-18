@@ -7,7 +7,7 @@ import CoreGraphics
 //   Core/Swatch.swift        colour values (dark, light). Never use them directly: go through Theme.
 //   Theme.swift              Theme.<colour> (NSColor), Color.theme<Colour> (SwiftUI), Theme.font(TextStyle.x),
 //                            Theme.attributes(…), .textStyle(…), Theme.reduceMotion, Animation.token(…).
-//   Components.swift         FlatButtonStyle / FlatButton, ClaudeMark, CountBadge, StatusDot, Kbd / KbdView,
+//   Components.swift         FlatButtonStyle / FlatButton, ClaudeMark, CountBadge, Kbd / KbdView,
 //                            SectionHeader, ScreenHeader, TextTabs, RowBackground / .flatRow, EmptyState, Hairline,
 //                            FlatTextField. BlockLayoutManager.swift: .lineBand, .block, .rule in text views.
 //
@@ -30,9 +30,8 @@ import CoreGraphics
 //                words from Core's TipText; `load` runs git off the main thread and fills it in. Text runs: `.tip` attribute.
 //   Intents      A button that does something (commit, push, run, send…) gets .intentMotion(.push), or
 //                IntentAnimator.play on AppKit; which is which is Core's `Intent`. Navigation never moves.
-//   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette ·
-//                island 8 the conversation and tool windows. They are islands on the frame, Metric.islandGap (6)
-//                apart; sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
+//   Radii        xs 3 inline code, keycaps · s 4 tags · m 6 buttons, blocks, rows · l 8 cards, popovers · xl 10 palette.
+//                Sidebar row fills are rounded (Radius.m) and stay Metric.rowFillInset in from the edges.
 //   Layout       JetBrains Air style: main toolbar (repo, branch, search everywhere, run) on the frame; tool-window
 //                strips (Metric.toolStrip) on both edges; the conversation is the centre island, its sessions as tabs
 //                along its top (Metric.tabStrip, the reader's tab strip), with one tool window per side around it
@@ -87,7 +86,6 @@ enum Metric {
 
     /// Section headers in the sidebar, panes and documents.
     static let sectionHeader: CGFloat = 22
-    static let activityStrip: CGFloat = 32
     static let statusBar: CGFloat = 22
     static let tabStrip: CGFloat = 32
     static let breadcrumb: CGFloat = 22
@@ -111,20 +109,14 @@ enum Metric {
 
     /// Leading and trailing inset of every sidebar and pane row and header.
     static let sidebarInset: CGFloat = 12
-    /// The widest a branch name in a sidebar row runs before it truncates in the middle.
-    static let sidebarBranch: CGFloat = 96
     /// The least room a branch name gets in a pull request's row; with less it is left out of the row.
     static let rowBranchMin: CGFloat = 40
     /// The widest a tooltip's line runs before it wraps.
     static let tooltipWidth: CGFloat = 320
     /// The tallest the run form's fields grow before they scroll (a command with twenty options).
     static let parameterFieldsMax: CGFloat = 380
-    /// How far the frame's mint glow reaches from the top-left corner, as a share of the window's width.
-    static let mintGlowReach: CGFloat = 0.55
     /// How far a sidebar row's hover and selection fill stays in from the pane's edges; the fill is rounded.
     static let rowFillInset: CGFloat = 4
-    /// The frame between and around the islands.
-    static let islandGap: CGFloat = 6
     /// The tool-window strips on the window's left and right edges: their width, and the square of each button.
     static let toolStrip: CGFloat = 40
     static let toolButton: CGFloat = 30
@@ -271,8 +263,6 @@ enum Radius {
     static let l: CGFloat = 8
     /// The palette panel.
     static let xl: CGFloat = 10
-    /// The islands: the editor and each tool window, a rounded card on the frame.
-    static let island: CGFloat = 8
     /// A detail popover (a tooltip with more in it): softer than a card, so it reads as a bubble over the work.
     static let bubble: CGFloat = 12
 }
@@ -309,21 +299,14 @@ struct TextSpec: Equatable {
     }
 }
 
-/// The type scale. Nothing else is allowed.
-/// How solid the see-through surfaces are. Only the window's frame is see-through; the islands stay solid.
+/// How strong the see-through lines are. Every surface is solid.
 enum Opacity {
-    /// The frosted frame over the window's blur: enough of the desktop's colour comes through to read as glass,
-    /// little enough that the islands keep their contrast against it.
-    static let frameGlassDark: CGFloat = 0.6
-    static let frameGlassLight: CGFloat = 0.55
-    /// The mint glow at its strongest, in the frame's top-left corner; it fades to nothing.
-    static let mintGlowDark: CGFloat = 0.32
-    static let mintGlowLight: CGFloat = 0.26
     /// The search field's see-through edge on the frame (`Theme.quietBorder`).
     static let quietEdgeDark: CGFloat = 0.09
     static let quietEdgeLight: CGFloat = 0.10
 }
 
+/// The type scale. Nothing else is allowed.
 enum TextStyle {
     /// Screen titles: Pull requests.
     static let display = TextSpec(size: 26, lineHeight: 32, weight: .semibold)
@@ -370,7 +353,6 @@ enum Motion {
     static let enter = Curve(x1: 0.22, y1: 1, x2: 0.36, y2: 1)
     static let easeOut = Curve(x1: 0, y1: 0, x2: 0.58, y2: 1)
     static let easeIn = Curve(x1: 0.42, y1: 0, x2: 1, y2: 1)
-    static let easeInOut = Curve(x1: 0.42, y1: 0, x2: 0.58, y2: 1)
 
     /// Hover and selection fills: instant, always.
     static let hover = 0.0
@@ -378,16 +360,10 @@ enum Motion {
     static let reveal = 0.10
     /// Chevron rotation: easeOut.
     static let disclosure = 0.12
-    /// Status-bar item colour: easeOut.
-    static let statusChange = 0.15
     /// Steps group, list insert and remove: standard.
     static let expand = 0.18
     /// Sidebar and right pane collapsing: easeInOut.
     static let pane = 0.20
-    /// Permission card, jump-to-latest: easeOut, rise and fade.
-    static let cardIn = 0.20
-    /// Card fading out: easeIn.
-    static let cardOut = 0.12
     /// Palette and popovers opening: enter, scale and fade.
     static let overlayIn = 0.16
     /// Overlays fading out: easeIn.
@@ -396,8 +372,6 @@ enum Motion {
     static let spin = 1.0
     /// The waiting dot: opacity 1 -> 0.35 -> 1, easeInOut, looping.
     static let pulse = 2.0
-    /// The "Working" sweep: linear, looping.
-    static let shimmer = 2.0
     /// How long the line you jumped to stays marked in the reader. It goes at once, without fading.
     static let lineMark = 1.5
     /// The wait before the first tooltip: long enough that passing over an icon shows nothing, short enough that
@@ -410,8 +384,6 @@ enum Motion {
     /// Moving on to the next control while warm: the bubble glides and resizes to it (easeOut) and the words
     /// cross-fade, so it reads as one tooltip following the pointer.
     static let tooltipMove = 0.16
-    /// How far a card rises as it appears.
-    static let rise: CGFloat = 8
     /// The scale an overlay starts from.
     static let overlayScale: CGFloat = 0.98
     /// The lowest opacity of the waiting pulse.
@@ -439,7 +411,4 @@ enum Motion {
     static let shake = 0.36
     static let shakeTravel: CGFloat = 4
     static let shakeCount = 3
-    /// The spring of the pop's settle.
-    static let intentDamping: CGFloat = 9
-    static let intentStiffness: CGFloat = 320
 }

@@ -77,14 +77,7 @@ final class Conversation {
     var planFirst = false
     /// True while the session is in plan mode because of Plan first, so turning the toggle off puts it back.
     var planModeFromToggle = false
-    var textBlockStart: Int?
-    /// The folded line that stands for a run of consecutive steps, how many it stands for, and how many failed.
-    var stepRange: NSRange?
-    var stepCount = 0
-    var stepFailures = 0
     var latestStep = ""
-    /// The retry line, replaced in place while the CLI retries.
-    var retryRange: NSRange?
     /// True for one turn started by the Push or Pull Request button: pushing is allowed without a prompt.
     var remoteGranted = false
     /// True once the user pressed Stop in this turn.
