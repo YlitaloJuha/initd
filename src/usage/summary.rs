@@ -2,7 +2,7 @@ use super::{
     Provider, Record, Tokens,
     prices::{Cost, Prices, estimate},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Filter {
@@ -21,6 +21,21 @@ impl Default for Filter {
         }
     }
 }
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Metric {
+    Cost,
+    #[default]
+    Tokens,
+}
+
+/// Where a record came from: an initd session or one imported transcript.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Origin {
+    Session(usize),
+    Imported(Provider, u32),
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct Sum {
     pub tokens: Tokens,
@@ -39,11 +54,233 @@ impl Sum {
         }
         self.cost.add(c);
     }
+    pub fn add_sum(&mut self, other: &Self) {
+        self.tokens.add(other.tokens);
+        self.measured += other.measured;
+        self.missing += other.missing;
+        self.cost.add(other.cost);
+        self.requests += other.requests;
+    }
     pub fn hit_rate(self) -> Option<f64> {
         let input = self.tokens.all_input();
         (input > 0).then(|| 100. * self.tokens.read as f64 / input as f64)
     }
+    pub fn amount(&self, metric: Metric) -> f64 {
+        match metric {
+            Metric::Cost => self.cost.total(),
+            Metric::Tokens => self.tokens.total() as f64,
+        }
+    }
+    /// True when nothing in this sum could be priced.
+    pub fn unpriced(&self) -> bool {
+        self.cost.priced == 0 && self.cost.missing > 0
+    }
+    /// This sum's part of `whole`, between 0 and 1. A cost share is unknown
+    /// when none of this sum has a price.
+    pub fn share(&self, whole: &Self, metric: Metric) -> Option<f64> {
+        if metric == Metric::Cost && self.unpriced() {
+            return None;
+        }
+        let all = whole.amount(metric);
+        Some(if all > 0. {
+            self.amount(metric) / all
+        } else {
+            0.
+        })
+    }
 }
+
+/// The end of the reporting window: the next local hour for the past 24
+/// hours, otherwise the next local midnight, so each bar is a whole hour or day.
+pub fn period_end(now: i64, days: i64, utc_offset: i64) -> i64 {
+    let unit = if days == 1 { 3600 } else { 86400 };
+    ((now + utc_offset).div_euclid(unit) + 1) * unit - utc_offset
+}
+
+/// Three significant figures with K, M or B, as in 142M, 1.02M or 254K.
+pub fn compact(n: f64) -> String {
+    if !n.is_finite() || n.abs() < 1. {
+        return if n.abs() < 0.5 || !n.is_finite() {
+            "0".into()
+        } else {
+            "1".into()
+        };
+    }
+    let units = [(1e9, "B"), (1e6, "M"), (1e3, "K"), (1., "")];
+    let mut index = units.iter().position(|(u, _)| n.abs() >= *u).unwrap_or(3);
+    loop {
+        let (unit, suffix) = units[index];
+        let v = n / unit;
+        let digits = (2 - v.abs().log10().floor() as i32).clamp(0, 2) as usize;
+        let digits = if suffix.is_empty() { 0 } else { digits };
+        let text = format!("{v:.digits$}");
+        // 999.95K rounds up to the next unit.
+        if index > 0 && text.trim_start_matches('-').starts_with("1000") {
+            index -= 1;
+            continue;
+        }
+        let text = if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        };
+        return format!("{text}{suffix}");
+    }
+}
+
+/// US dollars with cents and thousands separators. Amounts under a cent keep
+/// four decimals so small charges do not read as free.
+pub fn usd(n: f64) -> String {
+    let n = if n.is_finite() { n } else { 0. };
+    if n > 0. && n < 0.01 {
+        return format!("${n:.4}");
+    }
+    let cents = format!("{:.2}", n.abs());
+    let (whole, fraction) = cents.split_once('.').unwrap_or((&cents, "00"));
+    let mut grouped = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    let sign = if n < 0. && cents != "0.00" { "-" } else { "" };
+    format!("{sign}${grouped}.{fraction}")
+}
+
+/// A share between 0 and 1 as a percentage with at most one decimal.
+pub fn percent(share: f64) -> String {
+    let text = format!("{:.1}", share * 100.);
+    format!("{}%", text.strip_suffix(".0").unwrap_or(&text))
+}
+
+/// One part of a stacked bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Segment {
+    pub label: &'static str,
+    pub value: f64,
+}
+
+/// Token types, splitting thinking out of output when the provider reported it.
+pub fn token_segments(t: Tokens) -> Vec<Segment> {
+    let thinking = t.reasoning.min(t.output);
+    visible(&[
+        ("Input", t.input as f64),
+        ("Cache read", t.read as f64),
+        ("Cache write", t.write as f64),
+        ("Thinking", thinking as f64),
+        (
+            if thinking > 0 {
+                "Other output"
+            } else {
+                "Output"
+            },
+            (t.output - thinking) as f64,
+        ),
+    ])
+}
+/// Cost by type. Under half a cent of unsplit CLI totals is rounding noise.
+pub fn cost_segments(c: Cost) -> Vec<Segment> {
+    visible(&[
+        ("Input", c.input),
+        ("Cache read", c.read),
+        ("Cache write", c.write),
+        ("Output", c.output),
+        ("Other", if c.reported >= 0.005 { c.reported } else { 0. }),
+    ])
+}
+/// Standard and Fast cost, or nothing when no Fast request had a cost.
+pub fn speed_segments(c: Cost) -> Vec<Segment> {
+    let (standard, fast) = c.by_speed();
+    if fast <= 0. {
+        return vec![];
+    }
+    visible(&[("Standard", standard), ("Fast", fast)])
+}
+fn visible(parts: &[(&'static str, f64)]) -> Vec<Segment> {
+    parts
+        .iter()
+        .filter(|(_, v)| *v > 0.)
+        .map(|&(label, value)| Segment { label, value })
+        .collect()
+}
+
+/// Rounded axis steps of 1, 2, 5 or 10 times a power of ten, aiming at
+/// `count` intervals. Returns the axis maximum and its ticks from zero.
+pub fn nice_scale(peak: f64, count: usize, min_step: f64) -> (f64, Vec<f64>) {
+    if peak <= 0. || !peak.is_finite() {
+        return (0., vec![0.]);
+    }
+    let raw = peak / count as f64;
+    let magnitude = 10_f64.powi(raw.log10().floor() as i32);
+    let normal = raw / magnitude;
+    let unit = if normal > 5. {
+        10.
+    } else if normal > 2. {
+        5.
+    } else if normal > 1. {
+        2.
+    } else {
+        1.
+    };
+    let step = (unit * magnitude).max(min_step);
+    let max = (peak / step).ceil() * step;
+    let ticks = (0..)
+        .map(|i| i as f64 * step)
+        .take_while(|v| *v <= max + step * 1e-6)
+        .collect();
+    (max, ticks)
+}
+
+/// Tangents for a monotone cubic through the points, so a smooth curve
+/// never overshoots between days, nor dips below zero.
+pub fn monotone_tangents(points: &[(f32, f32)]) -> Vec<f32> {
+    let n = points.len();
+    if n < 2 {
+        return vec![0.; n];
+    }
+    let slopes = points
+        .windows(2)
+        .map(|w| {
+            let dx = w[1].0 - w[0].0;
+            if dx == 0. { 0. } else { (w[1].1 - w[0].1) / dx }
+        })
+        .collect::<Vec<_>>();
+    let mut tangents = vec![0.; n];
+    tangents[0] = slopes[0];
+    tangents[n - 1] = slopes[n - 2];
+    for i in 1..n - 1 {
+        let (before, after) = (slopes[i - 1], slopes[i]);
+        tangents[i] = if before * after <= 0. {
+            0.
+        } else {
+            (before + after) / 2.
+        };
+    }
+    for (i, &slope) in slopes.iter().enumerate() {
+        if slope == 0. {
+            tangents[i] = 0.;
+            tangents[i + 1] = 0.;
+            continue;
+        }
+        let (a, b) = (tangents[i] / slope, tangents[i + 1] / slope);
+        let magnitude = a * a + b * b;
+        if magnitude > 9. {
+            let scale = 3. / magnitude.sqrt();
+            tangents[i] = scale * a * slope;
+            tangents[i + 1] = scale * b * slope;
+        }
+    }
+    tangents
+}
+
+/// One period of the breakdown by day or hour.
+pub struct Period {
+    pub start: i64,
+    pub providers: [Sum; 2],
+    pub total: Sum,
+}
+
 pub struct Report {
     pub total: Sum,
     pub providers: [Sum; 2],
@@ -60,6 +297,7 @@ pub struct Report {
     pub ms: u64,
     pub measured_ms: u64,
     pub imported: u64,
+    origins: BTreeSet<(Provider, Origin)>,
 }
 impl Report {
     pub fn new(filter: Filter, now: i64) -> Self {
@@ -85,15 +323,11 @@ impl Report {
             ms: 0,
             measured_ms: 0,
             imported: 0,
+            origins: BTreeSet::new(),
         }
     }
-    pub fn add(&mut self, prices: &Prices, row: &Record, external: bool) {
-        self.add_row(prices, row, external, None);
-    }
-    pub fn session_row(&mut self, prices: &Prices, row: &Record, session: usize) {
-        self.add_row(prices, row, false, Some(session));
-    }
-    fn add_row(&mut self, prices: &Prices, row: &Record, external: bool, session: Option<usize>) {
+    pub fn add(&mut self, prices: &Prices, row: &Record, origin: Origin) {
+        let external = matches!(origin, Origin::Imported(..));
         if row.at <= self.start
             || row.at > self.start + self.interval * self.buckets.len() as i64
             || self.filter.provider.is_some_and(|p| p != row.provider)
@@ -105,10 +339,15 @@ impl Report {
         let i = row.provider as usize;
         let bucket = ((row.at - self.start - 1) / self.interval) as usize;
         let slice = &mut self.buckets[bucket][i];
+        self.origins.insert((row.provider, origin));
         self.total.requests += 1;
         self.providers[i].requests += 1;
         slice.requests += 1;
         self.imported += external as u64;
+        let session = match origin {
+            Origin::Session(id) => Some(id),
+            Origin::Imported(..) => None,
+        };
         if let Some(id) = session {
             self.sessions.entry(id).or_default().requests += 1;
         }
@@ -135,6 +374,72 @@ impl Report {
             unit.requests += 1;
             unit.add(c.tokens, cost);
         }
+    }
+    /// Distinct sessions with activity. A Duet session counts once.
+    pub fn session_count(&self) -> usize {
+        self.origins
+            .iter()
+            .map(|(_, o)| *o)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+    pub fn sessions_for(&self, p: Provider) -> usize {
+        self.origins.iter().filter(|(q, _)| *q == p).count()
+    }
+    /// Providers with activity, largest first.
+    pub fn ranked_providers(&self, metric: Metric) -> Vec<Provider> {
+        let mut active = [Provider::Claude, Provider::Codex]
+            .into_iter()
+            .filter(|p| self.providers[*p as usize].requests > 0)
+            .collect::<Vec<_>>();
+        active.sort_by(|a, b| {
+            self.providers[*b as usize]
+                .amount(metric)
+                .total_cmp(&self.providers[*a as usize].amount(metric))
+        });
+        active
+    }
+    /// Models by the chosen figure, then by the other.
+    pub fn ranked_models(&self, metric: Metric) -> Vec<(&(Provider, String), &Sum)> {
+        let other = match metric {
+            Metric::Cost => Metric::Tokens,
+            Metric::Tokens => Metric::Cost,
+        };
+        let mut rows = self.models.iter().collect::<Vec<_>>();
+        rows.sort_by(|a, b| {
+            b.1.amount(metric)
+                .total_cmp(&a.1.amount(metric))
+                .then(b.1.amount(other).total_cmp(&a.1.amount(other)))
+        });
+        rows
+    }
+    /// Initd sessions by the chosen figure.
+    pub fn ranked_sessions(&self, metric: Metric) -> Vec<(usize, &Sum)> {
+        let mut rows = self
+            .sessions
+            .iter()
+            .map(|(i, s)| (*i, s))
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| b.1.amount(metric).total_cmp(&a.1.amount(metric)));
+        rows
+    }
+    /// Periods with activity, newest first.
+    pub fn periods(&self) -> Vec<Period> {
+        self.buckets
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, b)| b[0].requests + b[1].requests > 0)
+            .map(|(i, b)| {
+                let mut total = b[0];
+                total.add_sum(&b[1]);
+                Period {
+                    start: self.start + self.interval * i as i64,
+                    providers: *b,
+                    total,
+                }
+            })
+            .collect()
     }
 }
 
@@ -178,15 +483,15 @@ mod tests {
             ],
         };
         let prices = Prices::default();
-        r.add(&prices, &row, false);
+        r.add(&prices, &row, Origin::Session(0));
         assert!(r.models.is_empty());
         row.at += 1;
         row.duet = false;
         row.background = true;
-        r.add(&prices, &row, false);
+        r.add(&prices, &row, Origin::Session(0));
         row.at = 90_000;
         row.background = false;
-        r.add(&prices, &row, true);
+        r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
         assert_eq!(r.background, 1);
         assert_eq!(r.total.requests, 2);
         assert_eq!(r.total.hit_rate(), Some(20.));
@@ -212,8 +517,238 @@ mod tests {
             },
         ] {
             let mut r = Report::new(f, 90_000);
-            r.add(&prices, &row, true);
+            r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
             assert_eq!(r.total.requests, 0);
         }
+    }
+
+    const DAY: i64 = 86400;
+    fn record(p: Provider, at: i64, model: &str, tokens: Tokens, usd: Option<f64>) -> Record {
+        Record {
+            at,
+            provider: p,
+            fast: false,
+            duet: false,
+            background: false,
+            ms: 0,
+            failed: false,
+            charges: vec![Charge {
+                model: model.into(),
+                tokens: Some(tokens),
+                usd,
+            }],
+        }
+    }
+    fn input(n: u64) -> Tokens {
+        Tokens {
+            input: n,
+            ..Default::default()
+        }
+    }
+    fn week() -> Report {
+        let now = 10 * DAY;
+        let mut r = Report::new(Filter::default(), now);
+        let prices = Prices::default();
+        let claude = Provider::Claude;
+        let codex = Provider::Codex;
+        r.add(
+            &prices,
+            &record(claude, now - 100, "claude-a", input(600), Some(3.)),
+            Origin::Session(0),
+        );
+        r.add(
+            &prices,
+            &record(codex, now - 200, "gpt-a", input(300), Some(1.)),
+            Origin::Session(0),
+        );
+        r.add(
+            &prices,
+            &record(claude, now - 2 * DAY, "claude-b", input(100), None),
+            Origin::Session(1),
+        );
+        r.add(
+            &prices,
+            &record(claude, now - 3 * DAY, "claude-a", input(0), None),
+            Origin::Imported(claude, 4),
+        );
+        r.add(
+            &prices,
+            &record(claude, now - 3 * DAY - 50, "claude-a", input(0), None),
+            Origin::Imported(claude, 4),
+        );
+        r
+    }
+    #[test]
+    fn sessions_count_once_across_providers_records_and_imports() {
+        let r = week();
+        // Session 0 used both providers, session 1 and one imported transcript used Claude.
+        assert_eq!(r.session_count(), 3);
+        assert_eq!(r.sessions_for(Provider::Claude), 3);
+        assert_eq!(r.sessions_for(Provider::Codex), 1);
+        assert_eq!(r.sessions.len(), 2);
+    }
+    #[test]
+    fn shares_divide_by_the_whole_and_unpriced_cost_has_no_share() {
+        let r = week();
+        let claude = &r.providers[0];
+        assert_eq!(claude.share(&r.total, Metric::Tokens), Some(0.7));
+        assert_eq!(claude.share(&r.total, Metric::Cost), Some(0.75));
+        let unpriced = &r.models[&(Provider::Claude, "claude-b".into())];
+        assert_eq!(unpriced.share(&r.total, Metric::Cost), None);
+        assert_eq!(unpriced.share(&r.total, Metric::Tokens), Some(0.1));
+        assert_eq!(
+            Sum::default().share(&Sum::default(), Metric::Tokens),
+            Some(0.)
+        );
+    }
+    #[test]
+    fn breakdown_by_model_ranks_by_the_chosen_figure() {
+        let r = week();
+        let names = |metric| {
+            r.ranked_models(metric)
+                .into_iter()
+                .map(|((_, m), _)| m.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(Metric::Tokens), ["claude-a", "gpt-a", "claude-b"]);
+        assert_eq!(names(Metric::Cost), ["claude-a", "gpt-a", "claude-b"]);
+        assert_eq!(
+            r.ranked_providers(Metric::Cost),
+            [Provider::Claude, Provider::Codex]
+        );
+        let mut r = r;
+        r.providers[1].cost.reported = 10.;
+        assert_eq!(
+            r.ranked_providers(Metric::Cost),
+            [Provider::Codex, Provider::Claude]
+        );
+        assert_eq!(r.ranked_sessions(Metric::Tokens)[0].0, 0);
+    }
+    #[test]
+    fn breakdown_by_day_lists_active_days_newest_first() {
+        let r = week();
+        let days = r.periods();
+        assert_eq!(days.len(), 3);
+        assert_eq!(days[0].start, r.start + 6 * DAY);
+        assert_eq!(days[0].total.tokens.total(), 900);
+        assert_eq!(days[0].providers[1].cost.total(), 1.);
+        assert_eq!(days[0].total.cost.total(), 4.);
+        assert_eq!(days[1].start, r.start + 4 * DAY);
+        assert_eq!(days[2].total.requests, 2);
+    }
+    #[test]
+    fn segments_split_types_and_hide_empty_parts() {
+        let t = Tokens {
+            input: 5,
+            read: 10,
+            write: 0,
+            output: 8,
+            reasoning: 3,
+        };
+        let parts = token_segments(t);
+        let labels = parts.iter().map(|s| s.label).collect::<Vec<_>>();
+        assert_eq!(labels, ["Input", "Cache read", "Thinking", "Other output"]);
+        assert_eq!(parts.iter().map(|s| s.value).sum::<f64>(), 23.);
+        assert_eq!(
+            token_segments(Tokens {
+                output: 4,
+                ..Default::default()
+            })[0]
+                .label,
+            "Output"
+        );
+        let cost = Cost {
+            input: 1.,
+            output: 2.,
+            reported: 0.004,
+            ..Default::default()
+        };
+        assert_eq!(cost_segments(cost).len(), 2);
+        let with_other = Cost {
+            reported: 0.5,
+            ..cost
+        };
+        assert_eq!(cost_segments(with_other)[2].label, "Other");
+        assert!(speed_segments(cost).is_empty());
+        let fast = Cost {
+            fast: 2.,
+            reported: 0.,
+            ..cost
+        };
+        assert_eq!(
+            speed_segments(fast),
+            [
+                Segment {
+                    label: "Standard",
+                    value: 1.
+                },
+                Segment {
+                    label: "Fast",
+                    value: 2.
+                }
+            ]
+        );
+    }
+    #[test]
+    fn figures_read_like_the_t3_usage_view() {
+        assert_eq!(compact(142_400_000.), "142M");
+        assert_eq!(compact(1_020_000.), "1.02M");
+        assert_eq!(compact(21_100_000.), "21.1M");
+        assert_eq!(compact(254_000.), "254K");
+        assert_eq!(compact(1_500.), "1.5K");
+        assert_eq!(compact(999_950.), "1M");
+        assert_eq!(compact(2_970_000_000.), "2.97B");
+        assert_eq!(compact(999.), "999");
+        assert_eq!(compact(0.), "0");
+        assert_eq!(usd(74.824), "$74.82");
+        assert_eq!(usd(1234.5), "$1,234.50");
+        assert_eq!(usd(0.0042), "$0.0042");
+        assert_eq!(usd(0.), "$0.00");
+        assert_eq!(percent(0.851), "85.1%");
+        assert_eq!(percent(1.), "100%");
+        assert_eq!(percent(0.), "0%");
+    }
+    #[test]
+    fn windows_end_on_the_next_local_hour_or_midnight() {
+        let hour = 3600;
+        // 10:30 UTC is 12:30 at UTC+2.
+        let now = 10 * hour + 1800;
+        assert_eq!(period_end(now, 1, 2 * hour), 11 * hour);
+        assert_eq!(period_end(now, 7, 0), DAY);
+        assert_eq!(period_end(now, 7, 2 * hour), DAY - 2 * hour);
+        // Exactly midnight starts a new day.
+        assert_eq!(period_end(DAY, 30, 0), 2 * DAY);
+        let r = Report::new(
+            Filter {
+                days: 7,
+                ..Default::default()
+            },
+            period_end(now, 7, 0),
+        );
+        assert_eq!((r.start, r.buckets.len()), (DAY - 7 * DAY, 7));
+    }
+    #[test]
+    fn axis_steps_are_round_and_cover_the_peak() {
+        assert_eq!(
+            nice_scale(120e6, 4, 1.),
+            (150e6, vec![0., 50e6, 100e6, 150e6])
+        );
+        assert_eq!(
+            nice_scale(60.33, 4, 0.01),
+            (80., vec![0., 20., 40., 60., 80.])
+        );
+        assert_eq!(nice_scale(3., 4, 1.).0, 3.);
+        assert_eq!(nice_scale(0., 4, 1.), (0., vec![0.]));
+    }
+    #[test]
+    fn smooth_curves_stay_flat_at_zero_and_never_overshoot() {
+        let points = [(0., 0.), (1., 0.), (2., 10.), (3., 0.)];
+        let t = monotone_tangents(&points);
+        assert_eq!((t[0], t[1]), (0., 0.));
+        // The peak is a turning point, so the curve is level there.
+        assert_eq!(t[2], 0.);
+        let rising = monotone_tangents(&[(0., 0.), (1., 1.), (2., 2.)]);
+        assert_eq!(rising, [1., 1., 1.]);
+        assert!(monotone_tangents(&[(0., 1.)]) == [0.]);
     }
 }
