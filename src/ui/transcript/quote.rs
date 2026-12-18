@@ -94,7 +94,8 @@ fn selection(ctx: &Context) -> Option<String> {
 /// A small Quote control near where the selection ended, and its shortcut.
 /// Returns the selected text when either is used. `offset` is the scroll
 /// position, so the control follows the text as the conversation scrolls.
-pub(super) fn control(ui: &Ui, offset: f32, width: f32) -> Option<String> {
+/// `column` is the visible message column the control stays inside.
+pub(super) fn control(ui: &Ui, offset: f32, column: Rect) -> Option<String> {
     let clip = ui.clip_rect();
     let anchor = ui.id().with("quote anchor");
     let released = ui.input(|i| {
@@ -120,8 +121,8 @@ pub(super) fn control(ui: &Ui, offset: f32, width: f32) -> Option<String> {
     // Stay out of the way while the selection is still being dragged.
     let dragging = ui.input(|i| i.pointer.primary_down() && !i.pointer.primary_pressed());
     let (mut pressed, mut clicked) = (false, false);
-    if !keyed && !dragging && clip.height() >= 42. && clip.width().min(width) >= 40. {
-        (pressed, clicked) = pill(ui, clip, anchor, offset, width);
+    if !keyed && !dragging && column.height() >= 42. && column.width() >= 40. {
+        (pressed, clicked) = pill(ui, column, anchor, offset);
     }
     if !keyed && !clicked && !pressed {
         return None;
@@ -140,13 +141,12 @@ pub(super) fn control(ui: &Ui, offset: f32, width: f32) -> Option<String> {
 
 /// Draws the control and returns whether it was pressed and whether it was
 /// clicked, by pointer, keyboard or assistive technology.
-fn pill(ui: &Ui, clip: Rect, anchor: egui::Id, offset: f32, width: f32) -> (bool, bool) {
+fn pill(ui: &Ui, column: Rect, anchor: egui::Id, offset: f32) -> (bool, bool) {
     let painter = ui.painter();
     let ink = colors().fg;
     let caption = painter.layout_no_wrap("Quote".into(), egui::FontId::proportional(12.5), ink);
     let size = vec2(caption.size().x + 42., 30.);
-    let room = Rect::from_min_size(clip.min, vec2(width.min(clip.width()), clip.height()))
-        .shrink2(vec2(6., 4.));
+    let room = column.shrink2(vec2(6., 4.));
     // Just below the end of the selection, so the selected line stays visible.
     let center = match ui.data(|d| d.get_temp::<(egui::Pos2, f32)>(anchor)) {
         Some((pos, then)) => pos + vec2(0., then - offset + 26.),

@@ -298,6 +298,50 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
 }
 
 #[test]
+fn the_wheel_scrolls_the_chat_over_its_left_margin_and_the_messages_stay_put() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    many_files(&mut app, dir.path());
+    let size = [1440, 900];
+    for i in 0..4 {
+        render(&mut app, &ctx, size, i as f64 * 0.1);
+    }
+    let out = render(&mut app, &ctx, size, 0.5);
+    assert!(app.stacks.at_bottom);
+    let message_left = |out: &egui::FullOutput| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().starts_with("Reviewed ") && s.clip_rect.contains(t.pos) =>
+            {
+                Some(t.pos.x)
+            }
+            _ => None,
+        })
+    };
+    let left = message_left(&out).expect("a visible message");
+    assert!(left > 200., "a wide chat has a margin beside its messages");
+    let in_margin = egui::pos2(left - 60., 450.);
+    for i in 0..12 {
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            0.6 + i as f64 * 0.05,
+            scroll(in_margin, 110.),
+        );
+    }
+    for i in 1..=12 {
+        render(&mut app, &ctx, size, 1.15 + i as f64 * 0.05);
+        if ctx.input(|i| i.time_since_last_scroll() > 0.) {
+            break;
+        }
+    }
+    let out = render(&mut app, &ctx, size, 1.8);
+    assert!(!app.stacks.at_bottom, "the wheel over the margin scrolled");
+    assert_eq!(message_left(&out), Some(left));
+    Ok(())
+}
+
+#[test]
 #[ignore = "Compare CPU layout and tessellation with and without the stacks"]
 fn stack_scroll_cost() -> Result<()> {
     for visible in [false, true] {

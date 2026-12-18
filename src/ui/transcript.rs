@@ -36,6 +36,11 @@ impl App {
             self.stack_cards(ui, region, false);
             area.min.y += 52.;
         }
+        // The left margin scrolls the conversation as well; without this it
+        // was a strip where the wheel did nothing. The messages are indented
+        // by the same amount, so nothing moves on screen.
+        let left = area.min.x;
+        area.min.x -= margin;
         if has_margin {
             // The margin is inside the same scroll area as the messages.
             area.max.x += margin - 2.;
@@ -61,7 +66,11 @@ impl App {
             // trackpad scrolling still use egui's usual smoothing.
             .animated(false)
             .auto_shrink([false, false])
-            .show_viewport(&mut viewport, |ui, view| {
+            .show_viewport(&mut viewport, |inner, view| {
+                let mut column = inner.max_rect();
+                column.min.x += margin;
+                let ui =
+                    &mut inner.new_child(egui::UiBuilder::new().id_salt("column").max_rect(column));
                 anchors.begin(ui, view);
                 ui.set_width(content_width.min(ui.available_width()));
                 let style = ui.style_mut();
@@ -152,9 +161,13 @@ impl App {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
                 anchors.adjust(ui, duet, jump.is_some());
+                inner.advance_cursor_after_rect(ui.min_rect());
             });
         quote::end(ctx, probed);
-        if let Some(text) = quote::control(&viewport, output.state.offset.y, content_width) {
+        let clip = viewport.clip_rect();
+        let column = egui::Rect::from_x_y_ranges(left..=left + content_width, clip.y_range())
+            .intersect(clip);
+        if let Some(text) = quote::control(&viewport, output.state.offset.y, column) {
             action = Some(Action::QuoteSelection(text));
         }
         self.stacks.at_bottom = duet
@@ -174,7 +187,7 @@ impl App {
             );
             if self.notice.is_empty()
                 && let Some(new_reply) = new_reply
-                && scroll::jump_button(&viewport, content_width, new_reply)
+                && scroll::jump_button(&viewport, column, new_reply)
             {
                 scroll::follow(&viewport);
                 ctx.request_repaint();
@@ -184,7 +197,7 @@ impl App {
             // Drawn over the margin, so agents coming and going never move
             // the conversation.
             let mut column = area;
-            column.min.x += content_width + 8.;
+            column.min.x = left + content_width + 8.;
             column.max.x -= 10.;
             let column = column.shrink2(egui::vec2(0., 9.));
             let mut agents = column;

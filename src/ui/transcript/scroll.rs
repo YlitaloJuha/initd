@@ -132,10 +132,11 @@ impl Anchors {
     }
 }
 
-pub(super) fn jump_button(ui: &Ui, width: f32, new_reply: bool) -> bool {
-    let clip = ui.clip_rect();
-    let width = width.min(clip.width());
-    if clip.height() < 42. || width < 40. {
+/// Centred under the visible message column, which may be narrower than the
+/// scroll area around it.
+pub(super) fn jump_button(ui: &Ui, column: Rect, new_reply: bool) -> bool {
+    let width = column.width();
+    if column.height() < 42. || width < 40. {
         return false;
     }
     let name = if new_reply {
@@ -153,7 +154,7 @@ pub(super) fn jump_button(ui: &Ui, width: f32, new_reply: bool) -> bool {
     let full = caption.size().x + 42.;
     let compact = full + 12. > width;
     let size = vec2(if compact { 30. } else { full }, 30.);
-    let center = clip.left_bottom() + vec2(width * 0.5, -23.);
+    let center = column.center_bottom() + vec2(0., -23.);
     let rect = Rect::from_center_size(center, size);
     let response = ui.interact(rect, ui.id().with("latest"), egui::Sense::click());
     let active = response.hovered() || response.has_focus();
