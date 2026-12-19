@@ -60,6 +60,10 @@ fn recipient(ui: &mut Ui, task: &Pending, p: Provider, has_thread: bool) {
 impl App {
     pub(super) fn prompt_preview(&self, ui: &mut Ui) {
         let s = self.desk.session();
+        if self.documents.pending(s) {
+            ui.label("Finish MarkItDown conversion or turn it off before previewing.");
+            return;
+        }
         if model::command(&s.draft.text, s.order.route) != Command::Prompt {
             ui.label("This is a command. Enter a message to preview the outgoing prompt.");
             return;

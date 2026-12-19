@@ -333,11 +333,31 @@ pub(crate) fn setup_output(
 }
 
 pub fn output(cmd: &mut Command, seconds: u64, limit: usize) -> Result<Vec<u8>> {
-    let mut group = Group::start(cmd.stdin(Stdio::null()))?;
+    read_output(
+        cmd,
+        seconds,
+        limit,
+        Stdio::null(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+
+pub(crate) fn read_output(
+    cmd: &mut Command,
+    seconds: u64,
+    limit: usize,
+    input: Stdio,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>> {
+    let mut group = Group::start(cmd.stdin(input))?;
     let out = capture(group.child.stdout.take().unwrap(), limit);
     let err = capture(group.child.stderr.take().unwrap(), 4096);
     let start = Instant::now();
     loop {
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::Acquire),
+            "Cancelled"
+        );
         if let Some(status) = group.child.try_wait()? {
             if !status.success() {
                 let msg = err

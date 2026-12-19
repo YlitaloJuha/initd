@@ -53,7 +53,9 @@ impl Edit {
         if self.text.trim().is_empty() && self.original.draft.images.is_empty() {
             return Err("Enter a prompt or remove it from the queue.");
         }
-        if model::command(&self.text, self.original.order.route) != Command::Prompt {
+        if model::command(&self.text, self.original.order.route) != Command::Prompt
+            || (!self.original.draft.markdown.is_empty() && self.text.trim_start().starts_with('/'))
+        {
             return Err("Use the main composer for commands.");
         }
         Ok(index)
@@ -127,6 +129,9 @@ fn rows(ui: &mut Ui, s: &Session, size: f32) -> Option<Action> {
                             model::count(p.draft.images.len(), "image")
                         ));
                     }
+                    if !p.draft.markdown.is_empty() {
+                        to.push_str(" · MarkItDown");
+                    }
                     let to = paint.layout_no_wrap(to, FontId::proportional(12.), colors().muted);
                     let mut line = target.shrink2(vec2(12., 0.));
                     line.min.x += to.size().x + 10.;
@@ -197,6 +202,9 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
             " · {}",
             model::count(p.draft.images.len(), "image")
         ));
+    }
+    if !p.draft.markdown.is_empty() {
+        title.push_str(" · MarkItDown");
     }
     Frame::new()
         .fill(colors().bar)
@@ -288,7 +296,10 @@ pub(super) fn show(
                 // Draft::inputs resolves references against the visible text
                 // at dispatch. Removing a mention drops it from the inputs,
                 // and retyping the exact mention restores its original path.
-                s.queue[index].draft.text = std::mem::take(&mut edit.text);
+                let draft = &mut s.queue[index].draft;
+                draft.text = std::mem::take(&mut edit.text);
+                let paths = draft.documents();
+                draft.markdown.retain(|(path, _)| paths.contains(path));
                 changed = true;
             }
             editing = None;
@@ -355,6 +366,7 @@ mod tests {
                 text: "Check `cart.rs`".into(),
                 images: vec!["image.png".into()],
                 references: vec![("`cart.rs`".into(), "cart.rs".into())],
+                ..Default::default()
             },
         });
         s
@@ -413,6 +425,11 @@ mod tests {
             });
         };
         let mut s = example();
+        let queued = &mut s.queue[0].draft;
+        queued.add_reference("@totals.csv".into(), "totals.csv".into());
+        queued
+            .markdown
+            .push(("totals.csv".into(), "Original totals".into()));
         let mut expected = s.queue[0].clone();
         let draft = s.draft.clone();
         let open = |s: &mut Session| {
@@ -468,6 +485,7 @@ mod tests {
             }
             assert_eq!(s.queue[0].draft.text, text);
             assert_eq!(s.queue[0].draft.inputs(), files);
+            assert!(s.queue[0].draft.markdown.is_empty());
             assert_eq!(s.draft, draft);
         }
     }

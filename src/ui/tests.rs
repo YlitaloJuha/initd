@@ -1681,6 +1681,36 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(file) = std::env::var_os("INITD_ATTACHMENTS_PREVIEW") {
+        let folder = model::normalise(dir.path())?.join("Inventory");
+        std::fs::create_dir(&folder)?;
+        let path = folder.join("Forecast.xlsx");
+        std::fs::copy(file, &path)?;
+        app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(vec![folder.clone()]);
+        for setup in &mut app.setup.info {
+            setup.exe = dir.path().join("preview-cli");
+            setup.signed_in = true;
+        }
+        let reader =
+            crate::markitdown::Reader::find(&app.store.dir).context("MarkItDown required")?;
+        let s = app.desk.session_mut();
+        s.folders = vec![folder];
+        s.draft.text = "Check how many raincoats to order using".into();
+        s.draft.attach_document(&path, &s.folders)?;
+        s.draft.markdown = reader.convert(&[path], &std::sync::atomic::AtomicBool::new(false))?;
+        draw(&mut app, "markitdown", [790, 570])?;
+        app.dialog = Dialog::PromptPreview;
+        draw(&mut app, "markitdown-preview", [790, 570])?;
+        app.dialog = Dialog::None;
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().join("storefront")];
+        s.draft = Draft::default();
+        s.draft.text = "Why is the cart total off by two?".into();
+        app.dock.failed_terminal();
+        draw(&mut app, "terminal-failure", [940, 570])?;
+        return Ok(());
+    }
     if std::env::var_os("INITD_SKILLOPT_PREVIEW").is_some() {
         skillopt::example(&mut app, PathBuf::from("/Projects/tea-shop"));
         app.open_macro(Provider::Codex);

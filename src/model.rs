@@ -243,6 +243,9 @@ pub struct Draft {
     pub images: Vec<PathBuf>,
     #[serde(default)]
     pub(crate) references: Vec<(String, PathBuf)>,
+    // Frozen at conversion time. A waiting turn never re-reads the source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) markdown: Vec<(PathBuf, String)>,
 }
 
 impl Draft {
@@ -261,14 +264,23 @@ impl Draft {
         } else {
             PathBuf::from(dir.file_name().unwrap()).join(relative)
         };
-        let reference = format!("\x60{}\x60", display.display());
+        let suffix = if path != *dir && path.is_dir() {
+            "/"
+        } else {
+            ""
+        };
+        let reference = format!("\x60{}{suffix}\x60", display.display());
+        self.add_reference(reference, path);
+        Ok(())
+    }
+
+    pub(crate) fn add_reference(&mut self, reference: String, path: PathBuf) {
         if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
             self.text.push(' ');
         }
         self.text.push_str(&reference);
         self.text.push(' ');
         self.references.push((reference, path));
-        Ok(())
     }
 
     pub fn inputs(&self) -> Vec<PathBuf> {
@@ -392,6 +404,7 @@ impl Pending {
     // Apply the user’s opt-in macro exactly once.
     pub fn for_provider(&self, p: Provider) -> Draft {
         let mut draft = self.draft.clone();
+        draft.append_markdown();
         let text = self.steering(p);
         if !text.is_empty() {
             draft.text = if draft.text.is_empty() {

@@ -507,7 +507,9 @@ impl App {
                 ensure!(!s.folders.is_empty(), "Choose folders first.");
                 ensure!(!s.draft.text.trim().is_empty(), "");
                 ensure!(
-                    s.draft.images.is_empty(),
+                    s.draft.images.is_empty()
+                        && s.draft.markdown.is_empty()
+                        && !self.documents.pending(s),
                     "Schedule a text prompt without attachments."
                 );
                 ensure!(

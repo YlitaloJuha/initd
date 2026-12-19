@@ -2,6 +2,7 @@
 pub mod browser_tools;
 mod engine;
 mod locations;
+mod markitdown;
 mod media;
 mod model;
 mod news;

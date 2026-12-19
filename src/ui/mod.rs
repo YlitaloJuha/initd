@@ -8,6 +8,7 @@ use art::{Flick, Icon};
 mod dialogs;
 #[cfg(any(windows, target_os = "macos"))]
 mod dock;
+mod documents;
 mod editor;
 mod hints;
 mod history;
@@ -222,6 +223,7 @@ pub struct App {
     macro_form: MacroForm,
     learning: skillopt::Learning,
     dialog: Dialog,
+    documents: documents::Documents,
     paint: paint::Images,
     stacks: stacks::Stacks,
     theme_editor: preferences::ThemeEditor,
@@ -280,6 +282,7 @@ impl App {
                 ..Default::default()
             },
             dialog: Dialog::None,
+            documents: Default::default(),
             paint: Default::default(),
             stacks: Default::default(),
             theme_editor: Default::default(),
@@ -768,6 +771,14 @@ impl App {
     }
     fn submit(&mut self, ctx: &Context, enqueue: bool) -> Result<()> {
         let s = self.desk.session();
+        ensure!(
+            !self.documents.pending(s),
+            "Wait for MarkItDown or turn it off."
+        );
+        ensure!(
+            s.draft.markdown.is_empty() || !s.draft.text.trim_start().starts_with('/'),
+            "Turn off MarkItDown before using a command."
+        );
         let mut order = self.desk.chat_order(s);
         let shortcut_text = s.draft.text.trim().to_ascii_lowercase();
         let replace = match (shortcut_text.as_str(), order.route) {

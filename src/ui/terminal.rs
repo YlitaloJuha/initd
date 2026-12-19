@@ -1,5 +1,5 @@
-//! Each tab owns a native PTY and its shell. Terminal input and output stay
-//! local and never enter a provider conversation.
+//! Each tab owns its PTY. Only an explicit Add to chat puts output in a draft.
+mod failure;
 use super::*;
 use egui::{Align2, Event, FontId, Id, Rect, Sense, Vec2, vec2};
 use portable_pty::{CommandBuilder, PtySize};
@@ -37,8 +37,12 @@ struct Shell {
 
 // ConPTY asks the host for its cursor position during startup. Answer only
 // terminal status queries. In particular, do not implement OSC 52 clipboard I/O.
-struct Replies(SyncSender<Vec<u8>>);
+struct Replies(SyncSender<Vec<u8>>, failure::Tracker);
 impl vt100::Callbacks for Replies {
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        self.1.marker(params);
+    }
+
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -68,7 +72,7 @@ impl Shell {
             size.rows,
             size.cols,
             2000,
-            Replies(input.clone()),
+            Replies(input.clone(), failure::Tracker::new()),
         )));
         let output = screen.clone();
         let ctx = ctx.clone();
@@ -128,7 +132,7 @@ fn run(
             if n == 0 {
                 break;
             }
-            display.lock().unwrap().process(&bytes[..n]);
+            failure::feed(&mut display.lock().unwrap(), &bytes[..n]);
             repaint.request_repaint();
         }
     });
@@ -149,6 +153,11 @@ fn run(
     };
     #[cfg(unix)]
     let mut command = login_shell();
+    let tag = screen.lock().unwrap().callbacks().1.tag.clone();
+    #[cfg(unix)]
+    let _hooks = failure::configure(&mut command, &tag).unwrap_or_default();
+    #[cfg(windows)]
+    failure::configure(&mut command, &tag);
     command.cwd(cwd);
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
@@ -256,7 +265,9 @@ impl Terminal {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui) {
+    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<String> {
+        let mut report = None;
+        let mut add_selection = false;
         if let Some(shell) = self.shell.as_mut()
             && let Ok(status) = shell.finished.try_recv()
         {
@@ -293,8 +304,11 @@ impl Terminal {
                         .truncate(),
                 );
             } else {
-                ui.label(label(SHELL).color(colors().fg));
-                ui.separator();
+                if ui.available_width() >= 335. {
+                    ui.label(label(SHELL).color(colors().fg))
+                        .on_hover_text("Select terminal text to add it to the chat draft");
+                    ui.separator();
+                }
                 if ui
                     .small_button("Ctrl+C")
                     .on_hover_text("Interrupt running command")
@@ -307,6 +321,21 @@ impl Terminal {
                     .small_button("Copy")
                     .on_hover_text("Copy selection or visible screen")
                     .clicked();
+                if self.selection.is_some() {
+                    add_selection = ui.small_button("Add to chat")
+                        .on_hover_text("Append the selection to your draft without sending")
+                        .clicked();
+                } else if let Some(shell) = &self.shell
+                    && let Some(failed) = &shell.screen.lock().unwrap().callbacks().1.failure
+                {
+                    let hint = format!("{}\nAppend the command, exit code and output to your draft. Check for secrets before sending.", failed.command);
+                    if ui.small_button("Add to chat").on_hover_text(hint).clicked() {
+                        report = Some(failed.report.clone());
+                    }
+                    ui.add(egui::Label::new(label(format!("Exit {}", failed.code)).color(colors().warn)).truncate())
+                        .on_hover_text(&failed.command);
+                    return;
+                }
                 if !self.notice.is_empty() {
                     ui.label(label(&self.notice).color(colors().warn));
                 } else {
@@ -324,7 +353,7 @@ impl Terminal {
         let response = response.on_hover_cursor(egui::CursorIcon::Text);
         let rect = area.shrink2(vec2(9., 5.));
         if rect.width() < 30. || rect.height() < 25. {
-            return;
+            return report;
         }
         let font = FontId::monospace(14.);
         let cell =
@@ -438,6 +467,16 @@ impl Terminal {
             });
         }
         let selection = self.selection.map(|(a, b)| (a.min(b), a.max(b)));
+        if add_selection && let Some(((r, c), (rr, cc))) = selection {
+            let text = screen.contents_between(r, c, rr, cc + 1);
+            if !text.trim().is_empty() {
+                report = Some(format!(
+                    "Terminal selection\n    {}",
+                    text.replace('\n', "\n    ")
+                ));
+                self.selection = None;
+            }
+        }
         if copy {
             let text = match selection {
                 Some(((r, c), (rr, cc))) => screen.contents_between(r, c, rr, cc + 1),
@@ -463,6 +502,7 @@ impl Terminal {
             selection,
             active && shell.exit.is_none(),
         );
+        report
     }
 }
 
@@ -642,6 +682,37 @@ fn draw(
 }
 
 #[cfg(test)]
+pub(super) fn fixture(failed: bool) -> (Terminal, Receiver<Vec<u8>>) {
+    let mut tab = Terminal::new(Path::new("."));
+    let (input, typed) = mpsc::sync_channel(4);
+    let (resize, _sizes) = mpsc::sync_channel(1);
+    let (_done, finished) = mpsc::channel();
+    let mut parser = vt100::Parser::new_with_callbacks(
+        8,
+        48,
+        20,
+        Replies(input.clone(), failure::Tracker::new()),
+    );
+    if failed {
+        let tag = &parser.callbacks().1.tag;
+        let marker = format!("\x1b]1337;initd;{tag}");
+        let data = format!(
+            "$ cargo test\r\n{marker};begin;cargo test\x07running 1 test\r\ntest cart::totals ... \x1b[31mFAILED\x1b[0m\r\n\r\nexpected 42, got 40\r\n{marker};end;101\x07$ "
+        );
+        failure::feed(&mut parser, data.as_bytes());
+    }
+    tab.shell = Some(Shell {
+        screen: Arc::new(Mutex::new(parser)),
+        input,
+        resize,
+        finished,
+        size: PtySize::default(),
+        exit: None,
+    });
+    (tab, typed)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -661,7 +732,8 @@ mod tests {
     #[test]
     fn cursor_and_colour() {
         let (tx, rx) = mpsc::sync_channel(2);
-        let mut parser = vt100::Parser::new_with_callbacks(4, 12, 100, Replies(tx));
+        let mut parser =
+            vt100::Parser::new_with_callbacks(4, 12, 100, Replies(tx, failure::Tracker::new()));
         parser.process(b"\x1b[4;6H\x1b[6n\x1b[38;5;202mhello");
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[4;6R");
         assert_eq!(
@@ -673,19 +745,7 @@ mod tests {
     #[test]
     fn focused_panel_keeps_keyboard_input_local() {
         let ctx = Context::default();
-        let mut tab = Terminal::new(Path::new("."));
-        let (input, typed) = mpsc::sync_channel(4);
-        let (resize, _sizes) = mpsc::sync_channel(1);
-        let (_done, finished) = mpsc::channel();
-        let parser = vt100::Parser::new_with_callbacks(8, 36, 20, Replies(input.clone()));
-        tab.shell = Some(Shell {
-            screen: Arc::new(Mutex::new(parser)),
-            input,
-            resize,
-            finished,
-            size: PtySize::default(),
-            exit: None,
-        });
+        let (mut tab, typed) = fixture(false);
         let mut draw = |events| {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(330., 177.))),

@@ -274,7 +274,9 @@ pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
                 .providers()
                 .iter()
                 .any(|p| s.order.profiles[*p as usize].unrestricted())
-            || !s.draft.images.is_empty();
+            || !s.draft.images.is_empty()
+            || !s.draft.markdown.is_empty()
+            || app.documents.pending(s);
         if locked {
             ui.label(label(
                 "Continue in the main chat to review settings or attachments.",

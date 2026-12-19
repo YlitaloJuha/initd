@@ -197,7 +197,7 @@ impl App {
                         self.desk.session(),
                         self.desk.skills.order(self.desk.session()),
                         &self.setup.info,
-                        dirty || busy,
+                        dirty || busy || self.documents.pending(self.desk.session()),
                     )
                     .and_then(|flow| {
                         if let Some(flow) = flow {

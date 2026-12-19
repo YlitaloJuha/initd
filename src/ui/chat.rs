@@ -159,7 +159,7 @@ fn macro_button(ui: &mut Ui, profile: &model::Profile, folders: &[PathBuf], full
     available && resp.clicked()
 }
 
-fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
+pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
     let caption = if active {
         format!("{name} on")
     } else {
@@ -983,6 +983,7 @@ impl App {
                 self.paint.text_paste = false;
             }
         }
+        changed |= self.documents.poll(s);
         let focus = ctx.animate_bool_responsive(session_id.with("focus"), selected);
         let outline = mix(colors().border, colors().blue, 0.44 * focus);
         Frame::new()
@@ -1027,6 +1028,7 @@ impl App {
                         if freehand {
                             ui.label(label("FreeHand").color(colors().fg));
                         }
+                        changed |= self.documents.control(ui, s, &self.store.dir);
                     });
                 }
                 if !text.is_empty() {
@@ -1110,6 +1112,25 @@ impl App {
                                     }
                                 }
                             }
+                            if ui
+                                .button("Attach documents…")
+                                .on_hover_text("Add visible file references. Use MarkItDown to include their contents.")
+                                .clicked()
+                            {
+                                ui.close();
+                                let picker = rfd::FileDialog::new()
+                                    .set_title("Attach documents")
+                                    .add_filter("Documents", crate::markitdown::EXTENSIONS);
+                                if let Some(paths) = picker.pick_files() {
+                                    for path in paths {
+                                        match s.draft.attach_document(&path, &s.folders) {
+                                            Ok(()) => changed = true,
+                                            Err(e) => self.notice = e.to_string(),
+                                        }
+                                    }
+                                    focus_end(ctx, idx);
+                                }
+                            }
                             if ui.button("Attach image…").clicked() {
                                 attach = true;
                                 ui.close();
@@ -1177,9 +1198,12 @@ impl App {
                     let enabled = (!s.folders.is_empty() || local)
                         && !wait
                         && !self.paint.saving(idx)
+                        && !self.documents.pending(s)
                         && (!s.draft.text.trim().is_empty() || !s.draft.images.is_empty());
                     let queue_hint;
-                    let hint: &str = if self.paint.saving(idx) {
+                    let hint: &str = if self.documents.pending(s) {
+                        "Wait for MarkItDown or turn it off"
+                    } else if self.paint.saving(idx) {
                         "Waiting for images to finish saving"
                     } else if queue.editing {
                         "Finish editing the queued prompt first"
@@ -1227,6 +1251,7 @@ impl App {
                     }
                 }
             });
+        changed |= self.documents.poll(s);
         changed |= s.order != before;
         if stop && let Some(job) = self.jobs.get(&idx) {
             job.stop();

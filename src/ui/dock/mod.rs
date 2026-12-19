@@ -111,6 +111,11 @@ impl Dock {
         (sidebar, editor)
     }
 
+    #[cfg(test)]
+    pub(super) fn failed_terminal(&mut self) {
+        self.open = true;
+        self.add(0, None, Kind::Terminal(Box::new(terminal::fixture(true).0)));
+    }
     pub(super) fn toggle(&mut self) {
         self.open = !self.open;
         if !self.open {
@@ -359,7 +364,9 @@ impl Dock {
                     n == self.selected,
                 ),
                 Kind::Terminal(t) => {
-                    t.show(ui);
+                    if let Some(text) = t.show(ui) {
+                        append(app, ui.ctx(), &text);
+                    }
                     None
                 }
                 Kind::Notes(text) => {

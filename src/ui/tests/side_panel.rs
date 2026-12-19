@@ -138,3 +138,26 @@ fn side_chat_preserves_the_main_session() -> Result<()> {
     assert_eq!(app.desk.sessions[1].folders, app.desk.session().folders);
     Ok(())
 }
+
+#[test]
+fn failed_terminal_command_appends_only_on_click() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let request = "What caused this?";
+    app.desk.session_mut().draft.text = request.into();
+    app.dock.failed_terminal();
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.3);
+    label_pos(&out, "Exit 101");
+    assert_eq!(app.desk.session().draft.text, request);
+    click(&mut app, &ctx, size, label_pos(&out, "Add to chat"));
+    let s = app.desk.session();
+    assert!(
+        s.draft
+            .text
+            .starts_with("What caused this?\nTerminal · Exit 101\n    $ cargo test")
+    );
+    assert!(s.draft.text.ends_with("expected 42, got 40"));
+    assert!(s.queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}

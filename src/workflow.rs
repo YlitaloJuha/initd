@@ -257,8 +257,9 @@ impl Flow {
         ensure!(
             !s.draft.text.trim().is_empty()
                 && !s.draft.text.trim_start().starts_with('/')
-                && s.draft.images.is_empty(),
-            "Use a plain text request. Send commands and images in ordinary chat."
+                && s.draft.images.is_empty()
+                && s.draft.markdown.is_empty(),
+            "Use a plain text request. Send commands and attachments in ordinary chat."
         );
         ensure!(
             !s.folders.is_empty() && s.folders == model::folders(&s.folders)?,
