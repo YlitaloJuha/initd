@@ -48,6 +48,9 @@ Filename: "{app}\initd.exe"; Description: "Launch initd"; Flags: nowait postinst
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1';
   ReadWriteDelete = $C0010000;
+  DeleteAccess = $10000;
+  ShortWaits = 20;  { 5 seconds at 250 ms }
+  ReaderWaits = 480; { 2 minutes for background readers }
   ShareAll = 7;
   OpenExistingFile = 3;
   FileNotFound = 2;
@@ -59,6 +62,7 @@ const
   BusyMessage = 'Quit initd before continuing. Save any open files and finish running tasks first.';
 var
   Action, Installed: String;
+  WaitPage: TOutputProgressWizardPage;
 
 function InitializeSetup(): Boolean;
 var
@@ -90,6 +94,8 @@ procedure InitializeWizard();
 var
   Details: String;
 begin
+  WaitPage := CreateOutputProgressPage('Waiting for Windows',
+    'Setup will continue automatically when Windows releases the file.');
   if Action = 'Repair' then
     Details := 'Restore the application files and Start menu shortcut for initd ' + Installed + '.'
   else if Action = 'Update' then
@@ -117,11 +123,11 @@ function OpenExisting(Name: String; Access, Share: LongWord; Security: THandle;
 function CloseFileHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 
-function ProbeFile(const FileName: String): Integer;
+function ProbeFile(const FileName: String; Access: LongWord): Integer;
 var
   Handle: THandle;
 begin
-  Handle := OpenExisting(FileName, ReadWriteDelete, ShareAll, 0, OpenExistingFile, 0, 0);
+  Handle := OpenExisting(FileName, Access, ShareAll, 0, OpenExistingFile, 0, 0);
   if Handle = THandle(-1) then begin
     Result := DLLGetLastError;
     if (Result = FileNotFound) or (Result = PathNotFound) then Result := 0;
@@ -131,20 +137,39 @@ begin
   end;
 end;
 
+{ Inno can reuse an uninsNNN.dat log. An exe left behind without its
+  log occupies a slot but will not be replaced. Never remove it ourselves. }
+function ProbeUninstallers(var Name: String): Integer;
+var
+  Entry: TFindRec;
+begin
+  Result := 0;
+  if FindFirst(ExpandConstant('{app}\unins???.dat'), Entry) then begin
+    try
+      repeat
+        if (Length(Entry.Name) = 12) and
+           (StrToIntDef(Copy(Entry.Name, 6, 3), -1) >= 0) then begin
+          Name := ChangeFileExt(Entry.Name, '.exe');
+          Result := ProbeFile(ExpandConstant('{app}\') + Name, ReadWriteDelete);
+          if Result <> 0 then Exit;
+        end;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+end;
+
 function MaintenanceError(CheckUninstaller: Boolean): String;
 var
   Attempt, ErrorCode: Integer;
   Name: String;
 begin
-  { One five-second budget. Recheck both files after each wait because
-    the app can start while a previous uninstaller is shutting down. }
-  for Attempt := 1 to 21 do begin
+  for Attempt := 0 to ReaderWaits do begin
     Name := 'initd.exe';
-    ErrorCode := ProbeFile(ExpandConstant('{app}\') + Name);
-    if (ErrorCode = 0) and CheckUninstaller then begin
-      Name := 'unins000.exe';
-      ErrorCode := ProbeFile(ExpandConstant('{app}\') + Name);
-    end;
+    ErrorCode := ProbeFile(ExpandConstant('{app}\') + Name, ReadWriteDelete);
+    if (ErrorCode = 0) and CheckUninstaller then
+      ErrorCode := ProbeUninstallers(Name);
     if ErrorCode = 0 then begin
       Result := '';
       Exit;
@@ -152,14 +177,28 @@ begin
     { A mapped executable can also produce ERROR_ACCESS_DENIED. }
     if (ErrorCode <> SharingViolation) and (ErrorCode <> LockViolation) and
        (ErrorCode <> UserMappedFile) and (ErrorCode <> AccessDenied) then Break;
-    if Attempt = 1 then
+    if Attempt = 0 then
       Log(Format('initd waiting for %s (Windows error %d)', [Name, ErrorCode]));
-    if Attempt < 21 then Sleep(250);
+    { Translation caches can deny writes long after the process exits.
+      Delete sharing distinguishes these readers from a hard lock. Still
+      require the full probe to pass before Inno replaces the file. }
+    if Attempt >= ShortWaits then begin
+      if (Name = 'initd.exe') or (ErrorCode <> SharingViolation) or
+         (Attempt = ReaderWaits) then Break;
+      if ProbeFile(ExpandConstant('{app}\') + Name, DeleteAccess) <> 0 then Break;
+      if Attempt = ShortWaits then
+        Log('initd waiting for background reader of ' + Name);
+    end;
+    if CheckUninstaller then begin
+      WaitPage.SetText('Checking file availability', Name);
+      WaitPage.SetProgress(Attempt, ReaderWaits);
+    end;
+    Sleep(250);
   end;
   if (ErrorCode = SharingViolation) or (ErrorCode = LockViolation) or
      (ErrorCode = UserMappedFile) then begin
-    if Name = 'unins000.exe' then
-      Result := 'Close the previous initd uninstaller and retry.'
+    if Name <> 'initd.exe' then
+      Result := 'Close the previous initd uninstaller and retry. If already closed, wait for Windows to release the file.'
     else
       Result := 'Windows is still using initd.exe. ' + BusyMessage;
   end else
@@ -171,7 +210,12 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := MaintenanceError(True);
+  WaitPage.Show;
+  try
+    Result := MaintenanceError(True);
+  finally
+    WaitPage.Hide;
+  end;
 end;
 
 function InitializeUninstall(): Boolean;

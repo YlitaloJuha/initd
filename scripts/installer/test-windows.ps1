@@ -39,19 +39,26 @@ function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true
 
 # Release the handle only after the actual installer has detected contention.
 # Keep Start-Process -Wait in the foreground so the uninstaller's child also exits.
-function Invoke-BriefLockTest([string]$file, [string]$action) {
+function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$BackgroundReader) {
+    $lockedFile = if ($BackgroundReader) { $uninstaller } else { "$app\initd.exe" }
+    $marker = if ($BackgroundReader) {
+        'initd waiting for background reader of ' + [IO.Path]::GetFileName($lockedFile)
+    } else { 'initd waiting for initd.exe' }
     $log = "$temp\$action.log"
     $ready = "$temp\$action.ready"
-    if (Test-Path $log) { Remove-Item -LiteralPath $log }
-    $holder = Start-Job -ArgumentList "$app\initd.exe", $log, $ready -ScriptBlock {
-        param($exe, $log, $ready)
+    if (Test-Path $ready) { Remove-Item -LiteralPath $ready }
+    if (Test-Path $log) { Move-Item -LiteralPath $log -Destination "$log.$([guid]::NewGuid())" }
+    $holder = Start-Job -ArgumentList $lockedFile, $log, $ready, $marker, $BackgroundReader.IsPresent -ScriptBlock {
+        param($exe, $log, $ready, $marker, $reader)
         $ErrorActionPreference = 'Stop'
-        $lock = [IO.File]::OpenRead($exe)
+        $share = [IO.FileShare]::Read
+        if ($reader) { $share = $share -bor [IO.FileShare]::Delete }
+        $lock = [IO.File]::Open($exe, 'Open', 'Read', $share)
         try {
             Set-Content -LiteralPath $ready -Value 'locked'
             $timer = [Diagnostics.Stopwatch]::StartNew()
             while ($timer.Elapsed.TotalSeconds -lt 60) {
-                if ((Test-Path $log) -and (Select-String -Quiet -SimpleMatch 'initd waiting for initd.exe' $log)) {
+                if ((Test-Path $log) -and (Select-String -Quiet -SimpleMatch $marker $log)) {
                     Start-Sleep -Milliseconds 500
                     return
                 }
@@ -73,7 +80,7 @@ function Invoke-BriefLockTest([string]$file, [string]$action) {
             throw "$action did not recover from the temporary lock."
         }
         Receive-Job $holder -ErrorAction Stop
-        Write-Output "Passed transient lock during $action"
+        Write-Output "Passed lock recovery during $action ($marker)"
     } finally { Remove-Job $holder -Force }
 }
 
@@ -115,7 +122,19 @@ try {
     Invoke-SetupTest $uninstaller Uninstall
     Assert-Uninstalled
 
-    Invoke-SetupTest "$temp\0.2.9.exe" Install
+    # Inno reserves occupied slots. Simulate an orphaned executable still
+    # held open by Windows after removing the corresponding uninstall log.
+    if (Test-Path "$app\unins000.dat") { throw 'Stale uninstall data after removal.' }
+    if (!(Test-Path $uninstaller)) { Set-Content $uninstaller 'orphan' }
+    $orphan = [IO.File]::OpenRead($uninstaller)
+    try {
+        Invoke-SetupTest "$temp\0.2.9.exe" Install
+        $uninstaller = "$app\unins001.exe"
+        if ((Get-ItemProperty $key).UninstallString -ne ('"' + $uninstaller + '"') -or
+            !(Test-Path "$app\unins001.dat")) { throw 'Wrong registered uninstaller after reinstall.' }
+        Write-Output 'Passed reinstall with locked orphan'
+        Invoke-LockRecoveryTest "$temp\0.2.9.exe" Repair -BackgroundReader
+    } finally { $orphan.Dispose() }
     $binary = Get-Item "$app\initd.exe"
     $binary.IsReadOnly = $true
     try {
@@ -127,13 +146,17 @@ try {
         }
     } finally { $binary.IsReadOnly = $false }
     Set-Content "$app\THIRD-PARTY.txt" 'damaged'
-    Invoke-BriefLockTest "$temp\0.2.9.exe" Repair
-    Invoke-BriefLockTest "$temp\0.2.10.exe" Update
+    Invoke-LockRecoveryTest "$temp\0.2.9.exe" Repair
+    Invoke-LockRecoveryTest "$temp\0.2.10.exe" Update
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.10') { throw 'Update did not commit' }
-    Invoke-BriefLockTest $uninstaller Uninstall
+    Invoke-LockRecoveryTest $uninstaller Uninstall
     Assert-Uninstalled
 } finally {
-    if (Test-Path $uninstaller) { Invoke-SetupTest $uninstaller Cleanup }
+    # An orphan has no uninstall data. Never execute it during cleanup.
+    if ((Test-Path $key) -and (Test-Path $uninstaller) -and
+        (Test-Path ([IO.Path]::ChangeExtension($uninstaller, '.dat')))) {
+        Invoke-SetupTest $uninstaller Cleanup
+    }
 }
 if ($temp.FullName -eq [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) $id))) {
     Remove-Item -LiteralPath $temp.FullName -Recurse -Force
