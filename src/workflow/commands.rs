@@ -343,12 +343,33 @@ pub(crate) fn tools() -> Value {
     let list = json!({"type":"array","items":s});
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
-    tool("initd_capabilities","Check active local grants, provider options and budgets.",json!({}),&[]),
-    tool("initd_delegate","Schedule one scoped child. Review waits for the writer to finish.",json!({"request_key":s,"target":{"enum":["claude","codex"]},"role":{"enum":["implementation","research","review","design","test","general"]},"brief":s,"depends_on":list,"paths":list,"mode":{"enum":["async","wait"]},"access":{"enum":["read_only","copy"]},"model":s,"acceptance":list}),&["request_key","target","role","brief","paths","acceptance"]),
-    tool("initd_status","Inspect a child or an authorized history reference without confirming delivery.",json!({"task_id":s,"history_ref":s}),&[]),
-    tool("initd_send","Follow up in a settled managed thread.",json!({"task_id":s,"brief":s,"request_key":s}),&["task_id","brief","request_key"]),
-    tool("initd_wait","Observe a condition for at most 5 seconds. Results remain asynchronous.",json!({"task_id":s,"condition":{"enum":["settled","result","user_input"]},"timeout_ms":{"type":"integer","minimum":0,"maximum":5000}}),&["task_id","condition"]),
-    tool("initd_complete","Submit evidence for this attempt.",json!({"files":list,"checks":list,"outcome":s,"evidence":s,"uncertainties":list}),&["files","checks","outcome","evidence","uncertainties"]),
-    tool("initd_cancel","Stop a child, descendants and dependents.",json!({"task_id":s}),&["task_id"])
+        tool("initd_capabilities",
+            "Check granted paths, access, provider profiles and remaining budgets before delegating.",
+            json!({}),
+            &[]),
+        tool("initd_delegate",
+            "Schedule one child within granted paths. Use a fresh request_key for new work. Access defaults to read_only. Use copy only when authorized. Dependencies must be earlier siblings. Reviews require the full scope and wait for writers.",
+            json!({"request_key":s,"target":{"enum":["claude","codex"]},"role":{"enum":["implementation","research","review","design","test","general"]},"brief":s,"depends_on":list,"paths":list,"mode":{"enum":["async","wait"]},"access":{"enum":["read_only","copy"]},"model":s,"acceptance":list}),
+            &["request_key","target","role","brief","paths","acceptance"]),
+        tool("initd_status",
+            "List your children or inspect one task_id. The lead can also read a history_ref from a transfer. Reading status does not acknowledge delivery.",
+            json!({"task_id":s,"history_ref":s}),
+            &[]),
+        tool("initd_send",
+            "Send a correction to a completed child with no dependents. Use a fresh request_key for each new brief. Reviews require a new assignment. Use native controls for native agents.",
+            json!({"task_id":s,"brief":s,"request_key":s}),
+            &["task_id","brief","request_key"]),
+        tool("initd_wait",
+            "Wait up to 5 seconds for a child. An approval request can end the wait early. Check timed_out and approvals. The report arrives asynchronously.",
+            json!({"task_id":s,"condition":{"enum":["settled","result","user_input"]},"timeout_ms":{"type":"integer","minimum":0,"maximum":5000}}),
+            &["task_id","condition"]),
+        tool("initd_complete",
+            "Submit evidence once dependencies, approvals and pending deliveries are resolved. Report only granted files. End your turn after submission.",
+            json!({"files":list,"checks":list,"outcome":s,"evidence":s,"uncertainties":list}),
+            &["files","checks","outcome","evidence","uncertainties"]),
+        tool("initd_cancel",
+            "Request cancellation of a child, its descendants and dependents. Check still_running for pending stops. Saved edits remain.",
+            json!({"task_id":s}),
+            &["task_id"])
     ]})
 }

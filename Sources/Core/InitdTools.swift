@@ -41,10 +41,10 @@ enum InitdTool: String, CaseIterable {
     var summary: String {
         switch self {
         case .openFiles:
-            return "Read the editor snapshot explicitly attached to this message. Never guess the subject from editor focus."
+            return "Read the editor snapshot explicitly attached to this message. If none was shared, use the conversation or ask which file the user means."
         case .readOpenFile:
-            return "Text from an explicitly shared buffer or the saved file on disk. "
-                + "Lines are numbered; give from_line and to_line for part of a long file."
+            return "Read numbered lines from a saved file or a shared buffer. Unsaved edits require a whole-file attachment or pin. "
+                + "Use from_line and to_line for an inclusive range of up to \(InitdToolText.readLimit) lines."
         case .openFile:
             return "Opens a file in initd's editor, behind the tab the user is reading, marked so they see it is new. "
                 + "Set show to true only when the user asked to see it: then it comes to the front, at the line."
@@ -52,15 +52,14 @@ enum InitdTool: String, CaseIterable {
             return "The repo's runnable scripts (Python, shell, package.json scripts, Makefile targets) and the user's recent "
                 + "run configurations. Give file to read one script's parameters and subcommands without running it."
         case .run:
-            return "Runs a script in initd's Run tool window, where the user watches it, and returns its output. arguments "
-                + "follow the script (for package.json the script's name, for a Makefile the target). Waits up to "
-                + "wait_seconds (default 60) for it to end; a server keeps running and run_output reads it later. The user is asked first."
+            return "Request approval to run a script listed by scripts in initd's Run window. Pass the package.json script name "
+                + "or Makefile target in arguments. After wait_seconds (default 60), use run_output to check a continuing run."
         case .runOutput:
             return "Output of a run started in initd (by the user or by you): its state and its last lines. Without run, the newest run."
         case .stopRun:
-            return "Stops a run in initd's Run tool window. The user is asked first."
+            return "Request approval to stop a run in initd's Run window. Supply the run ID from run or scripts."
         case .problems:
-            return "initd's repo checks for this repo (the Problems tool window): what fails or warns, where, and the suggested fix."
+            return "Read failed or inconclusive repo checks and suggested fixes. If checks have never run, this starts them. Ask again for the results."
         }
     }
 

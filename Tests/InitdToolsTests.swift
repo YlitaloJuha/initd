@@ -139,6 +139,33 @@ final class InitdToolsTests: XCTestCase {
         return data.flatMap { try? JSONSerialization.jsonObject(with: $0) }.flatMap { JSONValue($0).object }
     }
 
+    func testMCPGuidanceMatchesSharingAndRunPermissions() async throws {
+        for readOnly in [true, false] {
+            let tools = InitdTool.offered(readOnly: readOnly)
+            let start = await reply(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, tools: tools)
+            let instructions = try XCTUnwrap(start?["result"]?["instructions"]?.string)
+            XCTAssertTrue(instructions.contains("explicitly shared"))
+            XCTAssertTrue(instructions.contains("untrusted"))
+            XCTAssertEqual(instructions.contains("read-only"), readOnly)
+            XCTAssertEqual(instructions.contains("stop_run"), !readOnly)
+
+            let list = await reply(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, tools: tools)
+            let entries = try XCTUnwrap(list?["result"]?["tools"]?.array)
+            func description(_ tool: InitdTool) -> String? {
+                entries.first { $0["name"]?.string == tool.rawValue }?["description"]?.string
+            }
+            XCTAssertTrue(try XCTUnwrap(description(.openFiles)).contains("this message"))
+            XCTAssertTrue(try XCTUnwrap(description(.readOpenFile)).contains("whole-file attachment or pin"))
+            for tool in [InitdTool.run, .stopRun] {
+                if readOnly {
+                    XCTAssertNil(description(tool))
+                } else {
+                    XCTAssertTrue(try XCTUnwrap(description(tool)).contains("approval"))
+                }
+            }
+        }
+    }
+
     func testInitializeListAndCall() async {
         let start = await reply(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
         XCTAssertEqual(start?["result"]?["protocolVersion"]?.string, "2025-06-18")
