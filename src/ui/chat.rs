@@ -861,7 +861,7 @@ impl App {
                     "What should I look at next here?",
                 ] {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, 24.), Sense::click());
-                    if resp.hovered() {
+                    if resp.hovered() || resp.has_focus() {
                         ui.painter().rect_filled(r, 5., colors().hover);
                     }
                     Icon::Right.draw(
@@ -877,7 +877,7 @@ impl App {
                         FontId::proportional(13.5),
                         colors().fg,
                     );
-                    if art::named(resp, "Use this draft").clicked() {
+                    if art::named(resp, &format!("Use this draft · {prompt}")).clicked() {
                         example = Some(prompt);
                     }
                 }
@@ -1072,6 +1072,7 @@ impl App {
                     Provider::Codex => "Ask anything. @ files, $ skills, / commands",
                 };
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
+                art::field_name(&edit, "Message");
                 if self.focus_prompt {
                     edit.request_focus();
                     self.focus_prompt = false;
@@ -1226,8 +1227,9 @@ impl App {
                     // A turn may finish between pointer-down and pointer-up.
                     // A Stop click must never send the draft (or vice versa).
                     let action = if running.is_some() { "stop" } else { "send" };
-                    let resp = ui.interact(r, session_id.with(action), egui::Sense::click());
                     let interactive = running.map_or(enabled, |(_, stopping)| !stopping);
+                    let sense = if interactive { egui::Sense::click() } else { egui::Sense::hover() };
+                    let resp = ui.interact(r, session_id.with(action), sense);
                     let hot = interactive && (resp.hovered() || resp.has_focus());
                     let fill = if interactive {
                         let tint = ctx.animate_bool_responsive(resp.id.with("hover"), hot);
@@ -1249,10 +1251,10 @@ impl App {
                         } else {
                             format!("Stop {} and its agents in this session", p.name())
                         };
-                        stop = art::named(resp, &hint).clicked() && !stopping;
+                        stop = art::named_action(resp, &hint, interactive).clicked() && !stopping;
                     } else {
                         Icon::Send.draw(ui.painter(), r.center(), 17., ink);
-                        if art::named(resp, hint).clicked() && enabled {
+                        if art::named_action(resp, hint, interactive).clicked() && enabled {
                             submit = true;
                         }
                     }

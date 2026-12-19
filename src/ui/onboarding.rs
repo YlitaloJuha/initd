@@ -364,6 +364,7 @@ impl Attempt {
                             .hint_text("Paste code")
                             .char_limit(4097),
                     );
+                    art::field_name(&field, "Claude one-time code");
                     let code = self.code.trim();
                     let valid = (1..=4096).contains(&code.len())
                         && !code.contains(|c: char| c.is_whitespace() || c.is_control());

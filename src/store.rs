@@ -261,15 +261,32 @@ pub struct Store {
     pub media: PathBuf,
     history_index: HashMap<String, Cursor>,
     usage_index: HashMap<String, Cursor>,
-    lock: File,
+    _lock: ProfileLock,
 }
-impl Drop for Store {
-    fn drop(&mut self) {
-        // A concurrent CLI launch may still hold an inherited descriptor
-        // between fork and exec. Release the lock explicitly on close.
-        let _ = FileExt::unlock(&self.lock);
+
+// A child between fork and exec can hold an inherited descriptor. Explicitly
+// unlock on every exit path, including a failed index read before Store exists.
+struct ProfileLock(File);
+
+impl ProfileLock {
+    fn acquire(dir: &Path) -> Result<Self> {
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("session.lock"))?;
+        lock.try_lock_exclusive().context("initd is already open")?;
+        Ok(Self(lock))
     }
 }
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 impl Store {
     pub fn path() -> Result<PathBuf> {
         let base = directories::ProjectDirs::from("dev", "initd", "initd-rust")
@@ -309,13 +326,16 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         }
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join("session.lock"))?;
-        lock.try_lock_exclusive().context("initd is already open")?;
+        let lock = ProfileLock::acquire(&dir)?;
+        Self::read_locked(dir, media, lock, previous)
+    }
+
+    fn read_locked(
+        dir: PathBuf,
+        media: PathBuf,
+        lock: ProfileLock,
+        previous: bool,
+    ) -> Result<(Self, Desk)> {
         let path = dir.join(if previous {
             "sessions.previous.json"
         } else {
@@ -415,7 +435,7 @@ impl Store {
                 media,
                 history_index,
                 usage_index,
-                lock,
+                _lock: lock,
             },
             desk,
         ))
@@ -549,10 +569,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn failed_open_releases_inherited_lock_before_recovery() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let (mut store, mut desk) = Store::open(dir.into())?;
+        store.save(&mut desk)?;
+        store.save(&mut desk)?;
+        drop(store);
+        fs::write(dir.join("sessions.json"), b"{")?;
+        let lock = ProfileLock::acquire(dir)?;
+        // Simulate a child inheriting the descriptor before parsing fails.
+        let inherited = lock.0.try_clone()?;
+        assert!(Store::read_locked(dir.into(), dir.join("media"), lock, false).is_err());
+        assert!(Store::export_previous(dir.into())?.is_file());
+        drop(inherited);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn reopen_after_close_even_if_a_child_still_has_the_descriptor() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (store, _) = Store::open(dir.path().into())?;
-        let inherited = store.lock.try_clone()?;
+        let inherited = store._lock.0.try_clone()?;
         assert!(Store::open(dir.path().into()).is_err());
         drop(store);
         let (next, _) = Store::open(dir.path().into())?;

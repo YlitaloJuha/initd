@@ -18,6 +18,7 @@ pub(super) struct Palette {
     query: String,
     select: usize,
     focus: bool,
+    first_result: Option<egui::Id>,
     matches: Vec<(String, Target)>,
 }
 impl Palette {
@@ -112,11 +113,30 @@ impl App {
         results
     }
     pub(super) fn palette(&mut self, ui: &mut Ui, ctx: &Context) {
+        // Bridge the scroll area's drag target so Tab moves between actual controls.
+        let query = ui.make_persistent_id("palette query");
+        let mut focus_first = false;
+        if let Some(first) = self.palette.first_result.take()
+            && ctx.input(|i| i.key_pressed(Key::Tab))
+        {
+            let reverse = ctx.input(|i| i.modifiers.shift);
+            ctx.memory_mut(|m| {
+                if reverse && m.has_focus(first) {
+                    m.move_focus(egui::FocusDirection::None);
+                    m.request_focus(query);
+                } else if !reverse && m.has_focus(query) {
+                    m.move_focus(egui::FocusDirection::None);
+                    focus_first = true;
+                }
+            });
+        }
         let edit = ui.add(
             TextEdit::singleline(&mut self.palette.query)
+                .id(query)
                 .desired_width(f32::INFINITY)
                 .hint_text("Files, sessions and actions"),
         );
+        art::field_name(&edit, "Search files, sessions and actions");
         if self.palette.focus || edit.changed() {
             edit.request_focus();
             self.palette.focus = false;
@@ -146,6 +166,13 @@ impl App {
             ui.spacing_mut().item_spacing.y = 1.;
             for (i, (caption, _)) in p.matches.iter().enumerate() {
                 let item = ui.selectable_label(p.select == i, caption);
+                if i == 0 {
+                    p.first_result = Some(item.id);
+                    if focus_first {
+                        item.request_focus();
+                        item.scroll_to_me(None);
+                    }
+                }
                 if item.clicked() {
                     chosen = Some(i);
                 }

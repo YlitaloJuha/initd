@@ -1,0 +1,28 @@
+[← Manual](README.md) · [initd](../../README.md)
+
+# Privacy and recovery
+
+[Local data](#local-data) · [Privacy and removal](#privacy-and-removal)
+
+## Local data
+
+The Rust app allows one instance per data directory. Its default locations are `%LOCALAPPDATA%\initd\initd-rust\data` on Windows and `~/Library/Application Support/dev.initd.initd-rust` on macOS.
+
+`sessions.json` stores drafts, folders, macros, model preferences, queues, schedules, price overrides, release notes and the indexes for the session logs. Completed transcript entries and usage records go into separate JSONL files under `history`. Keep the accompanying `*.tool.txt` files in backups. These contain larger step results that initd loads on demand. Images are stored under `media`. Close initd before backing up the whole directory. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
+
+## Privacy and removal
+
+Before sending, review the project folders, prompt preview, attachments and permissions. Prompts go to the selected CLI. Local sessions, attachment copies, workflow receipts and saved output are unencrypted. Turning off detail retention affects future output. Closing a tab, clearing context and uninstalling keep earlier records.
+
+To remove the local Rust profile without changing your projects:
+
+1. Finish or stop jobs, save edited files and close all embedded browser tabs. On macOS, use **Settings → About → Clear browser data** and wait for confirmation before removing the profile. WebKit stores cookies outside it. Windows WebView2 uses the WebView2 folder inside the profile.
+2. Quit initd. Locate the exact [local data directory](#local-data). Check for any project you intentionally stored inside it and move that project to safety first. Back up the entire closed folder if you intend to recover it.
+3. Move only that directory to Trash or Recycle Bin. This includes both session indexes, history and tool output, media, workflows and pending baselines, learned settings, private readers and local browser profile files. Relaunch to check for a blank profile. Permanently delete the moved folder only after checking the result. Review separate backups and exported files as well.
+4. Sign out of provider CLIs separately. Their logs, accounts, remote retention, Git clones, shared files, exported skills and legacy Swift data are independent. Local deletion cannot retract material already sent.
+
+If startup fails, the previous checkpoint can be exported as readable, unencrypted JSON when its logs are intact. The export lists each title, folders, draft, messages and queue. It is for manual recovery and never starts tasks. Preserve the originals and see [recovery and release verification](../release.md).
+
+---
+
+[Manual](README.md) · [Building and testing →](building.md)

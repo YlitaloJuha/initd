@@ -80,6 +80,10 @@ impl App {
         if close || modal.should_close() {
             self.dialog = Dialog::None;
             self.commit = None;
+            ctx.request_repaint();
+        } else if self.dialog == Dialog::None {
+            // An action (e.g. opening a file) owns its new focus target.
+            self.dialog_return_focus = None;
         }
     }
 
@@ -291,6 +295,7 @@ impl App {
                 .hint_text("File name")
                 .desired_width(f32::INFINITY),
         );
+        art::field_name(&edit, "File name");
         if std::mem::take(focus) {
             edit.request_focus();
         }
@@ -333,7 +338,7 @@ impl App {
         ui.add_space(4.);
         ui.horizontal(|ui| {
             // Fixed steps: a slider would rescale under the pointer.
-            ui.label("Interface scale");
+            let scale_label = ui.label("Interface scale");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ComboBox::from_id_salt("interface scale")
                     .selected_text(format!("{}%", prefs.scale))
@@ -343,6 +348,7 @@ impl App {
                         }
                     })
                     .response
+                    .labelled_by(scale_label.id)
                     .on_hover_text(format!(
                         "{} larger · {} smaller · {} resets",
                         shortcut("+"),

@@ -221,6 +221,7 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
                 TextEdit::store_state(ui.ctx(), field, Default::default());
             }
             let response = draft_field(ui, &mut edit.text, field, size, "Queued prompt…", 4);
+            art::field_name(&response, "Queued prompt");
             if edit.focus {
                 response.request_focus();
                 edit.focus = false;
