@@ -1,4 +1,6 @@
 mod legacy;
+#[cfg(windows)]
+mod privacy;
 pub(crate) mod skills;
 use crate::{
     model::{Provider, Route, Schedule, Session},
@@ -329,6 +331,8 @@ impl Store {
     }
 
     fn open_index(dir: PathBuf, previous: bool) -> Result<(Self, Desk)> {
+        #[cfg(windows)]
+        privacy::protect(&dir).context("Cannot secure the private initd profile")?;
         let media = dir.join("media");
         fs::create_dir_all(&media)?;
         let media = crate::model::normalise(&media)?;
