@@ -8,6 +8,7 @@ pub(super) struct Editor {
     error: String,
     focus: bool,
     deleting: bool,
+    reveal_selection: bool,
 }
 
 impl Editor {
@@ -168,6 +169,7 @@ impl App {
                 |i| self.desk.session_templates[i].clone(),
             ),
             focus: selected.is_none(),
+            reveal_selection: true,
             ..Default::default()
         };
     }
@@ -175,11 +177,35 @@ impl App {
     pub(super) fn session_templates(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.strong("Saved templates");
         let mut selected = self.session_editor.selected;
-        ui.horizontal_wrapped(|ui| {
-            for (i, t) in self.desk.session_templates.iter().enumerate() {
-                ui.selectable_value(&mut selected, Some(i), &t.name);
-            }
-            ui.selectable_value(&mut selected, None, "+ New template");
+        let reveal = std::mem::take(&mut self.session_editor.reveal_selection);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.selectable_value(&mut selected, None, "+ New template");
+                ui.separator();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.style_mut().always_scroll_the_only_direction = true;
+                    let row = ScrollArea::horizontal()
+                        .id_salt("saved templates")
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            for (i, t) in self.desk.session_templates.iter().enumerate() {
+                                let item = ui.selectable_value(
+                                    &mut selected,
+                                    Some(i),
+                                    chrome::short(&t.name, 28),
+                                );
+                                if (reveal && selected == Some(i)) || item.gained_focus() {
+                                    ui.scroll_to_rect(item.rect.expand2(egui::vec2(14., 0.)), None);
+                                }
+                                if t.name.chars().count() > 28 {
+                                    item.on_hover_text(&t.name);
+                                }
+                            }
+                        });
+                    fade_edges(ui, &row);
+                });
+            });
         });
         if selected != self.session_editor.selected {
             self.select_template(selected);
@@ -256,5 +282,31 @@ impl App {
             self.changed(ctx);
         }
         Ok(())
+    }
+}
+
+fn fade_edges(ui: &Ui, row: &egui::scroll_area::ScrollAreaOutput<()>) {
+    let rect = row.inner_rect;
+    let hidden = row.content_size.x - rect.width() - row.state.offset.x;
+    for (left, overflow) in [(true, row.state.offset.x), (false, hidden)] {
+        if overflow > 0.5 {
+            let fill = ui.visuals().window_fill();
+            for i in 0..14 {
+                let d = i as f32;
+                let x = if left {
+                    rect.left() + d
+                } else {
+                    rect.right() - d - 1.
+                };
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        egui::vec2(1., rect.height()),
+                    ),
+                    0.,
+                    fill.gamma_multiply(1. - d / 14.),
+                );
+            }
+        }
     }
 }

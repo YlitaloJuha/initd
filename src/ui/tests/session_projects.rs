@@ -545,3 +545,72 @@ fn previous_folders_start_a_clean_session_and_stale_templates_stay_open() -> Res
     assert_eq!(app.desk.sessions.len(), 2);
     Ok(())
 }
+
+#[test]
+fn template_strip_scrolls_and_reveals_saved_selection() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    for i in 0..15 {
+        app.desk
+            .session_templates
+            .push(crate::store::SessionTemplate {
+                name: format!("Project number {i}"),
+                ..Default::default()
+            });
+    }
+    app.open_templates();
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.3);
+    let pinned = label_pos(&out, "+ New template");
+    let at = label_pos(&out, "Project number 1");
+    assert_eq!(at.y, pinned.y);
+    for (n, delta) in [egui::vec2(0., -50.), egui::vec2(-50., 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let t = 0.5 + n as f64;
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            t,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let out = render(&mut app, &ctx, size, t + 0.3);
+        assert_eq!(label_pos(&out, "+ New template"), pinned);
+        assert!(label_pos(&out, "Project number 1").x < at.x - 20. * (n + 1) as f32);
+    }
+    click(&mut app, &ctx, size, pinned);
+    let out = frame(
+        &mut app,
+        &ctx,
+        size,
+        2.4,
+        vec![egui::Event::Text("Last project".into())],
+    );
+    click(&mut app, &ctx, size, label_pos(&out, "Save template"));
+    for i in 0..10 {
+        render(&mut app, &ctx, size, 3. + i as f64 * 0.1);
+    }
+    let out = render(&mut app, &ctx, size, 4.);
+    assert_eq!(app.desk.session_templates.len(), 16);
+    // The same name also appears in the text field below the strip.
+    assert!(out.shapes.iter().any(|s| {
+        let egui::Shape::Text(t) = &s.shape else {
+            return false;
+        };
+        let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+        t.galley.text() == "Last project"
+            && rect.center().y == pinned.y
+            && s.clip_rect.contains_rect(rect)
+    }));
+    assert_eq!(label_pos(&out, "+ New template"), pinned);
+    Ok(())
+}
