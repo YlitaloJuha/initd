@@ -271,6 +271,8 @@ pub struct Store {
     pub media: PathBuf,
     history_index: HashMap<String, Cursor>,
     usage_index: HashMap<String, Cursor>,
+    #[cfg(target_os = "macos")]
+    published_index: Option<File>,
     _lock: ProfileLock,
 }
 
@@ -445,6 +447,8 @@ impl Store {
                 media,
                 history_index,
                 usage_index,
+                #[cfg(target_os = "macos")]
+                published_index: None,
                 _lock: lock,
             },
             desk,
@@ -483,6 +487,22 @@ impl Store {
             "Invalid tool output file"
         );
         Ok(fs::read_to_string(path)?)
+    }
+
+    // Reopening a freshly published index can block the macOS UI thread.
+    // Reuse the descriptor only while the path still names that exact file.
+    #[cfg(target_os = "macos")]
+    fn backup_source(&mut self, path: &Path) -> std::io::Result<File> {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(mut file) = self.published_index.take() {
+            let held = file.metadata()?;
+            let current = path.metadata()?;
+            if (held.dev(), held.ino()) == (current.dev(), current.ino()) {
+                file.rewind()?;
+                return Ok(file);
+            }
+        }
+        File::open(path)
     }
 
     pub fn save(&mut self, desk: &mut Desk) -> Result<()> {
@@ -530,10 +550,18 @@ impl Store {
         // old index therefore retains a consistent prefix without copying logs.
         if current.try_exists()? {
             let mut backup = tempfile::NamedTempFile::new_in(&self.dir)?;
+            #[cfg(target_os = "macos")]
+            std::io::copy(&mut self.backup_source(&current)?, &mut backup)?;
+            #[cfg(not(target_os = "macos"))]
             std::io::copy(&mut File::open(&current)?, &mut backup)?;
             backup.as_file().sync_all()?;
             backup.persist(self.dir.join("sessions.previous.json"))?;
         }
+        #[cfg(target_os = "macos")]
+        {
+            self.published_index = Some(tmp.persist(current)?);
+        }
+        #[cfg(not(target_os = "macos"))]
         tmp.persist(current)?;
         self.history_index = snapshot.history_index;
         self.usage_index = snapshot.usage_index;
@@ -574,6 +602,39 @@ mod tests {
         desk.new_session(true);
         assert!(desk.chat_order(desk.session()).freehand());
         assert!(desk.session().threads[1].id.is_none());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn backup_rewinds_and_tracks_external_index_replacement() -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let current = dir.join("sessions.json");
+        let previous = dir.join("sessions.previous.json");
+        let (mut store, mut desk) = Store::open(dir.into())?;
+        desk.session_mut().draft.text = "first".into();
+        store.save(&mut desk)?;
+        let first = fs::read(&current)?;
+        let fd = store.published_index.as_ref().unwrap().as_raw_fd();
+        let mut source = store.backup_source(&current)?;
+        assert_eq!(source.as_raw_fd(), fd);
+        assert_eq!(source.stream_position()?, 0);
+        store.published_index = Some(source);
+        desk.session_mut().draft.text = "other".into();
+        store.save(&mut desk)?;
+        assert_eq!(fs::read(&previous)?, first);
+        assert_ne!(fs::read(&current)?, first);
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, &first)?;
+        fs::rename(replacement, &current)?;
+        desk.session_mut().draft.text = "final".into();
+        store.save(&mut desk)?;
+        assert_eq!(fs::read(&previous)?, first);
+        drop(store);
+        let (_, reopened) = Store::open(dir.into())?;
+        assert_eq!(reopened.session().draft.text, "final");
         Ok(())
     }
 
