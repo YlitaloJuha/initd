@@ -20,6 +20,7 @@ mod paint;
 mod panels;
 mod preferences;
 mod prompt_preview;
+mod session_labels;
 mod session_tabs;
 mod skillopt;
 mod stacks;
@@ -90,6 +91,8 @@ enum Tab {
 #[derive(Clone, PartialEq, Eq)]
 enum Dialog {
     None,
+    EditSession(usize),
+    SessionTemplates,
     Palette,
     Macro(Provider, String),
     PromptPreview,
@@ -231,6 +234,7 @@ pub struct App {
     schedule: ScheduleForm,
     macro_form: MacroForm,
     learning: skillopt::Learning,
+    session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
     paint: paint::Images,
@@ -290,6 +294,7 @@ impl App {
                 hour: 9,
                 ..Default::default()
             },
+            session_editor: Default::default(),
             dialog: Dialog::None,
             documents: Default::default(),
             paint: Default::default(),
