@@ -7,6 +7,14 @@ pub(crate) struct Harness {
     pub copy: bool,
 }
 impl Flow {
+    fn claimed_results<'a>(&'a self, task: &'a Task) -> impl Iterator<Item = &'a Delivery> {
+        self.deliveries.iter().filter(move |d| {
+            d.recipient == task.id
+                && d.claim.as_ref() == Some(&task.run)
+                && d.state == DeliveryState::Claimed
+        })
+    }
+
     pub fn rules(&self, i: usize) -> String {
         let t = &self.tasks[i];
         let mut rules = format!(
@@ -48,6 +56,12 @@ Review only the supplied saved revision. No tools. Respond with just a JSON obje
             }
             if i == 0 {
                 rules.push_str("\nYou are the lead. The listed assignments are already scheduled. Do not duplicate them. Finish your own edits and end the turn to release pending reviews. When evidence returns, verify findings, fix confirmed issues and run checks. Council automatically re-reviews concerns within budget. Only you may give the final answer when all work settles. Include reviewed revision, checks and uncertainty.");
+                if !self.handoffs.is_empty()
+                    && t.thread.is_none()
+                    && self.claimed_results(t).next().is_some()
+                {
+                    rules.push_str("\nYou are continuing an existing workflow after a lead transfer. Worker results have arrived in this turn. The transfer preview describes the earlier state. Evaluate the quoted results now, even if the previous lead was waiting. If all work is settled, answer the original request using the evidence instead of repeating the previous acknowledgment.");
+                }
             } else {
                 rules.push_str("\nWork only in this isolated copy. The user decides whether to apply your changes.");
             }
@@ -101,16 +115,11 @@ Review only the supplied saved revision. No tools. Respond with just a JSON obje
         if let Some(p) = packet {
             out.push_str(&format!("Saved revision {}\n{}\n", p.revision, p.text));
         }
-        for d in &self.deliveries {
-            if d.recipient == t.id
-                && d.claim.as_ref() == Some(&t.run)
-                && d.state == DeliveryState::Claimed
-            {
-                out.push_str(&format!(
-                    "Quoted result {} from {} · {}\n{}\n",
-                    d.result, d.task, d.attempt, d.evidence
-                ));
-            }
+        for d in self.claimed_results(t) {
+            out.push_str(&format!(
+                "Quoted result {} from {} · {}\n{}\n",
+                d.result, d.task, d.attempt, d.evidence
+            ));
         }
         if t.thread.is_none() && t.launches > 1 && (i != 0 || self.handoffs.is_empty()) {
             // A fresh retry after confirmed receipt still needs the evidence

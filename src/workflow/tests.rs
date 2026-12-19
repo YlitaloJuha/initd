@@ -315,6 +315,33 @@ fn transfer_excludes_history_before_a_legacy_combined_clear() -> Result<()> {
 }
 
 #[test]
+fn fresh_lead_distinguishes_delivered_results_from_the_transfer_preview() -> Result<()> {
+    for lead in BOTH {
+        let (_dir, mut flow) = setup(lead, Policy::Delegate);
+        let root = flow.dispatch(0, now())?;
+        flow.settle(&root, "waiting", None)?;
+        let task = flow.dispatch(1, now())?;
+        flow.settle(&task, "worker evidence", None)?;
+        let phase = "Worker results have arrived";
+        let dest = other(lead);
+        flow.handoffs.push((lead, dest, "waiting".into()));
+        flow.plan.lead = dest;
+        flow.tasks[0].owner = dest;
+        flow.tasks[0].thread = None;
+        assert!(!flow.rules(0).contains(phase));
+        let wake = flow.dispatch(0, now())?;
+        let h = flow.harness(0, None, None);
+        assert!(h.rules.contains(phase));
+        assert!(h.quoted.contains("worker evidence"));
+        assert!(!h.rules.contains("worker evidence"));
+        assert!(!flow.rules(1).contains(phase));
+        flow.ack(&wake)?;
+        assert!(!flow.rules(0).contains(phase));
+    }
+    Ok(())
+}
+
+#[test]
 fn transfers_are_atomic_scoped_and_fresh() -> Result<()> {
     for lead in BOTH {
         let (dir, mut f) = setup(lead, Policy::Delegate);
