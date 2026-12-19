@@ -1,0 +1,6 @@
+/Cargo.lock text eol=lf
+/Cargo.toml text eol=lf
+/rust-toolchain.toml text eol=lf
+/assets/fonts/OFL.txt text eol=lf
+/scripts/release-notices.py text eol=lf
+/licenses/** text eol=lf

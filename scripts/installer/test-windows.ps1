@@ -7,6 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $target = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $metadata = cargo metadata --format-version 1 --no-deps --locked --manifest-path "$PSScriptRoot\..\..\Cargo.toml" | ConvertFrom-Json
+$rustNotice = Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'
+$credits = "$PSScriptRoot\..\..\licenses\THIRD-PARTY.txt"
 $release = Join-Path $metadata.target_directory "$target\release"
 $source = Join-Path $release 'initd.exe'
 $icon = Get-ChildItem $release -Filter initd.ico -Recurse | Select-Object -First 1
@@ -24,6 +26,8 @@ function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true
     if (($process.ExitCode -eq 0) -ne $success) { throw "$action failed. See $log" }
     if ($action -in 'Install','Update','Repair') {
         if (!(Select-String -Quiet -SimpleMatch "initd action: $action" $log) -or
+            (Get-FileHash "$app\THIRD-PARTY.txt").Hash -ne (Get-FileHash $credits).Hash -or
+            (Get-FileHash "$app\COPYRIGHT-library.html").Hash -ne (Get-FileHash $rustNotice).Hash -or
             !(Test-Path $shortcut) -or (Get-FileHash "$app\initd.exe").Hash -ne (Get-FileHash $source).Hash) {
             throw "$action failed to restore the expected files or select the correct mode. See $log"
         }
@@ -33,12 +37,14 @@ function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true
 
 try {
     foreach ($version in '0.2.9', '0.2.10') {
-        & $Compiler /Q "/O$temp" "/F$version" "/DProductId=$id" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DAppExe=$source" "/DAppIcon=$($icon.FullName)" "$PSScriptRoot\windows.iss"
+        & $Compiler /Q "/O$temp" "/F$version" "/DProductId=$id" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DRustNotice=$rustNotice" "/DAppExe=$source" "/DAppIcon=$($icon.FullName)" "$PSScriptRoot\windows.iss"
         if ($LASTEXITCODE) { throw 'Compilation failed.' }
     }
     Invoke-SetupTest "$temp\0.2.9.exe" Install
     Set-Content "$app\keep.txt" 'unrelated'
     Set-Content "$app\initd.exe" 'broken'
+    Set-Content "$app\THIRD-PARTY.txt" 'broken'
+    Remove-Item -LiteralPath "$app\COPYRIGHT-library.html"
     Remove-Item -LiteralPath $shortcut
     Invoke-SetupTest "$temp\0.2.9.exe" Repair
     $lock = [IO.File]::OpenRead("$app\initd.exe")
@@ -51,6 +57,7 @@ try {
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.10') { throw 'Unexpected installed version' }
     Invoke-SetupTest $uninstaller Uninstall
     if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
+        (Test-Path "$app\THIRD-PARTY.txt") -or (Test-Path "$app\COPYRIGHT-library.html") -or
         (Get-Content "$app\keep.txt") -ne 'unrelated') { throw 'Uninstall validation failed.' }
 } finally {
     if (Test-Path $uninstaller) { Invoke-SetupTest $uninstaller Cleanup }

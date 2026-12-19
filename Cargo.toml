@@ -40,14 +40,14 @@ url = "2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSEvent", "NSResponder", "objc2-core-foundation", "block2"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL", "NSURLRequest", "NSDictionary", "NSData", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSUUID", "block2"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKFrameInfo", "WKUIDelegate", "WKSnapshotConfiguration", "WKWebsiteDataStore", "objc2-core-foundation", "block2", "objc2-app-kit"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebsiteDataStore", "objc2-core-foundation", "block2", "objc2-app-kit"] }
 block2 = "0.6.2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "glow", "accesskit"] }
-wgpu = { version = "27", default-features = false, features = ["dx12", "wgsl"] }
+wgpu = { version = "27", default-features = false, features = ["dx12"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
 
 [profile.release]

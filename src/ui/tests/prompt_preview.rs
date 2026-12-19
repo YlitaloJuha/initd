@@ -156,3 +156,25 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
     }
     Ok(())
 }
+
+#[test]
+fn preview_shows_the_ordered_folder_note_separately() -> Result<()> {
+    for p in BOTH {
+        let (_dir, mut app, ctx) = app()?;
+        let s = app.desk.session_mut();
+        s.order.route = Route::Single(p);
+        s.folders = vec!["api".into(), "web".into()];
+        s.draft.text = "Review checkout".into();
+        let note = model::folder_context(&s.folders).unwrap();
+        app.dialog = Dialog::PromptPreview;
+        let size = [1100, 800];
+        render(&mut app, &ctx, size, 0.);
+        let out = render(&mut app, &ctx, size, 0.1);
+        click(&mut app, &ctx, size, label_pos(&out, "Session folders"));
+        let out = render(&mut app, &ctx, size, 1.);
+        label_pos(&out, &note);
+        label_pos(&out, "Review checkout");
+        assert!(app.jobs.is_empty());
+    }
+    Ok(())
+}

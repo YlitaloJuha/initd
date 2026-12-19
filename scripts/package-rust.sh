@@ -5,6 +5,13 @@ cd "$(dirname "$0")/.."
 dest="$PWD/build/rust"
 mkdir -p "$dest"
 
+if ! shasum -a 256 -c licenses/release.sha256 >/dev/null; then
+    echo "Refresh and review installer notices with python3 scripts/release-notices.py" >&2
+    exit 1
+fi
+rust_notice="$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+test -s "$rust_notice" || { echo "Missing Rust standard library notices" >&2; exit 1; }
+
 case "${1:-mac}" in
   mac|mac-universal)
     export MACOSX_DEPLOYMENT_TARGET=12.0
@@ -42,6 +49,9 @@ case "${1:-mac}" in
         INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols \
             scripts/installer/macos.rs -o "$setup_bin"
     fi
+    for bundle in "$app" "$setup"; do
+        cp licenses/THIRD-PARTY.txt "$rust_notice" "$bundle/Contents/Resources/"
+    done
     icon="$app/Contents/Resources/initd.icns"
     for png in assets/initd.iconset/*.png; do
         if [ ! -s "$icon" ] || [ "$png" -nt "$icon" ]; then
@@ -75,17 +85,7 @@ case "${1:-mac}" in
         exit 1
     }
     export CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=aarch64-w64-mingw32-clang
-    cargo build --locked --release --target aarch64-pc-windows-gnullvm
-    cp target/aarch64-pc-windows-gnullvm/release/initd.exe "$dest/initd.exe"
-    file "$dest/initd.exe" | grep -i aarch64
-    # The GNU target links the DLL import library. MSVC embeds the loader.
-    # Resolve the locked crate rather than copying a stale build output.
-    loader=$(cargo metadata --locked --format-version 1 --filter-platform aarch64-pc-windows-gnullvm |
-        python3 -c 'import json, pathlib, sys
-pkg, = (p for p in json.load(sys.stdin)["packages"] if p["name"] == "webview2-com-sys")
-print(pathlib.Path(pkg["manifest_path"]).parent / "arm64" / "WebView2Loader.dll")')
-    cp "$loader" "$dest/WebView2Loader.dll"
-    (cd "$dest" && zip -q initd-windows-arm64.zip initd.exe WebView2Loader.dll)
+    python3 scripts/installer/windows-gnu.py "$dest" "$rust_notice"
     ;;
   *) echo "usage: sh scripts/package-rust.sh [mac|mac-universal|windows-arm64]" >&2; exit 2 ;;
 esac

@@ -1,6 +1,12 @@
 use super::*;
 
-fn recipient(ui: &mut Ui, task: &Pending, p: Provider, has_thread: bool) {
+fn recipient(
+    ui: &mut Ui,
+    task: &Pending,
+    p: Provider,
+    has_thread: bool,
+    folders: &[std::path::PathBuf],
+) {
     let profile = &task.order.profiles[p as usize];
     let draft = task.for_provider(p);
     card().show(ui, |ui| {
@@ -48,6 +54,12 @@ fn recipient(ui: &mut Ui, task: &Pending, p: Provider, has_thread: bool) {
             ui.label(label(format!("Image · {}", file_name(&image))))
                 .on_hover_text(image.display().to_string());
         }
+        if let Some(note) = model::folder_context(folders) {
+            ui.add_space(5.);
+            ui.collapsing("Session folders", |ui| {
+                ui.add(egui::Label::new(label(note)).wrap().selectable(true));
+            });
+        }
         if let Some(text) = profile.freehand_instructions() {
             ui.add_space(5.);
             ui.collapsing("FreeHand instructions", |ui| {
@@ -75,7 +87,9 @@ impl App {
         ui.add_space(6.);
         let p = task.order.primary();
         let thread = s.thread(p, task.order.freehand());
-        ui.push_id(p, |ui| recipient(ui, &task, p, thread.id.is_some()));
+        ui.push_id(p, |ui| {
+            recipient(ui, &task, p, thread.id.is_some(), &s.folders)
+        });
         ui.add_space(4.);
         ui.label(label("This is the message initd prepares, including any enabled macro. The CLI may load additional instructions."));
     }

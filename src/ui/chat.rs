@@ -128,7 +128,7 @@ pub(super) fn provider_request(
     .inner
 }
 
-fn macro_button(ui: &mut Ui, profile: &model::Profile, folders: &[PathBuf], full: bool) -> bool {
+fn macro_button(ui: &mut Ui, profile: &model::Profile, folders: &[PathBuf]) -> bool {
     let active = !profile.steering.is_empty() || profile.includes_project(folders);
     let available = !profile.model.is_empty() && profile.model != "default";
     let hint = if available {
@@ -137,25 +137,21 @@ fn macro_button(ui: &mut Ui, profile: &model::Profile, folders: &[PathBuf], full
         "Choose a model to add a macro"
     };
     let name = if active { "Macro on" } else { "Macro" };
-    let resp = if full {
-        chrome::control(
-            ui,
-            Some(Icon::Rules),
-            name,
-            if active {
-                colors().blue
-            } else if available {
-                colors().muted
-            } else {
-                colors().faint
-            },
-            false,
-            FontId::proportional(12.),
-        )
-        .on_hover_text(hint)
-    } else {
-        Icon::Rules.button(ui, 22., active, hint)
-    };
+    let resp = chrome::control(
+        ui,
+        Some(Icon::Rules),
+        name,
+        if active {
+            colors().blue
+        } else if available {
+            colors().muted
+        } else {
+            colors().faint
+        },
+        false,
+        FontId::proportional(12.),
+    )
+    .on_hover_text(hint);
     available && resp.clicked()
 }
 

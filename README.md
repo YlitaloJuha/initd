@@ -1,19 +1,73 @@
-# initd
+<p align="center"><img src="website/assets/flick-wave.png" width="116" alt="Flick, the initd fox, waving"></p>
 
-initd is a desktop workspace for Claude Code and Codex. Windows and macOS build the same Rust and egui app from `src/`. The editor, chat, shortcuts, split panel, annotations and browser tools share one implementation. Small native adapters host the system browser and shell. The default build uses the artwork in `assets/` and needs no Swift sources. The original [Swift editor](docs/macos-editor.md) remains available as a legacy project with separate data.
+# initd — A lightweight text editor for Claude Code and Codex
 
-[Background agents](#background-agents) · [FreeHand](#freehand) · [SkillOpt and Sleep](#skillopt-and-sleep) · [Local workflows](#local-workflows) · [Build and verify](#build-and-verify) · [CLI compatibility](docs/provider-compatibility.md) · [Verification checklist](CHECKLIST.md)
+**Run Claude Code and Codex in the same session.**
+
+Ask Claude Code to fix a shipping rule in the API while Codex checks the checkout page in the web repo. Track both tasks in [Agents](#background-agents), review each diff and run the tests from the same window.
+
+initd is a native Rust text editor for **Windows and macOS**. Open a file and start typing, or bring a whole [multi-repo project](#multi-repo-projects) into one session. Use either provider alone, run both in parallel or have one [review the other’s work](#local-workflows). Each keeps its own conversation. They share files, so give parallel edits separate targets.
+
+[Get started](#start) · [Multi-repo projects](#multi-repo-projects) · [Code review](#local-workflows) · [Shortcuts](#shortcuts) · [Build an installer](#installers) · [FAQ](#common-questions)
+
+| [Dark mode](website/assets/initd-dark.png) | [Light mode](website/assets/initd-light.png) |
+| --- | --- |
+| [![Dark editor with API and web folders, a Rust file and a shipping rule review](website/assets/initd-dark.png)](website/assets/initd-dark.png) | [![Light editor showing the same code and example conversation](website/assets/initd-light.png)](website/assets/initd-light.png) |
+
+*The same sample project in both themes. Select a screenshot to see it full size.*
+
+## Multi-repo projects
+
+<img align="right" src="website/assets/flick-code.png" width="132" alt="">
+
+**One feature can span several repositories.** Open `api` and `web` together in one session. Trace a shipping rule from the backend calculation to the amount shown at checkout. Switch repositories in **Git changes** to check each branch, history and diff separately.
+
+1. Choose **+** to start a session. In **Files**, add the project folders before your first prompt. Put your primary working folder first. The terminal starts there.
+2. Reference the relevant files and name the repositories in your request. For example, “Check how `api` calculates shipping and how `web` displays it. Report findings by repository. Leave the files unchanged.”
+3. For a managed review with several folders, prefix each shared path with its folder number. If you added `api` first and `web` second, use `1/src/main.rs` and `2/src/checkout.ts`.
+
+With several folders, open **Preview prompt → Session folders** to see the numbered labels and Git guidance sent separately from your message. Folder numbers follow the order in Files. Two folders with the same name still have different numbers.
+
+A folder can also contain nested Git repositories. Check the target repository before running a command, especially when two folders contain the same filename.
+
+## A fast text editor, even on its own
+
+A quick edit should feel instant. Open a script, fix a typo or preview a Markdown file without signing into an AI provider. The editor runs natively in Rust. The side browser uses WebKit on macOS and WebView2 on Windows, so the app ships without a separate browser engine.
+
+- **From a failing test to a draft.** In a supported shell, select **Add to chat** to bring the command, exit code and recent output into a draft. Check it before sending.
+- **From a page to a precise request.** Mark the affected control in the [built-in browser](#side-panel), add a comment and send the annotated screenshot.
+- **From a fix to a second opinion.** Let Claude Code fix the free shipping cutoff and ask Codex to check what happens after a discount. You can [reverse their roles](#local-workflows) or use either agent on its own.
+
+Open [website/index.html](website/index.html) in a browser for the product tour and guides. The site works offline.
 
 ## Start
 
-1. On Windows, run the setup EXE for your CPU (ARM64 or x64) and open **initd** from Start. On macOS, unzip the setup ZIP and open **initd Setup.app**. These local builds are unsigned on Windows and ad hoc signed on macOS. Install the CLI tools inside the same OS as initd.
-2. Choose **Claude Code** or **Codex** on the welcome screen or in **Settings → Providers**. Select **Install & sign in** to run the provider’s official installer for your account. If the CLI is already installed, choose **Sign in**. Follow the prompts in your browser. Once initd verifies the account and loads the models, select **Use Claude** or **Use Codex**. Set up both for [local workflows](#local-workflows).
-3. Use **+** in the top tab bar to start a new session. In the **Files** sidebar, choose one or more project folders or clone a repository. The first folder is the working directory. To reuse an existing project, open **Sessions** on the left and right-click a session to choose **New session with same folders**. A new session resets elevated permissions.
-4. Choose Claude or Codex in the model menu. Enter sends and Shift+Enter inserts a newline. You can pick a different provider for each turn. Each provider has its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft. You decide what to send.
+1. **Install initd.** On Windows, run the setup EXE for ARM64 or x64 and open **initd** from Start. On macOS 12 or later, unzip the setup ZIP and open **initd Setup.app**. Local builds are unsigned on Windows and ad hoc signed on macOS. If you have the source code, you can [build the installer](#installers).
+2. **Connect a coding agent when you need one.** Choose **Claude Code** or **Codex** on the welcome screen or in **Settings → Providers**. Select **Install & sign in**, or **Sign in** if the CLI is already installed. Install the CLI on the same OS as initd. Follow the browser prompts, then select **Use Claude** or **Use Codex**. [Set up both providers](#setting-up-a-provider) for local workflows.
+3. **Open a project.** Select **+** in the top tab bar. In **Files**, choose one or more project folders or clone a repository. The first folder is the working directory.
+4. **Try a first prompt.** Choose a provider in the model menu. You can switch providers between turns. Press Enter to send or Shift+Enter for a new line.
+
+   > Where does this project define its tests, and how do I run one? Leave the files unchanged.
 
 Select **Preview prompt** to see your outgoing message and any enabled model macro. FreeHand instructions appear separately. Your CLI may load its own instructions, project settings and tools. Use trusted folders. A normal turn works directly on disk according to its selected permissions. Save any editor changes you want the provider to see first.
 
-On Windows, initd uses OpenGL when the primary display adapter is Parallels so the VM can send drawing work to Metal. Other Windows systems use Direct3D 12. To override detection, set `INITD_RENDERER` to `dx12` or `glow` before launching initd.
+## Common questions
+
+<img align="right" src="website/assets/flick-sleep.png" width="136" alt="">
+
+### Is initd a VS Code alternative?
+
+If you use VS Code to edit files, run commands and review Git changes, you can do those tasks in initd alongside your coding agent. Open a local site in the [side panel](#side-panel), mark a problem on the page and add the screenshot to chat. After a command fails in a supported shell, **Add to chat** brings the command, exit code and recent output into a draft you can review before sending.
+
+Two limits matter when switching editors. There’s no integrated debugger, and the [editor](#files-and-repositories) handles UTF-8 files up to 2 MiB.
+
+### Looking for a Notepad++ alternative with AI?
+
+initd is a standalone desktop app. You can open a folder of scripts or notes, edit a file, preview Markdown and ask about a saved file in chat. You don’t need a Git repository. If you want AI inside your existing Notepad++ window, you’ll need a Notepad++ plugin.
+
+### Can I use Claude Code and Codex together?
+
+Yes. Each provider keeps its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft so you decide what to share. For a second opinion on code, choose **Request review** in [Local workflows](#local-workflows). Both providers can also [work in the background](#background-agents). Coordinate edits when they share files.
 
 ## Update, repair or uninstall
 
@@ -35,6 +89,8 @@ Switching tabs keeps the original terminal running in its own project and revoke
 Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right.
 
 The [thumbnail stack and agent list](docs/chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status, with a spinner, sits directly above the composer, and the send button becomes **Stop** until the turn ends. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Appearance** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
+
+To reuse a project, open **Sessions** on the left and right-click a session to choose **New session with same folders**. A new session resets elevated permissions.
 
 ### Settings
 
@@ -237,11 +293,27 @@ The Rust app allows one instance per data directory. Its default locations are `
 
 `sessions.json` stores drafts, folders, macros, model preferences, queues, schedules, price overrides, release notes and the indexes for the session logs. Completed transcript entries and usage records go into separate JSONL files under `history`. Keep the accompanying `*.tool.txt` files in backups. These contain larger step results that initd loads on demand. Images are stored under `media`. Close initd before backing up the whole directory. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
 
+## Acknowledgements
+
+initd adapts ideas from Microsoft [FreeHand](https://github.com/microsoft/FreeHand) and [SkillOpt](https://github.com/microsoft/SkillOpt). Optional document conversion uses [MarkItDown](https://github.com/microsoft/markitdown). The editor uses [JetBrains Mono](assets/fonts/OFL.txt). [T3 Code](https://github.com/pingdotgg/t3code) informed the provider compatibility work and usage view.
+
+See [third-party credits and notices](THIRD_PARTY_NOTICES.md) for sources, licenses and provider marks.
+
 ## Build and verify
+
+Windows and macOS build the same Rust and egui app from `src/`. The editor, chat, shortcuts, split panel, annotations and browser tools share one implementation. Small native adapters host the system browser and shell. The default build uses the artwork in `assets/` and needs no Swift sources. The original [Swift editor](docs/macos-editor.md) remains available as a legacy project with separate data.
+
+On Windows, initd uses OpenGL when the primary display adapter is Parallels so the VM can send drawing work to Metal. Other Windows systems use Direct3D 12. To override detection, set `INITD_RENDERER` to `dx12` or `glow` before launching initd.
+
+[Background agents](#background-agents) · [FreeHand](#freehand) · [SkillOpt and Sleep](#skillopt-and-sleep) · [Local workflows](#local-workflows) · [CLI compatibility](docs/provider-compatibility.md) · [Verification checklist](CHECKLIST.md)
 
 ### Installers
 
 Use the pinned Rust toolchain and the platform build tools below. Both installers take their numeric `major.minor.patch` version from `Cargo.toml`. Bump it and refresh `Cargo.lock` before building an update. Keep the application IDs stable across releases.
+
+Both installers include [third-party notices](licenses/THIRD-PARTY.txt) and the standard library copyright file from the active Rust toolchain. Find them in the Windows installation directory or under **Show Package Contents → Contents → Resources** in either macOS app. The Windows portable ZIP also includes both files.
+
+When changing the manifest, lockfile, toolchain or license inputs, run `python3 scripts/release-notices.py` from the repository root and review the [notice changes](THIRD_PARTY_NOTICES.md#maintaining-release-notices) before packaging. The checked-in notices let the MSVC packaging script run without Python.
 
 On Windows, install Inno Setup 6.7 and put `ISCC.exe` on PATH or pass its path with `-Compiler`. The packaging script builds the MSVC target for the host by default. To target another CPU, install its Rust standard library and Visual C++ toolset and pass `-Architecture arm64` or `-Architecture x64`.
 

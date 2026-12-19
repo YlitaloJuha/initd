@@ -14,6 +14,16 @@ try {
     if (!(Get-Command $Compiler -ErrorAction SilentlyContinue)) {
         throw 'Install Inno Setup 6.7 and put ISCC.exe on PATH or specify -Compiler.'
     }
+    $checks = Get-Content -LiteralPath 'licenses/release.sha256'
+    if (!$checks) { throw 'Missing release notice checksums.' }
+    foreach ($line in $checks) {
+        if ($line -notmatch '^([0-9a-f]{64})  (.+)$' -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $Matches[2]).Hash -ne $Matches[1]) {
+            throw 'Refresh and review installer notices with python3 scripts/release-notices.py'
+        }
+    }
+    $rustNotice = Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'
+    if ($LASTEXITCODE -or !(Get-Item -LiteralPath $rustNotice).Length) { throw 'Missing Rust notices.' }
     $target = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
     $flags = 'CARGO_TARGET_' + $target.Replace('-', '_').ToUpperInvariant() + '_RUSTFLAGS'
     $oldFlags = [Environment]::GetEnvironmentVariable($flags)
@@ -35,7 +45,7 @@ try {
         }
     if ($LASTEXITCODE -or !$binary -or !$icon) { throw 'Could not build initd and its icon.' }
     $dest = New-Item -ItemType Directory -Force -Path 'build/rust'
-    & $Compiler /Q "/O$($dest.FullName)" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DAppExe=$binary" "/DAppIcon=$icon" "$PSScriptRoot\installer\windows.iss"
+    & $Compiler /Q "/O$($dest.FullName)" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DRustNotice=$rustNotice" "/DAppExe=$binary" "/DAppIcon=$icon" "$PSScriptRoot\installer\windows.iss"
     if ($LASTEXITCODE) { throw 'Inno Setup failed.' }
     Get-Item "$dest\initd-$version-windows-$Architecture-setup.exe"
 } finally {

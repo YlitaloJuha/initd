@@ -348,7 +348,7 @@ pub(crate) fn tools() -> Value {
             json!({}),
             &[]),
         tool("initd_delegate",
-            "Schedule one child within granted paths. Use a fresh request_key for new work. Access defaults to read_only. Use copy only when authorized. Dependencies must be earlier siblings. Reviews require the full scope and wait for writers.",
+            "Schedule one child within granted paths. Copy paths exactly from granted_paths, including any folder number. Use a fresh request_key for new work. Access defaults to read_only. Use copy only when authorized. Dependencies must be earlier siblings. Reviews require the full scope and wait for writers.",
             json!({"request_key":s,"target":{"enum":["claude","codex"]},"role":{"enum":["implementation","research","review","design","test","general"]},"brief":s,"depends_on":list,"paths":list,"mode":{"enum":["async","wait"]},"access":{"enum":["read_only","copy"]},"model":s,"acceptance":list}),
             &["request_key","target","role","brief","paths","acceptance"]),
         tool("initd_status",

@@ -121,9 +121,16 @@ fn cli_update_after_inspection_prevents_launch() -> Result<()> {
 #[test]
 fn freehand_resumes_only_its_own_thread_and_preserves_literal_prompts() -> Result<()> {
     let f = Fixture::new()?;
+    let web = f.root.with_file_name("web");
+    fs::create_dir(&web)?;
+    check_freehand_threads(&f, &[f.root.clone(), web])?;
+    check_freehand_threads(&f, std::slice::from_ref(&f.root))
+}
+
+fn check_freehand_threads(f: &Fixture, folders: &[PathBuf]) -> Result<()> {
     let ctx = egui::Context::default();
     for p in BOTH {
-        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        let mut s = Session::new(folders.to_vec(), Route::Single(p));
         for (freehand, text) in [
             (false, "regular"),
             (true, "  literal prompt\n"),

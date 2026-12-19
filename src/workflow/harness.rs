@@ -19,6 +19,19 @@ impl Flow {
             t.recipient,
             self.plan.turns.saturating_sub(self.turns)
         );
+        if t.workspace.len() > 1 {
+            rules.push_str("\nThis session may span multiple repositories. Keep the 1-based folder prefix on approved workflow paths in assignments and reports. For example, 2/src/main.rs means src/main.rs in the second folder. Never renumber a subset.");
+            match t.access {
+                Access::Workspace => {
+                    if let Some(context) = model::folder_context(&t.workspace) {
+                        rules.push('\n');
+                        rules.push_str(&context);
+                    }
+                }
+                Access::ReadOnly => rules.push_str(" Treat these paths as evidence labels only."),
+                Access::Copy => rules.push_str(" Map the numbers to the isolated folders in order, starting with the working directory. Use only the approved copies."),
+            }
+        }
         if t.review() {
             rules.push_str(r#"
 Review only the supplied saved revision. No tools. Respond with just a JSON object with fields verdict ("agree", "concerns", or "insufficient"), revision (copy the supplied hash), findings (array of objects with nonempty location, evidence and action strings), checks (strings describing your own checks), uncertainties (strings), feedback (actionable string). Agree requires checks and no findings. Concerns require findings. Insufficient requires a description of missing evidence in uncertainties."#);
@@ -136,11 +149,11 @@ Review only the supplied saved revision. No tools. Respond with just a JSON obje
 }
 impl Harness {
     pub fn context(&self) -> Value {
+        Self::additional_context(&self.rules, &self.quoted)
+    }
+    pub(crate) fn additional_context(rules: &str, quoted: &str) -> Value {
         let mut map = json!({});
-        for (kind, mut s) in [
-            ("application", self.rules.as_str()),
-            ("untrusted", self.quoted.as_str()),
-        ] {
+        for (kind, mut s) in [("application", rules), ("untrusted", quoted)] {
             let mut n = 0;
             while !s.is_empty() {
                 let mut end = s.len().min(4000);

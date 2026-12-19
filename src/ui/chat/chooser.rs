@@ -435,7 +435,7 @@ impl Picker<'_> {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     changed |= model_modes(ui, profile, &info.models, &mut self.freehand_models[i]);
-                    if macro_button(ui, profile, self.folders, true) {
+                    if macro_button(ui, profile, self.folders) {
                         *self.edit_macro = Some(p);
                         ui.close();
                     }

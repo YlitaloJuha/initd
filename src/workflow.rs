@@ -523,14 +523,13 @@ impl Flow {
             attempt: t.attempt.clone(),
         })
     }
-    fn ack(&mut self, ticket: &Ticket, only: Option<&str>) -> Result<()> {
+    fn ack(&mut self, ticket: &Ticket) -> Result<()> {
         self.current(ticket)?;
         self.tasks[ticket.index].received = true;
         for d in &mut self.deliveries {
             if d.recipient == ticket.id
                 && d.claim.as_ref() == Some(&ticket.run)
                 && d.state == DeliveryState::Claimed
-                && only.is_none_or(|id| id == d.result)
             {
                 d.state = DeliveryState::Acknowledged;
             }
@@ -549,7 +548,7 @@ impl Flow {
             Signal::Thread(id) => {
                 t.thread = Some(id.clone());
                 if key.provider == Provider::Codex {
-                    self.ack(key, None)?;
+                    self.ack(key)?;
                 }
             }
             Signal::Agent {
@@ -616,7 +615,7 @@ impl Flow {
             self.tasks[i].settled(),
             "Native worker failed, stopped or has unknown completion"
         );
-        self.ack(key, None)?;
+        self.ack(key)?;
         let waiting = self.children(i).any(|c| c.state != State::Completed)
             || self
                 .deliveries

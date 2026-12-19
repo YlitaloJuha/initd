@@ -56,7 +56,7 @@ fn foreground_reply_does_not_release_review_in_either_direction() -> Result<()> 
         assert_eq!(f.next(now()), Some(0));
         let last = f.dispatch(0, now())?;
         assert!(f.harness(0, None, None).quoted.contains(&result));
-        f.ack(&last, None)?;
+        f.ack(&last)?;
         f.settle(&last, "Verified and tested", Some(&packet))?;
         assert_eq!(f.tasks[0].state, State::Completed);
     }
@@ -189,12 +189,18 @@ fn busy_siblings_wake_once_and_receipts_are_independent() -> Result<()> {
     let harness = f.harness(0, None, None);
     assert_eq!(harness.quoted.matches("Quoted result").count(), 2);
     assert!(!harness.rules.contains("/clear") && !f.input(0).contains("/clear"));
-    let result = f.deliveries[0].result.clone();
-    f.ack(&wake, Some(&result))?;
-    assert_eq!(f.deliveries[0].state, DeliveryState::Acknowledged);
-    assert_eq!(f.deliveries[1].state, DeliveryState::Claimed);
-    assert!(f.ack(&root, None).is_err());
-    f.ack(&wake, None)?;
+    assert!(f.ack(&root).is_err());
+    assert!(
+        f.deliveries
+            .iter()
+            .all(|d| d.state == DeliveryState::Claimed)
+    );
+    f.ack(&wake)?;
+    assert!(
+        f.deliveries
+            .iter()
+            .all(|d| d.state == DeliveryState::Acknowledged)
+    );
     f.settle(&wake, "synthesis", None)?;
     assert_eq!(f.next(now()), None);
     Ok(())
@@ -409,6 +415,53 @@ fn subtree_stop_budget_and_provider_pressure() -> Result<()> {
 }
 
 #[test]
+fn workflow_folder_numbers_stay_stable_without_exposing_live_roots_to_workers() -> Result<()> {
+    let (dir, single) = setup(Provider::Claude, Policy::Review);
+    assert!(!single.rules(0).contains("1-based folder prefix"));
+    assert!(!single.rules(1).contains("1-based folder prefix"));
+
+    let roots = ["private-api", "private-web"].map(|name| dir.path().join(name));
+    for root in &roots {
+        fs::create_dir(root)?;
+        fs::write(root.join("bounds.rs"), "before")?;
+    }
+    let mut session = Session::new(
+        model::folders(&roots)?,
+        model::Route::Single(Provider::Claude),
+    );
+    session.draft.text = "Check bounds".into();
+    for (policy, copies) in [
+        (Policy::Review, false),
+        (Policy::Delegate, false),
+        (Policy::Delegate, true),
+    ] {
+        let plan = Plan {
+            policy,
+            copies,
+            paths: vec!["2/bounds.rs".into()],
+            ..Plan::default()
+        };
+        let flow = Flow::new(&session, plan)?;
+        let lead = flow.rules(0);
+        assert!(lead.contains(&model::folder_context(&session.folders).unwrap()));
+        assert!(lead.contains("1-based folder prefix"));
+
+        let worker = flow.harness(1, None, None);
+        assert!(worker.rules.contains("1-based folder prefix"));
+        assert!(flow.input(1).contains("2/bounds.rs"));
+        assert!(!worker.rules.contains("private-"));
+        assert!(!worker.context().to_string().contains("private-"));
+        assert_eq!(worker.copy, copies);
+        if copies {
+            assert!(worker.rules.contains("isolated folders in order"));
+        } else {
+            assert!(worker.rules.contains("evidence labels only"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn saved_packets_include_dirty_deletions_and_untracked_across_roots() -> Result<()> {
     let project = tempfile::tempdir()?;
     let extra = tempfile::tempdir()?;
@@ -511,7 +564,7 @@ fn timeout_and_approval_preserve_async_delivery() -> Result<()> {
         assert_eq!(c.flow.deliveries[0].state, DeliveryState::Pending);
         c.flow.settle(&root, "back", None)?;
         let wake = c.flow.dispatch(0, now())?;
-        c.flow.ack(&wake, None)?;
+        c.flow.ack(&wake)?;
         assert_eq!(c.flow.deliveries[0].state, DeliveryState::Acknowledged);
     }
     Ok(())
@@ -528,7 +581,7 @@ fn same_provider_follow_up_and_completion_are_scoped() -> Result<()> {
     f.settle(&worker, "prior evidence", None)?;
     f.settle(&parent, "first", None)?;
     let wake = f.dispatch(0, now())?;
-    f.ack(&wake, None)?;
+    f.ack(&wake)?;
     let send = json!({"name":"initd_send","arguments":{"task_id":worker.id,"brief":"confirm zero","request_key":"follow"}});
     f.command(&wake, &send)?;
     let follow = f.dispatch(1, now())?;
@@ -539,7 +592,7 @@ fn same_provider_follow_up_and_completion_are_scoped() -> Result<()> {
     f.settle(&follow, "confirmed", None)?;
     f.settle(&wake, "waiting", None)?;
     let end = f.dispatch(0, now())?;
-    f.ack(&end, None)?;
+    f.ack(&end)?;
     f.command(&end, &completion)?;
     f.settle(&end, "done", None)?;
     assert_eq!(f.tasks[0].state, State::Completed);

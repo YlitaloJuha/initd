@@ -33,6 +33,8 @@ Compression=lzma2
 SolidCompression=yes
 
 [Files]
+Source: "..\..\licenses\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RustNotice}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "initd.exe"; Flags: ignoreversion
 
 [Icons]

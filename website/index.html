@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>initd | Lightweight AI text editor for Claude Code and Codex</title>
+<meta name="description" content="Run Claude Code and Codex in the same session. Edit multi-repo projects, work in parallel and review Git diffs in a lightweight text editor for Windows and macOS.">
+<meta property="og:title" content="initd | Lightweight AI text editor for Claude Code and Codex">
+<meta property="og:description" content="Run Claude Code and Codex in the same session. Edit multi-repo projects, work in parallel and review Git diffs in a lightweight text editor for Windows and macOS.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="assets/initd-dark.png">
+<meta property="og:image:alt" content="An example shipping test in initd with Claude Code and Codex">
+<link rel="icon" href="assets/icon.png">
+<script>try{if(localStorage.getItem('initd-theme')==='light')document.documentElement.dataset.theme='light'}catch{}</script>
+<link rel="stylesheet" href="site.css">
+<script src="theme.js" defer></script>
+</head>
+<body id="top">
+<header><nav class="wrap" aria-label="Main"><a class="brand" href="#top"><img src="assets/flick.png" alt="">initd<i></i></a>
+<div class="links"><a href="#editor">Multi-repo</a><a href="#review">Code review</a><a href="#guides">Guides</a><a href="#faq">FAQ</a></div>
+<div class="actions"><div class="theme" role="group" aria-label="Theme"><button data-mode="dark" aria-label="Dark mode" title="Dark mode"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/></svg></button><button data-mode="light" aria-label="Light mode" title="Light mode"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg></button></div><a class="btn small" href="#run">Get started <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a></div>
+</nav></header>
+<main>
+<section class="hero">
+<div class="ribbons"></div>
+<div class="wrap">
+<p class="eyebrow">Windows <span></span> macOS <span></span> Built in Rust</p>
+<h1>Claude Code + Codex<br><span class="accent">in one session.</span></h1>
+<p class="lead">A fast, lightweight text editor for multi-repo projects. Run both agents on separate tasks at once, or let one review the other’s work.</p>
+<div class="ctas"><a class="btn" href="#run">Get started <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a><a class="btn alt" href="#review">See the workflow <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a></div>
+<figure class="preview"><button type="button" class="shot" aria-label="Enlarge editor screenshot"><img data-editor src="assets/initd-dark.png" width="2480" height="1520" alt="Example Rust code and a review in initd"></button><img class="wave" src="assets/flick-wave.png" alt=""></figure>
+<div class="switch" role="group" aria-label="Page and editor appearance"><button data-mode="dark">Dark mode</button><button data-mode="light">Light mode</button></div>
+</div></section>
+<section class="wrap" id="editor">
+<div class="project">
+<div><span class="label">Multi-repo projects</span><h2>One feature.<br>More than one repo.</h2><p>Ask Claude Code to update the shipping rule in the API while Codex checks the checkout page in the web repo. Follow both tasks in Agents, then review each repository’s diff.</p>
+<a class="textlink" href="multi-repo-projects/index.html">Set up a multi-repo project <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a></div>
+<div class="tree"><span class="treehead">checkout</span><div><strong>api</strong><small>feat/shipping</small></div><code>src/main.rs</code>
+<div><strong>web</strong><small>feat/checkout</small></div><code>src/checkout.ts</code></div></div></section>
+<section class="wrap">
+<div class="row"><div><span class="label">The editor</span><h2>For the edits that take a second.</h2>
+<p>A typo in a script. A link in a README. A quick look at what changed. initd is built to make opening a file feel instant. Start editing before you connect an AI account.</p></div>
+<img class="deco" loading="lazy" src="assets/flick-code.png" alt=""></div>
+<div class="columns">
+<div><h3>Light by design</h3><p>The editor runs natively in Rust. When you need a browser, initd uses WebKit on Mac and WebView2 on Windows. There’s no separate browser engine bundled with the editor.</p></div>
+<div><h3>Stay on the keyboard</h3><p>Press Ctrl+K or ⌘K to find a file, session or action. Hold Ctrl or ⌘ to reveal shortcuts right beside the controls.</p></div>
+<div><h3>Send the useful part</h3><p>Mark a bug on a page or add a failed terminal command to a draft. Check exactly what you’re sharing before you send it.</p></div>
+</div></section>
+<section class="workflow" id="review"><div class="wrap">
+<div><span class="label">Code review</span><h2>One writes the fix.<br>One checks it.</h2><p>Ask Claude Code to fix a shipping rule. Have Codex check the saved changes against the case you’re worried about. Switch their roles whenever you like.</p><a class="textlink" href="claude-code-and-codex-together/index.html">Try the review walkthrough <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a></div>
+<dl class="exchange"><dt><i class="agent-mark"></i>Claude Code</dt><dd>Make shipping free at exactly €50.
+<pre><span>if</span> subtotal &gt;= FREE_SHIPPING {
+    <span>return</span> 0;
+}</pre></dd>
+<dt><i class="agent-mark second"></i>Codex</dt><dd>Check an order of €52 with a €5 discount. At €47 it falls below the cutoff. With €4.99 shipping, the total should be €51.99.</dd></dl>
+</div></section>
+<section id="guides" class="wrap"><span class="label">Guides</span><h2>Find your workflow.</h2><div class="guide-list"><a href="multi-repo-projects/index.html"><span class="tag">Projects</span>Work across multiple Git repositories in one session</a>
+<a href="vscode-alternative/index.html"><span class="tag">Editors</span>A lightweight VS Code alternative with AI</a>
+<a href="notepad-plus-plus-alternative/index.html"><span class="tag">Editors</span>A Notepad++ alternative with AI for Windows and Mac</a>
+<a href="claude-code-gui/index.html"><span class="tag">Agents</span>A Claude Code GUI for Windows and macOS</a>
+<a href="codex-gui/index.html"><span class="tag">Agents</span>A Codex GUI for Windows and macOS</a>
+<a href="claude-code-and-codex-together/index.html"><span class="tag">Workflow</span>Use Claude Code and Codex together</a></div></section>
+<section class="wrap faq" id="faq"><div><span class="label">FAQ</span><h2>Good to know.</h2><img loading="lazy" src="assets/flick-sleep.png" alt=""></div>
+<div>
+<details open><summary>Can I just use the text editor?</summary><p>Yes. Open a folder, edit text, preview Markdown and use your terminal without an AI account. Install Git for local history and diffs.</p></details>
+<details><summary>Do I need both coding agents?</summary><p>Use either provider on its own or run both in the same session. They share files and keep separate conversations. Assign different files for parallel edits and use a local workflow to coordinate a review.</p></details>
+<details><summary>What stays on my computer?</summary><p>initd stores session history and drafts locally without encryption. AI requests go through the selected provider’s CLI. Check prompts, attachments and permissions before sending. Browser sharing starts off.</p></details>
+<details><summary>Can I switch between light and dark?</summary><p>Yes. In Settings → Appearance, choose Light, Dark or follow the system. The theme buttons on this page change the editor preview too.</p></details>
+<details><summary>Can I replace my IDE?</summary><p>For editing, Git, terminal work and AI-assisted reviews, try initd. Keep your IDE for integrated debugging. The editor handles UTF-8 text files up to 2 MiB.</p></details>
+</div></section>
+<section id="run"><div class="wrap">
+<span class="label">Setup</span><h2>Get started with initd.</h2>
+<div class="columns">
+<div><h3>macOS</h3><p>On macOS 12 or later, unzip the setup archive and open <strong>initd Setup.app</strong>. Local builds are ad hoc signed.</p></div>
+<div><h3>Windows</h3><p>Run the setup EXE for x64 or ARM64, then open <strong>initd</strong> from Start. Local Windows builds are unsigned.</p></div>
+<div><h3>Your first file</h3><p>Choose a folder in <strong>Files</strong>. To add Claude Code or Codex, go to <strong>Settings → Providers</strong> and choose <strong>Install &amp; sign in</strong>.</p></div>
+</div></div></section></main>
+<footer><div class="wrap"><a class="brand" href="#top"><img src="assets/flick.png" alt="">initd<i></i></a><a href="#guides">Editor guides</a><a href="assets/OFL.txt">JetBrains Mono license</a><a href="#top">Back to top ↑</a></div></footer>
+<dialog aria-label="Enlarged editor screenshot"><form method="dialog"><button>Close ×</button></form><div class="zoomview" tabindex="0"><img alt=""></div></dialog>
+</body></html>

@@ -257,8 +257,14 @@ fn start(t: &Turn, id: &str) -> Value {
     }
     if let Some(h) = &t.managed {
         params["additionalContext"] = h.context();
-    } else if !t.freehand() {
-        params["summary"] = json!("detailed");
+    } else {
+        if let Some(note) = crate::model::folder_context(&t.folders) {
+            params["additionalContext"] =
+                crate::workflow::harness::Harness::additional_context(&note, "");
+        }
+        if !t.freehand() {
+            params["summary"] = json!("detailed");
+        }
     }
     request(4, "turn/start", params)
 }
@@ -1346,7 +1352,16 @@ mod tests {
         let req = start(&t, "resume");
         let bytes = serde_json::to_vec(&req).unwrap().len() + 1;
         println!("Codex turn/start · {bytes} bytes including newline");
-        assert!(bytes < 512);
+        let note = crate::model::folder_context(&t.folders).unwrap();
+        assert_eq!(
+            req["params"]["additionalContext"]["initd-application-00000"]["value"],
+            note
+        );
+        let mut single = crate::provider::tests::sample_turn(Provider::Codex);
+        single.folders.truncate(1);
+        let one = start(&single, "resume");
+        assert!(one["params"].get("additionalContext").is_none());
+        assert!(serde_json::to_vec(&one).unwrap().len() + 1 < 512);
         assert_eq!(req["params"]["input"][0]["text"], "user\n");
         assert_eq!(
             req["params"]["sandboxPolicy"]["writableRoots"],

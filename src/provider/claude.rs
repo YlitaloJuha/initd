@@ -72,13 +72,19 @@ fn configure(t: &Turn, cmd: &mut Command) {
                 },
             ]);
         }
-    } else if let Some(instructions) = t.profile.freehand_instructions() {
+    } else if let Some(mut instructions) = t.profile.freehand_instructions() {
+        if let Some(note) = crate::model::folder_context(&t.folders) {
+            instructions.push('\n');
+            instructions.push_str(&note);
+        }
         cmd.args([
             "--system-prompt",
             &instructions,
             "--system-prompt-snapshot",
             "off",
         ]);
+    } else if let Some(note) = crate::model::folder_context(&t.folders) {
+        cmd.arg("--append-system-prompt").arg(note);
     }
     for dir in t.folders.iter().skip(1) {
         cmd.arg("--add-dir").arg(dir);
@@ -1038,7 +1044,21 @@ mod tests {
             assert!(args.windows(2).any(|s| s == ["--permission-mode", mode]));
             assert!(args.windows(2).any(|s| s == ["--add-dir", "b"]));
             assert!(args.windows(2).any(|s| s == ["--resume", "previous"]));
-            assert!(!args.iter().any(|arg| arg.contains("system-prompt")));
+            let note = crate::model::folder_context(&t.folders).unwrap();
+            assert!(
+                args.windows(2)
+                    .any(|s| s == ["--append-system-prompt", &note])
+            );
+            assert!(!args.iter().any(|arg| arg == "--system-prompt"));
+        }
+        t.folders.truncate(1);
+        for resume in [None, Some("previous".to_owned())] {
+            t.resume = resume;
+            assert!(
+                !arguments(&t)
+                    .iter()
+                    .any(|arg| arg.contains("system-prompt"))
+            );
         }
         Ok(())
     }
@@ -1047,7 +1067,11 @@ mod tests {
         let mut t = crate::provider::tests::sample_turn(Provider::Claude);
         t.profile.freehand = true;
         t.profile.freehand_meter = "prior meter".into();
-        let instructions = t.profile.freehand_instructions().unwrap();
+        let instructions = format!(
+            "{}\n{}",
+            t.profile.freehand_instructions().unwrap(),
+            crate::model::folder_context(&t.folders).unwrap()
+        );
         for &(mode, _) in t.provider.modes() {
             t.profile.mode = mode.into();
             let args = arguments(&t);

@@ -162,9 +162,19 @@ def replay_background(req):
             send(**frame)
 
 
+def check_folders(note, extras):
+    assert "Folder 1" in note
+    for i, folder in enumerate([Path.cwd(), *extras], 1):
+        assert f"{i} = {json.dumps(Path(folder).name, ensure_ascii=False)}" in note
+
+
 def claude():
-    assert "--append-system-prompt" not in sys.argv
     freehand = "--system-prompt" in sys.argv
+    extras = [v for k, v in zip(sys.argv, sys.argv[1:]) if k == "--add-dir"]
+    assert sys.argv.count("--append-system-prompt") == int(bool(extras) and not freehand)
+    if extras:
+        flag = "--system-prompt" if freehand else "--append-system-prompt"
+        check_folders(sys.argv[sys.argv.index(flag) + 1], extras)
     thread_id = "claude-freehand" if freehand else "claude-thread"
     if freehand:
         assert "FreeHand" in sys.argv[sys.argv.index("--system-prompt") + 1]
@@ -576,6 +586,14 @@ def codex():
         content = "/compact"
     else:
         assert message["method"] == "turn/start"
+        policy = message["params"]["sandboxPolicy"]
+        if policy["type"] == "workspaceWrite":
+            if policy["writableRoots"]:
+                note = message["params"]["additionalContext"]["initd-application-00000"]
+                assert note["kind"] == "application"
+                check_folders(note["value"], policy["writableRoots"])
+            else:
+                assert "additionalContext" not in message["params"]
         parts = message["params"]["input"]
         if len(parts) == 2:
             assert parts[0]["type"] == "localImage" and Path(parts[0]["path"]).exists()
