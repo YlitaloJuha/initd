@@ -1,0 +1,62 @@
+name: Desktop verification
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup component add clippy rustfmt
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          sh scripts/check-rust.sh --previews --benchmark
+          python3 scripts/release-notices.py --check
+          sh scripts/build.sh release
+          sh scripts/package-rust.sh mac-universal
+          for bin in "initd Setup.app/Contents/MacOS/setup" "initd Rust.app/Contents/MacOS/initd"; do
+            for cpu in arm64 x86_64; do lipo "build/rust/$bin" -verify_arch "$cpu"; done
+          done
+          INITD_VERSION=$(plutil -extract CFBundleShortVersionString raw -o - "build/rust/initd Setup.app/Contents/Info.plist") rustc --edition 2024 --test scripts/installer/macos.rs -o build/test-setup
+          build/test-setup
+          cd build/rust
+          shasum -a 256 -c ./*.sha256
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-latest, cpu: x64}
+          - {runner: windows-11-arm, cpu: arm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native tests
+        run: |
+          rustup component add clippy
+          if ($LASTEXITCODE) { exit 1 }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked --lib -- --ignored native_webview_loopback powershell_round_trip
+      - name: Build and exercise isolated installer
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          ./scripts/package-windows.ps1 -Architecture ${{ matrix.cpu }} -Compiler $compiler
+          ./scripts/installer/test-windows.ps1 -Architecture ${{ matrix.cpu }} -Compiler $compiler
+          $setup = Get-Item "build/rust/initd-*-windows-${{ matrix.cpu }}-setup.exe"
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash
+          if ((Get-Content "$($setup.FullName).sha256") -ne "$hash  $($setup.Name)") {
+            throw 'Installer digest mismatch'
+          }
+          Write-Output "$hash  $($setup.Name)"

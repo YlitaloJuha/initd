@@ -172,6 +172,20 @@ fn data_store(
     Ok(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm) })
 }
 
+pub(crate) fn clear_website_data(profile: &Path, done: impl Fn() + 'static) -> anyhow::Result<()> {
+    let mtm = MainThreadMarker::new().context("Clear website data on the main thread")?;
+    let store = data_store(profile, mtm)?;
+    let callback = RcBlock::new(done);
+    // SAFETY: WebKit copies the completion block. All objects are created on
+    // the UI thread, using the same store as the embedded browser.
+    unsafe {
+        let types = WKWebsiteDataStore::allWebsiteDataTypes(mtm);
+        let since = objc2_foundation::NSDate::distantPast();
+        store.removeDataOfTypes_modifiedSince_completionHandler(&types, &since, &callback);
+    }
+    Ok(())
+}
+
 fn focused(view: &WKWebView) -> bool {
     view.window()
         .filter(|window| window.isKeyWindow())

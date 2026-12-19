@@ -276,12 +276,8 @@ impl View {
 }
 
 fn date(timestamp: i64) -> String {
-    chrono::DateTime::from_timestamp(timestamp, 0)
-        .map(|t| {
-            t.with_timezone(&Local)
-                .format("%d %b %Y, %H:%M")
-                .to_string()
-        })
+    crate::model::local_time(timestamp)
+        .map(|t| t.strftime("%d %b %Y, %H:%M").to_string())
         .unwrap_or_default()
 }
 

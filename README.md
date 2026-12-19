@@ -42,7 +42,7 @@ Open [website/index.html](website/index.html) in a browser for the product tour 
 
 ## Start
 
-1. **Install initd.** On Windows, run the setup EXE for ARM64 or x64 and open **initd** from Start. On macOS 12 or later, unzip the setup ZIP and open **initd Setup.app**. Local builds are unsigned on Windows and ad hoc signed on macOS. If you have the source code, you can [build the installer](#installers).
+1. **Install initd.** On Windows, run the setup EXE for ARM64 or x64 and open **initd** from Start. On macOS 12 or later, unzip the setup ZIP and open **initd Setup.app**. Default local builds are unsigned on Windows and ad hoc signed on macOS. If you have the source code, you can [build the installer](#installers).
 2. **Connect a coding agent when you need one.** Choose **Claude Code** or **Codex** on the welcome screen or in **Settings → Providers**. Select **Install & sign in**, or **Sign in** if the CLI is already installed. Install the CLI on the same OS as initd. Follow the browser prompts, then select **Use Claude** or **Use Codex**. [Set up both providers](#setting-up-a-provider) for local workflows.
 3. **Open a project.** Select **+** in the top tab bar. In **Files**, choose one or more project folders or clone a repository. The first folder is the working directory.
 4. **Try a first prompt.** Choose a provider in the model menu. You can switch providers between turns. Press Enter to send or Shift+Enter for a new line.
@@ -147,7 +147,7 @@ Press **Ctrl+T** or **⌘T** or click the split rectangle on the right rail. Ent
 
 The paperclip lets you reference files or folders in the project, attach documents, or add an image from disk or the clipboard. Open the model menu to switch providers or toggle FreeHand for the selected model. Search by model name or ID, star favorites, and choose a reasoning level. Use the permission button next to the model to review each mode. The most permissive modes require confirmation.
 
-Choose **Attach documents…** or insert a file reference. **MarkItDown** appears beside **Preview prompt** for PDF, DOCX, PPTX, XLS, XLSX, CSV and HTML files. It starts off for each draft. Turn it on to extract Markdown locally with [Microsoft MarkItDown](https://github.com/microsoft/markitdown). If needed, **Install MarkItDown** creates a private environment using uv or Python 3.10+. Only the install action downloads the readers.
+Choose **Attach documents…** or insert a file reference. **MarkItDown** appears beside **Preview prompt** for PDF, DOCX, PPTX, XLS, XLSX, CSV and HTML files. It starts off for each draft. Turn it on to extract Markdown locally with [Microsoft MarkItDown](https://github.com/microsoft/markitdown). If needed, **Install MarkItDown** creates a private environment using uv (selects Python 3.13) or Python 3.11–3.14. Only the install action downloads the readers.
 
 Use **Preview prompt** to check the extracted text. Turning the button off leaves the visible file references in the message. Removing a reference removes its text. Queued prompts keep the conversion you reviewed, even if the source changes. Like other drafts, extracted text is saved locally. Each file can be up to 32 MiB and the converted attachments together can be up to 128 KiB. If conversion fails, retry or turn it off before sending.
 
@@ -271,6 +271,8 @@ On macOS and Windows, setup checks for an existing CLI and login before each att
 
 If the browser doesn’t open, choose **Open sign-in page** when the CLI supplies a link. If Claude displays a one-time code, paste it into the masked field and choose **Submit code**. Setup continues automatically after sign-in. **Hide** keeps setup running. Return through **Settings → Providers → View setup**. **Cancel setup** leaves completed installations in place. **Retry setup** picks up from the installed CLI or existing login.
 
+Automatic setup checks the installer script against a SHA-256 digest included with this release. If the vendor changes the script, setup stops before running it. Use a newer verified initd release or install manually.
+
 For a manual installation, expand **Set up manually**. Follow the vendor instructions, run `claude auth login` or `codex login` in a terminal, then use **Providers → Check again**.
 
 ## Keeping up with providers
@@ -313,7 +315,7 @@ Use the pinned Rust toolchain and the platform build tools below. Both installer
 
 Open **Settings → About** for the version, the GitHub repository and license notices.
 
-Both installers include [third-party notices](licenses/THIRD-PARTY.txt) and the standard library copyright file from the active Rust toolchain. Find them in the Windows installation directory or under **Show Package Contents → Contents → Resources** in either macOS app. The Windows portable ZIP also includes both files.
+Both installers include the [MIT license](LICENSE), [third-party notices](licenses/THIRD-PARTY.txt) and the standard library copyright file from the active Rust toolchain. Find them in the Windows installation directory or under **Show Package Contents → Contents → Resources** in either macOS app. The Windows portable ZIP also includes all three files. See the [release and recovery guide](docs/release.md) for signing, notarization and rollback.
 
 When changing the manifest, lockfile, toolchain or license inputs, run `python3 scripts/release-notices.py` from the repository root and review the [notice changes](THIRD_PARTY_NOTICES.md#maintaining-release-notices) before packaging. The checked-in notices let the MSVC packaging script run without Python.
 
@@ -416,3 +418,20 @@ fixture=$(mktemp -d "$PWD/build/sample-XXXXXX")
 scripts/fixture.sh "$fixture/workspace"
 INITD_PREVIEW_FIXTURE="$fixture/workspace" sh scripts/check-rust.sh --previews
 ```
+
+## Privacy and removal
+
+Before sending, review the project folders, prompt preview, attachments and permissions. Prompts go to the selected CLI. Local sessions, attachment copies, workflow receipts and saved output are unencrypted. Turning off detail retention affects future output. Closing a tab, clearing context and uninstalling keep earlier records.
+
+To remove the local Rust profile without changing your projects:
+
+1. Finish or stop jobs, save edited files and close all embedded browser tabs. On macOS, use **Settings → About → Clear browser data** and wait for confirmation before removing the profile. WebKit stores cookies outside it. Windows WebView2 uses the WebView2 folder inside the profile.
+2. Quit initd. Locate the exact [local data directory](#local-data). Check for any project you intentionally stored inside it and move that project to safety first. Back up the entire closed folder if you intend to recover it.
+3. Move only that directory to Trash or Recycle Bin. This includes both session indexes, history and tool output, media, workflows and pending baselines, learned settings, private readers and local browser profile files. Relaunch to check for a blank profile. Permanently delete the moved folder only after checking the result. Review separate backups and exported files as well.
+4. Sign out of provider CLIs separately. Their logs, accounts, remote retention, Git clones, shared files, exported skills and legacy Swift data are independent. Local deletion cannot retract material already sent.
+
+If startup fails, the previous checkpoint can be exported as readable, unencrypted JSON when its logs are intact. The export lists each title, folders, draft, messages and queue. It is for manual recovery and never starts tasks. Preserve the originals and see [recovery and release verification](docs/release.md).
+
+## License
+
+First-party code is distributed under the [MIT license](LICENSE). See [third-party terms and marks](THIRD_PARTY_NOTICES.md) for exclusions.

@@ -281,8 +281,8 @@ fn incompatible_permissions_and_timers_wait_for_live_agents() -> Result<()> {
         until(&mut app, &ctx, |a| !a.background_jobs.is_empty());
         let s = app.desk.session();
         let now = Local::now();
-        app.desk.schedules.push(schedule_for(s, now));
-        app.timers(&ctx, now);
+        app.desk.schedules.push(schedule_for(s, &now));
+        app.timers(&ctx, &now);
         assert!(app.desk.schedules[0].status.contains("Skipped"));
         assert!(app.desk.session().queue.is_empty());
         app.desk.session_mut().order.profiles[p as usize].mode = p.modes()[1].0.into();

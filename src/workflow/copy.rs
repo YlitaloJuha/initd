@@ -1,5 +1,6 @@
 //! One delegated writer gets a private copy of its approved files. A separate
 //! immutable baseline protects concurrent edits when applying the reviewed result.
+pub(crate) mod checkpoint;
 use crate::model::normalise;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -16,7 +17,7 @@ const MAX_FILES: usize = 60_000;
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 type Key = (usize, PathBuf);
 type Index = BTreeMap<Key, Stamp>;
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Stamp {
     digest: [u8; 32],
     bytes: u64,
@@ -343,7 +344,7 @@ fn install(src: Option<&Path>, dst: &Path, want: Option<&Stamp>, new: bool) -> R
         if new {
             file.persist_noclobber(dst)?;
         } else {
-            file.persist(dst)?;
+            crate::workspace::replace::existing(file, dst)?;
         }
     } else {
         fs::remove_file(dst)?;
@@ -358,7 +359,13 @@ impl Review {
             .all(|c| paths.contains(&self.copies.originals[c.key.0].join(&c.key.1)))
     }
 
+    #[cfg(test)]
     pub fn accept(&self) -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        self.apply(&tmp.path().join("pending"))
+    }
+
+    pub(super) fn apply(&self, pending: &Path) -> Result<()> {
         let c = &self.copies;
         let items = &self.changes;
         let check = |item: &Change| -> Result<()> {
@@ -372,6 +379,7 @@ impl Review {
         for item in items {
             check(item).with_context(|| format!("Conflict · {}", item.label))?;
         }
+        checkpoint::prepare(self, pending)?;
         for (n, item) in items.iter().enumerate() {
             let (i, r) = &item.key;
             let src = c.folders[*i].join(r);
@@ -407,9 +415,10 @@ impl Review {
                 if !failed.is_empty() {
                     bail!(
                         "Could not restore {failed:?}. Baselines are in {}",
-                        c._temp.path().display()
+                        pending.display()
                     )
                 }
+                fs::remove_dir_all(pending)?;
                 bail!(
                     "Could not apply {} · {e}. Rolled back earlier files.",
                     item.label

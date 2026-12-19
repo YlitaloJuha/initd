@@ -184,7 +184,7 @@ impl Documents {
                         if self.jobs.values().any(|j| matches!(j.step, Step::Running(_, true))) {
                             ui.label(label("Setup in progress"));
                         } else if ui.small_button(name)
-                            .on_hover_text("Download MarkItDown and its document readers into initd’s private Python environment, then convert the files. Requires uv or Python 3.10+.")
+                            .on_hover_text("Download MarkItDown and its document readers into initd’s private Python environment, then convert the files. Requires uv (selects Python 3.13) or Python 3.11–3.14.")
                             .clicked()
                         {
                             start = Some(true);

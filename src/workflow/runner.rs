@@ -59,6 +59,10 @@ impl Controller {
             .join(format!("{:x}.json", Sha256::digest(session)))
     }
     pub fn create(path: PathBuf, flow: Flow) -> Result<Self> {
+        super::copy::checkpoint::check(
+            &path,
+            &flow.tasks.first().context("Missing lead")?.workspace,
+        )?;
         flow.save(&path)?;
         let (tx, rx) = mpsc::sync_channel(256);
         Ok(Self {
@@ -299,10 +303,29 @@ impl Controller {
         let mut next = self.flow.clone();
         next.tasks[index].state = State::Running;
         next.settle(&key, &reply, None)?;
-        review.accept()?;
+        let pending = self.path.with_extension("pending");
+        if let Err(error) = review.apply(&pending) {
+            if pending.try_exists().unwrap_or(true) {
+                self.fault = format!(
+                    "Inspect interrupted copy in {} before restarting",
+                    pending.display()
+                );
+                self.revoke_all();
+            }
+            return Err(error);
+        }
         self.copies.remove(&index);
         self.flow = next;
-        self.persist()
+        self.persist()?;
+        if let Err(error) = fs::remove_dir_all(&pending) {
+            self.fault = format!(
+                "Copy saved. Inspect {} before continuing: {error}",
+                pending.display()
+            );
+            self.revoke_all();
+            bail!("{}", self.fault);
+        }
+        Ok(())
     }
     pub fn tick(
         &mut self,

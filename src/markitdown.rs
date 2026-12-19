@@ -102,8 +102,9 @@ pub(crate) enum Reader {
     Python(PathBuf),
 }
 
-fn env_python(data: &Path) -> PathBuf {
-    data.join("markitdown-0.1.10").join(if cfg!(windows) {
+const READER_DIR: &str = "markitdown-0.1.10-compatible";
+fn env_python(data: &Path, name: &str) -> PathBuf {
+    data.join(name).join(if cfg!(windows) {
         "Scripts/python.exe"
     } else {
         "bin/python"
@@ -112,9 +113,11 @@ fn env_python(data: &Path) -> PathBuf {
 
 impl Reader {
     pub fn find(data: &Path) -> Option<Self> {
-        let exe = env_python(data);
-        if exe.is_file() && exe.with_extension("ready").is_file() {
-            return Some(Self::Python(exe));
+        for name in [READER_DIR, "markitdown-0.1.10"] {
+            let exe = env_python(data, name);
+            if exe.is_file() && exe.with_extension("ready").is_file() {
+                return Some(Self::Python(exe));
+            }
         }
         process::locate("markitdown").map(Self::Cli)
     }
@@ -122,45 +125,76 @@ impl Reader {
     // Private to the app data directory. No shell, global Python changes,
     // implicit downloads or installation inside the user's project.
     pub fn install(data: &Path, cancel: &AtomicBool) -> Result<Self> {
-        let python = env_python(data);
-        let folder = python.parent().unwrap().parent().unwrap();
-        let run = |cmd: &mut Command| -> Result<()> {
+        let python = env_python(data, READER_DIR);
+        let folder = data.join(READER_DIR);
+        let run = |cmd: &mut Command, step: &str| -> Result<()> {
             let result = process::setup_output(cmd.current_dir(data), 300, cancel, None, |_| {})?;
+            // Package manager stderr can include private index URLs and tokens.
             ensure!(
                 result.status.success(),
-                "MarkItDown setup failed. Check Python 3.10+ and internet access, or install '{PACKAGE}' with pipx."
+                "MarkItDown {step} failed ({}). Use uv or Python 3.11–3.14 with internet access, or install '{PACKAGE}' with pipx.",
+                result.status
             );
             Ok(())
         };
-        if let Some(uv) = process::locate("uv") {
-            if !python.is_file() {
-                run(process::command(&uv)
-                    .args(["venv", "--no-project", "--python", ">=3.10"])
-                    .arg(folder))?;
+        // Keep working legacy environments intact. Failed 3.15 installs have
+        // no ready marker and must never be reused by the new installer.
+        let uv = process::locate("uv");
+        if !python.is_file() {
+            if let Some(uv) = &uv {
+                run(
+                    process::command(uv)
+                        .args(["venv", "--no-project", "--python", "3.13"])
+                        .arg(&folder),
+                    "Python 3.13 environment creation",
+                )?;
+            } else {
+                let exe = process::locate("python3")
+                    .or_else(|| process::locate("python"))
+                    .or_else(|| process::locate("py"))
+                    .context("Install Python 3.11–3.14 or uv first, then retry.")?;
+                run(
+                    process::command(&exe).args([
+                        "-I",
+                        "-c",
+                        "import sys; sys.exit(not ((3,11) <= sys.version_info[:2] < (3,15)))",
+                    ]),
+                    "Python version check",
+                )?;
+                run(
+                    process::command(&exe)
+                        .args(["-I", "-m", "venv"])
+                        .arg(&folder),
+                    "environment creation",
+                )?;
             }
-            run(process::command(&uv)
-                .args(["pip", "install", "--python"])
-                .arg(&python)
-                .arg(PACKAGE))?;
-        } else {
-            let exe = process::locate("python3")
-                .or_else(|| process::locate("python"))
-                .or_else(|| process::locate("py"))
-                .context("Install Python 3.10+ or uv first, then retry.")?;
-            run(process::command(&exe)
-                .args(["-I", "-m", "venv"])
-                .arg(folder))?;
-            run(process::command(&python).args([
-                "-I",
-                "-m",
-                "pip",
-                "--isolated",
-                "install",
-                "--disable-pip-version-check",
-                PACKAGE,
-            ]))?;
         }
-        run(process::command(&python).args(["-I", "-m", "markitdown", "--help"]))?;
+        if let Some(uv) = uv {
+            run(
+                process::command(&uv)
+                    .args(["pip", "install", "--python"])
+                    .arg(&python)
+                    .arg(PACKAGE),
+                "dependency resolution and download",
+            )?;
+        } else {
+            run(
+                process::command(&python).args([
+                    "-I",
+                    "-m",
+                    "pip",
+                    "--isolated",
+                    "install",
+                    "--disable-pip-version-check",
+                    PACKAGE,
+                ]),
+                "dependency resolution and download",
+            )?;
+        }
+        run(
+            process::command(&python).args(["-I", "-m", "markitdown", "--help"]),
+            "reader validation",
+        )?;
         fs::write(python.with_extension("ready"), b"")?;
         Ok(Self::Python(python))
     }
@@ -289,7 +323,12 @@ mod tests {
     fn private_install() -> Result<()> {
         let data = tempfile::tempdir()?;
         let flag = AtomicBool::new(false);
+        let stale = env_python(data.path(), "markitdown-0.1.10");
+        fs::create_dir_all(stale.parent().unwrap())?;
+        fs::write(&stale, b"incomplete")?;
+        assert!(Reader::find(data.path()).is_none_or(|r| matches!(r, Reader::Cli(_))));
         Reader::install(data.path(), &flag)?;
+        assert_eq!(fs::read(stale)?, b"incomplete");
         let reader = Reader::find(data.path()).context("No installed reader")?;
         assert!(matches!(reader, Reader::Python(_)));
         let file = normalise(data.path())?.join("sample.csv");

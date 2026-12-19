@@ -277,6 +277,29 @@ impl Store {
         Ok(base.data_local_dir().to_owned())
     }
     pub fn open(dir: PathBuf) -> Result<(Self, Desk)> {
+        Self::open_index(dir, false)
+    }
+
+    /// Export inert, human-readable content only. Never activate a stale workflow,
+    /// schedule, queue or login, and never truncate the live journal to an old cursor.
+    pub fn export_previous(dir: PathBuf) -> Result<PathBuf> {
+        let (store, desk) = Self::open_index(dir, true)?;
+        let mut file = tempfile::NamedTempFile::new_in(&store.dir)?;
+        let sessions: Vec<_> = desk
+            .sessions
+            .iter()
+            .map(|s| (&s.title, &s.folders, &s.draft, &s.history, &s.queue))
+            .collect();
+        serde_json::to_writer_pretty(&mut file, &sessions)?;
+        file.as_file().sync_all()?;
+        let path = store
+            .dir
+            .join(format!("recovered-{}.json", uuid::Uuid::new_v4()));
+        file.persist_noclobber(&path)?;
+        Ok(path)
+    }
+
+    fn open_index(dir: PathBuf, previous: bool) -> Result<(Self, Desk)> {
         let media = dir.join("media");
         fs::create_dir_all(&media)?;
         let media = crate::model::normalise(&media)?;
@@ -293,7 +316,22 @@ impl Store {
             .write(true)
             .open(dir.join("session.lock"))?;
         lock.try_lock_exclusive().context("initd is already open")?;
-        let path = dir.join("sessions.json");
+        let path = dir.join(if previous {
+            "sessions.previous.json"
+        } else {
+            "sessions.json"
+        });
+        if previous {
+            ensure!(
+                path.is_file(),
+                "No previous session checkpoint is available"
+            );
+        } else if !path.try_exists()? {
+            ensure!(
+                !dir.join("sessions.previous.json").try_exists()?,
+                "Session index missing. Preserve this folder and recover the previous checkpoint."
+            );
+        }
         let Snapshot {
             mut desk,
             history_index,
@@ -457,7 +495,16 @@ impl Store {
             writer.flush()?;
         }
         tmp.as_file().sync_all()?;
-        tmp.persist(self.dir.join("sessions.json"))?;
+        let current = self.dir.join("sessions.json");
+        // Log writes only append beyond the last published cursor. Keeping the
+        // old index therefore retains a consistent prefix without copying logs.
+        if current.try_exists()? {
+            let mut backup = tempfile::NamedTempFile::new_in(&self.dir)?;
+            std::io::copy(&mut File::open(&current)?, &mut backup)?;
+            backup.as_file().sync_all()?;
+            backup.persist(self.dir.join("sessions.previous.json"))?;
+        }
+        tmp.persist(current)?;
         self.history_index = snapshot.history_index;
         self.usage_index = snapshot.usage_index;
         Ok(())
@@ -548,6 +595,33 @@ mod tests {
         assert_eq!(ledger.records[2].charges[0].tokens.unwrap().total(), 120);
         Ok(())
     }
+    #[test]
+    fn previous_index_exports_only_committed_rows_without_repairing_in_place() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let (mut store, mut desk) = Store::open(dir.into())?;
+        let log = log_path(dir, &desk.session().id)?;
+        desk.session_mut().note("saved message", false);
+        desk.session_mut().draft.text = "unsent draft".into();
+        store.save(&mut desk)?;
+        desk.session_mut().note("later message", false);
+        store.save(&mut desk)?;
+        assert!(Store::export_previous(dir.into()).is_err());
+        drop(store);
+        let index = dir.join("sessions.json");
+        fs::write(&index, b"{")?;
+        let before = fs::read(&log)?;
+        assert!(Store::open(dir.into()).is_err());
+        let exported = fs::read_to_string(Store::export_previous(dir.into())?)?;
+        assert!(exported.contains("saved message") && exported.contains("unsent draft"));
+        assert!(!exported.contains("later message"));
+        assert_eq!(fs::read(index)?, b"{");
+        assert_eq!(fs::read(&log)?, before);
+        fs::remove_file(log)?;
+        assert!(Store::export_previous(dir.into()).is_err());
+        Ok(())
+    }
+
     #[test]
     fn interrupted_append_is_ignored_and_only_new_entries_are_saved() -> Result<()> {
         let tmp = tempfile::tempdir()?;

@@ -33,6 +33,7 @@ Compression=lzma2
 SolidCompression=yes
 
 [Files]
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\licenses\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RustNotice}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "initd.exe"; Flags: ignoreversion
@@ -99,12 +100,10 @@ begin
   if CurPageID = wpReady then WizardForm.NextButton.Caption := Action;
 end;
 
-function InUse(): Boolean;
+function InUse(FileName: String): Boolean;
 var
-  FileName: String;
   Stream: TFileStream;
 begin
-  FileName := ExpandConstant('{app}\initd.exe');
   Result := False;
   if FileExists(FileName) then begin
     try
@@ -117,12 +116,25 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Attempt: Integer;
 begin
-  if InUse() then Result := BusyMessage else Result := '';
+  Result := BusyMessage;
+  if InUse(ExpandConstant('{app}\initd.exe')) then Exit;
+  { A recently closed uninstall process may still hold its image.
+    Wait before touching installed files, then fail without rollback. }
+  for Attempt := 1 to 21 do begin
+    if not InUse(ExpandConstant('{app}\unins000.exe')) then begin
+      Result := '';
+      Exit;
+    end;
+    if Attempt < 21 then Sleep(250);
+  end;
+  Result := 'Close the previous initd uninstaller and retry.';
 end;
 
 function InitializeUninstall(): Boolean;
 begin
-  Result := not InUse();
+  Result := not InUse(ExpandConstant('{app}\initd.exe'));
   if not Result then SuppressibleMsgBox(BusyMessage, mbError, MB_OK, IDOK);
 end;

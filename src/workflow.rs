@@ -28,7 +28,7 @@ fn uid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 pub fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 pub fn other(p: Provider) -> Provider {
     BOTH[1 - p as usize]

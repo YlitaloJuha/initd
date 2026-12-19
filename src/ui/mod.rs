@@ -44,11 +44,11 @@ use crate::{
     workspace::{self, Document, Page, Workspace},
 };
 use anyhow::{Context as _, Result, bail, ensure};
-use chrono::{Datelike, Local};
 use eframe::egui::{
     self, Button, Color32, ComboBox, Context, Frame, Key, RichText, ScrollArea, Stroke, TextEdit,
     Ui,
 };
+use jiff::ZonedDateTime as Local;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -404,7 +404,7 @@ impl App {
                 )
             });
         }
-        self.desk.news.checked = Local::now().timestamp();
+        self.desk.news.checked = jiff::Timestamp::now().as_second();
         self.changed(ctx);
     }
     fn refresh(&mut self, ctx: &Context, i: usize) {
@@ -1096,7 +1096,7 @@ impl App {
                 input: true,
                 work: None,
                 failed: false,
-                sent: Some(Local::now().timestamp()),
+                sent: Some(jiff::Timestamp::now().as_second()),
             });
             if !self.save_now() {
                 let s = &mut self.desk.sessions[i];
@@ -1124,7 +1124,7 @@ impl App {
             ctx.request_repaint();
         }
     }
-    fn timers(&mut self, ctx: &Context, now: chrono::DateTime<Local>) {
+    fn timers(&mut self, ctx: &Context, now: &Local) {
         if self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
@@ -1134,17 +1134,19 @@ impl App {
             }
             self.setup.next_poll = Instant::now() + Duration::from_secs(60);
         }
-        if self.tick != now.timestamp() / 60 {
-            self.tick = now.timestamp() / 60;
-            if self.desk.news.watch && now.timestamp() - self.desk.news.checked >= 24 * 3600 {
+        if self.tick != now.timestamp().as_second() / 60 {
+            self.tick = now.timestamp().as_second() / 60;
+            if self.desk.news.watch
+                && now.timestamp().as_second() - self.desk.news.checked >= 24 * 3600
+            {
                 self.feeds(ctx);
             }
             let mut fired = false;
             for a in &mut self.desk.schedules {
-                if !a.due(now) {
+                if !a.due(now.datetime()) {
                     continue;
                 }
-                a.last_day = Some(now.num_days_from_ce());
+                a.last_day = Some(crate::model::schedule_day(now.date()));
                 let Some((i, s)) = self
                     .desk
                     .sessions
@@ -1177,7 +1179,7 @@ impl App {
                         Err(e) => e.to_string(),
                     }
                 };
-                a.status = format!("{} · {result}", now.format("%d %b %H:%M"));
+                a.status = format!("{} · {result}", now.strftime("%d %b %H:%M"));
                 fired = true;
             }
             if fired {
@@ -1185,7 +1187,7 @@ impl App {
             }
         }
         let wake = if self.desk.schedules.iter().any(|a| a.enabled) {
-            Duration::from_secs((60 - now.timestamp().rem_euclid(60)) as u64)
+            Duration::from_secs((60 - now.timestamp().as_second().rem_euclid(60)) as u64)
         } else {
             Duration::from_secs(60)
         };
@@ -1203,7 +1205,7 @@ impl App {
             return;
         }
         self.messages(ctx);
-        self.timers(ctx, Local::now());
+        self.timers(ctx, &Local::now());
         if !self.explorer.contains_key(&self.desk.active) {
             self.refresh(ctx, self.desk.active);
         }

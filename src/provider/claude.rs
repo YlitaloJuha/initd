@@ -507,7 +507,7 @@ impl Stream {
             },
             "rate_limit_event" => events.emit(Signal::Limits(crate::usage::claude_windows(
                 &v["rate_limit_info"],
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             ))),
             "stream_event" if top => {
                 let e = &v["event"];

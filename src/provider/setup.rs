@@ -1,6 +1,7 @@
 //! User-initiated installation and browser sign-in. Only the CLI talks to
 //! the identity provider. No credentials or browser links enter the desk.
 mod installer;
+pub(crate) use installer::source as installer_source;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -82,7 +83,25 @@ impl Environment {
             "Could not download the {} installer. Check your connection and try again.",
             p.name()
         );
-        installer::verify_download(p, dir)?;
+        let expected = installer::digest(p, cfg!(windows));
+        #[cfg(test)]
+        let fixture_hash;
+        #[cfg(test)]
+        let expected = if self.fixture.is_some() {
+            let provider = p.cli();
+            let script = if cfg!(windows) {
+                format!(
+                    "& $env:FIXTURE_PROGRAM install {provider} $env:FIXTURE_DEST\r\nexit $LASTEXITCODE\r\n"
+                )
+            } else {
+                format!("exec \"$FIXTURE_PROGRAM\" install {provider} \"$FIXTURE_DEST\"\n")
+            };
+            fixture_hash = installer::hash(script.as_bytes());
+            &fixture_hash
+        } else {
+            expected
+        };
+        installer::verify_download(p, dir, expected)?;
         report(Event::Progress(Step::Installing));
         let output = process::setup_output(&mut install, 600, cancel, None, |_| {})?;
         ensure!(

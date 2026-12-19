@@ -423,7 +423,7 @@ impl Meter {
             }]
         };
         ledger.records.push(Record {
-            at: chrono::Utc::now().timestamp(),
+            at: jiff::Timestamp::now().as_second(),
             provider: p,
             fast: self.fast,
             freehand: self.freehand,

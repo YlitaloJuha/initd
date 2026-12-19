@@ -22,6 +22,36 @@ case "${1:-mac}" in
         echo "Expected a numeric major.minor.patch version, got $version" >&2
         exit 1
     }
+    # Never build into a previous bundle. Keep completed artifacts intact on failure.
+    output=$dest
+    dest=$(mktemp -d "$output/.pack-XXXXXXXX")
+    trap 'rm -rf "$dest"' EXIT
+    identity=${INITD_MAC_IDENTITY:-}
+    profile=${INITD_NOTARY_PROFILE:-}
+    if [ -n "$profile" ] && [ -z "$identity" ]; then
+        echo 'A Developer ID Application identity is required for notarization.' >&2
+        exit 1
+    fi
+    bundle_zip() {
+        if [ -n "$identity" ]; then
+            codesign --force --timestamp --options runtime --sign "$identity" "$1"
+            codesign -dvvv "$1" 2>&1 | grep -q '^Authority=Developer ID Application:' || {
+                echo "Expected a Developer ID Application signature on $1" >&2
+                exit 1
+            }
+        else
+            codesign --force --sign - "$1"
+        fi
+        codesign --verify --strict --deep "$1"
+        if [ -n "$profile" ]; then
+            ditto -c -k --keepParent "$1" "$2.submit.zip"
+            xcrun notarytool submit "$2.submit.zip" --keychain-profile "$profile" --wait
+            xcrun stapler staple "$1"
+            xcrun stapler validate "$1"
+            spctl --assess --type execute "$1"
+        fi
+        ditto -c -k --keepParent "$1" "$2"
+    }
     app="$dest/initd Rust.app"
     setup="$dest/initd Setup.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dest/initd.iconset" \
@@ -40,8 +70,10 @@ case "${1:-mac}" in
         lipo -create "$target_dir/aarch64-apple-darwin/release/initd" \
             "$target_dir/x86_64-apple-darwin/release/initd" -output "$app_bin"
         lipo -create "$dest/setup-aarch64" "$dest/setup-x86_64" -output "$setup_bin"
-        lipo "$app_bin" -verify_arch arm64 x86_64
-        lipo "$setup_bin" -verify_arch arm64 x86_64
+        for slice in arm64 x86_64; do
+            lipo "$app_bin" -verify_arch "$slice"
+            lipo "$setup_bin" -verify_arch "$slice"
+        done
     else
         arch=$(uname -m)
         cargo build --locked --release
@@ -50,6 +82,7 @@ case "${1:-mac}" in
             scripts/installer/macos.rs -o "$setup_bin"
     fi
     for bundle in "$app" "$setup"; do
+        cp LICENSE "$bundle/Contents/Resources/LICENSE.txt"
         cp licenses/THIRD-PARTY.txt "$rust_notice" "$bundle/Contents/Resources/"
     done
     cp scripts/Credits.html "$app/Contents/Resources/"
@@ -62,10 +95,8 @@ case "${1:-mac}" in
         fi
     done
     sed "s/@VERSION@/$version/g" scripts/rust-Info.plist > "$app/Contents/Info.plist"
-    codesign --force --sign - "$app"
-    codesign --verify --strict "$app"
     archive="$dest/initd-macos-$arch.zip"
-    ditto -c -k --keepParent "$app" "$archive"
+    bundle_zip "$app" "$archive"
 
     cp "$archive" "$setup/Contents/Resources/initd.zip"
     cp "$icon" "$setup/Contents/Resources/initd.icns"
@@ -76,9 +107,17 @@ case "${1:-mac}" in
     plutil -replace CFBundleIdentifier -string dev.initd.rust.setup "$info"
     plutil -replace CFBundleExecutable -string setup "$info"
     plutil -insert LSUIElement -bool YES "$info"
-    codesign --force --sign - "$setup"
-    codesign --verify --strict "$setup"
-    ditto -c -k --keepParent "$setup" "$dest/initd-$version-macos-$arch-setup.zip"
+    installer="$dest/initd-$version-macos-$arch-setup.zip"
+    bundle_zip "$setup" "$installer"
+    python3 scripts/installer/test-packaging.py "$installer"
+    for artifact in "$app" "$setup" "$archive" "$installer"; do
+        name=$(basename "$artifact")
+        if [ -d "$output/$name" ]; then
+            mv "$output/$name" "$dest/old-$name"
+        fi
+        mv "$artifact" "$output/$name"
+    done
+    (cd "$output" && shasum -a 256 "initd-macos-$arch.zip" "initd-$version-macos-$arch-setup.zip" > "initd-$version-macos-$arch.sha256")
     ;;
   windows-arm64)
     command -v aarch64-w64-mingw32-clang >/dev/null || {

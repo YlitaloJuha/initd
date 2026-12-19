@@ -374,8 +374,8 @@ fn read_file(
         let payload = &v["payload"];
         let timestamp = v["timestamp"]
             .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp_millis());
+            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+            .map(|d| d.as_millisecond());
         let at = timestamp.map(|t| t.div_euclid(1000));
         let (tokens, id) = match p {
             Provider::Claude => {
@@ -510,7 +510,9 @@ mod tests {
         let archive = d.path().join("archived_sessions");
         std::fs::create_dir(&live)?;
         std::fs::create_dir(&archive)?;
-        let now = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:01:00Z")?.timestamp();
+        let now = "2026-12-16T12:01:00Z"
+            .parse::<jiff::Timestamp>()?
+            .as_second();
         let header = [
             json!({"type":"session_meta","payload":{"id":"a"}}),
             json!({"type":"turn_context","payload":{"model":"demo"}}),
@@ -611,7 +613,7 @@ mod tests {
     fn advisor_and_thinking_counts_are_separate_from_primary_output() -> Result<()> {
         let d = tempfile::tempdir()?;
         let ts = "2026-12-16T12:00:00Z";
-        let now = chrono::DateTime::parse_from_rfc3339(ts)?.timestamp();
+        let now = ts.parse::<jiff::Timestamp>()?.as_second();
         let entry=json!({"type":"assistant","timestamp":ts,"costUSD":0.002,"requestId":"req","message":{
             "model":"abc","id":"m","usage":{"input_tokens":6,"output_tokens":4,
                 "output_tokens_details":{"thinking_tokens":3},
@@ -638,7 +640,7 @@ mod tests {
     fn imports_deduplicate_and_ignore_initd_history_and_message_content() -> Result<()> {
         let d = tempfile::tempdir()?;
         let ts = "2026-12-16T12:00:00Z";
-        let now = chrono::DateTime::parse_from_rfc3339(ts)?.timestamp();
+        let now = ts.parse::<jiff::Timestamp>()?.as_second();
         let ignored = HashSet::from(["local".to_owned()]);
         let row = |id: &str, session: &str, n: u64| {
             json!({"type":"assistant","sessionId":session,"timestamp":ts,"message":{"id":id,"model":"example","content":"private sample","usage":{"input_tokens":n,"output_tokens":5}}}).to_string()

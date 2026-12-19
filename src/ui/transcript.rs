@@ -815,8 +815,8 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
 // saved before times were kept show nothing.
 fn sent_text(entry: &Entry) -> Option<(String, String)> {
     let at = entry.sent_at()?;
-    let full = at.format("%-d %B %Y, %H:%M").to_string();
-    let time = model::sent_time(at, chrono::Local::now());
+    let full = at.strftime("%-d %B %Y, %H:%M").to_string();
+    let time = model::sent_time(at, jiff::ZonedDateTime::now().datetime());
     let caption = if entry.input && entry.freehand {
         format!("FreeHand · {time}")
     } else {

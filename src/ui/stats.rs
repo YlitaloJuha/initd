@@ -75,7 +75,7 @@ impl View {
 
     fn report(&mut self, desk: &Desk) -> &Report {
         let local = Local::now();
-        let now = local.timestamp();
+        let now = local.timestamp().as_second();
         let size = desk
             .sessions
             .iter()
@@ -86,7 +86,7 @@ impl View {
                 *minute != now / 60 || *n != size || r.filter != self.filter
             })
         {
-            let offset = local.offset().local_minus_utc() as i64;
+            let offset = local.offset().seconds() as i64;
             let end = summary::period_end(now, self.filter.days, offset);
             let mut r = Report::new(self.filter, end);
             for (index, s) in desk.sessions.iter().enumerate() {
@@ -378,7 +378,7 @@ impl App {
     }
 
     fn limits(&mut self, ui: &mut Ui, ctx: &Context) {
-        let now = Local::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let shown = BOTH
             .into_iter()
             .filter(|p| self.stats.filter.provider.is_none_or(|q| q == *p));
@@ -503,7 +503,7 @@ impl App {
                 self.background(ctx, move || {
                     Message::Imported(
                         p,
-                        history::scan(p, &root, &ours, Local::now().timestamp())
+                        history::scan(p, &root, &ours, jiff::Timestamp::now().as_second())
                             .map_err(|e| format!("{e:#}")),
                     )
                 });
@@ -531,8 +531,8 @@ fn plural(n: usize, one: &str) -> String {
     )
 }
 fn time_label(t: i64, format: &str) -> String {
-    chrono::DateTime::from_timestamp(t, 0)
-        .map(|d| d.with_timezone(&Local).format(format).to_string())
+    crate::model::local_time(t)
+        .map(|d| d.strftime(format).to_string())
         .unwrap_or_default()
 }
 fn figure(s: &Sum, metric: Metric) -> String {

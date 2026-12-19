@@ -126,7 +126,7 @@ def main():
     data = render()
     if not check:
         output.write_bytes(data)
-    inputs = [ROOT / f for f in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
+    inputs = [ROOT / f for f in ("LICENSE", "website/assets/LICENSE.txt", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
                                  "assets/fonts/OFL.txt", "scripts/release-notices.py")]
     inputs += sorted(LICENSES.glob("*.txt")) + sorted((LICENSES / "supplements").glob("*.txt"))
     hashes = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " +

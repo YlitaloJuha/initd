@@ -44,7 +44,7 @@ class Packaging(unittest.TestCase):
                 GNU["package"](out, rust)
             with zipfile.ZipFile(archive) as zip_file:
                 self.assertEqual(set(zip_file.namelist()), {
-                    "initd.exe", "WebView2Loader.dll", "THIRD-PARTY.txt", rust.name})
+                    "initd.exe", "WebView2Loader.dll", "THIRD-PARTY.txt", "LICENSE.txt", rust.name})
                 self.assertEqual(zip_file.read("initd.exe"), binary.read_bytes())
                 self.assertEqual(zip_file.read("THIRD-PARTY.txt"), CREDITS.read_bytes())
                 self.assertEqual(zip_file.read(rust.name), rust.read_bytes())
@@ -55,6 +55,9 @@ class Packaging(unittest.TestCase):
             with patch.object(subprocess, "check_output", side_effect=[json.dumps(meta), b""]):
                 with self.assertRaises(ValueError):
                     GNU["package"](out, rust)
+
+    def test_site_license(self):
+        self.assertEqual((ROOT / "LICENSE").read_bytes(), (ROOT / "website/assets/LICENSE.txt").read_bytes())
 
     def test_mac_resources(self):
         if not setup:
@@ -69,6 +72,8 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(info["NSHumanReadableCopyright"], "© 2026 Juha Ylitalo")
                 self.assertEqual(inner.read(contents + "Resources/Credits.html"),
                                  (ROOT / "scripts/Credits.html").read_bytes())
+                for archive, prefix in [(outer, resources), (inner, contents + "Resources/")]:
+                    self.assertEqual(archive.read(prefix + "LICENSE.txt"), (ROOT / "LICENSE").read_bytes())
                 for source in (CREDITS, rust):
                     expected = source.read_bytes()
                     self.assertTrue(expected)

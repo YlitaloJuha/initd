@@ -23,9 +23,11 @@ $uninstaller = "$app\unins000.exe"
 function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true) {
     $log = "$temp\$action.log"
     $process = Start-Process -FilePath $file -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$app"" /LOG=""$log""" -WindowStyle Hidden -Wait -PassThru
-    if (($process.ExitCode -eq 0) -ne $success) { throw "$action failed. See $log" }
+    try { $code = $process.ExitCode } finally { $process.Dispose() }
+    if (($code -eq 0) -ne $success) { throw "$action failed. See $log" }
     if ($action -in 'Install','Update','Repair') {
         if (!(Select-String -Quiet -SimpleMatch "initd action: $action" $log) -or
+            (Get-FileHash "$app\LICENSE.txt").Hash -ne (Get-FileHash "$PSScriptRoot\..\..\LICENSE").Hash -or
             (Get-FileHash "$app\THIRD-PARTY.txt").Hash -ne (Get-FileHash $credits).Hash -or
             (Get-FileHash "$app\COPYRIGHT-library.html").Hash -ne (Get-FileHash $rustNotice).Hash -or
             !(Test-Path $shortcut) -or (Get-FileHash "$app\initd.exe").Hash -ne (Get-FileHash $source).Hash) {
@@ -52,12 +54,21 @@ try {
         Invoke-SetupTest "$temp\0.2.10.exe" LockedUpdate $false
         Invoke-SetupTest $uninstaller LockedUninstall $false
     } finally { $lock.Dispose() }
+    $lock = [IO.File]::OpenRead($uninstaller)
+    try {
+        Invoke-SetupTest "$temp\0.2.10.exe" LockedUninstaller $false
+        if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.9' -or
+            !(Test-Path $shortcut) -or
+            !(Select-String -Quiet -SimpleMatch 'Close the previous initd uninstaller' "$temp\LockedUninstaller.log")) {
+            throw 'Update did not stop safely before overwriting the locked uninstaller.'
+        }
+    } finally { $lock.Dispose() }
     Invoke-SetupTest "$temp\0.2.10.exe" Update
     Invoke-SetupTest "$temp\0.2.9.exe" Downgrade $false
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.10') { throw 'Unexpected installed version' }
     Invoke-SetupTest $uninstaller Uninstall
     if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
-        (Test-Path "$app\THIRD-PARTY.txt") -or (Test-Path "$app\COPYRIGHT-library.html") -or
+        (Test-Path "$app\LICENSE.txt") -or (Test-Path "$app\THIRD-PARTY.txt") -or (Test-Path "$app\COPYRIGHT-library.html") -or
         (Get-Content "$app\keep.txt") -ne 'unrelated') { throw 'Uninstall validation failed.' }
 } finally {
     if (Test-Path $uninstaller) { Invoke-SetupTest $uninstaller Cleanup }

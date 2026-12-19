@@ -596,15 +596,15 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
 
 #[test]
 fn messages_show_when_they_were_sent_and_older_ones_show_nothing() -> Result<()> {
-    use chrono::{Datelike, Local, NaiveDate};
+    use jiff::civil::Date as NaiveDate;
     let (_dir, mut app, ctx) = app()?;
     let size = [1130, 890];
-    let today = Local::now().date_naive();
+    let today = Local::now().date();
     let at = |day: NaiveDate, h, m| {
-        let time = day.and_hms_opt(h, m, 0).unwrap().and_local_timezone(Local);
-        Some(time.earliest().unwrap().timestamp())
+        let time = jiff::tz::TimeZone::system().to_timestamp(day.at(h, m, 0, 0));
+        Some(time.unwrap().as_second())
     };
-    let last_year = NaiveDate::from_ymd_opt(today.year() - 1, 3, 2).unwrap();
+    let last_year = NaiveDate::new(today.year() - 1, 3, 2).unwrap();
     let mut old_prompt = prompt("Saved before times", Provider::Claude);
     let mut old_reply = Entry::output("Claude", "Old answer");
     let mut earlier = Entry::output("Claude", "Last year's answer");

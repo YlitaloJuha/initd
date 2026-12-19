@@ -1,4 +1,6 @@
 pub mod history;
+pub(crate) mod replace;
+const DOCUMENT_LIMIT: u64 = 2 * 1024 * 1024;
 pub mod patch;
 use crate::{model::normalise, process};
 use anyhow::{Context, Result, bail, ensure};
@@ -477,7 +479,7 @@ impl Document {
             "Outside the session folders"
         );
         ensure!(
-            path.is_file() && path.metadata()?.len() <= 2 * 1024 * 1024,
+            path.is_file() && path.metadata()?.len() <= DOCUMENT_LIMIT,
             "Open text files up to 2 MiB"
         );
         let text = fs::read_to_string(&path).context("Not a UTF-8 text file")?;
@@ -550,6 +552,10 @@ impl Document {
             "The file moved on disk"
         );
         let bytes = self.encoded(&self.text);
+        ensure!(
+            bytes.len() as u64 <= DOCUMENT_LIMIT,
+            "File exceeds 2 MiB after encoding. Your edits are still open. Shorten the file or copy the text to a new document."
+        );
         let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         tmp.write_all(bytes.as_bytes())?;
         tmp.as_file()
@@ -559,7 +565,7 @@ impl Document {
                 && fs::read_to_string(&self.path)? == self.encoded(&self.saved),
             "The file changed on disk. Copy your edits before reloading."
         );
-        tmp.persist(&self.path)?;
+        replace::existing(tmp, &self.path)?;
         self.saved.clone_from(&self.text);
         Ok(())
     }
@@ -748,6 +754,64 @@ else:
         assert_eq!(fs::read_to_string(&f)?, "one\ntwo\r\nthree");
         Ok(())
     }
+    #[test]
+    fn encoded_limit_and_hard_links_preserve_unsaved_edits() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = normalise(d.path())?;
+        let roots = std::slice::from_ref(&root);
+        let path = root.join("document");
+        let text = format!("\u{feff}{}\r\n", "a".repeat(DOCUMENT_LIMIT as usize - 6));
+        fs::write(&path, &text)?;
+        let mut doc = Document::open(path.clone(), roots)?;
+        doc.edit(|s| s.push('é'));
+        assert!(doc.save().is_err() && doc.dirty());
+        assert_eq!(fs::read_to_string(&path)?, text);
+        doc.edit(|s| {
+            s.pop();
+            s.push('b');
+        });
+        doc.save()?;
+        assert_eq!(path.metadata()?.len(), DOCUMENT_LIMIT);
+        let mut doc = Document::open(path.clone(), roots)?;
+        let alias = root.join("alias");
+        fs::hard_link(&path, &alias)?;
+        doc.edit(|s| s.clear());
+        assert!(doc.save().is_err() && doc.dirty());
+        assert_eq!(fs::read(&path)?, fs::read(alias)?);
+        assert_eq!(path.metadata()?.len(), DOCUMENT_LIMIT);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn save_retains_attached_metadata() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("file");
+        fs::write(&path, "old")?;
+        #[cfg(target_os = "macos")]
+        let attr = |args: &[&str]| {
+            std::process::Command::new("/usr/bin/xattr")
+                .args(args)
+                .arg(&path)
+                .output()
+        };
+        #[cfg(target_os = "macos")]
+        assert!(attr(&["-w", "dev.initd.test", "kept"])?.status.success());
+        #[cfg(windows)]
+        let stream = path.with_file_name("file:initd-test");
+        #[cfg(windows)]
+        fs::write(&stream, "kept")?;
+        let mut doc = Document::open(path.clone(), &[normalise(d.path())?])?;
+        doc.edit(|s| s.push('!'));
+        doc.save()?;
+        assert_eq!(fs::read_to_string(&path)?, "old!");
+        #[cfg(target_os = "macos")]
+        assert_eq!(attr(&["-p", "dev.initd.test"])?.stdout, b"kept\n");
+        #[cfg(windows)]
+        assert_eq!(fs::read_to_string(stream)?, "kept");
+        Ok(())
+    }
+
     #[test]
     fn stale_editor_cannot_overwrite_agent_changes() -> Result<()> {
         let d = tempfile::tempdir()?;

@@ -1,6 +1,6 @@
 # Third-party credits and notices
 
-These credits describe integrations, adaptations and design references in initd. The linked licenses apply to their respective projects. This list does not license initd itself or represent a complete inventory of compiled dependencies.
+These credits describe integrations, adaptations and design references in initd. The linked licenses apply to their respective projects. First-party code is covered by the [MIT license](LICENSE). Third-party works and provider marks remain subject to their own terms.
 
 ## Microsoft projects
 

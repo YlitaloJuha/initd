@@ -1,3 +1,5 @@
+/LICENSE text eol=lf
+/website/assets/LICENSE.txt text eol=lf
 /Cargo.lock text eol=lf
 /Cargo.toml text eol=lf
 /rust-toolchain.toml text eol=lf

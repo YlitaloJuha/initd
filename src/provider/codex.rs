@@ -140,7 +140,7 @@ pub fn limits(exe: &Path) -> Result<Vec<crate::usage::Window>> {
             }
             Some(2) => {
                 let result = &v["result"];
-                let now = chrono::Utc::now().timestamp();
+                let now = jiff::Timestamp::now().as_second();
                 let mut windows = vec![];
                 if let Some(map) = result["rateLimitsByLimitId"].as_object() {
                     for snapshot in map.values() {
@@ -1066,7 +1066,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             if method == "account/rateLimits/updated" {
                 events.emit(Signal::Limits(crate::usage::codex_windows(
                     &v["params"]["rateLimits"],
-                    chrono::Utc::now().timestamp(),
+                    jiff::Timestamp::now().as_second(),
                 )));
                 continue;
             }

@@ -162,7 +162,11 @@ impl App {
         };
         // Include failed or cancelled runs in the daily usage limit. Save the
         // timestamp before dispatch so a crash cannot trigger duplicate calls.
-        let previous = self.desk.skills.last_run.replace(Local::now().timestamp());
+        let previous = self
+            .desk
+            .skills
+            .last_run
+            .replace(jiff::Timestamp::now().as_second());
         if !self.save_now() {
             self.desk.skills.last_run = previous;
             bail!("Save failed. Sleep did not start.");
@@ -301,7 +305,10 @@ impl App {
         }
         self.learning.next_check = now + Duration::from_secs(60);
         let last = self.desk.skills.last_run.unwrap_or_default();
-        let since = Local::now().timestamp().saturating_sub(last).max(0) as u64;
+        let since = jiff::Timestamp::now()
+            .as_second()
+            .saturating_sub(last)
+            .max(0) as u64;
         if !sleep::idle_due(
             now.duration_since(self.learning.activity),
             Duration::from_secs(since),

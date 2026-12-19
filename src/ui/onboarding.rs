@@ -210,6 +210,7 @@ impl App {
                 }
                 if !installed {
                     ui.label(format!("initd will download and run {vendor}’s official installer for your user account."));
+                    ui.label(label(format!("Source · {} · SHA-256 checked before running",crate::provider::setup::installer_source(p,cfg!(windows)))));
                     if cfg!(target_os = "macos") && p == Provider::Claude {
                         ui.label(label("Claude Code requires macOS 13 or later."));
                     }

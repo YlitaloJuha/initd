@@ -25,13 +25,40 @@ pub(super) fn commands(p: Provider, dir: &Path) -> Result<[Command; 2]> {
     Ok(plan(p, dir, system.as_deref()))
 }
 
-fn plan(p: Provider, dir: &Path, system: Option<&Path>) -> [Command; 2] {
-    let url = match (p, system.is_some()) {
+pub(crate) fn source(p: Provider, windows: bool) -> &'static str {
+    match (p, windows) {
         (Provider::Claude, false) => "https://claude.ai/install.sh",
         (Provider::Claude, true) => "https://claude.ai/install.ps1",
         (Provider::Codex, false) => "https://chatgpt.com/codex/install.sh",
         (Provider::Codex, true) => "https://chatgpt.com/codex/install.ps1",
-    };
+    }
+}
+
+// Bootstrap hashes are reviewed release inputs. Never learn them at runtime.
+pub(super) fn digest(p: Provider, windows: bool) -> &'static str {
+    match (p, windows) {
+        (Provider::Claude, false) => {
+            "2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44"
+        }
+        (Provider::Claude, true) => {
+            "cd17c6b555f761d60373659824bf805e1510538226e4c7028e19d7494937a333"
+        }
+        (Provider::Codex, false) => {
+            "a1b306ce2341477eb7d1394055936020e2e1e2889ef02381b2265b57b37b991d"
+        }
+        (Provider::Codex, true) => {
+            "08b58ff69e6c8be45fc35830dc15253d87e3e881c85300f69e512e3adf38a011"
+        }
+    }
+}
+
+pub(super) fn hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn plan(p: Provider, dir: &Path, system: Option<&Path>) -> [Command; 2] {
+    let url = source(p, system.is_some());
     let curl = system.map_or_else(|| PathBuf::from("/usr/bin/curl"), |d| d.join("curl.exe"));
     let mut download = cli(&curl);
     download
@@ -107,7 +134,7 @@ fn plan(p: Provider, dir: &Path, system: Option<&Path>) -> [Command; 2] {
 
 // Reject e.g. a proxy's sign-in page returned with HTTP 200. The installer
 // itself comes from the vendor over HTTPS and verifies the binary it fetches.
-pub(super) fn verify_download(p: Provider, dir: &Path) -> Result<()> {
+pub(super) fn verify_download(p: Provider, dir: &Path, expected: &str) -> Result<()> {
     let path = dir.join(script(cfg!(windows)));
     let meta = path
         .symlink_metadata()
@@ -117,12 +144,18 @@ pub(super) fn verify_download(p: Provider, dir: &Path) -> Result<()> {
         "Invalid installer download"
     );
     let script = fs::read_to_string(path).context("Invalid installer text")?;
+    let actual = hash(script.as_bytes());
     let script = script.trim_start_matches('\u{feff}').trim_start();
     ensure!(
         (!script.starts_with('<') || script.starts_with("<#"))
             && !script.contains('\0')
             && script.to_ascii_lowercase().contains(p.cli()),
         "Unexpected {} installer response. Check your connection and retry.",
+        p.name()
+    );
+    ensure!(
+        actual == expected,
+        "The {} installer differs from this release’s approved version. Nothing ran. Update initd or choose Set up manually.",
         p.name()
     );
     Ok(())
@@ -244,18 +277,34 @@ mod tests {
             b"# Claude",
         ] {
             fs::write(&file, body)?;
-            assert!(verify_download(Provider::Codex, dir.path()).is_err());
+            assert!(
+                verify_download(
+                    Provider::Codex,
+                    dir.path(),
+                    digest(Provider::Codex, cfg!(windows))
+                )
+                .is_err()
+            );
         }
         fs::write(&file, "# codex")?;
         fs::OpenOptions::new()
             .write(true)
             .open(&file)?
             .set_len(MAX_SCRIPT + 1)?;
-        assert!(verify_download(Provider::Codex, dir.path()).is_err());
+        assert!(
+            verify_download(
+                Provider::Codex,
+                dir.path(),
+                digest(Provider::Codex, cfg!(windows))
+            )
+            .is_err()
+        );
         for p in BOTH {
             let [_, mut run] = commands(p, dir.path())?;
             fs::write(&file, format!("echo {}-fixture", p.cli()))?;
-            verify_download(p, dir.path())?;
+            assert!(verify_download(p, dir.path(), digest(p, cfg!(windows))).is_err());
+            let expected = hash(format!("echo {}-fixture", p.cli()).as_bytes());
+            verify_download(p, dir.path(), &expected)?;
             let out = crate::process::output(&mut run, 15, 1024)?;
             assert_eq!(
                 String::from_utf8(out)?.trim(),

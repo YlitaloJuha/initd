@@ -339,10 +339,10 @@ fn idle_needs_consent_new_turns_and_no_jobs_or_queue() -> Result<()> {
     app.desk.session_mut().queue.clear();
     app.poll_sleep_at(&ctx, after(90));
     assert!(!app.learning.running());
-    app.desk.skills.last_run = Some(Local::now().timestamp() - 23 * 3600);
+    app.desk.skills.last_run = Some(jiff::Timestamp::now().as_second() - 23 * 3600);
     app.poll_sleep_at(&ctx, after(100));
     assert!(!app.learning.running());
-    app.desk.skills.last_run = Some(Local::now().timestamp() - 86401);
+    app.desk.skills.last_run = Some(jiff::Timestamp::now().as_second() - 86401);
     app.poll_sleep_at(&ctx, after(102));
     assert!(app.learning.running() && !app.ready_to_exit() && app.provider_busy(Codex));
     wait(&mut app, &ctx);

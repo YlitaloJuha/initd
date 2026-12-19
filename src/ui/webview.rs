@@ -2,7 +2,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(super) use macos::WebView;
+pub(super) use macos::{WebView, clear_website_data};
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]

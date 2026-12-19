@@ -3,9 +3,25 @@
 param(
     [ValidateSet('arm64', 'x64')]
     [string]$Architecture = $(if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }),
-    [string]$Compiler = 'ISCC.exe'
+    [string]$Compiler = 'ISCC.exe',
+    [string]$SigningThumbprint,
+    [uri]$TimestampServer
 )
 $ErrorActionPreference = 'Stop'
+function Sign-ReleaseFile([string]$File) {
+    if (!$SigningThumbprint) { return }
+    & signtool.exe sign /sha1 $SigningThumbprint /fd SHA256 /tr $TimestampServer.AbsoluteUri /td SHA256 $File
+    if ($LASTEXITCODE) { throw 'Signing failed.' }
+    & signtool.exe verify /pa /all $File
+    if ($LASTEXITCODE) { throw 'Signature verification failed.' }
+    $signature = Get-AuthenticodeSignature -LiteralPath $File
+    if ($signature.SignerCertificate.Thumbprint -ne $SigningThumbprint -or !$signature.TimeStamperCertificate) {
+        throw 'Unexpected signer or missing timestamp.'
+    }
+}
+if ($SigningThumbprint -and (!$TimestampServer -or !$TimestampServer.IsAbsoluteUri)) {
+    throw 'Specify a timestamp server for signing.'
+}
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     if ($Compiler -eq 'ISCC.exe' -and !(Get-Command $Compiler -ErrorAction SilentlyContinue)) {
@@ -45,10 +61,21 @@ try {
         }
     if ($LASTEXITCODE -or !$binary -or !$icon) { throw 'Could not build initd and its icon.' }
     $dest = New-Item -ItemType Directory -Force -Path 'build/rust'
-    & $Compiler /Q "/O$($dest.FullName)" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DRustNotice=$rustNotice" "/DAppExe=$binary" "/DAppIcon=$icon" "$PSScriptRoot\installer\windows.iss"
+    $stage = New-Item -ItemType Directory -Path (Join-Path $dest.FullName ([guid]::NewGuid().ToString()))
+    Copy-Item -LiteralPath $binary -Destination $stage.FullName
+    $binary = Join-Path $stage.FullName 'initd.exe'
+    Sign-ReleaseFile $binary
+    & $Compiler /Q "/O$($stage.FullName)" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DRustNotice=$rustNotice" "/DAppExe=$binary" "/DAppIcon=$icon" "$PSScriptRoot\installer\windows.iss"
     if ($LASTEXITCODE) { throw 'Inno Setup failed.' }
-    Get-Item "$dest\initd-$version-windows-$Architecture-setup.exe"
+    $name = "initd-$version-windows-$Architecture-setup.exe"
+    $setup = Join-Path $stage.FullName $name
+    Sign-ReleaseFile $setup
+    $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
+    Move-Item -LiteralPath $setup -Destination "$dest\$name" -Force
+    Set-Content -LiteralPath "$dest\$name.sha256" -Value "$hash  $name" -Encoding ASCII
+    Get-Item "$dest\$name"
 } finally {
+    if ($stage) { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
     if ($flags) { [Environment]::SetEnvironmentVariable($flags, $oldFlags) }
     Pop-Location
 }

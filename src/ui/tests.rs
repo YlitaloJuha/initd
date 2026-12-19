@@ -1227,6 +1227,9 @@ fn questionnaire_uses_the_chat_column_and_resizes_with_it() -> Result<()> {
             let time = i as f64;
             render(&mut app, &ctx, size, time);
             let out = render(&mut app, &ctx, size, time + 0.1);
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r)
+                if r.rect.size()==egui::vec2(32.,32.) && r.fill==colors().accent && s.clip_rect.contains_rect(r.rect))),
+                "Stop must remain visible alongside the question at {size:?}");
             let top = label_pos(&out, &title).y;
             let bottom = label_pos(&out, "Send answers").y;
             let height = bottom - top;
@@ -1429,8 +1432,7 @@ fn waiting_prompts_run_separately_after_a_running_turn_in_the_selected_session()
     }
     Ok(())
 }
-fn schedule_for(s: &model::Session, now: chrono::DateTime<Local>) -> Schedule {
-    use chrono::Timelike;
+fn schedule_for(s: &model::Session, now: &Local) -> Schedule {
     Schedule {
         session: s.id.clone(),
         task: Pending {
@@ -1440,8 +1442,8 @@ fn schedule_for(s: &model::Session, now: chrono::DateTime<Local>) -> Schedule {
                 ..Default::default()
             },
         },
-        hour: now.hour(),
-        minute: now.minute(),
+        hour: now.hour() as u32,
+        minute: now.minute() as u32,
         weekdays: false,
         enabled: true,
         last_day: None,
@@ -1454,11 +1456,11 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
     let (dir, mut app, ctx) = app()?;
     let now = Local::now();
     app.desk.session_mut().folders = vec![dir.path().to_owned()];
-    let schedule = schedule_for(app.desk.session(), now);
+    let schedule = schedule_for(app.desk.session(), &now);
     let mut second = schedule.clone();
     second.task.draft.text = "must be skipped".into();
     app.desk.schedules = vec![schedule.clone(), second];
-    app.timers(&ctx, now);
+    app.timers(&ctx, &now);
     // App::drop saves again. Reopen the timer's checkpoint before shutdown.
     let checkpoint = dir.path().join("checkpoint");
     std::fs::create_dir(&checkpoint)?;
@@ -1472,13 +1474,13 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
     assert!(desk.schedules[0].status.ends_with("Queued"));
     assert!(desk.schedules[1].status.contains("Skipped"));
     for saved in &desk.schedules {
-        assert_eq!(saved.last_day, Some(now.num_days_from_ce()));
+        assert_eq!(saved.last_day, Some(crate::model::schedule_day(now.date())));
     }
     let mut restored = App::new(store, desk);
     restored.setup.next_poll = Instant::now() + Duration::from_secs(3600);
     restored.desk.session_mut().queue.clear();
     restored.desk.session_mut().paused = false;
-    restored.timers(&ctx, now);
+    restored.timers(&ctx, &now);
     assert!(restored.desk.session().queue.is_empty());
     Ok(())
 }
@@ -1511,13 +1513,16 @@ fn timers_skip_only_the_session_with_an_active_workflow() -> Result<()> {
         .desk
         .sessions
         .iter()
-        .map(|s| schedule_for(s, now))
+        .map(|s| schedule_for(s, &now))
         .collect();
-    app.timers(&ctx, now);
+    app.timers(&ctx, &now);
 
     assert!(app.desk.sessions[0].queue.is_empty());
     assert!(app.desk.schedules[0].status.contains("Skipped"));
-    assert_eq!(app.desk.schedules[0].last_day, Some(now.num_days_from_ce()));
+    assert_eq!(
+        app.desk.schedules[0].last_day,
+        Some(crate::model::schedule_day(now.date()))
+    );
     assert_eq!(
         app.desk.sessions[1].queue,
         [app.desk.schedules[1].task.clone()]
@@ -1602,13 +1607,19 @@ fn previews() -> Result<()> {
     std::fs::create_dir_all("build")?;
     let mut textures = HashMap::new();
     let mut time = 0.;
+    let mut written = std::collections::HashSet::new();
     let mut draw = |app: &mut App, name: &str, size: [u32; 2]| -> Result<()> {
+        ensure!(
+            written.insert(name.to_owned()),
+            "Duplicate preview name {name}"
+        );
         let scale = if name == "demo" || name == "stacks-retina" {
             2.
         } else {
             1.
         };
         let expected = match name {
+            "commands" => Some("Commands"),
             "freehand-tooltip" => Some(chat::FREEHAND_HINT),
             "commit-tree" => Some("Merge cart totals"),
             "commit-details" => Some("diff --git a/src/cart.ts b/src/cart.ts"),
@@ -1855,7 +1866,7 @@ fn previews() -> Result<()> {
     app.setup.versions = Default::default();
     app.desk.news.channels = Default::default();
     for (name, dialog) in [
-        ("permissions", Dialog::Help),
+        ("commands", Dialog::Help),
         ("palette", Dialog::Palette),
         ("github", Dialog::GitHub),
     ] {
@@ -2142,7 +2153,7 @@ fn previews() -> Result<()> {
         enabled: true,
     };
     draw(&mut app, "macro", [1100, 720])?;
-    let now = Local::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     for day in 0..7 {
         for p in BOTH {
             for n in 0..(2 + (day * 23 + p as i64 * 5) % 9) {

@@ -1,5 +1,15 @@
 use anyhow::{Result, bail, ensure};
-use chrono::{DateTime, Datelike, Local, Timelike};
+use jiff::civil::DateTime;
+
+pub fn local_time(seconds: i64) -> Option<DateTime> {
+    Some(jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::from_second(seconds).ok()?))
+}
+
+// Preserve the day numbers already persisted by chrono. Count civil dates,
+// never elapsed hours across a daylight-saving transition.
+pub fn schedule_day(date: jiff::civil::Date) -> i32 {
+    (jiff::civil::date(1, 1, 1).duration_until(date).as_secs() / 86400) as i32 + 1
+}
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -496,23 +506,23 @@ impl Entry {
             macros: vec![],
             questions: vec![],
             work: None,
-            sent: Some(Local::now().timestamp()),
+            sent: Some(jiff::Timestamp::now().as_second()),
         }
     }
 
-    pub fn sent_at(&self) -> Option<DateTime<Local>> {
-        DateTime::from_timestamp(self.sent?, 0).map(|t| t.with_timezone(&Local))
+    pub fn sent_at(&self) -> Option<DateTime> {
+        local_time(self.sent?)
     }
 }
 
 /// A message's local time, with the date when it is not from today.
-pub fn sent_time(sent: DateTime<Local>, now: DateTime<Local>) -> String {
-    if sent.date_naive() == now.date_naive() {
-        sent.format("%H:%M").to_string()
+pub fn sent_time(sent: DateTime, now: DateTime) -> String {
+    if sent.date() == now.date() {
+        sent.strftime("%H:%M").to_string()
     } else if sent.year() == now.year() {
-        sent.format("%-d %b %H:%M").to_string()
+        sent.strftime("%-d %b %H:%M").to_string()
     } else {
-        sent.format("%-d %b %Y %H:%M").to_string()
+        sent.strftime("%-d %b %Y %H:%M").to_string()
     }
 }
 
@@ -871,12 +881,12 @@ pub struct Schedule {
     pub status: String,
 }
 impl Schedule {
-    pub fn due(&self, now: DateTime<Local>) -> bool {
+    pub fn due(&self, now: DateTime) -> bool {
         self.enabled
-            && now.hour() == self.hour
-            && now.minute() == self.minute
-            && self.last_day != Some(now.num_days_from_ce())
-            && (!self.weekdays || now.weekday().number_from_monday() <= 5)
+            && now.hour() as u32 == self.hour
+            && now.minute() as u32 == self.minute
+            && self.last_day != Some(crate::model::schedule_day(now.date()))
+            && (!self.weekdays || now.weekday().to_monday_one_offset() <= 5)
     }
 }
 
@@ -1229,10 +1239,10 @@ mod tests {
     }
     #[test]
     fn messages_keep_their_time_and_old_entries_load_without_one() {
-        let before = Local::now().timestamp();
+        let before = jiff::Timestamp::now().as_second();
         let entry = Entry::output("Codex", "Done.");
         let sent = entry.sent.unwrap();
-        assert!((before..=Local::now().timestamp()).contains(&sent));
+        assert!((before..=jiff::Timestamp::now().as_second()).contains(&sent));
         let saved = serde_json::to_string(&entry).unwrap();
         assert_eq!(
             serde_json::from_str::<Entry>(&saved).unwrap().sent,
@@ -1246,8 +1256,7 @@ mod tests {
     }
     #[test]
     fn times_show_the_date_only_when_not_from_today() {
-        use chrono::TimeZone;
-        let at = |y, m, d, h, min| Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap();
+        let at = |y, m, d, h, min| DateTime::new(y, m, d, h, min, 0, 0).unwrap();
         let now = at(2026, 12, 18, 13, 51);
         for (sent, text) in [
             (at(2026, 12, 18, 9, 5), "09:05"),
@@ -1259,7 +1268,12 @@ mod tests {
             assert_eq!(sent_time(sent, now), text);
         }
         let mut entry = Entry::output("Claude", "Done.");
-        entry.sent = Some(now.timestamp());
+        entry.sent = Some(
+            jiff::tz::TimeZone::system()
+                .to_timestamp(now)
+                .unwrap()
+                .as_second(),
+        );
         assert_eq!(entry.sent_at(), Some(now));
     }
     #[test]
@@ -1276,10 +1290,18 @@ mod tests {
         }
     }
     #[test]
+    fn stored_schedule_epoch_and_leap_dates_are_stable() {
+        assert_eq!(schedule_day(jiff::civil::date(1970, 1, 1)), 719163);
+        assert_eq!(
+            schedule_day(jiff::civil::date(2024, 3, 1))
+                - schedule_day(jiff::civil::date(2024, 2, 28)),
+            2
+        );
+    }
+    #[test]
     fn daily_at_most_once_in_local_time() {
-        use chrono::TimeZone;
         let s = session();
-        let now = Local.with_ymd_and_hms(2026, 12, 16, 9, 0, 30).unwrap();
+        let now = DateTime::new(2026, 12, 16, 9, 0, 30, 0).unwrap();
         let mut clock = Schedule {
             session: s.id,
             task: Pending {
@@ -1294,9 +1316,9 @@ mod tests {
             status: String::new(),
         };
         assert!(clock.due(now));
-        clock.last_day = Some(now.num_days_from_ce());
+        clock.last_day = Some(crate::model::schedule_day(now.date()));
         assert!(!clock.due(now));
-        assert!(!clock.due(now + chrono::Duration::days(3)));
-        assert!(clock.due(now + chrono::Duration::days(1)));
+        assert!(!clock.due(now + jiff::SignedDuration::from_secs(3 * 86400)));
+        assert!(clock.due(now + jiff::SignedDuration::from_secs(86400)));
     }
 }

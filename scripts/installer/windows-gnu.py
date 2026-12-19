@@ -33,6 +33,7 @@ def package(dest, rust_notice):
             if stream.read(6) != b"PE\0\0\x64\xaa":
                 raise ValueError(f"Expected an ARM64 Windows image: {image}")
     files = {"initd.exe": binary, "WebView2Loader.dll": loader,
+             "LICENSE.txt": Path("LICENSE"),
              "THIRD-PARTY.txt": Path("licenses/THIRD-PARTY.txt"),
              "COPYRIGHT-library.html": rust_notice}
     with tempfile.TemporaryDirectory(dir=dest) as tmp:

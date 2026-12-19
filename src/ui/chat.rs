@@ -674,7 +674,21 @@ impl App {
             }
             let size_id = egui::Id::new(("composer height", index));
             let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(108.);
-            let height = desired.min((ui.available_height() - 72.).max(170.));
+            // Give the controls priority over transcript space when a question
+            // and its own scroll area share the minimum-height window.
+            let question = self.session_jobs(index).any(|job| {
+                job.sides.iter().any(|side| {
+                    side.requests
+                        .front()
+                        .is_some_and(|r| !r.questions.is_empty())
+                })
+            });
+            let reserve = if question && content.height() < 560. {
+                16.
+            } else {
+                72.
+            };
+            let height = desired.min((ui.available_height() - reserve).max(170.));
             // A chat with a right margin lists its agents there instead.
             let agents_here = !super::transcript::beside(margin);
             let panel = egui::TopBottomPanel::bottom("compose")
@@ -750,7 +764,7 @@ impl App {
         let mut example = None;
         let suggest = !empty && s.draft.text.trim().is_empty() && s.draft.images.is_empty();
         let width = ui.available_width().min(360.);
-        let controls = if suggest { 265. } else { 160. };
+        let controls = if suggest { 289. } else { 184. };
         let greet = (empty || (suggest && height >= controls + 104.))
             && self.session_jobs(self.desk.active).next().is_none();
         let content_height = controls + if greet { 104. } else { 0. };
@@ -766,6 +780,8 @@ impl App {
                     .family(bold()),
             );
             ui.label(label(summary).size(12.5));
+            ui.label(label("Chats and files you attach are saved locally without encryption.").size(12.))
+                .on_hover_text("Providers receive your prompts and can keep separate records. See Local data in the README for removal steps.");
             ui.add_space(4.);
             for p in BOTH {
                 let index = p as usize;

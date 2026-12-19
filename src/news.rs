@@ -307,10 +307,10 @@ fn parse(p: Provider, feed: &str) -> Result<Vec<Item>> {
             .replace("&quot;", "\"")
             .replace("&lt;", "<")
             .replace("&gt;", ">");
-        let published =
-            field(item, "pubDate").and_then(|s| chrono::DateTime::parse_from_rfc2822(s).ok());
+        let published = field(item, "pubDate").and_then(|s| jiff::fmt::rfc2822::parse(s).ok());
         let date = published
-            .map(|d| d.format("%d %b %Y").to_string())
+            .as_ref()
+            .map(|d| d.strftime("%d %b %Y").to_string())
             .unwrap_or_default();
         // Desktop feed entries often all have the same title. Only retain a
         // short plain-text excerpt. Never render remote markup or fetch its media.
@@ -338,7 +338,7 @@ fn parse(p: Provider, feed: &str) -> Result<Vec<Item>> {
             })
             .unwrap_or_default();
         items.push(Item {
-            published: published.map_or(0, |d| d.timestamp()),
+            published: published.map_or(0, |d| d.timestamp().as_second()),
             summary,
             desktop_mention,
             provider: p,

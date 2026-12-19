@@ -1,0 +1,22 @@
+# Desktop release and recovery
+
+The native verification workflow runs tests, package checks and isolated lifecycle tests. It has read-only repository access, no signing secrets and no deployment step. Require green results for the exact release commit. Keep a separate private record of the commit, version, toolchain, platform, SHA-256 files, signer, assessment results and acceptance runs. Never promote outputs from a failed job.
+
+## Distribution gates
+
+- Run the README checks on clean machines. For a Mac distribution build set INITD_MAC_IDENTITY to the exact Developer ID Application certificate name or fingerprint and INITD_NOTARY_PROFILE to an authorized notarytool keychain profile. Run `sh scripts/package-rust.sh mac-universal`. The latter setting explicitly submits both signed bundles to Apple. The inner payload is stapled before embedding. Without the profile, signing alone is for testing. Without either setting packages are ad hoc. Validate the final downloads and run offline on Intel and Apple Silicon.
+- On Windows pass `-SigningThumbprint` and `-TimestampServer` to package-windows.ps1 on the protected signing host with signtool available. Without these flags the build is unsigned. Verify signatures on both setup and installed executable. Run test-windows.ps1 using the same architecture and compiler. Then exercise the signed package on disposable clean machines. Test WebView2 absent and present, clipboard, ConPTY, DX12 and the Parallels fallback.
+- With account approval run the ignored signed_in_codex_chat and signed_in_codex_agents tests with INITD_LIVE_CHAT and INITD_LIVE_AGENTS set to codex. Repeat with claude on a Mac. Run corresponding interactive scenarios on Windows. Complete CHECKLIST.md for both lead directions, disconnected streams, denied and late approvals, Stop and restart. Compare files, usage and child processes. Retain sanitized results only.
+
+## Containment and recovery
+
+1. Stop promotion and identify affected digests and versions. Preserve the installer, errors and unsent drafts. Quit the app before copying the whole data folder including both indexes, history, sidecars, media and workflows. Back up project files independently. Protect backups as private material.
+2. If a copy acceptance was interrupted, keep the matching workflows/*.pending folder. Compare changes.json with the current files using the original ordered roots and the zero-based record index. Each N.before contains original bytes for an existing file. A missing before value means the file was new. Compare SHA-256 digests, permissions and newer user edits. Reconcile manually in a separate copy. Never blindly replay a deletion. Move the pending folder to a secure archive only after reconciliation, restart and inspect the paused journal before retrying.
+3. Prefer a higher-version corrected build. Setup refuses a downgrade. Never edit installed version fields. For emergency rollback test the previous trusted installer and a complete matching pre-upgrade backup on an isolated machine first. Disconnect external services, pause schedules and inspect queues. Verify saved drafts, attachments and workflow state. Do not mix indexes and log generations.
+4. If restoration is approved, keep current data separately, uninstall the faulty program, restore the compatible closed profile and install the verified compatible build. Reconcile newer work manually. Confirm project sentinels, account state and no duplicate turns before reconnecting. Record the outcome and repeat the original failure case before lifting the hold.
+
+## Maintenance review
+
+Review ttf-parser through egui's font stack before each release. Test upstream updates against glyph rendering and text measurement. Keep calendar compatibility tests when updating Jiff. Review zbus_names, zvariant and zvariant_derive against each target tree. Re-run cargo audit without suppressions and record each advisory decision.
+
+For each provider installer change, fetch the exact HTTPS URL from src/provider/setup/installer.rs without executing it. Review redirects, script differences and vendor provenance independently. Compute SHA-256 over the downloaded bytes, update the matching digest only after review, then run the installer tests and compare all four downloads. Never accept a mismatch automatically. The pins cover the bootstrap scripts only. Review their downstream package verification separately.

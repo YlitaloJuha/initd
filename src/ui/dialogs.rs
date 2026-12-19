@@ -688,12 +688,12 @@ impl App {
                 "Codex changelog",
                 "https://developers.openai.com/codex/changelog/",
             );
-            if let Some(when) = chrono::DateTime::from_timestamp(self.desk.news.checked, 0)
+            if let Some(when) = crate::model::local_time(self.desk.news.checked)
                 && self.desk.news.checked > 0
             {
                 ui.label(label(format!(
                     "Last check · {}",
-                    when.with_timezone(&Local).format("%d %b %H:%M")
+                    when.strftime("%d %b %H:%M")
                 )));
             }
         });

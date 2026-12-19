@@ -46,7 +46,23 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|cc| {
             ui::configure(&cc.egui_ctx);
-            let (store, mut desk) = store::Store::open(store::Store::path()?)?;
+            let dir = store::Store::path()?;
+            let (store, mut desk) = match store::Store::open(dir.clone()) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    if dir.join("sessions.previous.json").is_file()
+                        && !error.to_string().contains("already open")
+                        && rfd::MessageDialog::new()
+                            .set_title("Recover previous sessions")
+                            .set_description(format!("{error:#}\n\nExport the previous checkpoint as unencrypted JSON in the profile folder? This does not repair or overwrite your files. No tasks will run."))
+                            .set_buttons(rfd::MessageButtons::YesNo)
+                            .show() == rfd::MessageDialogResult::Yes {
+                        let output = store::Store::export_previous(dir)?;
+                        return Err(format!("Previous session text exported to {}. Back up the entire profile before restoring.",output.display()).into());
+                    }
+                    return Err(error.into());
+                }
+            };
             let args = std::env::args_os()
                 .skip(1)
                 .map(std::path::PathBuf::from)
