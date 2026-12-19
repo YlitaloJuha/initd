@@ -20,4 +20,13 @@ The native verification workflow runs tests, package checks and isolated lifecyc
 
 Review ttf-parser through egui's font stack before each release. Test upstream updates against glyph rendering and text measurement. Keep calendar compatibility tests when updating Jiff. Review zbus_names, zvariant and zvariant_derive against each target tree. Re-run cargo audit without suppressions and record each advisory decision.
 
+### 0.2.14 review on 19 December 2026
+
+At `cade6e5`, cargo-audit 0.23.0 reported four unmaintained packages and no known vulnerability matches in 448 packages. The five release target trees were macOS ARM64 and x86_64, Windows ARM64 and x64 MSVC, and Windows ARM64 GNU LLVM. Recheck before promotion and after any lockfile or target change. Keep warnings visible.
+
+- [ttf-parser 0.25.1](https://rustsec.org/advisories/RUSTSEC-2026-0192.html) reaches all five through epaint, ab_glyph and owned_ttf_parser. No patched version was listed. Retain the locked stack for this candidate and track an upstream migration. The font setup in `src/ui/theme.rs` uses bundled and system fonts. Revisit this decision before accepting user-supplied fonts or if a security advisory appears.
+- [zvariant 5.15.1](https://rustsec.org/advisories/RUSTSEC-2026-0370.html), [zbus_names 4.3.5](https://rustsec.org/advisories/RUSTSEC-2026-0371.html) and [zvariant_derive 5.15.1](https://rustsec.org/advisories/RUSTSEC-2026-0372.html) were absent from the five normal and build dependency trees. Retain the lockfile entries and reassess if shipping another target or changing features.
+
+### Provider installers
+
 For each provider installer change, fetch the exact HTTPS URL from src/provider/setup/installer.rs without executing it. Review redirects, script differences and vendor provenance independently. Compute SHA-256 over the downloaded bytes, update the matching digest only after review, then run the installer tests and compare all four downloads. Never accept a mismatch automatically. The pins cover the bootstrap scripts only. Review their downstream package verification separately.
