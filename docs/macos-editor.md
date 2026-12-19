@@ -2,7 +2,7 @@
 
 The [shared Rust desktop app](../README.md) is the default on macOS and Windows. This page covers the original AppKit target in `Sources/`, which keeps separate app data.
 
-The original [AppKit editor](../Sources/) opens ordinary files and folders that span several Git repositories. For the Rust desktop app, Windows ARM64, [local workflows](../README.md#local-workflows) and [persistent background agents](../README.md#background-agents), see the [main README](../README.md).
+The original [AppKit editor](../Sources/) opens ordinary files and folders that span several Git repositories. For the Rust desktop app, Windows ARM64, [local workflows](manual/workflows.md#local-workflows) and [persistent background agents](manual/chat.md#background-agents), see the [main README](../README.md).
 
 In the Swift editor, each chat tab belongs to one provider. **Council** asks the other provider to review an existing answer. In the Rust app, each provider has its own conversation in a session. **Ask** prepares a draft. **Delegate** assigns a worker to assist the lead provider in a local workflow.
 
@@ -161,6 +161,6 @@ zsh scripts/build-swift-legacy.sh test       # unit tests
 zsh scripts/build-swift-legacy.sh release    # Release build
 ```
 
-The Debug build (`dev.initd.app.debug`) keeps its data in `~/Library/Application Support/initd-debug`. The Swift Release build uses `~/Library/Application Support/initd`. Both are separate from the [Rust data directory](../README.md#local-data).
+The Debug build (`dev.initd.app.debug`) keeps its data in `~/Library/Application Support/initd-debug`. The Swift Release build uses `~/Library/Application Support/initd`. Both are separate from the [Rust data directory](manual/data.md#local-data).
 
 See the [source map](../CLAUDE.md#legacy-swift-editor) and [Swift launch options](../scripts/LAUNCH_OPTIONS.md) for background screenshots and recorded conversations.

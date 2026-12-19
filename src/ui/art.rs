@@ -706,7 +706,21 @@ impl Icon {
     }
 }
 pub(super) fn named(resp: Response, hint: &str) -> Response {
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), hint));
+    named_action(resp, hint, true)
+}
+
+pub(super) fn field_name(resp: &Response, name: &str) {
+    resp.ctx
+        .accesskit_node_builder(resp.id, |node| node.set_label(name));
+}
+
+pub(super) fn named_action(resp: Response, hint: &str, enabled: bool) -> Response {
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled() && enabled, hint)
+    });
+    if !enabled {
+        return resp.on_hover_text(hint);
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hint)
 }

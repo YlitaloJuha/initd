@@ -1,6 +1,7 @@
 //! Exercise the real panels without launching a window or sending system
 //! input. Only the opt-in signed-in tests submit prompts to providers.
 use super::*;
+mod accessibility;
 #[cfg(unix)]
 mod background;
 mod chat_stacks;

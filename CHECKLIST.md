@@ -22,8 +22,8 @@
 
 ### Live Windows verification · explicit account authorization required
 
-- [ ] Follow the [Delegate example](README.md#local-workflows) with Claude as lead and Codex as the managed worker. Verify the worker receives the selected evidence, the lead receives its report and the original draft stays intact.
-- [ ] In a disposable project use the [two Council runs](README.md#local-workflows). Verify the native worker and approval owner, saved revision, reported checks and a single final answer. Inspect actual tool registration, read-only policy and context after compaction.
+- [ ] Follow the [Delegate example](docs/manual/workflows.md#local-workflows) with Claude as lead and Codex as the managed worker. Verify the worker receives the selected evidence, the lead receives its report and the original draft stays intact.
+- [ ] In a disposable project use the [two Council runs](docs/manual/workflows.md#local-workflows). Verify the native worker and approval owner, saved revision, reported checks and a single final answer. Inspect actual tool registration, read-only policy and context after compaction.
 - [ ] Test Stop under load, hand off at a safe point, edit a reviewed file, then restart while a delivery is claimed. Verify no prompt runs before the user resolves uncertainty.
 
 ### macOS verification · pending
@@ -54,7 +54,7 @@ The [Rust guide](README.md) explains how to build and use this target. See [Wind
 - [x] Show usage across four time ranges with provider, speed and session filters, model breakdowns, cost estimates, editable prices, limits and optional local history scans.
 - [x] Check resumed Claude costs and Codex counter resets, forked histories, repeated snapshots, compaction markers and compressed archives.
 - [x] Reopen append-only histories and recover after an interrupted save. Measure local layout with 5,000 synthetic turns and a 1.8 MB document.
-- [x] On macOS, run [signed-in tests](README.md#signed-in-background-agent-tests) with Claude and Codex. Start two agents, switch sessions, check follow-ups before and after stopping one agent, verify only the survivor writes its result and confirm the session closes. Answer Claude’s live shell requests.
+- [x] On macOS, run [signed-in tests](docs/manual/building.md#signed-in-background-agent-tests) with Claude and Codex. Start two agents, switch sessions, check follow-ups before and after stopping one agent, verify only the survivor writes its result and confirm the session closes. Answer Claude’s live shell requests.
 
 The 17 December tests also covered the retired side-by-side comparison feature. They checked background work, rejected permissions, failures, discards, both choices of result and conflicts before applying changes.
 

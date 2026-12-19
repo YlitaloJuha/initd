@@ -64,7 +64,7 @@ impl App {
             .show_separator_line(false)
             .show(ctx, |ui| {
                 let r = ui.max_rect();
-                let drag = ui.interact(r, ui.id().with("drag"), Sense::drag());
+                let drag = ui.interact(r, ui.id().with("drag"), Sense::drag() - Sense::FOCUSABLE);
                 if drag.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }

@@ -245,6 +245,7 @@ pub struct App {
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
+    dialog_return_focus: Option<egui::Id>,
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
@@ -302,6 +303,7 @@ impl App {
             ready_to_close: false,
             show_history: HashMap::new(),
             focus_prompt: false,
+            dialog_return_focus: None,
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
@@ -1224,7 +1226,16 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Dialog::Closing;
         }
+        let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
         self.frame(ctx);
+        if let Some(focus) = behind_dialog {
+            if self.dialog != Dialog::None {
+                self.dialog_return_focus = focus;
+            } else if let Some(id) = self.dialog_return_focus.take() {
+                // egui blocks background widgets until the pass after dismissal.
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         self.notice_popover(ctx);
         self.dialogs(ctx);
         if self.dialog == Dialog::None {

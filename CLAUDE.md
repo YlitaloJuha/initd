@@ -28,7 +28,7 @@ the matching Swift demo, Windows checks and optional provider probes.
 | Tests | [Fake CLI processes](scripts/fixtures/rust-providers.py), [engine tests](src/engine/tests.rs), [T3 recording replay](docs/provider-compatibility.md#replay-the-recordings) |
 
 `sh scripts/check-rust.sh --providers` probes installed CLIs with isolated profiles and sends no prompts.
-The [signed-in background agent tests](README.md#signed-in-background-agent-tests) use real accounts
+The [signed-in background agent tests](docs/manual/building.md#signed-in-background-agent-tests) use real accounts
 and consume usage. Run them only when requested.
 
 ## Legacy Swift editor

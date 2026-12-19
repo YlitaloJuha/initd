@@ -334,7 +334,6 @@ impl ThemeEditor {
 // while using the compact control column from the rest of Appearance.
 pub(super) fn setting_slider(ui: &mut Ui, name: &str, slider: egui::Slider<'_>) -> egui::Response {
     ui.horizontal(|ui| {
-        let label = ui.label(name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let width = (ui.available_width() - 80.).clamp(72., 148.);
             let style = ui.style_mut();
@@ -367,10 +366,10 @@ pub(super) fn setting_slider(ui: &mut Ui, name: &str, slider: egui::Slider<'_>) 
             widgets.active.expansion = -1.5;
             ui.add(
                 slider
+                    .text(name)
                     .handle_shape(egui::style::HandleShape::Circle)
                     .trailing_fill(true),
             )
-            .labelled_by(label.id)
         })
         .inner
     })

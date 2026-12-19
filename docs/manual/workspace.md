@@ -1,0 +1,110 @@
+[← Manual](README.md) · [initd](../../README.md)
+
+# Editing and navigation
+
+[The workspace](#the-workspace) · [Settings](#settings) · [Shortcuts](#shortcuts) · [Files and repositories](#files-and-repositories) · [Multi-repo projects](#multi-repo-projects) · [Side panel](#side-panel) · [A fast text editor, even on its own](#a-fast-text-editor-even-on-its-own)
+
+## The workspace
+
+Flick, the fox on the app icon, waves when you open a new chat. Flick types beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
+
+Each top tab is a session with its own project folders, draft, files and side panel. Manage folders in the **Files** sidebar. Use **+** to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
+
+Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
+
+Files and Git open on the left. Use **Add file** in the Files header to create a file at the selected project’s root, or hover over a folder and click its document-plus button to create one there. Selecting a file puts the editor in the centre and the conversation on the right.
+
+The [thumbnail stack and agent list](../chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status, with a spinner, sits directly above the composer, and the send button becomes **Stop** until the turn ends. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Appearance** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
+
+To reuse a project, open **Sessions** on the left and right-click a session to choose **New session with same folders**. A new session resets elevated permissions.
+
+### Settings
+
+Open the gear at the bottom right or type `/settings`.
+
+- **Appearance** lets you follow the system, select Light or Dark, pick a theme, adjust the frame glow and reduce motion. The default is **initd blue** in Dark mode. **Mint** uses the former Swift frame colors. Create a theme using your own light glow, dark glow and accent. Copy and import theme JSON to share it.
+- **Interface scale** enlarges or shrinks everything from 80% to 150%, on top of the display's own scaling. Use **Ctrl +** and **Ctrl −** (**⌘** on macOS), or **Ctrl 0** for 100%. The smallest window grows with the scale so layouts keep their room.
+- **Scroll speed** sets how far the mouse wheel and trackpad move everything in initd, from 25% to 300% of the system speed. Ctrl or ⌘ with the wheel still zooms at its usual speed.
+- **Typography and layout** starts with 15 px chat, 13 px [JetBrains Mono](../../assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. Both stacks can be hidden. Restore defaults keeps your custom themes.
+- **Providers → New chats** starts with your last provider or a fixed choice of Claude or Codex. Expand a provider to select a default model, supported reasoning, Fast mode and permissions. Existing chats keep their settings. Unrestricted access always requires confirmation in the session.
+
+### Shortcuts
+
+Hold **Ctrl** on Windows or **⌘** on macOS to see shortcut badges next to the controls. Release the key to hide them. Click the hint at the bottom left to keep the badges visible, then press **Esc** to dismiss them. The badges reflect what has focus. For example, the terminal keeps its shell commands.
+
+If **Ctrl** only shows badges after a click in Parallels Desktop, the VM may be delaying the key press. On the Mac, open **Actions → Configure → Hardware → Mouse & Keyboard** and set **Keyboard** to [Optimize for games](https://kb.parallels.com/en/116994). Leave **Mouse** unchanged. This sends modifier keys to Windows immediately and can affect other shortcuts throughout the VM.
+
+Use the same modifier with the keys below.
+
+| Key | Action |
+| --- | --- |
+| K | Search files, sessions and actions |
+| Enter | Queue the current prompt in the composer |
+| L | Focus the active browser address bar or the main prompt |
+| O | Show Files and choose session folders |
+| 1 | Show Files |
+| 2 | Show Git changes |
+| 3 | Show Sessions |
+| 4 | Start a side chat |
+| 5 | Open a terminal |
+| 6 | Open a browser |
+| 7 | Open notes |
+| B | Toggle the sidebar |
+| + / − / 0 | Make the interface larger, smaller or 100% |
+| S | Save the current file |
+| N | New session |
+| U | Open Usage |
+| T | Open a side tab |
+| W | Close the current side tab |
+| Shift+B | Toggle the side panel |
+| Backtick | Open a terminal. On macOS, Control + backtick also works |
+
+## Files and repositories
+
+Install Git for **Git** status. **Files** and **Git** have separate trees for repositories, including nested repositories. The status bar shows changes and upstream counts for the selected repository. Saved, modified text files show changes against HEAD beside the line numbers. The editor wraps narrow panes automatically until you choose **Wrap** yourself.
+
+Select a repository in the vertical list under **Git changes**. The **Commit tree** below the working files shows branches, merges and the current checkout. Drag its upper divider to resize it, click its heading to collapse it, or switch between all locally known branches and the current branch. Select a commit to inspect its message and individual file diffs, or copy its SHA. Merge diffs use the first parent. History reads local objects only. Use **Refresh** to pick up new commits.
+
+Markdown files open in **Formatted** view. Switch to **Edit** for source text. Switching views preserves edits and renders the unsaved buffer. Use **Save** to write changes. Web links open in the built-in browser when clicked. Relative file links open within the workspace.
+
+The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
+
+**Clone from GitHub** uses the [GitHub CLI](https://cli.github.com/) after `gh auth login`. Nothing is listed until **Allow scan**. **Recent commits** is the default and uses [GitHub’s recent contribution history](https://docs.github.com/en/graphql/reference/users). **All accessible** includes personal, organisation and collaborator repositories. Results depend on the account’s access. Pages contain up to 50 names and visibility flags. Select a repository and parent folder to request a filtered clone into a new directory.
+
+## Multi-repo projects
+
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="../../website/assets/flick-code.png"><img align="right" src="../../website/assets/flick-code.gif" width="144" alt=""></picture>
+
+**One feature can span several repositories.** Open `api` and `web` together in one session. Trace a shipping rule from the backend calculation to the amount shown at checkout. Switch repositories in **Git changes** to check each branch, history and diff separately.
+
+1. Choose **+** to start a session. In **Files**, add the project folders before your first prompt. Put your primary working folder first. The terminal starts there.
+2. Reference the relevant files and name the repositories in your request. For example, “Check how `api` calculates shipping and how `web` displays it. Report findings by repository. Leave the files unchanged.”
+3. For a managed review with several folders, prefix each shared path with its folder number. If you added `api` first and `web` second, use `1/src/main.rs` and `2/src/checkout.ts`.
+
+With several folders, open **Preview prompt → Session folders** to see the numbered labels and Git guidance sent separately from your message. Folder numbers follow the order in Files. Two folders with the same name still have different numbers.
+
+A folder can also contain nested Git repositories. Check the target repository before running a command, especially when two folders contain the same filename.
+
+## Side panel
+
+Press **Ctrl+T** or **⌘T** or click the split rectangle on the right rail. Enter a URL such as `localhost:5173`, find a workspace file, or choose **Browser**, **Terminal**, **Side chat** or **Notes**. Drag the left edge to resize. **Split below** opens a second launcher with its own tabs. Drag the horizontal divider to resize both panes. **Merge panes** keeps the tabs. Use **+** for another tab, **×** to close the selected tab, and **Ctrl+Shift+B** or **⇧⌘B** to hide or restore the panel.
+
+- **Browser** uses Microsoft Edge WebView2 on Windows and Apple WebKit on macOS. Each tab has back, forward, reload and an address bar (**Ctrl+L** or **⌘L**). HTTP and HTTPS links in replies open in a new tab when selected. Tabs share a persistent browser profile on the device. A site's pop-up links open in the current tab.
+- **Annotate** with the pen. Click an element or drag a rectangle on the captured viewport, add a comment, then select **Add to chat**. The main draft gets the marked screenshot, page address without the query or fragment, bounds, and a CSS selector when available. Review the full screenshot for private content before sending. Cancel leaves the draft unchanged.
+- **Agent off** is the default. To share one visible browser tab, turn on **Agent** before sending a prompt in the main chat. Ask Claude or Codex to use the `initd_browser` tools to navigate, inspect, capture, click, fill a text field or scroll. Check the site and action, then choose **Allow once** or **Deny**. Requests expire after 50 seconds. Handle sign-in and secrets yourself. Sharing stops when you hide or close that tab, hide the panel, switch sessions or turn the toggle off. FreeHand and local workflows have no access to the side-panel browser. Finish any running background work before changing tools. The next provider process receives the new connection.
+- **Terminal** opens Windows PowerShell or your macOS shell in the first working folder, or your home directory when no folder is open. The shell runs locally. Hiding or changing tabs keeps it alive. Closing its tab stops the shell and its child processes. After a failed command in zsh or a supported PowerShell session, **Add to chat** appends the command, exit code and recent output to your current draft. Starting another command clears the offer. Select a passage in any shell to add just that text instead. Check for credentials before sending.
+- **Side chat** starts a separate session in the same folders. Open it in the main chat to review approvals, attachments and settings. **Notes** is a temporary scratchpad. Copy a note into the main draft with **Add to chat** before closing its tab if you need to keep it.
+
+## A fast text editor, even on its own
+
+A quick edit should feel instant. Open a script, fix a typo or preview a Markdown file without signing into an AI provider. The editor runs natively in Rust. The side browser uses WebKit on macOS and WebView2 on Windows, so the app ships without a separate browser engine.
+
+- **From a failing test to a draft.** In a supported shell, select **Add to chat** to bring the command, exit code and recent output into a draft. Check it before sending.
+- **From a page to a precise request.** Mark the affected control in the [built-in browser](#side-panel), add a comment and send the annotated screenshot.
+- **From a fix to a second opinion.** Let Claude Code fix the free shipping cutoff and ask Codex to check what happens after a discount. You can [reverse their roles](workflows.md#local-workflows) or use either agent on its own.
+
+Open [website/index.html](../../website/index.html) in a browser for the product tour and guides. The site works offline.
+
+---
+
+[Manual](README.md) · [Chat and agents →](chat.md)

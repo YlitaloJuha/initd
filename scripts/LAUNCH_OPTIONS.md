@@ -2,7 +2,7 @@
 
 Build the AppKit editor with `zsh scripts/build-swift-legacy.sh`. For the shared Rust app, see the [desktop guide](../README.md).
 
-Use [shot.sh](shot.sh) for background screenshots of this checkout’s macOS Debug build. For the Rust app, use [offscreen previews](../README.md#preview-the-editor) and the [provider checks](../README.md#build-and-verify). The two apps have different command lines.
+Use [shot.sh](shot.sh) for background screenshots of this checkout’s macOS Debug build. For the Rust app, use [offscreen previews](../docs/manual/building.md#preview-the-editor) and the [provider checks](../docs/manual/building.md#build-and-verify). The two apps have different command lines.
 
 [Recorded conversations](#recorded-conversations) · [Sessions](#sessions) · [Tool windows](#tool-windows) · [Git](#git) · [Files and editing](#files-and-editing) · [Navigation](#navigation) · [Merge and rename](#merge-and-rename)
 

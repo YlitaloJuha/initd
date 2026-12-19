@@ -69,7 +69,7 @@ The [provider runtime](../src/provider/runtime.rs) keeps a CLI connected while i
 - **Retries and routing.** initd tracks provider retries. It does not submit another paid turn, select a substitute model, take over a busy conversation or start another provider automatically. Check the conversation before retrying an interrupted operation. The CLI may already have applied work.
 - **Interactive features.** Use the provider terminal for full-screen menus such as `/plugins`. Secret questions, URL handoffs and MCP forms with fields are declined. Plain confirmations can be reviewed. Windows discovery skips shell wrappers without a recognised native executable.
 - **Usage.** Counts are estimates when logs omit IDs or counters. A close burst of inherited events in a Codex fork is treated as copied history. Missing rate data can leave costs unpriced. Batching reduces local UI messages. The CLIs control internet requests.
-- **Runtime validation.** The isolated probes check protocol support without submitting prompts. The [signed-in tests](../README.md#signed-in-background-agent-tests) require explicit opt-in and use real model turns. Real Codex permission requests, CLI upgrades and running the packaged GUI in a Windows ARM VM remain manual checks.
+- **Runtime validation.** The isolated probes check protocol support without submitting prompts. The [signed-in tests](manual/building.md#signed-in-background-agent-tests) require explicit opt-in and use real model turns. Real Codex permission requests, CLI upgrades and running the packaged GUI in a Windows ARM VM remain manual checks.
 
 ## Signed-in checks on macOS
 
