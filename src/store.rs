@@ -68,6 +68,13 @@ impl Default for Appearance {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTemplate {
+    pub name: String,
+    pub color: Option<[u8; 3]>,
+    pub folders: Vec<PathBuf>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Desk {
     #[serde(default)]
@@ -78,6 +85,8 @@ pub struct Desk {
     pub default_route: Option<Route>,
     #[serde(default)]
     pub defaults: [Option<crate::model::Profile>; 2],
+    #[serde(default)]
+    pub session_templates: Vec<SessionTemplate>,
     pub sessions: Vec<Session>,
     pub active: usize,
     #[serde(default)]
@@ -98,6 +107,7 @@ pub struct Desk {
 impl Default for Desk {
     fn default() -> Self {
         Self {
+            session_templates: vec![],
             sessions: vec![Session::new(vec![], Route::Single(Provider::Claude))],
             appearance: Appearance::default(),
             themes: vec![],

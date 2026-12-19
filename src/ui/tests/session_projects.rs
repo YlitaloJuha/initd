@@ -446,3 +446,102 @@ fn new_file_cannot_overwrite_or_leave_the_session() -> Result<()> {
     assert!(workspace::create_file(&root, ".env.example", roots)?.is_file());
     Ok(())
 }
+
+#[test]
+fn tab_label_and_template_survive_restart() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let a = project(dir.path(), "north")?;
+    let b = project(dir.path(), "south")?;
+    app.add_folders(vec![a.clone(), b.clone()], &ctx);
+    app.desk.session_mut().draft.text = "Private draft".into();
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let pos = label_pos(&out, "north +1");
+    click_with(&mut app, &ctx, size, pos, egui::PointerButton::Secondary);
+    let out = render(&mut app, &ctx, size, 0.5);
+    click(&mut app, &ctx, size, label_pos(&out, "Rename and color…"));
+    assert!(matches!(app.dialog, Dialog::EditSession(0)));
+    let out = frame(
+        &mut app,
+        &ctx,
+        size,
+        1.,
+        vec![egui::Event::Text("Release".into())],
+    );
+    let out = click(&mut app, &ctx, size, label_pos(&out, "●"));
+    click(&mut app, &ctx, size, label_pos(&out, "Save changes"));
+    assert_eq!(app.desk.session().name(), "Release");
+    let color = app.desk.session().label_color;
+    assert!(color.is_some());
+    let more = egui::pos2(6. + 218. + 48., pos.y);
+    click(&mut app, &ctx, size, more);
+    let out = render(&mut app, &ctx, size, 2.);
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Start session with label template…"),
+    );
+    let out = render(&mut app, &ctx, size, 2.4);
+    click(&mut app, &ctx, size, label_pos(&out, "−"));
+    let out = render(&mut app, &ctx, size, 2.8);
+    click(&mut app, &ctx, size, label_pos(&out, "Save template"));
+    assert_eq!(app.desk.session_templates.len(), 1);
+    assert!(app.save_now());
+    drop(app);
+    let (store, desk) = Store::open(dir.path().join("store"))?;
+    let mut app = App::new(store, desk);
+    assert_eq!(app.desk.session().label_color, color);
+    assert_eq!(app.desk.session().folders, [a.clone(), b]);
+    app.open_templates();
+    render(&mut app, &ctx, size, 3.2);
+    let out = render(&mut app, &ctx, size, 3.4);
+    click(&mut app, &ctx, size, label_pos(&out, "Start session"));
+    assert_eq!(app.desk.open_tabs, [0, 1]);
+    assert_eq!(app.desk.session().folders, [a]);
+    assert_eq!(app.desk.session().label_color, color);
+    assert!(app.desk.session().draft.text.is_empty());
+    assert_eq!(app.desk.sessions[0].draft.text, "Private draft");
+    let out = render(&mut app, &ctx, size, 4.);
+    assert!(label_pos(&out, "Release").y < 36.);
+    Ok(())
+}
+
+#[test]
+fn previous_folders_start_a_clean_session_and_stale_templates_stay_open() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let root = project(dir.path(), "north")?;
+    app.add_folders(vec![root.clone()], &ctx);
+    app.desk.session_mut().title = "Plan".into();
+    app.desk.session_mut().draft.text = "Private".into();
+    render(&mut app, &ctx, size, 0.);
+    render(&mut app, &ctx, size, 0.1);
+    click(&mut app, &ctx, size, egui::pos2(6. + 218. + 48., 18.));
+    let out = render(&mut app, &ctx, size, 0.5);
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Start session with previous folders"),
+    );
+    assert_eq!(app.desk.open_tabs, [0, 1]);
+    assert_eq!(app.desk.session().folders, [root]);
+    assert!(app.desk.session().draft.text.is_empty());
+    assert!(app.desk.session().title.is_empty());
+    app.desk
+        .session_templates
+        .push(crate::store::SessionTemplate {
+            name: "Missing".into(),
+            color: None,
+            folders: vec![dir.path().join("gone")],
+        });
+    app.open_templates();
+    render(&mut app, &ctx, size, 1.);
+    let out = render(&mut app, &ctx, size, 1.2);
+    click(&mut app, &ctx, size, label_pos(&out, "Start session"));
+    assert!(app.dialog == Dialog::SessionTemplates);
+    assert_eq!(app.desk.sessions.len(), 2);
+    Ok(())
+}

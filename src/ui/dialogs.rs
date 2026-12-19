@@ -5,6 +5,8 @@ impl App {
         let dialog = self.dialog.clone();
         let name = match &dialog {
             Dialog::None => return,
+            Dialog::EditSession(_) => "Rename and color session",
+            Dialog::SessionTemplates => "Session templates",
             Dialog::Stack => return self.stack_dialog(ctx),
             Dialog::PromptPreview => "Prompt preview",
             Dialog::Palette => "Search everywhere",
@@ -90,6 +92,8 @@ impl App {
     fn dialog_content(&mut self, ui: &mut Ui, ctx: &Context, dialog: &Dialog) {
         match dialog {
             Dialog::None => {}
+            Dialog::EditSession(i) => self.edit_session_label(ui, ctx, *i),
+            Dialog::SessionTemplates => self.session_templates(ui, ctx),
             Dialog::Stack => unreachable!(),
             Dialog::PromptPreview => self.prompt_preview(ui),
             Dialog::Palette => self.palette(ui, ctx),
