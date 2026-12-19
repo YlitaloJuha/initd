@@ -276,6 +276,7 @@ impl App {
         let project_view = matches!(self.tab, Tab::Files | Tab::Changes);
         let empty = self.desk.session().folders.is_empty();
         let locked = project_view && self.folders_locked(index);
+        let mut add_file = false;
         ui.spacing_mut().item_spacing.y = 0.;
         ui.horizontal(|ui| {
             ui.set_height(25.);
@@ -305,6 +306,9 @@ impl App {
                         .clicked()
                     {
                         self.pick(ctx);
+                    }
+                    if self.tab == Tab::Files {
+                        add_file = Icon::NewFile.button(ui, 22., false, "Add file").clicked();
                     }
                     if Icon::Globe
                         .button(ui, 22., false, "Clone from GitHub")
@@ -344,6 +348,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = if project_view { 0. } else { 4. };
         let mut open = None;
+        let mut new_in = None;
         let mut switch = None;
         let mut list = vec![];
         let mut root = None;
@@ -363,6 +368,9 @@ impl App {
             {
                 self.commit = Some(commit);
                 self.dialog = Dialog::Commit;
+            }
+            if add_file {
+                new_in = Some(dir.clone());
             }
             root = Some(dir);
         }
@@ -501,6 +509,7 @@ impl App {
                     let mut tree = Tree {
                         ws,
                         selected,
+                        new_in: (self.tab == Tab::Files).then_some(&mut new_in),
                         open: &mut open,
                         list: &mut list,
                     };
@@ -520,6 +529,14 @@ impl App {
                 }
                 Tab::Agents => switch = self.agents(ui, index),
             });
+        if let Some(folder) = new_in {
+            self.dialog = Dialog::NewFile {
+                folder,
+                name: String::new(),
+                error: String::new(),
+                focus: true,
+            };
+        }
         if let Some(i) = switch {
             self.activate(ctx, i);
             if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("same"))) == Some(true) {
@@ -818,6 +835,7 @@ struct Tree<'a> {
     ws: &'a Workspace,
     selected: Option<&'a Path>,
     open: &'a mut Option<PathBuf>,
+    new_in: Option<&'a mut Option<PathBuf>>,
     list: &'a mut Vec<PathBuf>,
 }
 impl Tree<'_> {
@@ -911,13 +929,33 @@ impl Tree<'_> {
             });
         let active = self.selected == Some(path);
         let deleted = matches!(state, Some("D" | "DD" | "MD" | "AD"));
-        let (r, resp) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 22.), egui::Sense::click());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), egui::Sense::hover());
+        let mut target = r;
+        let mut show_add = false;
+        if folder && let Some(new_in) = self.new_in.as_deref_mut() {
+            target.max.x -= 22.;
+            let button = egui::Rect::from_min_max(target.right_top(), r.max);
+            let add = ui.interact(button, id.with("add file"), egui::Sense::click());
+            show_add = ui.rect_contains_pointer(r) || add.has_focus();
+            if show_add {
+                if add.hovered() || add.has_focus() {
+                    ui.painter()
+                        .rect_filled(button.shrink(1.), 4., colors().hover);
+                }
+                Icon::NewFile.draw(ui.painter(), button.center(), 15., colors().fg);
+            }
+            if art::named(add, &format!("Add file in {name}")).clicked() {
+                *new_in = Some(path.to_owned());
+                expanded = true;
+                ui.data_mut(|d| d.insert_temp(id, true));
+            }
+        }
+        let resp = ui.interact(target, id.with("row"), egui::Sense::click());
         if ui.is_rect_visible(r) {
             let p = ui.painter();
             if active || resp.hovered() || resp.has_focus() {
                 p.rect_filled(
-                    r,
+                    if show_add { target } else { r },
                     6.,
                     if active {
                         colors().select
@@ -962,8 +1000,12 @@ impl Tree<'_> {
                 } else {
                     name.clone()
                 };
-            let mut clip = r;
-            clip.max.x -= if state.is_some() { 22. } else { 3. };
+            let mut clip = if show_add { target } else { r };
+            clip.max.x -= if !show_add && state.is_some() {
+                22.
+            } else {
+                3.
+            };
             p.with_clip_rect(clip.intersect(ui.clip_rect())).text(
                 base + vec2(36., 0.),
                 Align2::LEFT_CENTER,
@@ -971,7 +1013,7 @@ impl Tree<'_> {
                 FontId::proportional(13.5),
                 ink,
             );
-            if let Some(state) = state {
+            if let Some(state) = state.filter(|_| !show_add) {
                 if state == "•" {
                     p.circle_filled(r.right_center() - vec2(10., 0.), 2.7, colors().warn);
                 } else {

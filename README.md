@@ -1,4 +1,4 @@
-<p align="center"><img src="website/assets/flick-wave.png" width="116" alt="Flick, the initd fox, waving"></p>
+<p align="center"><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/assets/flick-wave.png"><img src="website/assets/flick-wave.gif" width="144" alt="Flick, the initd fox, waving"></picture></p>
 
 # initd — A lightweight text editor for Claude Code and Codex
 
@@ -18,7 +18,7 @@ initd is a native Rust text editor for **Windows and macOS**. Open a file and st
 
 ## Multi-repo projects
 
-<img align="right" src="website/assets/flick-code.png" width="132" alt="">
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="website/assets/flick-code.png"><img align="right" src="website/assets/flick-code.gif" width="144" alt=""></picture>
 
 **One feature can span several repositories.** Open `api` and `web` together in one session. Trace a shipping rule from the backend calculation to the amount shown at checkout. Switch repositories in **Git changes** to check each branch, history and diff separately.
 
@@ -53,7 +53,7 @@ Select **Preview prompt** to see your outgoing message and any enabled model mac
 
 ## Common questions
 
-<img align="right" src="website/assets/flick-sleep.png" width="136" alt="">
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="website/assets/flick-sleep.png"><img align="right" src="website/assets/flick-sleep.gif" width="144" alt=""></picture>
 
 ### Is initd a VS Code alternative?
 
@@ -80,13 +80,13 @@ Portable builds still work from their extracted folders. Setup leaves independen
 
 ## The workspace
 
-Flick is the welcome mascot and app icon. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
+Flick, the fox on the app icon, waves when you open a new chat. Flick types beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
 
 Each top tab is a session with its own project folders, draft, files and side panel. Manage folders in the **Files** sidebar. Use **+** to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 
 Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
 
-Files and Git open on the left. Selecting a file puts the editor in the centre and the conversation on the right.
+Files and Git open on the left. Use **Add file** in the Files header to create a file at the selected project’s root, or hover over a folder and click its document-plus button to create one there. Selecting a file puts the editor in the centre and the conversation on the right.
 
 The [thumbnail stack and agent list](docs/chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status, with a spinner, sits directly above the composer, and the send button becomes **Stop** until the turn ends. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Appearance** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
 
@@ -310,6 +310,8 @@ On Windows, initd uses OpenGL when the primary display adapter is Parallels so t
 ### Installers
 
 Use the pinned Rust toolchain and the platform build tools below. Both installers take their numeric `major.minor.patch` version from `Cargo.toml`. Bump it and refresh `Cargo.lock` before building an update. Keep the application IDs stable across releases.
+
+Open **Settings → About** for the version, the GitHub repository and license notices.
 
 Both installers include [third-party notices](licenses/THIRD-PARTY.txt) and the standard library copyright file from the active Rust toolchain. Find them in the Windows installation directory or under **Show Package Contents → Contents → Resources** in either macOS app. The Windows portable ZIP also includes both files.
 

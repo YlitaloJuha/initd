@@ -52,6 +52,7 @@ case "${1:-mac}" in
     for bundle in "$app" "$setup"; do
         cp licenses/THIRD-PARTY.txt "$rust_notice" "$bundle/Contents/Resources/"
     done
+    cp scripts/Credits.html "$app/Contents/Resources/"
     icon="$app/Contents/Resources/initd.icns"
     for png in assets/initd.iconset/*.png; do
         if [ ! -s "$icon" ] || [ "$png" -nt "$icon" ]; then

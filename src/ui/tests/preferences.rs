@@ -261,3 +261,56 @@ fn appearance_changes_are_live_and_restore_initd_blue() -> Result<()> {
     assert!(!colors().light);
     Ok(())
 }
+
+#[test]
+fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1100, 970];
+    app.dialog = Dialog::Appearance;
+    render(&mut app, &ctx, size, 0.);
+    let mut out = render(&mut app, &ctx, size, 0.2);
+    for name in [
+        "Reduce motion",
+        "Show thumbnail stack",
+        "Show agent list",
+        "Save tool output and reasoning summaries",
+    ] {
+        out = click(&mut app, &ctx, size, label_pos(&out, name));
+    }
+    let y = label_pos(&out, "Chat width").y;
+    click(&mut app, &ctx, size, egui::pos2(840., y));
+    let prefs = app.desk.appearance;
+    assert!(prefs.reduce_motion && !prefs.thumbnails && !prefs.agents && !prefs.keep_details);
+    assert_eq!(prefs.width, 1160);
+    assert!(app.save_now());
+    drop(app);
+    let (_, desk) = Store::open(dir.path().join("store"))?;
+    assert!(desk.appearance == prefs);
+    Ok(())
+}
+
+#[test]
+fn about_shows_the_version_owner_and_credits_at_minimum_size() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    app.dialog = Dialog::Appearance;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    click(&mut app, &ctx, size, label_pos(&out, "About"));
+    assert!(app.dialog == Dialog::About);
+    let out = render(&mut app, &ctx, size, 0.5);
+    for text in [
+        concat!("Version ", env!("CARGO_PKG_VERSION")),
+        "© 2026 Juha Ylitalo",
+        "initd on GitHub",
+        "Licenses and notices",
+        "JetBrains Mono license",
+    ] {
+        label_pos(&out, text);
+    }
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Providers"));
+    assert!(app.dialog == Dialog::Setup);
+    click(&mut app, &ctx, size, label_pos(&out, "Close"));
+    assert!(app.dialog == Dialog::None);
+    Ok(())
+}

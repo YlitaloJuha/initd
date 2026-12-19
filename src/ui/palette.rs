@@ -62,6 +62,10 @@ impl App {
                 "Settings · Appearance, fonts and chat stacks",
                 Target::Window(Dialog::Appearance),
             ),
+            (
+                "About initd · Version, GitHub and licenses",
+                Target::Window(Dialog::About),
+            ),
             ("Commands", Target::Window(Dialog::Help)),
             #[cfg(any(windows, target_os = "macos"))]
             ("New side tab", Target::Side(dock::Launch::New)),

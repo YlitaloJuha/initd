@@ -439,7 +439,6 @@ fn turn_status(
     let toggle = !waiting && !live.steps.is_empty();
     let expanded = activity_expanded(ui.ctx(), idx);
     let icon = if expanded { Icon::Down } else { Icon::Right };
-    let inset = size + 13.;
     let trailing = time.size().x
         + 9.
         + error.as_ref().map_or(0., |e| e.size().x + 8.)
@@ -449,38 +448,37 @@ fn turn_status(
         .layout_no_wrap(text.clone(), font.clone(), ink)
         .size()
         .x;
+    // Keep the compact activity line on short windows so expanded steps stay readable.
+    let working = !waiting && !stalled && !job.stopping();
+    let typing = working
+        && ui.ctx().content_rect().height() >= 620.
+        && ui.available_width() >= trailing + 140.;
+    let inset = if typing { 56. } else { size + 13. };
+    let height = if typing { 48. } else { (size + 12.).max(28.) };
     let width = (inset + width.ceil() + trailing).min(ui.available_width());
     let sense = if toggle {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (row, response) = ui.allocate_exact_size(vec2(width, (size + 12.).max(28.)), sense);
+    let (row, response) = ui.allocate_exact_size(vec2(width, height), sense);
     let paint = ui.painter();
     if toggle && (response.hovered() || response.has_focus()) {
         paint.rect_filled(row, 7., colors().hover);
     }
-    let center = row.left_center() + vec2(5. + size * 0.5, 0.);
-    if waiting || stalled || prefs.reduce_motion {
+    if typing {
+        let rect = egui::Rect::from_center_size(row.left_center() + vec2(26., 0.), vec2(48., 48.));
+        mascot::Pose::Code.paint(ui, rect, job.elapsed().as_secs_f64());
+    } else if working {
+        Flick::Working.draw(paint, row.left_center() + vec2(5. + size * 0.5, 0.), 16.);
+    } else {
+        let center = row.left_center() + vec2(5. + size * 0.5, 0.);
         let dot = if waiting || stalled {
             colors().warn
         } else {
             colors().good
         };
         paint.circle_filled(center, size * 0.22, dot);
-    } else {
-        // A constant arc doesn't disappear at the end of each revolution.
-        // No need to repaint at the monitor's refresh rate for a tiny clock.
-        let phase = ui.input(|i| (i.time % 1.2) as f32 / 1.2);
-        let radius = (size * 0.39).clamp(4.5, 7.);
-        let arc = (0..=18)
-            .map(|n| {
-                let angle = std::f32::consts::TAU * (phase + n as f32 / 24.);
-                center + egui::Vec2::angled(angle) * radius
-            })
-            .collect();
-        paint.add(egui::Shape::line(arc, Stroke::new(1.7_f32, colors().blue)));
-        ui.ctx().request_repaint_after(Duration::from_millis(32));
     }
     let mut line = row;
     line.min.x += inset;
@@ -752,17 +750,14 @@ impl App {
         let mut example = None;
         let suggest = !empty && s.draft.text.trim().is_empty() && s.draft.images.is_empty();
         let width = ui.available_width().min(360.);
-        let content_height = if empty {
-            260.
-        } else if suggest {
-            265.
-        } else {
-            160.
-        };
+        let controls = if suggest { 265. } else { 160. };
+        let greet = (empty || (suggest && height >= controls + 104.))
+            && self.session_jobs(self.desk.active).next().is_none();
+        let content_height = controls + if greet { 104. } else { 0. };
         ui.add_space(((height - content_height) * 0.5).clamp(0., 260.));
         ui.vertical_centered(|ui| {
-            if empty {
-                self.paint.mascot(ui);
+            if greet {
+                mascot::welcome(ui, &s.id);
                 ui.add_space(5.);
             }
             ui.label(

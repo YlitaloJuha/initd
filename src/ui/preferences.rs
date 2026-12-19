@@ -330,6 +330,117 @@ impl ThemeEditor {
     }
 }
 
+// Keep egui's slider behavior (keyboard steps, editable values and accessibility)
+// while using the compact control column from the rest of Appearance.
+pub(super) fn setting_slider(ui: &mut Ui, name: &str, slider: egui::Slider<'_>) -> egui::Response {
+    ui.horizontal(|ui| {
+        let label = ui.label(name);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let width = (ui.available_width() - 80.).clamp(72., 148.);
+            let style = ui.style_mut();
+            style.spacing.slider_width = width;
+            style.spacing.slider_rail_height = 6.;
+            style.spacing.item_spacing.x = 12.;
+            style.spacing.interact_size = vec2(66., 21.);
+            style.spacing.button_padding = vec2(6., 3.);
+            style
+                .text_styles
+                .insert(egui::TextStyle::Monospace, FontId::monospace(12.));
+            let c = colors();
+            let visuals = &mut style.visuals;
+            visuals.override_text_color = Some(c.fg);
+            visuals.selection.bg_fill = c.accent;
+            let widgets = &mut visuals.widgets;
+            widgets.inactive.bg_fill = mix(c.bar, c.muted, 0.22);
+            widgets.hovered.bg_fill = c.bar;
+            widgets.active.bg_fill = c.bar;
+            for state in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                state.fg_stroke = Stroke::new(2_f32, c.accent);
+                state.corner_radius = 5.into();
+            }
+            widgets.inactive.expansion = -1.;
+            widgets.hovered.expansion = 0.;
+            widgets.active.expansion = -1.5;
+            ui.add(
+                slider
+                    .handle_shape(egui::style::HandleShape::Circle)
+                    .trailing_fill(true),
+            )
+            .labelled_by(label.id)
+        })
+        .inner
+    })
+    .inner
+}
+
+pub(super) fn setting_switch(ui: &mut Ui, value: &mut bool, name: &str) -> egui::Response {
+    let c = colors();
+    let width = ui.available_width();
+    let text = ui.painter().layout(
+        name.to_owned(),
+        FontId::proportional(14.),
+        c.fg,
+        (width - 44.).max(1.),
+    );
+    let (row, mut response) =
+        ui.allocate_exact_size(vec2(width, text.size().y.max(24.)), Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, response.enabled(), *value, name)
+    });
+    if ui.is_rect_visible(row) {
+        let paint = ui.painter();
+        paint.galley(
+            row.left_center() - vec2(0., text.size().y * 0.5),
+            text,
+            c.fg,
+        );
+        let t = if ui.style().animation_time == 0. {
+            f32::from(*value)
+        } else {
+            ui.ctx().animate_bool_with_time(response.id, *value, 0.15)
+        };
+        let rail = Rect::from_center_size(row.right_center() - vec2(15., 0.), vec2(30., 18.));
+        let color = mix(c.border, c.accent, t);
+        paint.rect_filled(
+            rail,
+            9.,
+            if response.hovered() {
+                mix(color, c.fg, 0.08)
+            } else {
+                color
+            },
+        );
+        if response.has_focus() {
+            paint.rect_stroke(
+                rail.expand(2.),
+                11.,
+                Stroke::new(1_f32, c.accent),
+                StrokeKind::Outside,
+            );
+        }
+        let thumb = rail.left_center() + vec2(9. + t * 12., 0.);
+        paint.circle_filled(thumb + vec2(0., 1.), 7., Color32::from_black_alpha(25));
+        paint.circle_filled(
+            thumb,
+            7.,
+            if c.light {
+                Color32::WHITE
+            } else {
+                mix(c.muted, c.canvas, t)
+            },
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 impl App {
     pub(super) fn theme_choices(&mut self, ui: &mut Ui) -> bool {
         let prefs = &mut self.desk.appearance;
@@ -392,11 +503,12 @@ impl App {
             changed = true;
         }
         ui.add_space(4.);
-        ui.horizontal(|ui| {
-            ui.label("Frame glow");
-            ui.add(egui::Slider::new(&mut prefs.glow, 0..=140).suffix("%"));
-        });
-        ui.checkbox(&mut prefs.reduce_motion, "Reduce motion");
+        setting_slider(
+            ui,
+            "Frame glow",
+            egui::Slider::new(&mut prefs.glow, 0..=140).suffix("%"),
+        );
+        setting_switch(ui, &mut prefs.reduce_motion, "Reduce motion");
         ui.separator();
         ui.label(title("Typography and layout"));
         changed

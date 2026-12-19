@@ -663,3 +663,99 @@ fn messages_show_when_they_were_sent_and_older_ones_show_nothing() -> Result<()>
     assert!(muted, "times use the muted theme colour");
     Ok(())
 }
+
+#[test]
+fn flick_greets_once_then_idles_and_respects_reduce_motion() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1100, 720];
+    let sheet = |out: &egui::FullOutput| {
+        out.textures_delta.set.iter().find_map(|(id, delta)| {
+            (delta.image.size() == [480, 240]).then(|| {
+                assert_eq!(delta.options, egui::TextureOptions::NEAREST);
+                *id
+            })
+        })
+    };
+    let origin = |out: &egui::FullOutput, id| {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == id => Some(mesh.vertices[0].uv),
+                _ => None,
+            })
+            .expect("visible Flick frame")
+    };
+    let first = render(&mut app, &ctx, size, 0.);
+    let wave = sheet(&first).expect("wave sheet");
+    assert_eq!(origin(&first, wave), egui::Pos2::ZERO);
+    let next = render(&mut app, &ctx, size, 0.41);
+    assert_eq!(sheet(&next), None, "reuse the uploaded sheet");
+    assert_eq!(origin(&next, wave), egui::pos2(0.5, 0.));
+    let idle = render(&mut app, &ctx, size, 4.1);
+    let resting = sheet(&idle).expect("idle sheet");
+    assert_ne!(wave, resting);
+    assert_eq!(
+        origin(&render(&mut app, &ctx, size, 8.1), resting),
+        egui::pos2(0.1, 0.)
+    );
+    app.desk.appearance.reduce_motion = true;
+    for t in [8.2, 9.5] {
+        assert_eq!(
+            origin(&render(&mut app, &ctx, size, t), resting),
+            egui::Pos2::ZERO
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn flick_uses_spare_space_after_a_reply_and_yields_to_work() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1100, 720];
+    let p = Provider::Codex;
+    let s = app.desk.session_mut();
+    s.history.push(prompt("Test shipping", p));
+    s.history.push(Entry::output("Codex", "Tests passed."));
+    render(&mut app, &ctx, size, 0.);
+    let asleep = render(&mut app, &ctx, size, 0.1);
+    let reply = label_pos(&asleep, "Tests passed.");
+    let caption = "No agents running";
+    assert!(label_pos(&asleep, caption).y > reply.y + 72.);
+    let awake = |out: &egui::FullOutput| {
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()==caption))
+        );
+    };
+    app.desk.session_mut().draft.text = "Follow up".into();
+    let draft = render(&mut app, &ctx, size, 0.2);
+    awake(&draft);
+    assert_eq!(label_pos(&draft, "Tests passed."), reply);
+    let s = app.desk.session_mut();
+    s.draft.text.clear();
+    let job = Job::replay(
+        Route::Single(p),
+        working(p),
+        Duration::from_secs(2),
+        s,
+        &ctx,
+    );
+    app.jobs.insert(0, job);
+    let working = render(&mut app, &ctx, size, 0.3);
+    awake(&working);
+    assert!(
+        working
+            .textures_delta
+            .set
+            .iter()
+            .any(|(_, d)| d.image.size() == [480, 240])
+    );
+    app.jobs.clear();
+    app.desk
+        .session_mut()
+        .history
+        .push(Entry::output("Codex", "Long answer\n".repeat(90)));
+    awake(&render(&mut app, &ctx, size, 0.4));
+    Ok(())
+}

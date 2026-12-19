@@ -9,7 +9,7 @@ impl App {
             Dialog::PromptPreview => "Prompt preview",
             Dialog::Palette => "Search everywhere",
             Dialog::Macro(_, _) => "Model macro",
-            Dialog::Setup | Dialog::Appearance => "Settings",
+            Dialog::Setup | Dialog::Appearance | Dialog::About => "Settings",
             Dialog::Connect(Provider::Claude) => "Set up Claude Code",
             Dialog::Connect(Provider::Codex) => "Set up Codex",
             Dialog::Stats => "Usage",
@@ -17,6 +17,7 @@ impl App {
             Dialog::Schedule => "Automations",
             Dialog::Updates => "Provider updates",
             Dialog::GitHub => "Clone from GitHub",
+            Dialog::NewFile { .. } => "Add file",
             Dialog::Help => "Commands",
             Dialog::Terminal(_) => "Open in your terminal",
             Dialog::Update(_) => "Update CLI?",
@@ -55,10 +56,11 @@ impl App {
                         icon.draw(ui.painter(), rect.center(), 20., ink);
                     }
                     ui.label(title(name));
-                    if matches!(dialog, Dialog::Appearance | Dialog::Setup) {
+                    if matches!(dialog, Dialog::Appearance | Dialog::Setup | Dialog::About) {
                         ui.add_space(12.);
                         ui.selectable_value(&mut self.dialog, Dialog::Appearance, "Appearance");
                         ui.selectable_value(&mut self.dialog, Dialog::Setup, "Providers");
+                        ui.selectable_value(&mut self.dialog, Dialog::About, "About");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let running = matches!(dialog, Dialog::Connect(p) if self.setup.connections[p as usize].running());
@@ -71,7 +73,7 @@ impl App {
                 } else {
                     ScrollArea::vertical()
                         .max_height(if dialog == Dialog::PromptPreview { room + 4. } else { room - 80. })
-                        .id_salt((name, dialog == Dialog::Appearance))
+                        .id_salt((name, std::mem::discriminant(&dialog)))
                         .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                 }
             });
@@ -91,6 +93,7 @@ impl App {
             Dialog::Setup => self.providers(ui, ctx),
             Dialog::Connect(p) => self.connect_dialog(ui, ctx, *p),
             Dialog::Appearance => self.appearance(ui, ctx),
+            Dialog::About => about::show(ui),
             Dialog::Stats => self.usage(ui, ctx),
             Dialog::Commit => {
                 if let Some(commit) = &mut self.commit {
@@ -100,6 +103,7 @@ impl App {
             Dialog::Schedule => self.schedules(ui, ctx),
             Dialog::Updates => self.updates(ui, ctx),
             Dialog::GitHub => self.github(ui, ctx),
+            Dialog::NewFile { .. } => self.new_file_dialog(ui, ctx),
             Dialog::Help => {
                 ui.label("Type @ for workspace files. Use $ for Codex skills or / for Claude skills. Tab completes a suggestion. Escape dismisses it.");
                 for (cmd, action) in [
@@ -119,7 +123,7 @@ impl App {
                     ("/effort level", "Choose a reasoning effort, or default"),
                     ("/fast", "Turn Fast on or off"),
                     ("/exit", "Close this tab; the session stays under Sessions"),
-                    ("/settings", "Appearance and providers"),
+                    ("/settings", "Appearance, providers and About"),
                     ("/usage", "Show token and cost statistics"),
                     ("/usage-limits", "Show subscription limits"),
                     ("/plugins", "Show the provider’s terminal instructions"),
@@ -271,16 +275,66 @@ impl App {
         }
     }
 
+    fn new_file_dialog(&mut self, ui: &mut Ui, ctx: &Context) {
+        let Dialog::NewFile {
+            folder,
+            name,
+            error,
+            focus,
+        } = &mut self.dialog
+        else {
+            return;
+        };
+        ui.label(label(folder.display().to_string()));
+        let edit = ui.add(
+            TextEdit::singleline(name)
+                .hint_text("File name")
+                .desired_width(f32::INFINITY),
+        );
+        if std::mem::take(focus) {
+            edit.request_focus();
+        }
+        if edit.changed() {
+            error.clear();
+        }
+        if !error.is_empty() {
+            ui.colored_label(colors().warn, error.as_str());
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if ui
+            .add_enabled(!name.trim().is_empty(), primary("Create file"))
+            .clicked()
+            || enter
+        {
+            match workspace::create_file(folder, name, &self.desk.session().folders) {
+                Ok(path) => {
+                    self.dialog = Dialog::None;
+                    self.refresh(ctx, self.desk.active);
+                    // Jump to the start in edit mode, including for a new Markdown file.
+                    let start = crate::locations::Location {
+                        path: path.clone(),
+                        line: 1,
+                        column: 1,
+                    };
+                    self.open_at(ctx, path, Some(start));
+                }
+                Err(e) => {
+                    *error = format!("{e:#}");
+                    edit.request_focus();
+                }
+            }
+        }
+    }
+
     fn appearance(&mut self, ui: &mut Ui, ctx: &Context) {
         let before = self.desk.appearance;
         let changed = self.theme_choices(ui);
         let prefs = &mut self.desk.appearance;
         ui.add_space(4.);
-        egui::Grid::new("text sizes")
-            .spacing([18., 10.])
-            .show(ui, |ui| {
-                // Fixed steps: a slider would rescale under the pointer.
-                ui.label("Interface scale");
+        ui.horizontal(|ui| {
+            // Fixed steps: a slider would rescale under the pointer.
+            ui.label("Interface scale");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ComboBox::from_id_salt("interface scale")
                     .selected_text(format!("{}%", prefs.scale))
                     .show_ui(ui, |ui| {
@@ -295,45 +349,43 @@ impl App {
                         shortcut("−"),
                         shortcut("0")
                     ));
-                ui.end_row();
-                ui.label("Chat text");
-                ui.add(egui::Slider::new(&mut prefs.chat_size, 11..=24).suffix(" px"));
-                ui.end_row();
-                ui.label("Code and editor");
-                ui.add(egui::Slider::new(&mut prefs.code_size, 10..=22).suffix(" px"));
-                ui.end_row();
-                ui.label("Chat width");
-                ui.add(
-                    egui::Slider::new(&mut prefs.width, 640..=1160)
-                        .step_by(20.)
-                        .suffix(" px"),
-                );
-                ui.end_row();
-                ui.label("Scroll speed");
-                ui.add(
-                    egui::Slider::new(&mut prefs.scroll, super::SCROLL_SPEEDS)
-                        .step_by(25.)
-                        .suffix("%"),
-                )
-                .on_hover_text("Mouse wheel and trackpad, everywhere in initd");
-                ui.end_row();
             });
+        });
+        preferences::setting_slider(
+            ui,
+            "Chat text",
+            egui::Slider::new(&mut prefs.chat_size, 11..=24).suffix(" px"),
+        );
+        preferences::setting_slider(
+            ui,
+            "Code and editor",
+            egui::Slider::new(&mut prefs.code_size, 10..=22).suffix(" px"),
+        );
+        preferences::setting_slider(
+            ui,
+            "Chat width",
+            egui::Slider::new(&mut prefs.width, 640..=1160)
+                .step_by(20.)
+                .suffix(" px"),
+        );
+        preferences::setting_slider(
+            ui,
+            "Scroll speed",
+            egui::Slider::new(&mut prefs.scroll, super::SCROLL_SPEEDS)
+                .step_by(25.)
+                .suffix("%"),
+        )
+        .on_hover_text("Mouse wheel and trackpad, everywhere in initd");
         ui.add_space(5.);
         ui.label(RichText::new("In chat").family(bold()));
-        ui.checkbox(&mut prefs.thumbnails, "Show thumbnail stack");
-        ui.checkbox(&mut prefs.agents, "Show agent list");
-        ui.checkbox(&mut prefs.keep_details, "Save tool output and reasoning summaries")
+        preferences::setting_switch(ui, &mut prefs.thumbnails, "Show thumbnail stack");
+        preferences::setting_switch(ui, &mut prefs.agents, "Show agent list");
+        preferences::setting_switch(ui, &mut prefs.keep_details, "Save tool output and reasoning summaries")
             .on_hover_text("New replies only. Tool output can contain sensitive data. Saved locally without encryption.");
         ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button("Restore defaults").clicked() {
-                *prefs = Default::default();
-            }
-            ui.label(label(format!("initd {}", env!("CARGO_PKG_VERSION"))));
-        });
-        ui.collapsing("JetBrains Mono license", |ui| {
-            ui.add(egui::Label::new(label(include_str!("../../assets/fonts/OFL.txt"))).wrap());
-        });
+        if ui.button("Restore defaults").clicked() {
+            *prefs = Default::default();
+        }
         if changed || before != *prefs {
             self.changed(ctx);
         }

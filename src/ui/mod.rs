@@ -1,3 +1,4 @@
+mod about;
 mod agents;
 mod art;
 mod chat;
@@ -12,6 +13,7 @@ mod documents;
 mod editor;
 mod hints;
 mod history;
+mod mascot;
 mod onboarding;
 use hints::KeyHint;
 mod paint;
@@ -92,6 +94,7 @@ enum Dialog {
     Macro(Provider, String),
     PromptPreview,
     Appearance,
+    About,
     Stack,
     Setup,
     Connect(Provider),
@@ -100,6 +103,12 @@ enum Dialog {
     Schedule,
     Updates,
     GitHub,
+    NewFile {
+        folder: PathBuf,
+        name: String,
+        error: String,
+        focus: bool,
+    },
     Help,
     Terminal(String),
     Update(Provider),

@@ -129,6 +129,11 @@ impl App {
             output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
         if self.stacks.at_bottom {
             self.stacks.new_file = false;
+            self.resting_flick(
+                &viewport,
+                column,
+                output.inner_rect.height() - output.content_size.y,
+            );
         }
         if let Some(rail) = rail
             && let Some(row) = rail.show(

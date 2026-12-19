@@ -1,0 +1,103 @@
+use super::*;
+
+const GITHUB: &str = "https://github.com/YlitaloJuha/initd";
+
+pub(super) fn show(ui: &mut Ui) {
+    ui.add_space(6.);
+    ui.horizontal(|ui| {
+        mascot::welcome(ui, "about initd");
+        ui.add_space(8.);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(title("initd").size(24.));
+                ui.label(label(concat!("Version ", env!("CARGO_PKG_VERSION"))));
+            });
+            ui.label("© 2026 Juha Ylitalo");
+            ui.hyperlink_to("initd on GitHub", GITHUB)
+                .on_hover_text("Repository access may be required");
+        });
+    });
+    ui.add_space(6.);
+    ui.separator();
+    ui.label(title("Licenses and notices"));
+    ui.label(label(
+        "Third-party components retain their own copyrights and licenses.",
+    ));
+    notice_links(ui);
+    ui.collapsing("JetBrains Mono license", |ui| {
+        ui.add(egui::Label::new(label(include_str!("../../assets/fonts/OFL.txt"))).wrap());
+    });
+}
+
+// Resolve the files shipped with this exact build, independent of the working directory.
+#[cfg(any(windows, target_os = "macos"))]
+fn notice_links(ui: &mut Ui) {
+    static LINKS: std::sync::LazyLock<Vec<(&str, url::Url)>> = std::sync::LazyLock::new(|| {
+        let Ok(exe) = std::env::current_exe() else {
+            return Vec::new();
+        };
+        [
+            ("Third-party licenses", "THIRD-PARTY.txt"),
+            ("Rust standard library notices", "COPYRIGHT-library.html"),
+        ]
+        .into_iter()
+        .filter_map(|(name, file)| Some((name, notice_url(&exe, file)?)))
+        .collect()
+    });
+    for (name, url) in LINKS.iter() {
+        ui.hyperlink_to(*name, url.as_str());
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn notice_url(exe: &Path, file: &str) -> Option<url::Url> {
+    #[cfg(target_os = "macos")]
+    let path = exe.parent()?.parent()?.join("Resources").join(file);
+    #[cfg(windows)]
+    let path = exe.parent()?.join(file);
+    #[cfg(debug_assertions)]
+    let path = if path.is_file() {
+        path
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("licenses")
+            .join(file)
+    };
+    if !path.is_file() {
+        return None;
+    }
+    url::Url::from_file_path(path).ok()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn notice_links(ui: &mut Ui) {
+    ui.hyperlink_to(
+        "Third-party licenses",
+        format!("{GITHUB}/blob/main/licenses/THIRD-PARTY.txt"),
+    );
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn notice_links_use_the_installed_copies() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("initd #1");
+    #[cfg(target_os = "macos")]
+    let (exe, resources) = (
+        root.join("Contents/MacOS/initd"),
+        root.join("Contents/Resources"),
+    );
+    #[cfg(windows)]
+    let (exe, resources) = (root.join("initd.exe"), root);
+    std::fs::create_dir_all(&resources)?;
+    for file in ["THIRD-PARTY.txt", "COPYRIGHT-library.html"] {
+        let path = resources.join(file);
+        std::fs::write(&path, "credits")?;
+        assert_eq!(
+            notice_url(&exe, file).unwrap().to_file_path().unwrap(),
+            path
+        );
+    }
+    assert!(notice_url(&exe, "missing.txt").is_none());
+    Ok(())
+}

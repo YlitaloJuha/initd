@@ -310,6 +310,36 @@ pub fn scan(roots: Vec<PathBuf>) -> Workspace {
     }
     ws
 }
+/// Create one empty file in the chosen tree node without replacing an existing entry.
+pub fn create_file(folder: &Path, name: &str, roots: &[PathBuf]) -> Result<PathBuf> {
+    ensure!(
+        !name.trim().is_empty()
+            && Path::new(name).file_name() == Some(OsStr::new(name))
+            && !name.contains(['/', '\\'])
+            && !name.eq_ignore_ascii_case(".git")
+            && !name.chars().any(char::is_control),
+        "Enter a file name without a folder path."
+    );
+    #[cfg(windows)]
+    ensure!(
+        !name.contains(':') && !name.ends_with([' ', '.']),
+        "Invalid Windows file name."
+    );
+    let dir = normalise(folder).context("Cannot open the selected folder")?;
+    ensure!(
+        roots.iter().any(|root| dir.starts_with(root)),
+        "Outside the session folders."
+    );
+    let path = dir.join(name);
+    match fs::File::create_new(&path) {
+        Ok(_) => Ok(path),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("“{name}” already exists. Choose another name.")
+        }
+        Err(e) => bail!("Cannot create “{name}” · {e}"),
+    }
+}
+
 pub fn list(dir: &Path) -> Result<Vec<Node>> {
     let mut nodes = vec![];
     for e in fs::read_dir(dir)? {

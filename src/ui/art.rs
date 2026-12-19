@@ -148,6 +148,7 @@ pub(super) enum Icon {
     Folder,
     Home,
     File,
+    NewFile,
     Branch,
     Chat,
     Sessions,
@@ -309,7 +310,7 @@ impl Icon {
                 (2.5, 13.5),
                 (1.5, 12.5),
             ]),
-            Self::File => {
+            Self::File | Self::NewFile => {
                 path(&[
                     (3.5, 1.5),
                     (9.5, 1.5),
@@ -319,6 +320,10 @@ impl Icon {
                     (3.5, 1.5),
                 ]);
                 path(&[(9.5, 1.5), (9.5, 4.5), (12.5, 4.5)]);
+                if matches!(self, Self::NewFile) {
+                    path(&[(5.5, 9.), (10.5, 9.)]);
+                    path(&[(8., 6.5), (8., 11.5)]);
+                }
             }
             Self::Copy => {
                 path(&[(3.5, 10.5), (2., 10.5), (2., 2.), (10., 2.), (10., 3.5)]);

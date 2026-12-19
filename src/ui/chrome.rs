@@ -413,7 +413,10 @@ impl App {
                                 .button(
                                     ui,
                                     30.,
-                                    matches!(self.dialog, Dialog::Appearance | Dialog::Setup),
+                                    matches!(
+                                        self.dialog,
+                                        Dialog::Appearance | Dialog::Setup | Dialog::About
+                                    ),
                                     "Settings",
                                 )
                                 .clicked()

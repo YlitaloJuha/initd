@@ -36,7 +36,6 @@ struct Write {
 
 #[derive(Default)]
 pub(super) struct Images {
-    mascot: Option<TextureHandle>,
     writes: HashMap<usize, VecDeque<Write>>,
     pub editor: Option<Editor>,
     pub text_paste: bool,
@@ -113,25 +112,6 @@ impl Images {
             self.writes.remove(&session);
         }
         error
-    }
-
-    pub fn mascot(&mut self, ui: &mut Ui) {
-        let texture = self.mascot.get_or_insert_with(|| {
-            let png = image::load_from_memory(include_bytes!("../../assets/flick.png"))
-                .expect("embedded Flick artwork")
-                .into_rgba8();
-            let pixels = ColorImage::from_rgba_unmultiplied(
-                [png.width() as usize, png.height() as usize],
-                png.as_raw(),
-            );
-            ui.ctx()
-                .load_texture("Flick", pixels, TextureOptions::LINEAR)
-        });
-        ui.add(
-            egui::Image::new(&*texture)
-                .fit_to_exact_size(egui::Vec2::splat(88.))
-                .alt_text("Flick, the initd fox"),
-        );
     }
 
     pub fn scope(&mut self, roots: &[PathBuf], media: &Path) {

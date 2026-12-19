@@ -351,3 +351,98 @@ fn distinct_project_queues_and_file_references_survive_restart() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn add_file_targets_the_selected_tree_or_a_folder_and_opens_the_editor() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let first = project(dir.path(), "first")?;
+    let second = project(dir.path(), "second")?;
+    let nested = project(&second, "src")?;
+    let roots = vec![first.clone(), second.clone()];
+    app.desk.session_mut().folders = roots.clone();
+    app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(roots);
+    let size = [1120, 760];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "second"));
+    let header = label_pos(&out, "FILES");
+    let out = click(&mut app, &ctx, size, egui::pos2(236., header.y));
+    assert!(matches!(&app.dialog, Dialog::NewFile {folder,..} if folder == &second));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Close"));
+    let folder = label_pos(&out, "src");
+    click(&mut app, &ctx, size, egui::pos2(282., folder.y));
+    assert!(matches!(&app.dialog, Dialog::NewFile {folder,..} if folder == &nested));
+    let key = egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        1.2,
+        vec![egui::Event::Text("Notes for today.md".into()), key],
+    );
+    let path = nested.join("Notes for today.md");
+    assert!(app.dialog == Dialog::None && path.is_file());
+    assert_eq!(fs::read(&path)?, b"");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.messages(&ctx);
+        let ex = &app.explorer[&0];
+        if !ex.loading
+            && let Some(n) = ex.active
+        {
+            assert_eq!(ex.docs[n].path, path);
+            assert!(ex.workspace.files.contains(&path));
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "New file didn't open: {}",
+            app.notice
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    render(&mut app, &ctx, size, 1.4);
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        1.5,
+        vec![egui::Event::Text("ready".into())],
+    );
+    assert_eq!(app.explorer[&0].docs[0].text(), "ready");
+    Ok(())
+}
+
+#[test]
+fn new_file_cannot_overwrite_or_leave_the_session() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = project(dir.path(), "app")?;
+    let roots = std::slice::from_ref(&root);
+    for name in [
+        "main.rs",
+        "",
+        "  ",
+        ".",
+        "..",
+        ".git",
+        "../outside",
+        "src/main.rs",
+        "a\\b",
+    ] {
+        assert!(
+            workspace::create_file(&root, name, roots).is_err(),
+            "{name}"
+        );
+    }
+    assert!(workspace::create_file(dir.path(), "outside", roots).is_err());
+    assert!(!dir.path().join("outside").exists());
+    assert_eq!(fs::read_to_string(root.join("main.rs"))?, "app");
+    assert!(workspace::create_file(&root, ".env.example", roots)?.is_file());
+    Ok(())
+}

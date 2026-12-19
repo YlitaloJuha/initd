@@ -13,7 +13,7 @@ These credits describe integrations, adaptations and design references in initd.
 
 ## Fonts, names and marks
 
-JetBrains Mono is distributed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt). The desktop app displays the notice in settings. The website includes the [same notice](website/assets/OFL.txt).
+JetBrains Mono is distributed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt). The desktop app displays the notice in **Settings → About**. The website includes the [same notice](website/assets/OFL.txt).
 
 The OpenAI mark is based on the [Simple Icons](https://simpleicons.org/) asset. The Claude and OpenAI marks identify the selected provider. Product names and trademarks belong to their respective owners. These acknowledgements imply no sponsorship or endorsement.
 

@@ -1,6 +1,7 @@
 """Offline release checks. Pass a macOS setup ZIP to verify both signed payloads."""
 import io
 import json
+import plistlib
 from pathlib import Path
 import runpy
 import subprocess
@@ -63,6 +64,11 @@ class Packaging(unittest.TestCase):
         with zipfile.ZipFile(setup) as outer:
             resources = "initd Setup.app/Contents/Resources/"
             with zipfile.ZipFile(io.BytesIO(outer.read(resources + "initd.zip"))) as inner:
+                contents = "initd Rust.app/Contents/"
+                info = plistlib.loads(inner.read(contents + "Info.plist"))
+                self.assertEqual(info["NSHumanReadableCopyright"], "© 2026 Juha Ylitalo")
+                self.assertEqual(inner.read(contents + "Resources/Credits.html"),
+                                 (ROOT / "scripts/Credits.html").read_bytes())
                 for source in (CREDITS, rust):
                     expected = source.read_bytes()
                     self.assertTrue(expected)
