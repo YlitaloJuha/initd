@@ -10,6 +10,13 @@ Flick, the fox on the app icon, waves when you open a new chat. Flick types besi
 
 Each top tab is a session with its own project folders, draft, files and side panel. Manage folders in the **Files** sidebar. Use **+** to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 
+Double-click a top tab or right-click it and choose **Rename and color…**. Enter a name, pick a color or **None**, then select **Save changes**. The colored dot replaces the folder icon. Hover over the tab to see the full folder list.
+
+Use **+** in the top bar for a blank session. The arrow beside it offers two shortcuts.
+
+- **Start session with previous folders** opens a fresh chat with the active tab’s folders.
+- **Start session with label template…** opens saved templates. Select one to fill in the name, color and folders, or choose **+ New template** to begin with the active tab’s folders. Use **−** to remove a folder and **+ Add folders** to browse. **Save template** stores the setup for reuse. **Start session** uses the displayed settings without saving edits to the template.
+
 Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
 
 Files and Git open on the left. Use **Add file** in the Files header to create a file at the selected project’s root, or hover over a folder and click its document-plus button to create one there. Selecting a file puts the editor in the centre and the conversation on the right.

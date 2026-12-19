@@ -615,6 +615,10 @@ pub struct Session {
     pub ledger: crate::usage::Ledger,
     pub folders: Vec<PathBuf>,
     pub title: String,
+    #[serde(default)]
+    pub custom_title: bool,
+    #[serde(default)]
+    pub label_color: Option<[u8; 3]>,
     pub draft: Draft,
     pub order: Order,
     pub threads: [Thread; 2],
@@ -646,6 +650,8 @@ impl Session {
             ledger: Default::default(),
             folders,
             title: String::new(),
+            custom_title: false,
+            label_color: None,
             draft: Draft::default(),
             order: Order::new(route),
             threads: Default::default(),

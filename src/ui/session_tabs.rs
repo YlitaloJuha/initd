@@ -57,7 +57,9 @@ impl App {
     pub(super) fn session_tabs(&mut self, ctx: &Context) {
         let mut switch = None;
         let mut close = None;
-        let mut new = false;
+        let mut new = None;
+        let mut edit = None;
+        let mut templates = false;
         egui::TopBottomPanel::top("session tabs")
             .exact_height(36.)
             .frame(Frame::new())
@@ -83,7 +85,7 @@ impl App {
                     let branch_width = branch
                         .as_ref()
                         .map_or(0., |(_, text)| 42. + 7.6 * text.chars().count() as f32);
-                    let space = ui.available_width() - 88. - branch_width;
+                    let space = ui.available_width() - 112. - branch_width;
                     let width = ((space - 4.) / self.desk.open_tabs.len().max(1) as f32 - 2.)
                         .clamp(142., 218.);
                     ScrollArea::horizontal()
@@ -105,6 +107,9 @@ impl App {
                                     }
                                     if !s.title.is_empty() && !s.folders.is_empty() {
                                         name.push_str(&format!("  ·  {}", s.title));
+                                    }
+                                    if s.custom_title {
+                                        name.clone_from(&s.title);
                                     }
                                     let (area, _) =
                                         ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
@@ -152,16 +157,24 @@ impl App {
                                         } else {
                                             Icon::Folder
                                         };
-                                        icon.draw(
-                                            &p,
-                                            r.left_center() + vec2(17., 0.),
-                                            15.,
-                                            if active {
-                                                colors().blue
-                                            } else {
-                                                colors().muted
-                                            },
-                                        );
+                                        if let Some([r8, g, b]) = s.label_color {
+                                            p.circle_filled(
+                                                r.left_center() + vec2(17., 0.),
+                                                5.,
+                                                Color32::from_rgb(r8, g, b),
+                                            );
+                                        } else {
+                                            icon.draw(
+                                                &p,
+                                                r.left_center() + vec2(17., 0.),
+                                                15.,
+                                                if active {
+                                                    colors().blue
+                                                } else {
+                                                    colors().muted
+                                                },
+                                            );
+                                        }
                                         let mut label = target;
                                         label.min.x += 31.;
                                         label.max.x -= 5.;
@@ -213,11 +226,20 @@ impl App {
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_ui(|ui| {
                                             ui.strong(s.name());
+                                            ui.weak("Double-click to rename or change color");
                                             for folder in &s.folders {
                                                 ui.label(folder.display().to_string());
                                             }
                                         });
-                                    if tab.clicked() && !active {
+                                    tab.context_menu(|ui| {
+                                        if ui.button("Rename and color…").clicked() {
+                                            edit = Some(i);
+                                            ui.close();
+                                        }
+                                    });
+                                    if active && tab.double_clicked() {
+                                        edit = Some(i);
+                                    } else if tab.clicked() && !active {
                                         switch = Some(i);
                                     }
                                     if art::named(dismiss, "Close tab · Reopen from Sessions")
@@ -239,7 +261,27 @@ impl App {
                     if hints::workspace(ctx) {
                         hints::badge(ctx, plus.rect.right_bottom() - vec2(1., 3.), "N");
                     }
-                    new = plus.clicked();
+                    if plus.clicked() {
+                        new = Some(false);
+                    }
+                    let more = Icon::Down.button(ui, 23., false, "New session options");
+                    egui::Popup::menu(&more).show(|ui| {
+                        if ui
+                            .add_enabled(
+                                !self.desk.session().folders.is_empty(),
+                                Button::new("Start session with previous folders"),
+                            )
+                            .on_disabled_hover_text("This session has no folders")
+                            .clicked()
+                        {
+                            new = Some(true);
+                            ui.close();
+                        }
+                        if ui.button("Start session with label template…").clicked() {
+                            templates = true;
+                            ui.close();
+                        }
+                    });
                     if let Some((name, text)) = branch {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(10.);
@@ -260,8 +302,12 @@ impl App {
                     }
                 });
             });
-        if new {
-            self.new_chat(ctx, false);
+        if let Some(i) = edit {
+            self.open_label_editor(i);
+        } else if templates {
+            self.open_templates();
+        } else if let Some(same) = new {
+            self.new_chat(ctx, same);
         } else if let Some(i) = close {
             self.close_tab(ctx, i);
         } else if let Some(i) = switch {
