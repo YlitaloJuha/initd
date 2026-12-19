@@ -737,6 +737,49 @@ mod tests {
     }
 
     #[test]
+    fn process_exit_after_log_sync_keeps_acknowledged_checkpoint() -> Result<()> {
+        const CHILD: &str = "INITD_TEST_EXIT_AFTER_LOG_SYNC";
+        if let Some(base) = std::env::var_os(CHILD) {
+            let profile = PathBuf::from(base).join("profile");
+            fs::create_dir(&profile)?;
+            let (mut store, mut desk) = Store::open(profile.clone())?;
+            desk.session_mut().note("saved", false);
+            desk.session_mut().draft.text = "acknowledged".into();
+            store.save(&mut desk)?;
+            desk.session_mut().note("unpublished", false);
+            let session = desk.session();
+            append_log(
+                &log_path(&profile, &session.id)?,
+                &session.history,
+                store.history_index[&session.id],
+            )?;
+            // Leave the profile locked and skip all destructors before index publication.
+            std::process::exit(77);
+        }
+        let base = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "store::tests::process_exit_after_log_sync_keeps_acknowledged_checkpoint",
+            ])
+            .env(CHILD, base.path())
+            .status()?;
+        assert_eq!(status.code(), Some(77));
+        let profile = base.path().join("profile");
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        assert_eq!(desk.session().draft.text, "acknowledged");
+        assert_eq!(desk.session().history.len(), 1);
+        assert_eq!(desk.session().history[0].body, "saved");
+        desk.session_mut().note("retry", false);
+        store.save(&mut desk)?;
+        drop(store);
+        let (_, desk) = Store::open(profile)?;
+        assert_eq!(desk.session().history.len(), 2);
+        assert_eq!(desk.session().history[1].body, "retry");
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_append_is_ignored_and_only_new_entries_are_saved() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let (mut store, mut desk) = Store::open(tmp.path().into())?;

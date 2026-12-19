@@ -12,7 +12,7 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
         .flatten()
         .filter(|m| m["hidden"] != true)
         .filter_map(|m| {
-            let id = m["model"].as_str()?;
+            let id = m["model"].as_str().filter(|id| !id.trim().is_empty())?;
             let tiers = m["serviceTiers"].as_array();
             let fast = tiers
                 .into_iter()
@@ -34,7 +34,11 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
                 });
             Some(Model {
                 id: id.into(),
-                name: m["displayName"].as_str().unwrap_or(id).into(),
+                name: m["displayName"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(id)
+                    .into(),
                 default_effort: m["defaultReasoningEffort"]
                     .as_str()
                     .filter(|s| {
@@ -1314,6 +1318,15 @@ mod tests {
                 _ => {}
             }
         }
+    }
+    #[test]
+    fn malformed_catalogue_rows_do_not_hide_valid_models() {
+        let options = models(
+            &json!({"data":[null,{"model":"  "},{"model":42},{"model":"ok","displayName":" "}]}),
+        );
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].id, "ok");
+        assert_eq!(options[0].name, "ok");
     }
     #[test]
     fn exact_model_capabilities() {

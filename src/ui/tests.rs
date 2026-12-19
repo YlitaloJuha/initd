@@ -2385,3 +2385,28 @@ fn paint(
     }
     out
 }
+
+#[test]
+fn due_autosave_and_close_publish_once() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.desk.session_mut().draft.text = "before".into();
+    assert!(app.save_now());
+    let previous = std::fs::read(app.store.dir.join("sessions.json"))?;
+    app.desk.session_mut().draft.text = "after".into();
+    app.save_at = Some(Instant::now());
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let _ = ctx.run(input, |ctx| app.render(ctx));
+    assert!(app.save_at.is_none());
+    assert_eq!(
+        std::fs::read(app.store.dir.join("sessions.previous.json"))?,
+        previous
+    );
+    assert!(std::fs::read_to_string(app.store.dir.join("sessions.json"))?.contains("after"));
+    Ok(())
+}

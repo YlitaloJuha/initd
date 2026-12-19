@@ -1219,14 +1219,17 @@ impl App {
         self.pump_workflows(ctx);
         self.dispatch(ctx);
         self.poll_sleep(ctx);
-        if self.save_at.is_some_and(|t| Instant::now() >= t) {
-            self.save_now();
-        }
+        // No desk mutations separate autosave and close. Reuse its result
+        // so closing cannot immediately rotate away the previous checkpoint.
+        let autosave = self
+            .save_at
+            .is_some_and(|t| Instant::now() >= t)
+            .then(|| self.save_now());
         if ctx.input(|i| i.viewport().close_requested())
             && (!self.ready_to_exit()
                 || self.dirty()
                 || self.paint.editor.is_some()
-                || !self.save_now())
+                || !autosave.unwrap_or_else(|| self.save_now()))
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Dialog::Closing;

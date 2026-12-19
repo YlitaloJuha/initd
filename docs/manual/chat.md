@@ -39,7 +39,7 @@ Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss
 
 Ask Claude or Codex to run a task in the background. When the CLI reports ongoing work, initd keeps that process open after the reply. Switch sessions or keep chatting. Late answers, file changes and permission requests stay with the original session. **Needs you** marks a request waiting for an answer.
 
-**If Codex on Windows never starts a child agent**, run `codex features list` in PowerShell. With Codex CLI 0.178.0, our Windows tests required `multi_agent_v2` for nested approvals. If it is listed as stable and disabled, you can opt in with `codex features enable multi_agent_v2`. This changes your Codex CLI configuration for other projects too. Restart initd and try a fresh chat. If you enabled it here, use `codex features disable multi_agent_v2` to turn it off again. FreeHand and read-only managed turns keep child agents disabled.
+**If Codex on Windows never starts a child agent**, run `codex features list` in PowerShell. With Codex CLI 0.178.0, nested approvals worked in some Windows chats with the default settings. Try a fresh chat first. In earlier tests, enabling `multi_agent_v2` helped when Codex repeatedly failed to start a child. If it is listed as stable and disabled, you can opt in with `codex features enable multi_agent_v2`. This changes your Codex CLI configuration for other projects too. Restart initd and try a fresh chat. If you enabled it here, use `codex features disable multi_agent_v2` to turn it off again. FreeHand and read-only managed turns keep child agents disabled.
 
 Open **Agents** or click the **Background** indicator to see active work across sessions and recent subsessions for the current session.
 

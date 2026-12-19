@@ -265,6 +265,113 @@ mod tests {
     use super::*;
     use crate::store::Store;
 
+    // Restrict the owner's token to files also readable by BUILTIN\Users.
+    // Keep impersonation on this thread and revert before any assertion.
+    fn restricted_read(path: &Path) -> Result<io::Result<Vec<u8>>> {
+        let mut process = null_mut();
+        let mut restricted = null_mut();
+        let mut buf = [0u32; 17];
+        let mut size = size_of_val(&buf) as u32;
+        // SAFETY: token handles transfer to OwnedHandle on success. The SID
+        // buffer and list remain live for the entire CreateRestrictedToken call.
+        let token = unsafe {
+            check(OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY | TOKEN_DUPLICATE,
+                &mut process,
+            ))?;
+            let process = OwnedHandle::from_raw_handle(process);
+            let sid = buf.as_mut_ptr().cast();
+            check(CreateWellKnownSid(
+                WinBuiltinUsersSid,
+                null_mut(),
+                sid,
+                &mut size,
+            ))?;
+            let group = SID_AND_ATTRIBUTES {
+                Sid: sid,
+                Attributes: 0,
+            };
+            check(CreateRestrictedToken(
+                process.as_raw_handle(),
+                DISABLE_MAX_PRIVILEGE,
+                0,
+                null_mut(),
+                0,
+                null_mut(),
+                1,
+                &group,
+                &mut restricted,
+            ))?;
+            OwnedHandle::from_raw_handle(restricted)
+        };
+        // SAFETY: the token remains open until this thread reverts.
+        unsafe { check(ImpersonateLoggedOnUser(token.as_raw_handle()))? };
+        let result = fs::read(path);
+        unsafe { check(RevertToSelf())? };
+        Ok(result)
+    }
+
+    #[test]
+    fn restricted_reader_loses_access_on_restore_and_restart() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("profile");
+        let (mut store, mut desk) = Store::open(root.clone())?;
+        desk.session_mut().note("saved", false);
+        desk.session_mut().draft.text = "draft".into();
+        store.save(&mut desk)?;
+        store.save(&mut desk)?;
+        drop(store);
+        let control = temp.path().join("control");
+        fs::write(&control, "control")?;
+        let paths = [
+            root.join("sessions.json"),
+            root.join("sessions.previous.json"),
+            super::super::log_path(&root, &desk.session().id)?,
+            root.join("media/restored.png"),
+            root.join("history/restored.tool.txt"),
+            root.join("recovered-test.json"),
+        ];
+        for path in &paths[3..] {
+            fs::write(path, "restored")?;
+        }
+        let mut originals = Vec::new();
+        for path in paths.iter().chain([&control]) {
+            ensure!(
+                std::process::Command::new("icacls.exe")
+                    .arg(path)
+                    .args(["/grant", "*S-1-5-32-545:R"])
+                    .output()?
+                    .status
+                    .success()
+            );
+            let bytes = fs::read(path)?;
+            assert_eq!(restricted_read(path)??, bytes);
+            originals.push(bytes);
+        }
+        for pass in 0..3 {
+            let start = std::time::Instant::now();
+            let (mut store, mut desk) = Store::open(root.clone())?;
+            eprintln!("Restored profile open {pass}: {:?}", start.elapsed());
+            assert_eq!(desk.session().history[0].body, "saved");
+            assert_eq!(desk.session().draft.text, "draft");
+            for (path, original) in paths.iter().zip(&originals) {
+                if pass < 2 {
+                    assert_eq!(fs::read(path)?, *original);
+                }
+                assert_eq!(
+                    restricted_read(path)?.unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+            }
+            assert_eq!(restricted_read(&control)??, b"control");
+            if pass == 1 {
+                store.save(&mut desk)?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn new_and_restored_profile_records_are_private() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -21,10 +21,14 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
         .into_iter()
         .flatten()
         .filter_map(|m| {
-            let id = m["value"].as_str()?;
+            let id = m["value"].as_str().filter(|id| !id.trim().is_empty())?;
             Some(Model {
                 id: id.into(),
-                name: m["displayName"].as_str().unwrap_or(id).into(),
+                name: m["displayName"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(id)
+                    .into(),
                 efforts: m["supportedEffortLevels"]
                     .as_array()
                     .into_iter()
@@ -1174,6 +1178,15 @@ mod tests {
                 return Ok(());
             }
         }
+    }
+    #[test]
+    fn malformed_catalogue_rows_do_not_hide_valid_models() {
+        let options = models(
+            &json!({"models":[null,{"value":"  "},{"value":42},{"value":"ok","displayName":" "}]}),
+        );
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].id, "ok");
+        assert_eq!(options[0].name, "ok");
     }
     #[test]
     fn catalogue_is_per_model() {
