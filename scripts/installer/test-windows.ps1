@@ -37,6 +37,52 @@ function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true
     Write-Output "Passed $action"
 }
 
+# Release the handle only after the actual installer has detected contention.
+# Keep Start-Process -Wait in the foreground so the uninstaller's child also exits.
+function Invoke-BriefLockTest([string]$file, [string]$action) {
+    $log = "$temp\$action.log"
+    $ready = "$temp\$action.ready"
+    if (Test-Path $log) { Remove-Item -LiteralPath $log }
+    $holder = Start-Job -ArgumentList "$app\initd.exe", $log, $ready -ScriptBlock {
+        param($exe, $log, $ready)
+        $ErrorActionPreference = 'Stop'
+        $lock = [IO.File]::OpenRead($exe)
+        try {
+            Set-Content -LiteralPath $ready -Value 'locked'
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ($timer.Elapsed.TotalSeconds -lt 60) {
+                if ((Test-Path $log) -and (Select-String -Quiet -SimpleMatch 'initd waiting for initd.exe' $log)) {
+                    Start-Sleep -Milliseconds 500
+                    return
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            throw 'The installer never reported the held lock.'
+        } finally { $lock.Dispose() }
+    }
+    try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path $ready)) {
+            if ($timer.Elapsed.TotalSeconds -ge 30 -or $holder.State -in 'Failed','Stopped','Completed') {
+                throw "Failed to acquire temporary lock for $action"
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        Invoke-SetupTest $file $action
+        if (!(Wait-Job $holder -Timeout 10) -or $holder.State -ne 'Completed') {
+            throw "$action did not recover from the temporary lock."
+        }
+        Receive-Job $holder -ErrorAction Stop
+        Write-Output "Passed transient lock during $action"
+    } finally { Remove-Job $holder -Force }
+}
+
+function Assert-Uninstalled {
+    if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
+        (Test-Path "$app\LICENSE.txt") -or (Test-Path "$app\THIRD-PARTY.txt") -or (Test-Path "$app\COPYRIGHT-library.html") -or
+        (Get-Content "$app\keep.txt") -ne 'unrelated') { throw 'Uninstall validation failed.' }
+}
+
 try {
     foreach ($version in '0.2.9', '0.2.10') {
         & $Compiler /Q "/O$temp" "/F$version" "/DProductId=$id" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DRustNotice=$rustNotice" "/DAppExe=$source" "/DAppIcon=$($icon.FullName)" "$PSScriptRoot\windows.iss"
@@ -67,9 +113,25 @@ try {
     Invoke-SetupTest "$temp\0.2.9.exe" Downgrade $false
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.10') { throw 'Unexpected installed version' }
     Invoke-SetupTest $uninstaller Uninstall
-    if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
-        (Test-Path "$app\LICENSE.txt") -or (Test-Path "$app\THIRD-PARTY.txt") -or (Test-Path "$app\COPYRIGHT-library.html") -or
-        (Get-Content "$app\keep.txt") -ne 'unrelated') { throw 'Uninstall validation failed.' }
+    Assert-Uninstalled
+
+    Invoke-SetupTest "$temp\0.2.9.exe" Install
+    $binary = Get-Item "$app\initd.exe"
+    $binary.IsReadOnly = $true
+    try {
+        Invoke-SetupTest "$temp\0.2.9.exe" AccessDenied $false
+        if (!(Select-String -Quiet -SimpleMatch 'Cannot replace or remove initd.exe' "$temp\AccessDenied.log") -or
+            (Get-ItemProperty $key).DisplayVersion -ne '0.2.9' -or
+            (Get-FileHash $binary.FullName).Hash -ne (Get-FileHash $source).Hash) {
+            throw 'Expected an access error without changing the existing install.'
+        }
+    } finally { $binary.IsReadOnly = $false }
+    Set-Content "$app\THIRD-PARTY.txt" 'damaged'
+    Invoke-BriefLockTest "$temp\0.2.9.exe" Repair
+    Invoke-BriefLockTest "$temp\0.2.10.exe" Update
+    if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.10') { throw 'Update did not commit' }
+    Invoke-BriefLockTest $uninstaller Uninstall
+    Assert-Uninstalled
 } finally {
     if (Test-Path $uninstaller) { Invoke-SetupTest $uninstaller Cleanup }
 }

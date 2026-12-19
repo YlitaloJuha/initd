@@ -47,6 +47,15 @@ Filename: "{app}\initd.exe"; Description: "Launch initd"; Flags: nowait postinst
 [Code]
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1';
+  ReadWriteDelete = $C0010000;
+  ShareAll = 7;
+  OpenExistingFile = 3;
+  FileNotFound = 2;
+  PathNotFound = 3;
+  AccessDenied = 5;
+  SharingViolation = 32;
+  LockViolation = 33;
+  UserMappedFile = 1224;
   BusyMessage = 'Quit initd before continuing. Save any open files and finish running tasks first.';
 var
   Action, Installed: String;
@@ -100,41 +109,76 @@ begin
   if CurPageID = wpReady then WizardForm.NextButton.Caption := Action;
 end;
 
-function InUse(FileName: String): Boolean;
+{ A non-mutating open checks both write and delete sharing. Unlike a
+  TFileStream exception, this preserves the Windows reason for refusal. }
+function OpenExisting(Name: String; Access, Share: LongWord; Security: THandle;
+  Disposition, Flags: LongWord; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseFileHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function ProbeFile(const FileName: String): Integer;
 var
-  Stream: TFileStream;
+  Handle: THandle;
 begin
-  Result := False;
-  if FileExists(FileName) then begin
-    try
-      Stream := TFileStream.Create(FileName, fmOpenReadWrite or fmShareDenyNone);
-      Stream.Free;
-    except
-      Result := True;
-    end;
+  Handle := OpenExisting(FileName, ReadWriteDelete, ShareAll, 0, OpenExistingFile, 0, 0);
+  if Handle = THandle(-1) then begin
+    Result := DLLGetLastError;
+    if (Result = FileNotFound) or (Result = PathNotFound) then Result := 0;
+  end else begin
+    CloseFileHandle(Handle);
+    Result := 0;
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function MaintenanceError(CheckUninstaller: Boolean): String;
 var
-  Attempt: Integer;
+  Attempt, ErrorCode: Integer;
+  Name: String;
 begin
-  Result := BusyMessage;
-  if InUse(ExpandConstant('{app}\initd.exe')) then Exit;
-  { A recently closed uninstall process may still hold its image.
-    Wait before touching installed files, then fail without rollback. }
+  { One five-second budget. Recheck both files after each wait because
+    the app can start while a previous uninstaller is shutting down. }
   for Attempt := 1 to 21 do begin
-    if not InUse(ExpandConstant('{app}\unins000.exe')) then begin
+    Name := 'initd.exe';
+    ErrorCode := ProbeFile(ExpandConstant('{app}\') + Name);
+    if (ErrorCode = 0) and CheckUninstaller then begin
+      Name := 'unins000.exe';
+      ErrorCode := ProbeFile(ExpandConstant('{app}\') + Name);
+    end;
+    if ErrorCode = 0 then begin
       Result := '';
       Exit;
     end;
+    { A mapped executable can also produce ERROR_ACCESS_DENIED. }
+    if (ErrorCode <> SharingViolation) and (ErrorCode <> LockViolation) and
+       (ErrorCode <> UserMappedFile) and (ErrorCode <> AccessDenied) then Break;
+    if Attempt = 1 then
+      Log(Format('initd waiting for %s (Windows error %d)', [Name, ErrorCode]));
     if Attempt < 21 then Sleep(250);
   end;
-  Result := 'Close the previous initd uninstaller and retry.';
+  if (ErrorCode = SharingViolation) or (ErrorCode = LockViolation) or
+     (ErrorCode = UserMappedFile) then begin
+    if Name = 'unins000.exe' then
+      Result := 'Close the previous initd uninstaller and retry.'
+    else
+      Result := 'Windows is still using initd.exe. ' + BusyMessage;
+  end else
+    Result := Format('Cannot replace or remove %s. %s (Windows error %d). ' +
+      'Close any running copy and check your file permissions before retrying.', [Name,
+      SysErrorMessage(ErrorCode), ErrorCode]);
+  Log(Result);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := MaintenanceError(True);
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  MessageText: String;
 begin
-  Result := not InUse(ExpandConstant('{app}\initd.exe'));
-  if not Result then SuppressibleMsgBox(BusyMessage, mbError, MB_OK, IDOK);
+  MessageText := MaintenanceError(False);
+  Result := MessageText = '';
+  if not Result then SuppressibleMsgBox(MessageText, mbError, MB_OK, IDOK);
 end;

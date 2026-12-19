@@ -32,6 +32,8 @@ Save your work and quit initd first. Open setup again to **Update** an older ins
 - **Windows** installs for your account in `%LOCALAPPDATA%\Programs\initd`. To uninstall, choose **Settings → Apps → Installed apps → initd → Uninstall**.
 - **macOS 12 or later** installs in `~/Applications/initd Rust.app`. If your only installed copy is in `/Applications`, setup maintains it there and needs write access to that folder. Keep **initd Setup.app** and open it again to choose **Uninstall**.
 
+On Windows, setup and uninstall wait up to five seconds for files to become available. If Windows still reports a file in use, close any running copy of initd and any previous setup or uninstall window, then retry. If access is denied, check that your account can modify the installation folder.
+
 Portable builds still work from their extracted folders. Setup leaves independent copies elsewhere alone. Use the installed app after switching from a portable build.
 
 ## Common questions
