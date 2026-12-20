@@ -1,16 +1,14 @@
-<h1 align="center">initd</h1>
-
 <p align="center">
-  <strong>A lightweight (text)editor for coding with Claude Code and Codex.</strong><br>
-  See the conversation and the code side by side.<br>
-  Ask one agent to write a fix and the other to review it.
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/initd-dark.png">
+    <img src="docs/images/initd-light.png" width="100%" alt="initd — Claude Code + Codex in one session. The editor shows the code beside the agents’ conversation.">
+  </picture>
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/assets/initd-dark.png">
-    <img src="website/assets/initd-light.png" width="100%" alt="initd shows the shipping code beside Claude’s fix and Codex’s review of the discount case.">
-  </picture>
+  <strong>A lightweight (text)editor for developers who want to see what’s going on.</strong><br>
+  Keep your code and the conversation side by side.<br>
+  Let the agents split tasks, delegate work and review each other’s changes.
 </p>
 
 <p align="center">
