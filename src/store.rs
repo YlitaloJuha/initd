@@ -273,8 +273,9 @@ pub struct Store {
     pub media: PathBuf,
     history_index: HashMap<String, Cursor>,
     usage_index: HashMap<String, Cursor>,
+    writer: IndexWriter,
     #[cfg(target_os = "macos")]
-    published_index: Option<File>,
+    pending: Option<std::thread::JoinHandle<Result<IndexWriter>>>,
     _lock: ProfileLock,
 }
 
@@ -451,8 +452,9 @@ impl Store {
                 media,
                 history_index,
                 usage_index,
+                writer: IndexWriter::default(),
                 #[cfg(target_os = "macos")]
-                published_index: None,
+                pending: None,
                 _lock: lock,
             },
             desk,
@@ -493,23 +495,63 @@ impl Store {
         Ok(fs::read_to_string(path)?)
     }
 
-    // Reopening a freshly published index can block the macOS UI thread.
-    // Reuse the descriptor only while the path still names that exact file.
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn hold_publication(
+        &mut self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (ready, entered) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        self.writer.gate = Some((ready, wait));
+        (entered, resume)
+    }
+
+    // Only the small index is detached. New rows and sidecars still use the
+    // synchronous path so an uncommitted cursor never becomes visible.
     #[cfg(target_os = "macos")]
-    fn backup_source(&mut self, path: &Path) -> std::io::Result<File> {
-        use std::os::unix::fs::MetadataExt;
-        if let Some(mut file) = self.published_index.take() {
-            let held = file.metadata()?;
-            let current = path.metadata()?;
-            if (held.dev(), held.ino()) == (current.dev(), current.ino()) {
-                file.rewind()?;
-                return Ok(file);
-            }
+    pub fn start_autosave(&mut self, desk: &Desk) -> Result<bool> {
+        ensure!(self.pending.is_none(), "Autosave already in progress");
+        if desk.sessions.iter().any(|s| {
+            s.history.len() != self.history_index.get(&s.id).map_or(0, |c| c.rows)
+                || s.ledger.records.len() != self.usage_index.get(&s.id).map_or(0, |c| c.rows)
+        }) {
+            return Ok(false);
         }
-        File::open(path)
+        let bytes = serde_json::to_vec(&Snapshot {
+            desk,
+            history_index: self.history_index.clone(),
+            usage_index: self.usage_index.clone(),
+        })?;
+        let dir = self.dir.clone();
+        let mut writer = std::mem::take(&mut self.writer);
+        self.pending = Some(
+            std::thread::Builder::new()
+                .name("initd-autosave".into())
+                .spawn(move || {
+                    writer.publish(&dir, |file| Ok(file.write_all(&bytes)?))?;
+                    Ok(writer)
+                })?,
+        );
+        Ok(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn autosave_busy(&self) -> bool {
+        self.pending.as_ref().is_some_and(|job| !job.is_finished())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn finish_autosave(&mut self) -> Result<()> {
+        if let Some(job) = self.pending.take() {
+            self.writer = job
+                .join()
+                .map_err(|_| anyhow::anyhow!("Autosave worker panicked"))??;
+        }
+        Ok(())
     }
 
     pub fn save(&mut self, desk: &mut Desk) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        self.finish_autosave()?;
         let mut snapshot = Snapshot {
             desk,
             history_index: self.history_index.clone(),
@@ -542,24 +584,71 @@ impl Store {
             let next = append_log(&log_path(&self.dir, &s.id)?, &s.history, committed)?;
             snapshot.history_index.insert(s.id.clone(), next);
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
-        {
-            let mut writer = BufWriter::new(tmp.as_file_mut());
+        self.writer.publish(&self.dir, |file| {
+            let mut writer = BufWriter::new(file);
             serde_json::to_writer(&mut writer, &snapshot)?;
             writer.flush()?;
+            Ok(())
+        })?;
+        self.history_index = snapshot.history_index;
+        self.usage_index = snapshot.usage_index;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Keep the profile lock until the last publication has stopped.
+        let _ = self.finish_autosave();
+    }
+}
+
+#[derive(Default)]
+struct IndexWriter {
+    #[cfg(all(test, target_os = "macos"))]
+    gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    #[cfg(target_os = "macos")]
+    published_index: Option<File>,
+}
+
+impl IndexWriter {
+    // Reopening a freshly published index can block the macOS UI thread.
+    // Reuse the descriptor only while the path still names that exact file.
+    #[cfg(target_os = "macos")]
+    fn backup_source(&mut self, path: &Path) -> std::io::Result<File> {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(mut file) = self.published_index.take() {
+            let held = file.metadata()?;
+            let current = path.metadata()?;
+            if (held.dev(), held.ino()) == (current.dev(), current.ino()) {
+                file.rewind()?;
+                return Ok(file);
+            }
         }
+        File::open(path)
+    }
+
+    fn publish(&mut self, dir: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        write(tmp.as_file_mut())?;
         tmp.as_file().sync_all()?;
-        let current = self.dir.join("sessions.json");
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some((ready, wait)) = self.gate.take() {
+            ready.send(())?;
+            wait.recv_timeout(std::time::Duration::from_secs(10))?;
+        }
+        let current = dir.join("sessions.json");
         // Log writes only append beyond the last published cursor. Keeping the
         // old index therefore retains a consistent prefix without copying logs.
         if current.try_exists()? {
-            let mut backup = tempfile::NamedTempFile::new_in(&self.dir)?;
+            let mut backup = tempfile::NamedTempFile::new_in(dir)?;
             #[cfg(target_os = "macos")]
             std::io::copy(&mut self.backup_source(&current)?, &mut backup)?;
             #[cfg(not(target_os = "macos"))]
             std::io::copy(&mut File::open(&current)?, &mut backup)?;
             backup.as_file().sync_all()?;
-            backup.persist(self.dir.join("sessions.previous.json"))?;
+            backup.persist(dir.join("sessions.previous.json"))?;
         }
         #[cfg(target_os = "macos")]
         {
@@ -567,8 +656,6 @@ impl Store {
         }
         #[cfg(not(target_os = "macos"))]
         tmp.persist(current)?;
-        self.history_index = snapshot.history_index;
-        self.usage_index = snapshot.usage_index;
         Ok(())
     }
 }
@@ -621,11 +708,11 @@ mod tests {
         desk.session_mut().draft.text = "first".into();
         store.save(&mut desk)?;
         let first = fs::read(&current)?;
-        let fd = store.published_index.as_ref().unwrap().as_raw_fd();
-        let mut source = store.backup_source(&current)?;
+        let fd = store.writer.published_index.as_ref().unwrap().as_raw_fd();
+        let mut source = store.writer.backup_source(&current)?;
         assert_eq!(source.as_raw_fd(), fd);
         assert_eq!(source.stream_position()?, 0);
-        store.published_index = Some(source);
+        store.writer.published_index = Some(source);
         desk.session_mut().draft.text = "other".into();
         store.save(&mut desk)?;
         assert_eq!(fs::read(&previous)?, first);
@@ -733,6 +820,65 @@ mod tests {
         assert_eq!(fs::read(&log)?, before);
         fs::remove_file(log)?;
         assert!(Store::export_previous(dir.into()).is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn autosave_exit_before_publication_preserves_last_durable_draft() -> Result<()> {
+        const CHILD: &str = "INITD_TEST_EXIT_DURING_AUTOSAVE";
+        if let Some(base) = std::env::var_os(CHILD) {
+            let profile = PathBuf::from(base).join("profile");
+            fs::create_dir(&profile)?;
+            let (mut store, mut desk) = Store::open(profile)?;
+            desk.session_mut().draft.text = "acknowledged".into();
+            store.save(&mut desk)?;
+            let (entered, _resume) = store.hold_publication();
+            desk.session_mut().draft.text = "publishing".into();
+            assert!(store.start_autosave(&desk)?);
+            entered.recv_timeout(std::time::Duration::from_secs(5))?;
+            std::process::exit(78);
+        }
+        let base = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "store::tests::autosave_exit_before_publication_preserves_last_durable_draft",
+            ])
+            .env(CHILD, base.path())
+            .status()?;
+        assert_eq!(status.code(), Some(78));
+        let profile = base.path().join("profile");
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        assert_eq!(desk.session().draft.text, "acknowledged");
+        desk.session_mut().draft.text = "resumed".into();
+        assert!(store.start_autosave(&desk)?);
+        drop(store);
+        let (_, desk) = Store::open(profile)?;
+        assert_eq!(desk.session().draft.text, "resumed");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn synchronous_save_follows_pending_autosave_and_commits_new_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        desk.session_mut().draft.text = "pending".into();
+        assert!(store.start_autosave(&desk)?);
+        desk.session_mut().draft.text = "dispatch".into();
+        desk.session_mut().note("new row", false);
+        store.save(&mut desk)?;
+        let previous: Snapshot<Desk> =
+            serde_json::from_slice(&fs::read(dir.path().join("sessions.previous.json"))?)?;
+        assert_eq!(previous.desk.session().draft.text, "pending");
+        desk.session_mut().note("another row", false);
+        assert!(!store.start_autosave(&desk)?);
+        drop(store);
+        let (_, desk) = Store::open(dir.path().into())?;
+        assert_eq!(desk.session().draft.text, "dispatch");
+        assert_eq!(desk.session().history.len(), 1);
+        assert_eq!(desk.session().history[0].body, "new row");
         Ok(())
     }
 

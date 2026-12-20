@@ -328,6 +328,39 @@ impl App {
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(650));
         ctx.request_repaint_after(Duration::from_millis(700));
     }
+    fn save_due(&mut self, _ctx: &Context, _closing: bool) -> Option<bool> {
+        #[cfg(target_os = "macos")]
+        if !_closing && !self.learning.unsaved_disable {
+            if self.store.autosave_busy() {
+                // Leave any due timer armed. Snapshot the latest edits once
+                // the worker finishes, without building a queue of copies.
+                _ctx.request_repaint_after(Duration::from_millis(16));
+                return None;
+            }
+            if let Err(e) = self.store.finish_autosave() {
+                self.notice = format!("Could not save session · {e:#}");
+            }
+            if self.save_at.is_some_and(|t| Instant::now() >= t) {
+                match self.store.start_autosave(&self.desk) {
+                    Ok(true) => {
+                        self.save_at = None;
+                        _ctx.request_repaint_after(Duration::from_millis(16));
+                        return None;
+                    }
+                    Ok(false) => return Some(self.save_now()),
+                    Err(e) => {
+                        self.save_at = None;
+                        self.notice = format!("Could not save session · {e:#}");
+                        return Some(false);
+                    }
+                }
+            }
+            return None;
+        }
+        self.save_at
+            .is_some_and(|t| Instant::now() >= t)
+            .then(|| self.save_now())
+    }
     fn save_now(&mut self) -> bool {
         self.save_at = None;
         match self.store.save(&mut self.desk) {
@@ -1219,13 +1252,11 @@ impl App {
         self.pump_workflows(ctx);
         self.dispatch(ctx);
         self.poll_sleep(ctx);
-        // No desk mutations separate autosave and close. Reuse its result
-        // so closing cannot immediately rotate away the previous checkpoint.
-        let autosave = self
-            .save_at
-            .is_some_and(|t| Instant::now() >= t)
-            .then(|| self.save_now());
-        if ctx.input(|i| i.viewport().close_requested())
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        // A close must wait for durable publication. Reuse a due save in
+        // this frame rather than immediately rotating away its backup.
+        let autosave = self.save_due(ctx, closing);
+        if closing
             && (!self.ready_to_exit()
                 || self.dirty()
                 || self.paint.editor.is_some()
@@ -1328,6 +1359,8 @@ impl eframe::App for App {
 impl Drop for App {
     fn drop(&mut self) {
         self.learning.stop();
+        #[cfg(target_os = "macos")]
+        let _ = self.store.finish_autosave();
         let _ = self.store.save(&mut self.desk);
     }
 }

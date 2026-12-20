@@ -2410,3 +2410,66 @@ fn due_autosave_and_close_publish_once() -> Result<()> {
     assert!(std::fs::read_to_string(app.store.dir.join("sessions.json"))?.contains("after"));
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn slow_autosave_keeps_rendering_and_coalesces_new_edits() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    assert!(app.save_now());
+    let (entered, resume) = app.store.hold_publication();
+    app.desk.session_mut().draft.text = "in flight".into();
+    app.save_at = Some(Instant::now());
+    render(&mut app, &ctx, [790, 570], 0.);
+    entered.recv_timeout(Duration::from_secs(5))?;
+    assert!(app.store.autosave_busy() && app.save_at.is_none());
+    assert!(Store::open(app.store.dir.clone()).is_err());
+    for i in 1..=5 {
+        app.desk.session_mut().draft.text = format!("edit {i}");
+        app.save_at = Some(Instant::now());
+        render(&mut app, &ctx, [790, 570], i as f64);
+        assert!(app.store.autosave_busy() && app.save_at.is_some());
+    }
+    resume.send(())?;
+    app.store.finish_autosave()?;
+    render(&mut app, &ctx, [790, 570], 6.);
+    assert!(app.save_at.is_none());
+    app.store.finish_autosave()?;
+    let read = |file: &str| -> Result<String> {
+        let json = std::fs::read(app.store.dir.join(file))?;
+        Ok(serde_json::from_slice::<crate::store::Desk>(&json)?
+            .session()
+            .draft
+            .text
+            .clone())
+    };
+    assert_eq!(read("sessions.previous.json")?, "in flight");
+    assert_eq!(read("sessions.json")?, "edit 5");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn autosave_error_is_visible_and_retry_preserves_prior_checkpoint() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    assert!(app.save_now());
+    let index = app.store.dir.join("sessions.json");
+    let previous = app.store.dir.join("sessions.previous.json");
+    let original = std::fs::read(&index)?;
+    std::fs::create_dir(&previous)?;
+    app.desk.session_mut().draft.text = "retry me".into();
+    app.save_at = Some(Instant::now());
+    render(&mut app, &ctx, [790, 570], 0.);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.store.autosave_busy() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    render(&mut app, &ctx, [790, 570], 1.);
+    assert!(app.notice.contains("Could not save session"));
+    assert_eq!(std::fs::read(&index)?, original);
+    std::fs::remove_dir(&previous)?;
+    assert!(app.save_now());
+    assert_eq!(std::fs::read(previous)?, original);
+    assert!(std::fs::read_to_string(index)?.contains("retry me"));
+    Ok(())
+}
