@@ -6,8 +6,14 @@
 </p>
 
 <p align="center">
-  <strong>A lightweight, native code and text editor for working across repositories.</strong><br>
-  Bring your own models. Have Claude Code and Codex work together, split tasks and review each other’s changes.
+  <strong>A lightweight, native code and text editor for working in multiple repositories at once.</strong><br>
+  Bring your own models through Claude Code and Codex.<br>
+  Let the agents split tasks, delegate work and review each other’s changes.
+</p>
+
+<p align="center">
+  <strong>Free and <a href="LICENSE">MIT licensed</a>. No initd account or subscription required.</strong><br>
+  AI is optional. Third-party AI subscriptions and usage fees are separate.
 </p>
 
 <!-- downloads -->
@@ -32,4 +38,8 @@
 
 [Zed](https://zed.dev/docs/ai/parallel-agents) supports multiple folders and parallel agent threads. [T3 Code](https://t3.codes/) and [Conductor](https://conductor.build/) coordinate coding agents. initd focuses on bringing Claude Code and Codex together on the same task across repositories.
 
-[Privacy](docs/manual/data.md) · [MIT license](LICENSE) · [Credits](docs/manual/credits.md)
+## Privacy
+
+initd saves drafts, chat history and attachments on your device without encrypting them. When you use AI, your installed tools may send prompts, code and attachments to their providers. Workflows using both agents can share content with both providers. Browsing, GitHub access and update checks also use the network.
+
+[Data storage and removal](docs/manual/data.md) · [Credits](docs/manual/credits.md)

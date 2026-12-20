@@ -142,7 +142,12 @@ dialog button{padding:6px 14px}
 .home .eyebrow{width:max-content;margin:0 auto 24px;padding:5px 15px;border-radius:20px;border:1px solid var(--line);font:inherit;font-size:15px;font-weight:500;color:var(--spot)}
 .home .hero h1{max-width:18ch;margin:auto;font-size:clamp(36px,6.1vw,82px);letter-spacing:-.05em}
 .home .hero .lead{max-width:670px;text-wrap:balance}
-.home .ctas{flex-wrap:wrap}
+.home .terms{font-size:15px;margin-top:20px;text-wrap:balance}
+.home .terms strong{color:var(--fg)}
+.home .ctas{flex-wrap:wrap;margin-top:22px}
+#privacy{scroll-margin-top:16px}
+#privacy p:first-child{margin-top:0}
+@media(max-width:760px){#privacy h2{margin-bottom:20px}}
 .home .availability,.home .source{font-size:14px;margin-top:12px}
 .home .source{margin-top:4px}
 .home .hero a:not(.btn){color:var(--spot);text-decoration:underline;text-underline-offset:3px}
