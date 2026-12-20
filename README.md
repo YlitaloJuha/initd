@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>A lightweight, native code and text editor for working across repositories.</strong><br>
-  Bring your own models through Claude Code or Codex. Use either agent on its own or run both in parallel.
+  Bring your own models. Have Claude Code and Codex work together, split tasks and review each other’s changes.
 </p>
 
 <!-- downloads -->
@@ -26,10 +26,10 @@
 ## Keep related work together
 
 - **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repos in a tab and save the group as a template. Each tab keeps its own files, chat and terminal.
-- **[Work in parallel.](docs/manual/workflows.md#local-workflows)** Give Claude Code and Codex separate tasks or let them review each other’s changes. Follow both while you keep editing.
+- **[Choose who leads.](docs/manual/workflows.md#local-workflows)** Either agent can delegate work to the other. In Council, a fresh reviewer checks each revision and sends concerns back to the lead.
 
 ## Where initd fits
 
-[Zed](https://zed.dev/docs/ai/external-agents) brings external agents into a code editor. [T3 Code](https://t3.codes/) and [Conductor](https://conductor.build/) bring multiple agents into a shared workspace. initd puts both in a lightweight editor where each tab can hold several repositories.
+[Zed](https://zed.dev/docs/ai/parallel-agents) supports multiple folders and parallel agent threads. [T3 Code](https://t3.codes/) and [Conductor](https://conductor.build/) coordinate coding agents. initd focuses on bringing Claude Code and Codex together on the same task across repositories.
 
 [Privacy](docs/manual/data.md) · [MIT license](LICENSE) · [Credits](docs/manual/credits.md)
