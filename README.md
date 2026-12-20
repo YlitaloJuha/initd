@@ -60,7 +60,18 @@ Each reply carries the provider’s icon. **Ask Codex** or **Ask Claude** copies
 | [Git project finder](docs/manual/workspace.md#find-git-projects) | From **+ → Find Git projects**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repo, paste an HTTPS URL or find a local checkout. |
 | [Git worktrees](docs/manual/workspace.md#git-worktrees) | Tabs sharing a folder edit the same files. Turn on **Use worktree** per repository for a separate branch and checkout. Review commits before integrating them. |
 | [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits and changed lines alongside the conversation. |
-| [Terminal and browser](docs/manual/workspace.md#side-panel) | Bring a failed command into a draft or annotate a screenshot of a local site. Open the side panel with **⌘Shift+B** or **Ctrl+Shift+B**. |
+| [Side chat and notes](docs/manual/workspace.md#side-panel) | Start a separate conversation in the same folders or sketch an idea in a temporary scratchpad. |
+
+### Show the agent what you mean
+
+| Feature | What you can do |
+| --- | --- |
+| [Paste and mark up images](docs/manual/chat.md#sending-and-reviewing) | Paste a screenshot into chat, open its thumbnail and choose **Annotate**. Circle a bug with **Marker** or highlight a detail. **Apply** saves a marked copy and leaves the original untouched. |
+| [Point to a page element](docs/manual/workspace.md#side-panel) | In the built-in browser, select an element or draw a box, add a comment and choose **Add to chat**. The draft includes the screenshot and a CSS selector when available. |
+| [Share a failed command](docs/manual/workspace.md#side-panel) | In a supported terminal, choose **Add to chat** to bring the command, exit code and recent output into your draft. |
+| [File references](docs/manual/chat.md#sending-and-reviewing) | Type `@` to find a project file. Click a reference like `cart.rs:42` in a reply to jump to that line. |
+| [Chat chapters](docs/manual/chat.md#sending-and-reviewing) | Hover over a mark in the chat margin to preview an earlier exchange. Click to jump back to it. |
+| [Agent activity](docs/manual/chat.md#sending-and-reviewing) | Expand a reply’s steps to inspect tool inputs, outputs and failures. Copy the full output of a step for a follow-up. |
 
 ### AI collaboration and automation
 
