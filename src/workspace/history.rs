@@ -26,7 +26,7 @@ pub struct Details {
     pub files: Vec<(String, String)>,
 }
 
-fn git(root: &Path) -> Result<Command> {
+pub(super) fn git(root: &Path) -> Result<Command> {
     let exe = process::locate("git").context("Git is missing")?;
     let mut cmd = process::command(&exe);
     cmd.current_dir(root)

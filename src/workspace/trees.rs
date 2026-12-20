@@ -1,0 +1,430 @@
+//! Session paths remain ordinary folders. A separate creation journal lets us
+//! find linked checkouts even if the process exits before saving the tab.
+use super::{history, normalise, process};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Tree {
+    pub source: PathBuf,
+    pub path: PathBuf,
+    pub branch: String,
+    pub target: String,
+    id: String,
+}
+#[derive(Clone)]
+pub(crate) struct Review {
+    base: String,
+    tip: String,
+    pub summary: String,
+    pub merged: bool,
+    pub forward: bool,
+}
+
+fn path_str(p: &Path) -> Result<&str> {
+    p.to_str().context("Git needs a Unicode path")
+}
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = history::git(root)?;
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+            && !matches!(
+                key.to_str(),
+                Some("GIT_ALLOW_PROTOCOL" | "GIT_NO_LAZY_FETCH")
+            )
+        {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "submodule.recurse=false",
+        "-c",
+        "core.untrackedCache=false",
+        "-c",
+        "core.ignoreStat=false",
+    ])
+    .args(args);
+    let bytes = process::output(&mut cmd, 120, 2 * 1024 * 1024)?;
+    Ok(String::from_utf8(bytes)?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
+}
+fn root(p: &Path) -> Result<()> {
+    ensure!(
+        normalise(p)? == p
+            && normalise(Path::new(&git(p, &["rev-parse", "--show-toplevel"])?))? == p,
+        "Choose an unchanged Git repository root"
+    );
+    Ok(())
+}
+fn branch(p: &Path) -> Result<String> {
+    let name =
+        git(p, &["symbolic-ref", "--short", "HEAD"]).context("Check out a local branch first")?;
+    ensure!(!name.is_empty(), "Missing branch");
+    Ok(name)
+}
+fn head(p: &Path) -> Result<String> {
+    git(p, &["rev-parse", "--verify", "HEAD^{commit}"]).context("Commit the initial project first")
+}
+fn admin(p: &Path) -> Result<PathBuf> {
+    normalise(Path::new(&git(p, &["rev-parse", "--absolute-git-dir"])?))
+}
+fn clean(p: &Path, remove: bool) -> Result<()> {
+    let dir = admin(p)?;
+    for name in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_LOG",
+        "index.lock",
+    ] {
+        ensure!(
+            !dir.join(name).try_exists()?,
+            "Finish the current Git operation in {}",
+            p.display()
+        );
+    }
+    ensure!(
+        git(
+            p,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                if remove { "--ignored" } else { "--ignored=no" },
+                "--untracked-files=all",
+                "--ignore-submodules=none"
+            ]
+        )?
+        .is_empty(),
+        "Keep this checkout until tracked, untracked and ignored changes are saved or moved out of {}",
+        p.display()
+    );
+    ensure!(
+        git(p, &["ls-files", "-v", "-z"])?
+            .split_terminator('\0')
+            .all(|line| line.starts_with("H ")),
+        "Check for hidden index changes first"
+    );
+    Ok(())
+}
+fn slug(s: &str) -> String {
+    let words = s
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase();
+    if words.is_empty() {
+        "session".into()
+    } else {
+        words.chars().take(36).collect()
+    }
+}
+fn checkout_name(source: &Path, id: &str) -> String {
+    format!(
+        "{}-initd-{}",
+        slug(&source.file_name().unwrap_or_default().to_string_lossy()),
+        &id[..12]
+    )
+}
+pub(crate) fn list(profile: &Path) -> Result<Vec<Tree>> {
+    let dir = profile.join("linked");
+    if !dir.try_exists()? {
+        return Ok(vec![]);
+    }
+    let mut trees = vec![];
+    for entry in fs::read_dir(&dir)? {
+        let file = entry?.path();
+        if file.extension().is_some_and(|e| e == "json") {
+            let t: Tree = serde_json::from_slice(&fs::read(&file)?)?;
+            ensure!(
+                uuid::Uuid::parse_str(&t.id)?.simple().to_string() == t.id
+                    && file == t.record(profile)
+                    && t.path == t.source.with_file_name(checkout_name(&t.source, &t.id))
+                    && t.branch.starts_with("initd/")
+                    && t.branch.ends_with(&t.id[..12]),
+                "Invalid worktree journal"
+            );
+            trees.push(t);
+        }
+    }
+    Ok(trees)
+}
+impl Tree {
+    fn record(&self, profile: &Path) -> PathBuf {
+        profile.join("linked").join(format!("{}.json", self.id))
+    }
+    pub fn create(profile: &Path, source: &Path, label: &str) -> Result<Self> {
+        root(source)?;
+        let target = branch(source)?;
+        let base = head(source)?;
+        let dir = profile.join("linked");
+        fs::create_dir_all(&dir)?;
+        let dir = normalise(&dir)?;
+        ensure!(
+            !dir.starts_with(source),
+            "Keep the profile outside the repository"
+        );
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let name = source.file_name().unwrap_or_default().to_string_lossy();
+        let t = Self {
+            source: source.into(),
+            path: source.with_file_name(checkout_name(source, &id)),
+            branch: format!("initd/{}-{}-{}", slug(&name), slug(label), &id[..12]),
+            target,
+            id,
+        };
+        ensure!(
+            t.path
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "Worktree path already exists or is inaccessible"
+        );
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(&serde_json::to_vec(&t)?)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(t.record(profile))?;
+        git(
+            source,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &t.branch,
+                path_str(&t.path)?,
+                &base,
+            ],
+        )
+        .context("Creation interrupted. Check the worktree list before retrying")?;
+        let mut marker = fs::File::create_new(admin(&t.path)?.join("initd-owner"))?;
+        marker.write_all(t.id.as_bytes())?;
+        marker.sync_all()?;
+        t.verify()?;
+        Ok(t)
+    }
+    pub fn verify(&self) -> Result<()> {
+        root(&self.source)?;
+        root(&self.path)?;
+        let common = normalise(Path::new(&git(
+            &self.source,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?))?;
+        let dir = admin(&self.path)?;
+        ensure!(
+            dir == common
+                .join("worktrees")
+                .join(checkout_name(&self.source, &self.id))
+                && fs::read_to_string(dir.join("initd-owner"))? == self.id
+                && normalise(Path::new(
+                    fs::read_to_string(dir.join("gitdir"))?.trim_end()
+                ))? == self.path.join(".git")
+                && branch(&self.path)? == self.branch
+                && branch(&self.source)? == self.target,
+            "Worktree identity or branch changed. Inspect Git and restore the original branches first"
+        );
+        Ok(())
+    }
+    pub fn review(&self) -> Result<Review> {
+        self.verify()?;
+        let base = head(&self.source)?;
+        let tip = head(&self.path)?;
+        let ancestor = git(&self.source, &["merge-base", &base, &tip])?;
+        let commits = git(
+            &self.source,
+            &[
+                "log",
+                "--no-color",
+                "--no-notes",
+                "--format=%h %s",
+                &format!("{base}..{tip}"),
+            ],
+        )?;
+        let summary = git(
+            &self.source,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--stat",
+                "--patch",
+                "--no-color",
+                &ancestor,
+                &tip,
+            ],
+        )?;
+        let status = git(&self.path, &["status", "--short", "--untracked-files=all"])?;
+        Ok(Review {
+            merged: ancestor == tip,
+            forward: ancestor == base && tip != base,
+            summary: format!(
+                "{} → {}\n{commits}\n{}\n\nPending in worktree\n{}",
+                &tip[..12],
+                &base[..12],
+                summary,
+                if status.is_empty() { "Clean" } else { &status }
+            ),
+            base,
+            tip,
+        })
+    }
+    pub fn finish(&self, profile: &Path, r: &Review, remove: bool) -> Result<()> {
+        self.verify()?;
+        clean(&self.path, remove)?;
+        if !remove {
+            clean(&self.source, false)?;
+        }
+        self.verify()?;
+        ensure!(
+            head(&self.source)? == r.base && head(&self.path)? == r.tip,
+            "Commits changed. Review again"
+        );
+        if remove {
+            ensure!(r.merged, "Unmerged commits. Keep this worktree");
+            git(&self.source, &["worktree", "remove", path_str(&self.path)?])?;
+            fs::remove_file(self.record(profile))?;
+        } else {
+            ensure!(
+                r.forward,
+                "Histories diverged. Resolve in the isolated checkout and review again"
+            );
+            git(
+                &self.source,
+                &[
+                    "merge",
+                    "--ff-only",
+                    "--no-overwrite-ignore",
+                    "--no-autostash",
+                    &r.tip,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::workspace::fixture_git as run;
+
+    pub(crate) fn fixture() -> Result<(tempfile::TempDir, PathBuf, PathBuf)> {
+        let d = tempfile::tempdir()?;
+        let root = normalise(d.path())?;
+        let src = root.join("demo project");
+        fs::create_dir(&src)?;
+        run(&src, &["init", "-b", "trunk"])?;
+        fs::write(src.join(".gitattributes"), "* text eol=lf\n")?;
+        fs::write(src.join("file"), "base\n")?;
+        fs::write(src.join(".gitignore"), "cache\n")?;
+        run(&src, &["add", "."])?;
+        run(&src, &["commit", "-m", "base"])?;
+        Ok((d, root.join("profile"), src))
+    }
+    #[test]
+    fn reviewed_tip_only_and_guarded_removal() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        fs::write(s.join("file"), "private")?;
+        let t = Tree::create(&p, &s, "fix #34")?;
+        assert!(t.branch.starts_with("initd/demo-project-fix-34-"));
+        assert_eq!(list(&p)?[0].path, t.path);
+        assert_eq!(fs::read(t.path.join("file"))?, b"base\n");
+        fs::write(t.path.join("file"), "update\n")?;
+        run(&t.path, &["commit", "-am", "update"])?;
+        let r = t.review()?;
+        assert!(r.forward && r.summary.contains("+update"));
+        assert!(t.finish(&p, &r, false).is_err());
+        assert_eq!(fs::read(s.join("file"))?, b"private");
+        fs::write(s.join("file"), "base\n")?;
+        assert!(t.finish(&p, &r, true).is_err());
+        run(&t.path, &["commit", "--allow-empty", "-m", "late"])?;
+        assert!(t.finish(&p, &r, false).is_err());
+        t.finish(&p, &t.review()?, false)?;
+        assert_eq!(head(&s)?, head(&t.path)?);
+        let r = t.review()?;
+        for file in ["cache", "untracked", "file"] {
+            fs::write(t.path.join(file), "keep")?;
+            assert!(t.finish(&p, &r, true).is_err());
+            assert_eq!(fs::read(t.path.join(file))?, b"keep");
+            fs::remove_file(t.path.join(file))?;
+        }
+        run(&t.path, &["restore", "file"])?;
+        t.finish(&p, &r, true)?;
+        assert!(!t.path.exists() && list(&p)?.is_empty());
+        assert_eq!(git(&s, &["rev-parse", &t.branch])?, head(&s)?);
+        Ok(())
+    }
+    #[test]
+    fn crash_after_git_add_before_session_save_recovers_checkout() -> Result<()> {
+        const CHILD: &str = "INITD_TEST_WORKTREE_CRASH_CHILD";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(dir);
+            let tree = Tree::create(
+                &root.join("profile"),
+                &root.join("demo project"),
+                "recovery",
+            )?;
+            fs::write(tree.path.join("pending"), "keep me")?;
+            std::process::exit(73);
+        }
+        let (temp, profile, source) = fixture()?;
+        let test = concat!(
+            module_path!(),
+            "::crash_after_git_add_before_session_save_recovers_checkout"
+        );
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", test.strip_prefix("initd::").unwrap_or(test)])
+            .env(CHILD, normalise(temp.path())?)
+            .status()?;
+        assert_eq!(status.code(), Some(73));
+        let tree = list(&profile)?.pop().context("missing journal")?;
+        tree.verify()?;
+        assert_eq!(tree.path.parent(), source.parent());
+        assert_eq!(fs::read(tree.path.join("pending"))?, b"keep me");
+        assert!(!source.join("pending").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn divergent_trees_and_lost_ownership_are_preserved() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        let a = Tree::create(&p, &s, "task")?;
+        let b = Tree::create(&p, &s, "task")?;
+        assert_ne!(a.branch, b.branch);
+        for path in [&s, &a.path] {
+            fs::write(path.join("file"), path.to_string_lossy().as_bytes())?;
+            run(path, &["commit", "-am", "change"])?;
+        }
+        let r = a.review()?;
+        assert!(!r.forward && !r.merged);
+        assert!(a.finish(&p, &r, false).is_err());
+        assert!(run(&a.path, &["merge", "trunk"]).is_err());
+        assert!(a.finish(&p, &r, true).is_err());
+        run(&a.path, &["merge", "--abort"])?;
+        assert!(run(&a.path, &["merge", "trunk"]).is_err());
+        fs::write(a.path.join("file"), "resolved")?;
+        run(&a.path, &["add", "file"])?;
+        run(&a.path, &["commit", "-m", "resolve"])?;
+        a.finish(&p, &a.review()?, false)?;
+        assert_eq!(fs::read(s.join("file"))?, b"resolved");
+        let done = b.review()?;
+        fs::remove_file(admin(&b.path)?.join("initd-owner"))?;
+        assert!(b.finish(&p, &done, true).is_err());
+        assert!(b.path.exists());
+        Ok(())
+    }
+}

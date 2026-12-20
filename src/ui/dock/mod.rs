@@ -93,6 +93,12 @@ impl Tool {
     }
 }
 impl Dock {
+    pub(super) fn has_shell(&self) -> bool {
+        self.panes
+            .iter()
+            .flat_map(|p| &p.tabs)
+            .any(|t| matches!(t.kind, Kind::Terminal(_)))
+    }
     pub(super) fn for_session(index: usize) -> Self {
         Self {
             owner: Some(index),

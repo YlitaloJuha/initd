@@ -4,6 +4,7 @@ impl App {
     pub(super) fn dialogs(&mut self, ctx: &Context) {
         let dialog = self.dialog.clone();
         let name = match &dialog {
+            Dialog::Worktrees => "Git worktrees",
             Dialog::None => return,
             Dialog::EditSession(_) => "Rename and color session",
             Dialog::SessionTemplates => "Session templates",
@@ -79,7 +80,7 @@ impl App {
                         .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                 }
             });
-        if close || modal.should_close() {
+        if (close || modal.should_close()) && !(dialog == Dialog::Worktrees && self.trees.busy) {
             self.dialog = Dialog::None;
             self.commit = None;
             ctx.request_repaint();
@@ -91,6 +92,7 @@ impl App {
 
     fn dialog_content(&mut self, ui: &mut Ui, ctx: &Context, dialog: &Dialog) {
         match dialog {
+            Dialog::Worktrees => self.tree_dialog(ui, ctx),
             Dialog::None => {}
             Dialog::EditSession(i) => self.edit_session_label(ui, ctx, *i),
             Dialog::SessionTemplates => self.session_templates(ui, ctx),

@@ -4,6 +4,7 @@ mod art;
 mod chat;
 mod chrome;
 mod palette;
+mod trees;
 mod workflows;
 use art::{Flick, Icon};
 mod dialogs;
@@ -62,6 +63,7 @@ use theme::*;
 
 type Reply<T> = std::result::Result<T, String>;
 enum Message {
+    Trees(Reply<trees::Outcome>),
     Provider(Provider, Option<Reply<Installation>>),
     Connecting(Provider, provider::setup::Event),
     Connected(Provider, Reply<Installation>),
@@ -90,6 +92,7 @@ enum Tab {
 }
 #[derive(Clone, PartialEq, Eq)]
 enum Dialog {
+    Worktrees,
     None,
     EditSession(usize),
     SessionTemplates,
@@ -213,6 +216,7 @@ struct MacroForm {
     enabled: bool,
 }
 pub struct App {
+    trees: trees::Manager,
     #[cfg(any(windows, target_os = "macos"))]
     dock: dock::Dock,
     store: Store,
@@ -268,6 +272,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let workflows = workflows::restore(&store, &desk);
         Self {
+            trees: trees::Manager::load(&store.dir),
             workflows,
             #[cfg(any(windows, target_os = "macos"))]
             dock: dock::Dock::for_session(desk.active),
@@ -578,6 +583,7 @@ impl App {
     fn messages(&mut self, ctx: &Context) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
+                Message::Trees(result) => self.tree_result(ctx, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
                 Message::Connecting(p, event) => self.setup.progress(p, event),
@@ -1062,7 +1068,13 @@ impl App {
                 }
                 continue;
             }
-            if closing || s.paused || s.staged || s.interrupted || self.waiting_for_background(i) {
+            if closing
+                || self.trees.busy
+                || s.paused
+                || s.staged
+                || s.interrupted
+                || self.waiting_for_background(i)
+            {
                 continue;
             }
             let s = &mut self.desk.sessions[i];
@@ -1261,6 +1273,11 @@ impl App {
         self.dispatch(ctx);
         self.poll_sleep(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing && self.trees.busy {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dialog = Dialog::Worktrees;
+            return;
+        }
         // A close must wait for durable publication. Reuse a due save in
         // this frame rather than immediately rotating away its backup.
         let autosave = self.save_due(ctx, closing);

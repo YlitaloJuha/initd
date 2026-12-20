@@ -326,6 +326,9 @@ impl App {
         if self.desk.active != index {
             return;
         }
+        if project_view && !empty {
+            self.tree_badge(ui);
+        }
         if project_view && empty {
             ui.add_space(10.);
             ui.spacing_mut().item_spacing.y = 7.;

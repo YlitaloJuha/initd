@@ -20,6 +20,8 @@ Back up the closed profile before upgrading. Keep projects outside that folder. 
 
 Before sending, review the project folders, prompt preview, attachments and permissions. Prompts go to the selected CLI. Local sessions, attachment copies, workflow receipts and saved output are unencrypted. Turning off detail retention affects future output. Closing a tab, clearing context and uninstalling keep earlier records.
 
+The `linked` directory records [Git worktree](workspace.md#git-worktrees) ownership. Back it up with the profile. Checkouts live beside their source repositories and need separate backups. Deleting the records leaves the checkouts on disk and prevents initd from managing them.
+
 To remove the local Rust profile without changing your projects:
 
 1. Finish or stop jobs, save edited files and close all embedded browser tabs. On macOS, use **Settings → About → Clear browser data** and wait for confirmation before removing the profile. WebKit stores cookies outside it. Windows WebView2 uses the WebView2 folder inside the profile.

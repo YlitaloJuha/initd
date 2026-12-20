@@ -1,5 +1,6 @@
 pub mod history;
 pub(crate) mod replace;
+pub(crate) mod trees;
 const DOCUMENT_LIMIT: u64 = 2 * 1024 * 1024;
 pub mod patch;
 use crate::{model::normalise, process};

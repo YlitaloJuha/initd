@@ -8,13 +8,14 @@
 
 Flick, the fox on the app icon, waves when you open a new chat. Flick types beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
 
-Each top tab is a session with its own project folders, draft, files and side panel. Manage folders in the **Files** sidebar. Use **+** to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
+Each top tab has its own draft, folder list and side panel. Tabs pointing to the same folder edit the same files. Manage folders in the **Files** sidebar. Use **+** to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 
 Double-click a top tab or right-click it and choose **Rename and color…**. Enter a name, pick a color or **None**, then select **Save changes**. The colored dot replaces the folder icon. Hover over the tab to see the full folder list.
 
-Use **+** in the top bar for a blank session. The arrow beside it offers two shortcuts.
+Use **+** in the top bar for a blank session. The arrow beside it offers these shortcuts.
 
 - **Start session with previous folders** opens a fresh chat with the active tab’s folders.
+- **Git worktrees…** lets you [isolate selected repositories](#git-worktrees) in a new chat.
 - **Start session with label template…** opens saved templates. Select one to fill in the name, color and folders, or choose **+ New template** to begin with the active tab’s folders. Use **−** to remove a folder and **+ Add folders** to browse. **Save template** stores the setup for reuse. **Start session** uses the displayed settings without saving edits to the template.
 
 Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
@@ -77,6 +78,21 @@ Markdown files open in **Formatted** view. Switch to **Edit** for source text. S
 The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
 
 **Clone from GitHub** uses the [GitHub CLI](https://cli.github.com/) after `gh auth login`. Nothing is listed until **Allow scan**. **Recent commits** is the default and uses [GitHub’s recent contribution history](https://docs.github.com/en/graphql/reference/users). **All accessible** includes personal, organisation and collaborator repositories. Results depend on the account’s access. Pages contain up to 50 names and visibility flags. Select a repository and parent folder to request a filtered clone into a new directory.
+
+## Git worktrees
+
+Reusing folders, opening a template or starting a side chat shares the files on disk, even inside a linked checkout. Concurrent agents can overwrite each other’s work. Files warns about overlapping tabs and running chats. Managed workflow worker copies have a separate lifecycle.
+
+1. Open the arrow beside **+** in the top bar and choose **Git worktrees…**. You can also click the mode or overlap warning in Files.
+2. Leave **Share folder** selected for common resources. Choose **Isolate in Git** for each repository that needs separate edits. Select the repository root with a local branch and at least one commit. Non-Git folders stay shared.
+3. Enter an optional branch topic and select **Start new chat**. Each isolated checkout starts at its source’s committed HEAD in a new sibling directory. The branch includes the repository, topic and a unique suffix. Keep the parent directory writable. The original retains all pending changes. Folder order determines the terminal’s starting directory.
+4. Save and commit in the isolated checkout. Choose **Review commits** to see the patch and pending files. Stop agents and external writers, close project terminals and save both checkouts. **Fast-forward source to reviewed commit** updates one repository at a time. Review again if either tip changes.
+
+If histories diverge, start with a clean isolated checkout. In its terminal, run `git merge <source-branch>` using the target shown in the dialog. Resolve conflicts, stage the resolutions and commit, or run `git merge --abort` there. Review again before updating the source. No automatic push occurs. Git worktrees share refs and history. They do not restrict access to other files.
+
+**Recovery and removal.** Restarting restores saved paths. If creation stopped before a tab was saved, check **Git worktrees… → Open in new chat** for each completed checkout. If verification fails, inspect `git worktree list` in the source and preserve both folders. Check the original branches and paths before retrying. An interrupted creation may require manual Git repair. Never force removal to clear a warning.
+
+After integration, close the isolated tabs, remove template references, stop external writers and review again from another tab. **Remove clean checkout · keep branch** requires a verified checkout with all commits integrated. Move untracked and ignored files to safety first. Saved conversations keep their previous paths. Closing a tab alone keeps its checkout.
 
 ## Multi-repo projects
 

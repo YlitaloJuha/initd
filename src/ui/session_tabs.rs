@@ -60,6 +60,7 @@ impl App {
         let mut new = None;
         let mut edit = None;
         let mut templates = false;
+        let mut trees = false;
         egui::TopBottomPanel::top("session tabs")
             .exact_height(36.)
             .frame(Frame::new())
@@ -77,9 +78,11 @@ impl App {
                     } else {
                         6.
                     });
-                    let branch = self
-                        .current_branch()
-                        .map(|name| (name, chrome::short(name, 19)));
+                    let overlap = self.concurrent_folders();
+                    let branch = self.current_branch().map(|name| {
+                        let short = chrome::short(name, 19);
+                        (name, if overlap { format!("⚠ {short}") } else { short })
+                    });
                     // Keep the new-tab button and a draggable gap available
                     // even when the session tabs overflow.
                     let branch_width = branch
@@ -277,6 +280,10 @@ impl App {
                             new = Some(true);
                             ui.close();
                         }
+                        if ui.button("Git worktrees…").clicked() {
+                            trees = true;
+                            ui.close();
+                        }
                         if ui.button("Start session with label template…").clicked() {
                             templates = true;
                             ui.close();
@@ -293,7 +300,11 @@ impl App {
                                 false,
                                 FontId::monospace(11.5),
                             )
-                            .on_hover_text(format!("{name}\nCopy branch name"))
+                            .on_hover_text(if overlap {
+                                format!("{name}\nConcurrent agents can overwrite shared files. Choose Git worktrees from New session options.\nCopy branch name")
+                            } else {
+                                format!("{name}\nCopy branch name")
+                            })
                             .clicked()
                             {
                                 ctx.copy_text(name.to_owned());
@@ -304,6 +315,8 @@ impl App {
             });
         if let Some(i) = edit {
             self.open_label_editor(i);
+        } else if trees {
+            self.open_trees();
         } else if templates {
             self.open_templates();
         } else if let Some(same) = new {

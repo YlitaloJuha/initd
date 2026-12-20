@@ -614,3 +614,54 @@ fn template_strip_scrolls_and_reveals_saved_selection() -> Result<()> {
     assert_eq!(label_pos(&out, "+ New template"), pinned);
     Ok(())
 }
+
+#[test]
+fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() -> Result<()> {
+    let (dir, profile, source) = workspace::trees::tests::fixture()?;
+    let shared = project(dir.path(), "notes")?;
+    let (store, desk) = Store::open(profile.clone())?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let ctx = Context::default();
+    configure(&ctx);
+    let size = [1100, 800];
+    app.add_folders(vec![source.clone(), shared.clone()], &ctx);
+    app.desk.session_mut().draft.text = "Private draft".into();
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    click(&mut app, &ctx, size, label_pos(&out, "Shared · Worktrees…"));
+    render(&mut app, &ctx, size, 0.5);
+    let out = render(&mut app, &ctx, size, 0.6);
+    // The non-Git row also has a disabled isolation button.
+    let first = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Isolate in Git" => {
+                Some(t.pos + egui::vec2(6., 6.))
+            }
+            _ => None,
+        })
+        .context("Missing repository choice")?;
+    click(&mut app, &ctx, size, first);
+    render(&mut app, &ctx, size, 1.);
+    let out = render(&mut app, &ctx, size, 1.1);
+    click(&mut app, &ctx, size, label_pos(&out, "Start new chat"));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.trees.busy {
+        ensure!(Instant::now() < deadline, "Git creation timed out");
+        thread::sleep(Duration::from_millis(20));
+        app.messages(&ctx);
+    }
+    let linked = workspace::trees::list(&profile)?[0].path.clone();
+    assert_eq!(app.desk.session().folders, [linked.clone(), shared.clone()]);
+    assert!(app.desk.session().draft.text.is_empty());
+    fs::write(linked.join("file"), "pending")?;
+    drop(app);
+    let (_store, desk) = Store::open(profile)?;
+    assert_eq!(desk.session().folders, [linked.clone(), shared]);
+    assert_eq!(desk.sessions[0].draft.text, "Private draft");
+    assert_eq!(fs::read(source.join("file"))?, b"base\n");
+    assert_eq!(fs::read(linked.join("file"))?, b"pending");
+    Ok(())
+}

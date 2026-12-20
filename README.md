@@ -31,7 +31,8 @@
 
 ## Keep related work together
 
-- **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repos in a tab and save the group as a template. Each tab keeps its own files, chat and terminal.
+- **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repos in a tab and save the group as a template. Each tab has its own chat and terminal. Tabs that reuse a folder edit the same files.
+- **[Isolate parallel edits.](docs/manual/workspace.md#git-worktrees)** Choose Git worktrees for a new chat. Give each repository a separate branch and checkout or keep sharing its folder. Review commits before updating the source.
 - **[Choose who leads.](docs/manual/workflows.md#local-workflows)** Either agent can delegate work to the other. In Council, a fresh reviewer checks each revision and sends concerns back to the lead.
 
 ## Where initd fits
