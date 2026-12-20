@@ -24,6 +24,8 @@
 <!-- /downloads -->
 
 <p align="center">
+  <a href="#feature-overview">Feature overview</a> ·
+  <a href="#claude-and-codex-in-the-same-chat">See a chat</a> ·
   <a href="docs/manual/getting-started.md">Get started</a> ·
   <a href="docs/manual/building.md#installers">Build from source</a> ·
   <a href="docs/manual/README.md">Explore the manual</a>
@@ -37,37 +39,45 @@ I wanted to see the whole project, from the frontend and API to the changes in e
 
 Sometimes I just want to fix a typo and get on with my day. That’s why I built initd.
 
-## Two AI models. One workspace.
+## Claude and Codex in the same chat
 
-Bring Claude Code and Codex into the same session. Ask one to propose a plan and the other to challenge its assumptions. Give them separate tasks, let them delegate work and have one review the other’s changes.
+You want to offer free shipping on orders of €50 or more. Claude suggests calculating the fee once in the API. Codex spots a question that changes the design. Does a €55 order still qualify after a €10 coupon?
 
-Claude proposes a shipping rule. Codex spots a coupon edge case. You decide how it should work, then ask Claude to implement and test it.
+You decide the discount comes first. Claude updates the cart and checkout, then tests both sides of the cutoff.
 
-![Example initd chat with a user, Claude and Codex deciding when free shipping applies. Provider icons identify each reply.](website/assets/collaboration.png)
+![Example initd chat showing Claude’s API proposal, Codex’s coupon question and the user’s decision to apply discounts first.](website/assets/collaboration.png)
 
-Use **Ask Codex** or **Ask Claude** on a reply to put it in a draft for the other provider. You can edit it before sending. For a managed handoff, open **Paperclip → Local workflow** and [choose a lead and reviewer](docs/manual/workflows.md#local-workflows).
+Each reply carries the provider’s icon. **Ask Codex** or **Ask Claude** copies a reply into a draft for the other model. You choose what to share and when to send it.
 
-## Keep related work together
+## Feature overview
 
-- **[Find Git projects.](docs/manual/workspace.md#find-git-projects)** From **+**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repository into a folder you choose and add it to the session. You can also paste an HTTPS clone URL or find repositories on disk.
-- **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repositories in one tab. Save the folder list, name and color as a reusable template.
-- **[Isolate parallel edits.](docs/manual/workspace.md#git-worktrees)** Tabs sharing a folder edit the same files. Turn on **Use worktree** for each repository that needs its own branch and checkout. Review commits before updating the source.
-- **[See what changed.](docs/manual/workspace.md#files-and-repositories)** Browse files, inspect Git history and review diffs alongside the conversation. Open a terminal when you need one.
+### Editing and Git
 
-## What else can I do?
-
-| Feature | Where to find it |
+| Feature | What you can do |
 | --- | --- |
-| [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Open the **model menu**, choose a specific model and select **Macro**. Write instructions once and enable them for this session. **Preview prompt** shows what will be sent. |
-| [Scheduled prompts](docs/manual/chat.md#automations) | Write a draft, click the **clock on the left** and choose **New**. Click the time button to choose days, folders and **Use worktree** for each repository that needs isolation. Choose **Start paused** to save it for later. Manage runs under **Saved**. |
-| [FreeHand](docs/manual/workflows.md#freehand) | Toggle **FreeHand** in the model menu for a separate conversation with shorter instructions and a different tool set. The badge marks replies sent in this mode. |
-| [SkillOpt and Sleep](docs/manual/workflows.md#skillopt-and-sleep) | Both start off in **Settings → Learning**. Enable SkillOpt to manage project rules. Enable Sleep to propose changes from selected chats, then review the evidence before accepting them. |
-| [Microsoft MarkItDown](docs/manual/chat.md#sending-and-reviewing) | Choose **Paperclip → Attach documents…**, then **MarkItDown** beside **Preview prompt** to convert Word, Excel, PowerPoint, PDF, CSV or HTML files to Markdown locally. |
-| [Queues and background agents](docs/manual/chat.md#background-agents) | Queue a follow-up with **Ctrl+Enter** or **⌘Enter**. Open **Agents** to see running tasks and requests for approval. |
-| [Usage](docs/manual/chat.md#usage) | Open the **chart on the left** to review token usage and estimated costs. |
-| [Terminal and browser](docs/manual/workspace.md#side-panel) | Open the side panel with **Ctrl+Shift+B** or **⌘Shift+B** to run commands or check a local site alongside your code. |
+| [Native editor](docs/manual/workspace.md#a-fast-text-editor-even-on-its-own) | Edit local files and preview Markdown offline. No AI account required. |
+| [Multi-repo sessions](docs/manual/workspace.md#multi-repo-projects) | Open the frontend, API and docs in one tab. Save the folders, tab name and color as a template. |
+| [Git project finder](docs/manual/workspace.md#find-git-projects) | From **+ → Find Git projects**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repo, paste an HTTPS URL or find a local checkout. |
+| [Git worktrees](docs/manual/workspace.md#git-worktrees) | Tabs sharing a folder edit the same files. Turn on **Use worktree** per repository for a separate branch and checkout. Review commits before integrating them. |
+| [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits and changed lines alongside the conversation. |
+| [Terminal and browser](docs/manual/workspace.md#side-panel) | Bring a failed command into a draft or annotate a screenshot of a local site. Open the side panel with **⌘Shift+B** or **Ctrl+Shift+B**. |
 
-For a weekday automation, try “At the start of my day, summarize yesterday’s commits in web and api and flag any changes that disagree.” The schedule keeps the text, model, macro and permissions you chose. Leave initd open. Busy or paused sessions and missed times are skipped.
+### AI collaboration and automation
+
+| Feature | Where to start |
+| --- | --- |
+| [Delegation and review](docs/manual/workflows.md#local-workflows) | Open **Paperclip → Local workflow**. Ask Claude and Codex to compare plans, split tasks or review each other’s changes. |
+| [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Choose a specific model, then **Macro**. Save reusable instructions and enable them for the current session. |
+| [Prompt preview](docs/manual/workflows.md#skillopt-and-sleep) | Open **Preview prompt** and select **Your macro**, **Learned rules** or **Shared skill** to see what each adds to your message. |
+| [Automations](docs/manual/chat.md#automations) | Write a draft, then open the **clock → New**. Choose a local time, days, folders and optional worktrees. Pause or resume runs under **Saved**. |
+| [Queues and background agents](docs/manual/chat.md#background-agents) | Queue a follow-up with **⌘Enter** or **Ctrl+Enter**. Open **Agents** to check progress and answer approval requests. |
+| [FreeHand](docs/manual/workflows.md#freehand) | Use the model menu to switch to a separate conversation with shorter instructions and a different tool set. A badge identifies FreeHand replies. |
+| [SkillOpt](docs/manual/workflows.md#skillopt-and-sleep) | Under **Settings → Learning**, review instructions for one model or a shared skill for the project. |
+| [Sleep](docs/manual/workflows.md#skillopt-and-sleep) | With SkillOpt enabled, choose **Configure Sleep** to request rule suggestions from selected chats. Review the evidence before accepting changes. Both features default to off. |
+| [Microsoft MarkItDown](docs/manual/chat.md#sending-and-reviewing) | Choose **Paperclip → Attach documents…**, then **MarkItDown** to convert Word, Excel, PowerPoint, PDF, CSV or HTML files to Markdown locally. |
+| [Usage](docs/manual/chat.md#usage) | Open the **chart on the left** to review token usage and estimated costs. |
+
+Try a weekday automation at 09:00 with the prompt “Review yesterday’s commits in the web and API repositories. Flag any changes that disagree.” The schedule keeps the prompt, model, macro and permissions you chose. Leave initd open. Busy or paused sessions and missed times are skipped.
 
 FreeHand and SkillOpt adapt ideas from Microsoft. [See the credits and upstream projects](docs/manual/credits.md).
 
