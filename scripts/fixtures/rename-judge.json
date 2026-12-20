@@ -1,8 +1,0 @@
-{
-  "summary": "The TypeScript function declared in src/cart.ts, imported and called across src; the Swift lineTotal in the Mac app is another function.",
-  "exceptions": [
-    { "place": 2, "verdict": "different", "reason": "A separate Swift function in the Mac app" },
-    { "place": 3, "verdict": "different", "reason": "Sample compiler output about the Swift function" },
-    { "place": 4, "verdict": "unsure", "reason": "Text in sample error output, not code" }
-  ]
-}

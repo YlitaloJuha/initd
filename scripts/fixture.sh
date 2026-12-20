@@ -4,7 +4,7 @@
 #                that also holds two colleagues' branches
 #   scripts/fixture.sh <dir>     (the folder is replaced if it exists)
 #   scripts/fixture.sh <dir> merge   (or INITD_FIXTURE=merge): the same, plus a branch, fix/cart-tax, that conflicts
-#                with the current one in src/cart.ts, ready for `-open mergestart:fix/cart-tax` (the usual uncommitted
+#                with the current one in src/cart.ts, ready to merge (the usual uncommitted
 #                edit to src/cart.ts is left out, so git can merge)
 set -e
 [ -n "$1" ] || { echo "usage: scripts/fixture.sh <dir> [merge]"; exit 2; }
@@ -13,15 +13,7 @@ variant=${2:-$INITD_FIXTURE}
 case "$ws" in /|"$HOME"|"$HOME/") echo "refusing to use $ws"; exit 2 ;; esac
 rm -rf "$ws"; mkdir -p "$ws"; ws=$(cd "$ws" && pwd)
 
-# --- pull requests ----------------------------------------------------------------------------------------
-# What `-prFixture YES` shows instead of asking GitHub: a `gh api graphql` answer for the user "tess". Copied before
-# any `cd`, while a relative path to this script still resolves.
-cp "${0:a:h}/fixture-prs.json" "$ws/prs.json"
-# The Pull Requests tool window's other fixtures: the merged and closed lists, one pull request in full as
-# `gh pr view --json` prints it (example-demo-12.json), and a recorded answer for ✦ Write with Claude (draft.json).
-cp -R "${0:a:h}/fixtures/pull-requests" "$ws/pull-requests"
-# The bar chart Claude reads in the image-read stream, taken from that recording, so the file it names exists.
-chart=$(grep -o '"data":"[^"]*"' "${0:a:h}/fixtures/stream/image-read.jsonl" | head -1 | cut -d'"' -f4)
+chart="${0:a:h}/fixtures/chart.png"
 
 as() { # as <name> <git arguments…>: commit as that person, at a fixed moment so runs are identical
   local who=$1; shift
@@ -61,8 +53,7 @@ print(f"seeded {args.orders} orders for {args.customer} in {args.region} (dry ru
 EOF
 # Like a real server it keeps running until stopped, so a running script can be pictured; the hour bounds a stray one.
 print '#!/bin/sh\n# Start the local server.\necho "Serving on http://localhost:8000"\nexec sleep 3600' > scripts/serve.sh; chmod +x scripts/serve.sh
-# A check that fails the way real tools do, naming real files at real lines: the Run window's links, the Problems
-# tool window and the editor's error marks are tried on it (`-open "run:scripts/check.sh"`).
+# Simulate failed checks with real file and line references.
 cat > scripts/check.sh <<'EOF'
 #!/bin/sh
 # Type-check, lint and test the shop, as CI prints it.
@@ -185,7 +176,7 @@ See [the release skill](../.claude/skills/release/SKILL.md) or [a page that is n
 EOF
 print "# demo\n\nA small shop back end.\n\n- Test: \`make test\`\n- Run: \`make dev\`\n- Totals are rounded per line, never per order." > CLAUDE.md
 print -n "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" | base64 -d > docs/diagram.png
-[ -n "$chart" ] && print -n "$chart" | base64 -d > docs/chart.png
+cp "$chart" docs/chart.png
 # A picture big enough to see in the reader: a system icon as PNG (left out if this Mac lacks it).
 sips -s format png -Z 512 /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericFolderIcon.icns --out docs/folder.png >/dev/null 2>&1 || true
 mkdir -p data; print "order,customer,region,total" > data/orders.csv

@@ -1,3 +1,0 @@
-{
-  "replacement": "export async function loadOrders(region: string): Promise<Order[]> {\n  const res = await fetch(`${BASE}/orders?region=${region}`);\n  if (!res.ok) throw new Error(`Couldn't load orders: ${res.status}`);\n  const rows: Order[] = await res.json();\n  return rows.filter((row) => row.region === region);\n}\n"
-}

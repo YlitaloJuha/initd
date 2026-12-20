@@ -390,7 +390,7 @@ pub(super) fn apply(ctx: &Context, prefs: &Appearance, custom: &[ThemePair]) {
     ctx.set_style_of(egui::Theme::Light, style);
 }
 
-// A single background behind the entire window keeps the Swift gradient
+// A single background behind the entire window keeps the gradient
 // continuous through the tab strip, toolbar, side rails and rounded corners.
 pub(super) fn frame_glow(ctx: &Context, desk: &Desk) {
     let window = ctx.content_rect();

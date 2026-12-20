@@ -6,7 +6,7 @@
 
 ## Build and verify
 
-Windows and macOS build the same Rust and egui app from `src/`. The editor, chat, shortcuts, split panel, annotations and browser tools share one implementation. Small native adapters host the system browser and shell. The default build uses the artwork in `assets/` and needs no Swift sources. The original [Swift editor](../macos-editor.md) remains available as a legacy project with separate data.
+Windows and macOS build the same Rust and egui app from `src/`. The editor, chat, shortcuts, split panel, annotations and browser tools share one implementation. Small native adapters host the system browser and shell. The default build uses the artwork in `assets/`.
 
 On Windows, initd uses OpenGL when the primary display adapter is Parallels so the VM can send drawing work to Metal. Other Windows systems use Direct3D 12. To override detection, set `INITD_RENDERER` to `dx12` or `glow` before launching initd.
 
@@ -113,7 +113,7 @@ Each test starts two agents in a temporary project and asks the parent to recall
 
 ### Preview the editor
 
-For a visual comparison with the Swift editor on macOS, supply a fresh workspace from the repository’s fixture script. This also verifies the real Git diff for `demo/src/cart.ts` and produces a double-resolution `build/demo.png`. Run this from the repository root.
+To preview a multi-repository workspace on macOS, generate a disposable fixture. This also verifies the real Git diff for `demo/src/cart.ts` and produces a double-resolution `build/demo.png`. Run this from the repository root.
 
 ```sh
 mkdir -p build

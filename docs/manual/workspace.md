@@ -29,7 +29,7 @@ To reuse a project, open **Sessions** on the left and right-click a session to c
 
 Open the gear at the bottom right or type `/settings`.
 
-- **Appearance** lets you follow the system, select Light or Dark, pick a theme, adjust the frame glow and reduce motion. The default is **initd blue** in Dark mode. **Mint** uses the former Swift frame colors. Create a theme using your own light glow, dark glow and accent. Copy and import theme JSON to share it.
+- **Appearance** lets you follow the system, select Light or Dark, pick a theme, adjust the frame glow and reduce motion. The default is **initd blue** in Dark mode. Create a theme using your own light glow, dark glow and accent. Copy and import theme JSON to share it.
 - **Interface scale** enlarges or shrinks everything from 80% to 150%, on top of the display's own scaling. Use **Ctrl +** and **Ctrl −** (**⌘** on macOS), or **Ctrl 0** for 100%. The smallest window grows with the scale so layouts keep their room.
 - **Scroll speed** sets how far the mouse wheel and trackpad move everything in initd, from 25% to 300% of the system speed. Ctrl or ⌘ with the wheel still zooms at its usual speed.
 - **Typography and layout** starts with 15 px chat, 13 px [JetBrains Mono](../../assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. Both stacks can be hidden. Restore defaults keeps your custom themes.

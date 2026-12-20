@@ -2271,8 +2271,7 @@ fn previews() -> Result<()> {
         &mut app.notice,
     );
     draw(&mut app, "attachment", [1100, 720])?;
-    // The exact same demo and window dimensions as scripts/shot.sh, when
-    // the existing fixture is supplied. This is read-only and test-only.
+    // Render the optional multi-repository fixture without modifying it.
     if let Some(path) = std::env::var_os("INITD_PREVIEW_FIXTURE") {
         let fixture = PathBuf::from(path);
         let dirs = model::folders(&[fixture.join("demo"), fixture.join("plc-line")])?;

@@ -1,6 +1,5 @@
 #!/bin/sh
 # Build the shared Rust desktop app.
-# For the legacy AppKit editor, run zsh scripts/build-swift-legacy.sh.
 set -eu
 cd "$(dirname "$0")/.."
 

@@ -34,4 +34,4 @@ Review the MIT license, acknowledgements and third-party terms.
 
 ## Technical references
 
-[Provider compatibility](../provider-compatibility.md) · [Release and recovery](../release.md) · [Verification checklist](../../CHECKLIST.md) · [Legacy Swift editor](../macos-editor.md)
+[Provider compatibility](../provider-compatibility.md) · [Release and recovery](../release.md) · [Verification checklist](../../CHECKLIST.md)

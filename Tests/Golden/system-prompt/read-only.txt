@@ -1,2 +1,0 @@
-# Read-only branch
-The user is viewing origin/chore/ci-cache read-only; it belongs to Aiko. Inspect it with git commands that take a ref (git log, git show, git diff main...origin/chore/ci-cache). Don't check it out, change files, commit or push: initd blocks edits in this conversation.

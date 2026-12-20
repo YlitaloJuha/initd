@@ -1,4 +1,0 @@
-{
-  "title": "Document seeding and add a guide for working on the shop",
-  "body": "The README now shows how to seed sample orders for one region, and `docs/guide.md` walks a newcomer through the architecture, the seed script and the totals.\n\n- Adds `CLAUDE.md` with the test and run commands\n- Adds sample orders in `data/orders.csv` for trying the reader on a long file"
-}
