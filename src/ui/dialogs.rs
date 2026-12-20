@@ -30,12 +30,17 @@ impl App {
             Dialog::Remove(_) => "Remove automation?",
         };
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new(("dialog", name)))
+        let id = egui::Id::new(("dialog", name));
+        let mut area = egui::Modal::default_area(id);
+        if matches!(dialog, Dialog::Schedule | Dialog::Remove(_)) {
+            area = area.anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(46., -36.));
+        }
+        let modal = egui::Modal::new(id).area(area)
             .frame(Frame::popup(ctx.style().as_ref()).inner_margin(16))
             .show(ctx, |ui| {
                 let wide = matches!(dialog, Dialog::Stats | Dialog::Commit);
                 let usage = dialog == Dialog::Stats;
-                ui.set_width((ctx.content_rect().width() - 80.).min(if usage {
+                ui.set_width((ctx.content_rect().width() - 80.).min(if dialog == Dialog::Schedule { 474. } else if usage {
                     1080.
                 } else if wide {
                     875.
@@ -69,6 +74,11 @@ impl App {
                         ui.selectable_value(&mut self.dialog, Dialog::Setup, "Providers");
                         ui.selectable_value(&mut self.dialog, Dialog::About, "About");
                     }
+                    if dialog == Dialog::Schedule {
+                        ui.add_space(12.);
+                        ui.selectable_value(&mut self.schedule.saved, false, "New");
+                        ui.selectable_value(&mut self.schedule.saved, true, format!("Saved ({})", self.desk.schedules.len()));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let running = matches!(dialog, Dialog::Connect(p) if self.setup.connections[p as usize].running());
                         let finding = dialog == Dialog::SessionTemplates && self.session_editor.finding();
@@ -82,7 +92,7 @@ impl App {
                 } else {
                     ScrollArea::vertical()
                         .max_height(if dialog == Dialog::PromptPreview { room + 4. } else { room - 80. })
-                        .id_salt((name, std::mem::discriminant(&dialog)))
+                        .id_salt((name, std::mem::discriminant(&dialog), dialog == Dialog::Schedule && self.schedule.saved))
                         .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                 }
             });
@@ -544,8 +554,12 @@ impl App {
     }
 
     fn schedules(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label("Runs locally while initd is open. Busy or paused sessions and missed times are skipped.");
-        ui.label(label("Schedule the current draft with its selected provider, model and permissions. Times use this computer’s local clock."));
+        ui.label(label("Runs on this computer while initd is open. Busy or paused sessions and missed times are skipped."));
+        if self.schedule.saved {
+            self.saved_automations(ui, ctx);
+            return;
+        }
+        ui.label("Schedule the current chat draft with its model and permissions.");
         let s = &self.desk.sessions[self.desk.active];
         let mut order = self.desk.chat_order(s);
         for profile in &mut order.profiles {
@@ -565,6 +579,7 @@ impl App {
                 ui.label(&s.draft.text);
             }
             ui.horizontal_wrapped(|ui| {
+                ui.label("Local time");
                 ui.selectable_value(&mut self.schedule.weekdays, false, "Daily");
                 ui.selectable_value(&mut self.schedule.weekdays, true, "Weekdays");
                 ui.add(
@@ -626,40 +641,51 @@ impl App {
                 });
             }
         });
+        if change {
+            self.schedule.saved = true;
+            self.changed(ctx);
+        }
+    }
+
+    fn saved_automations(&mut self, ui: &mut Ui, ctx: &Context) {
+        if self.desk.schedules.is_empty() {
+            ui.label("No saved automations. Write a prompt in chat, then choose New.");
+        }
+        let mut change = false;
         for (i, a) in self.desk.schedules.iter_mut().enumerate() {
-            ui.separator();
-            ui.horizontal(|ui| {
-                change |= ui
-                    .checkbox(
-                        &mut a.enabled,
-                        format!(
-                            "{} {:02}:{:02} · {}",
-                            if a.weekdays { "Weekdays" } else { "Daily" },
-                            a.hour,
-                            a.minute,
-                            a.task.order.route.name()
-                        ),
-                    )
-                    .changed();
-                if ui.small_button("Remove").clicked() {
-                    self.dialog = Dialog::Remove(i);
-                }
+            ui.push_id(i, |ui| {
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let name = format!(
+                        "{} {:02}:{:02} · {}",
+                        if a.weekdays { "Weekdays" } else { "Daily" },
+                        a.hour,
+                        a.minute,
+                        a.task.order.route.name()
+                    );
+                    change |= preferences::setting_switch(ui, &mut a.enabled, &name).changed();
+                    if let Some(target) = self.desk.sessions.iter().find(|s| s.id == a.session) {
+                        ui.label(label(format!(
+                            "{}  ·  {}",
+                            target.name(),
+                            target
+                                .folders
+                                .iter()
+                                .map(|p| file_name(p))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )));
+                    }
+                    ui.label(label(a.task.order.describe()));
+                    ui.label(&a.task.draft.text);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label(&a.status));
+                        if ui.small_button("Remove").clicked() {
+                            self.dialog = Dialog::Remove(i);
+                        }
+                    });
+                })
             });
-            if let Some(target) = self.desk.sessions.iter().find(|s| s.id == a.session) {
-                ui.label(label(format!(
-                    "{}  ·  {}",
-                    target.name(),
-                    target
-                        .folders
-                        .iter()
-                        .map(|p| file_name(p))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )));
-            }
-            ui.label(label(a.task.order.describe()));
-            ui.label(&a.task.draft.text);
-            ui.label(label(&a.status));
         }
         if change {
             self.changed(ctx);

@@ -759,3 +759,76 @@ fn flick_uses_spare_space_after_a_reply_and_yields_to_work() -> Result<()> {
     awake(&render(&mut app, &ctx, size, 0.4));
     Ok(())
 }
+
+pub(super) fn collaboration(app: &mut App, root: &Path) {
+    app.sidebar = false;
+    for setup in &mut app.setup.info {
+        setup.exe = root.join("preview-cli");
+        setup.signed_in = true;
+    }
+    let s = app.desk.session_mut();
+    s.title = "Shipping".into();
+    s.folders = vec![root.join("web"), root.join("api")];
+    s.order.route = Route::Single(Provider::Claude);
+    for (provider, question, answer) in [
+        (
+            Provider::Claude,
+            "Can we offer free shipping from €50 in both the cart and checkout?",
+            "Yes. I’d calculate shipping once in the **API** and have both screens show the fee it returns.",
+        ),
+        (
+            Provider::Codex,
+            "Claude suggests one API rule for free shipping from €50. What could go wrong?",
+            "A €55 cart with a €10 coupon drops to **€45**. Should we check the threshold before or after discounts?",
+        ),
+        (
+            Provider::Claude,
+            "After discounts. Update both screens and test the coupon case Codex flagged.",
+            "Both screens now use the discounted subtotal. **€49.99** still incurs shipping, **€50.00** ships free, and the €45 cart pays shipping. All three tests pass.",
+        ),
+    ] {
+        let mut ask = prompt(question, provider);
+        let mut reply = Entry::output(provider.name(), answer);
+        ask.freehand = provider == Provider::Codex;
+        reply.freehand = ask.freehand;
+        s.history.extend([ask, reply]);
+    }
+}
+
+#[test]
+fn saved_replies_show_their_provider_and_original_freehand_mode() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    collaboration(&mut app, dir.path());
+    render(&mut app, &ctx, [820, 900], 0.);
+    let out = render(&mut app, &ctx, [820, 900], 0.3);
+    let tag = label_pos(&out, "FreeHand mode");
+    assert_eq!(
+        out.shapes
+            .iter()
+            .filter(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="FreeHand mode"))
+            .count(),
+        1
+    );
+    for (mark, expected) in [("Claude mark", 2), ("OpenAI mark", 1)] {
+        let texture = ctx
+            .data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(mark)))
+            .unwrap();
+        let marks: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m)
+                    if m.texture_id == texture.id() && m.calc_bounds().left() < 120. =>
+                {
+                    Some(m.calc_bounds().center())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.len(), expected, "{mark}");
+        if expected == 1 {
+            assert!((marks[0].y - tag.y).abs() < 3.);
+        }
+    }
+    Ok(())
+}

@@ -72,6 +72,11 @@ pub struct Live {
     pub requests: VecDeque<crate::provider::interaction::Request>,
     pub finished: bool,
 }
+impl Live {
+    pub(crate) fn freehand(&self) -> bool {
+        self.meter.freehand
+    }
+}
 pub struct Job {
     started: Instant,
     pub route: Route,

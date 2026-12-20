@@ -206,6 +206,7 @@ struct Explorer {
 }
 #[derive(Default)]
 struct ScheduleForm {
+    saved: bool,
     hour: u32,
     minute: u32,
     weekdays: bool,

@@ -860,6 +860,30 @@ fn time_beside(ui: &mut Ui, entry: &Entry, copy: egui::Rect) -> bool {
     true
 }
 
+fn reply_author(ui: &mut Ui, author: &str, ink: Color32, freehand: bool) {
+    let name = author.split('·').next().unwrap_or_default().trim();
+    if let Some(p) = BOTH.into_iter().find(|p| p.name() == name) {
+        let (icon, tint) = Icon::route(Route::Single(p));
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(20., 20.), egui::Sense::hover());
+        icon.draw(ui.painter(), rect.center(), 20., tint);
+    }
+    ui.label(label(author).family(bold()).size(13.).color(ink));
+    if freehand {
+        Frame::new()
+            .fill(colors().blue.gamma_multiply(0.12))
+            .corner_radius(5)
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    label("FreeHand mode")
+                        .size(11.5)
+                        .family(bold())
+                        .color(colors().blue),
+                );
+            });
+    }
+}
+
 // The duration and step count share the author line. A failed step stays
 // visible even when the answer succeeds on a later retry.
 fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
@@ -871,10 +895,7 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
         } else {
             colors().fg
         };
-        ui.label(label(&entry.author).family(bold()).size(13.).color(ink));
-        if entry.freehand {
-            ui.label(label("FreeHand").color(colors().blue));
-        }
+        reply_author(ui, &entry.author, ink, entry.freehand);
         match &entry.work {
             Some(work) if work.steps.is_empty() => {
                 ui.label(label(model::span(work.secs)));
@@ -1012,7 +1033,7 @@ fn active_turn(
             .inner_margin(egui::Margin::symmetric(6, 0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(label(p.name()).family(bold()).size(13.).color(colors().fg));
+                ui.horizontal(|ui| reply_author(ui, p.name(), colors().fg, live.freehand()));
                 details::summary(ui, &live.summary, action);
                 if !live.answer.is_empty() {
                     ui.push_id("streaming reply", |ui| {

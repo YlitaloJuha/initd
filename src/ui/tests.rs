@@ -1614,7 +1614,7 @@ fn previews() -> Result<()> {
             written.insert(name.to_owned()),
             "Duplicate preview name {name}"
         );
-        let scale = if name == "demo" || name == "stacks-retina" {
+        let scale = if matches!(name, "demo" | "stacks-retina" | "collaboration") {
             2.
         } else {
             1.
@@ -1693,6 +1693,19 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
+    if std::env::var("INITD_SHOTS").as_deref() == Ok("automation") {
+        chat_transcript::collaboration(&mut app, Path::new("Projects"));
+        app.desk.session_mut().draft.text =
+            "Review yesterday’s changes in web and api. Flag any shipping rules that disagree."
+                .into();
+        app.schedule.weekdays = true;
+        app.dialog = Dialog::Schedule;
+        return draw(&mut app, "automation", [970, 690]);
+    }
+    if std::env::var("INITD_SHOTS").as_deref() == Ok("collaboration") {
+        chat_transcript::collaboration(&mut app, dir.path());
+        return draw(&mut app, "collaboration", [790, 710]);
+    }
     #[cfg(any(windows, target_os = "macos"))]
     if let Some(file) = std::env::var_os("INITD_ATTACHMENTS_PREVIEW") {
         let folder = model::normalise(dir.path())?.join("Inventory");
@@ -2507,5 +2520,38 @@ fn autosave_error_is_visible_and_retry_preserves_prior_checkpoint() -> Result<()
     assert!(app.save_now());
     assert_eq!(std::fs::read(previous)?, original);
     assert!(std::fs::read_to_string(index)?.contains("retry me"));
+    Ok(())
+}
+
+#[test]
+fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    chat_transcript::collaboration(&mut app, dir.path());
+    app.desk.session_mut().draft.text = "Review recent changes".into();
+    let size = [790, 570];
+    app.dialog = Dialog::Schedule;
+    let mut time = 0.;
+    let mut press = |app: &mut App, caption: &str| {
+        time += 1.;
+        render(app, &ctx, size, time);
+        let out = render(app, &ctx, size, time + 0.2);
+        let at = label_pos(&out, caption);
+        if caption == "Weekdays" {
+            assert!(label_pos(&out, "Automations").x < 150.);
+        }
+        click(app, &ctx, size, at);
+    };
+    press(&mut app, "Weekdays");
+    press(&mut app, "Schedule draft");
+    assert_eq!(app.desk.schedules.len(), 1);
+    assert!(app.schedule.saved);
+    press(&mut app, "Weekdays 09:00 · Claude");
+    assert!(!app.desk.schedules[0].enabled);
+    press(&mut app, "New");
+    press(&mut app, "Saved (1)");
+    press(&mut app, "Remove");
+    press(&mut app, "Remove automation");
+    assert!(app.desk.schedules.is_empty());
+    assert_eq!(app.desk.session().draft.text, "Review recent changes");
     Ok(())
 }

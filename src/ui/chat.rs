@@ -620,10 +620,6 @@ impl App {
                         self.dialog = Dialog::Stats;
                         ui.close();
                     }
-                    if ui.button("Automations").clicked() {
-                        self.dialog = Dialog::Schedule;
-                        ui.close();
-                    }
                     if ui.button("Commands").clicked() {
                         self.dialog = Dialog::Help;
                         ui.close();

@@ -73,7 +73,9 @@ section.wrap,.section{padding:88px 0;border-top:1px solid var(--line)}
 .workflow .wrap,.faq{display:grid;grid-template-columns:.94fr 1.06fr;gap:7%}
 .workflow p{margin-top:22px}
 .textlink{display:inline-flex;gap:9px;align-items:center;color:var(--fg);margin-top:24px;font-weight:540;border-bottom:1px solid var(--line)}
-.exchange{border-radius:20px;background:var(--bg);border:1px solid var(--line);padding:30px 32px;box-shadow:0 13px 36px -21px var(--shadow);font-size:16px}
+.chat-example{display:block;align-self:center;min-width:0}
+.chat-example img{display:block;width:100%;height:auto;border-radius:16px;border:1px solid var(--line)}
+.exchange{margin-top:24px;border-radius:20px;background:var(--bg);border:1px solid var(--line);padding:30px 32px;box-shadow:0 13px 36px -21px var(--shadow);font-size:16px}
 .exchange dt{display:flex;align-items:center;gap:10px;font-weight:600}
 .exchange dd{margin:11px 0 18px}
 .exchange dd:last-child{margin-bottom:0}
