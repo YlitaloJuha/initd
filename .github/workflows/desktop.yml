@@ -59,6 +59,10 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cargo clippy --locked --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit 1 }
+          # Run the local installer fixture before other tests start PowerShell.
+          $fixture = 'provider::setup::installer::tests::rejects_invalid_downloads_and_executes_only_local_test_scripts'
+          cargo test --locked --lib -- $fixture --exact
+          if ($LASTEXITCODE) { exit 1 }
           cargo test --locked
           if ($LASTEXITCODE) { exit 1 }
           cargo test --locked --lib -- --ignored native_webview_loopback powershell_round_trip

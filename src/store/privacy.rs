@@ -137,6 +137,7 @@ impl PrivateAcl {
                     && (0..u32::from((*expected).AceCount)).any(|i| {
                         let mut ace = null_mut();
                         GetAce(expected, i, &mut ace) != 0
+                            && !ace.is_null()
                             && EqualSid(
                                 owner,
                                 std::ptr::addr_of_mut!(
@@ -155,9 +156,11 @@ impl PrivateAcl {
             for index in 0..u32::from((*actual).AceCount) {
                 let mut a = null_mut();
                 check(GetAce(actual, index, &mut a))?;
+                let a =
+                    std::ptr::NonNull::new(a).context("Missing Windows access control entry")?;
                 // Do not discard deny rules or conditional enterprise policies.
                 ensure!(
-                    (*a.cast::<ACE_HEADER>()).AceType == 0,
+                    (*a.cast::<ACE_HEADER>().as_ptr()).AceType == 0,
                     "Custom profile access policy. Ask your administrator to review this folder."
                 );
                 if !same {
@@ -165,13 +168,19 @@ impl PrivateAcl {
                 }
                 let mut b = null_mut();
                 check(GetAce(expected, index, &mut b))?;
-                let n = (*b.cast::<ACE_HEADER>()).AceSize;
-                if (*a.cast::<ACE_HEADER>()).AceSize != n {
+                let b =
+                    std::ptr::NonNull::new(b).context("Missing Windows access control entry")?;
+                let n = (*b.cast::<ACE_HEADER>().as_ptr()).AceSize;
+                ensure!(
+                    usize::from(n) >= size_of::<ACE_HEADER>(),
+                    "Truncated Windows access control entry"
+                );
+                if (*a.cast::<ACE_HEADER>().as_ptr()).AceSize != n {
                     same = false;
                     continue;
                 }
-                let a = std::slice::from_raw_parts(a.cast::<u8>(), n.into());
-                let b = std::slice::from_raw_parts(b.cast::<u8>(), n.into());
+                let a = std::slice::from_raw_parts(a.cast::<u8>().as_ptr(), n.into());
+                let b = std::slice::from_raw_parts(b.cast::<u8>().as_ptr(), n.into());
                 // Inherited children carry the same grants plus this marker.
                 same = a[1] & !(INHERITED_ACE as u8) == b[1] && a[2..] == b[2..];
             }
