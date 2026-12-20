@@ -1693,13 +1693,37 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
-    if std::env::var("INITD_SHOTS").as_deref() == Ok("automation") {
+    if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
+        app.dialog = Dialog::Learning;
+        return draw(&mut app, "learning", [790, 570]);
+    }
+    if matches!(
+        std::env::var("INITD_SHOTS").as_deref(),
+        Ok("automation" | "saved-automations")
+    ) {
         chat_transcript::collaboration(&mut app, Path::new("Projects"));
         app.desk.session_mut().draft.text =
             "Review yesterday’s changes in web and api. Flag any shipping rules that disagree."
                 .into();
         app.schedule.weekdays = true;
         app.dialog = Dialog::Schedule;
+        if std::env::var("INITD_SHOTS").as_deref() == Ok("saved-automations") {
+            let mut first = schedule_for(app.desk.session(), &Local::now());
+            first.task.draft = app.desk.session().draft.clone();
+            first.weekdays = true;
+            first.hour = 9;
+            first.minute = 0;
+            let mut second = first.clone();
+            second.weekdays = false;
+            second.enabled = false;
+            second.hour = 16;
+            second.task.order.route = Route::Single(Provider::Codex);
+            second.task.draft.text =
+                "Summarize open questions before tomorrow’s release review.".into();
+            app.desk.schedules = vec![first, second];
+            app.schedule.saved = true;
+            return draw(&mut app, "saved-automations", [970, 690]);
+        }
         return draw(&mut app, "automation", [970, 690]);
     }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("collaboration") {
@@ -2552,6 +2576,12 @@ fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
     press(&mut app, "Remove");
     press(&mut app, "Remove automation");
     assert!(app.desk.schedules.is_empty());
+    press(&mut app, "New");
+    press(&mut app, "Start paused");
+    press(&mut app, "Schedule draft");
+    assert!(!app.desk.schedules[0].enabled);
+    press(&mut app, "Weekdays 09:00 · Claude");
+    assert!(app.desk.schedules[0].enabled);
     assert_eq!(app.desk.session().draft.text, "Review recent changes");
     Ok(())
 }

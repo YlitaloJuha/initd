@@ -13,7 +13,7 @@ impl App {
             Dialog::PromptPreview => "Prompt preview",
             Dialog::Palette => "Search everywhere",
             Dialog::Macro(_, _) => "Model macro",
-            Dialog::Setup | Dialog::Appearance | Dialog::About => "Settings",
+            Dialog::Setup | Dialog::Appearance | Dialog::Learning | Dialog::About => "Settings",
             Dialog::Connect(Provider::Claude) => "Set up Claude Code",
             Dialog::Connect(Provider::Codex) => "Set up Codex",
             Dialog::Stats => "Usage",
@@ -68,10 +68,11 @@ impl App {
                         icon.draw(ui.painter(), rect.center(), 20., ink);
                     }
                     ui.label(title(name));
-                    if matches!(dialog, Dialog::Appearance | Dialog::Setup | Dialog::About) {
+                    if matches!(dialog, Dialog::Appearance | Dialog::Setup | Dialog::Learning | Dialog::About) {
                         ui.add_space(12.);
                         ui.selectable_value(&mut self.dialog, Dialog::Appearance, "Appearance");
                         ui.selectable_value(&mut self.dialog, Dialog::Setup, "Providers");
+                        ui.selectable_value(&mut self.dialog, Dialog::Learning, "Learning");
                         ui.selectable_value(&mut self.dialog, Dialog::About, "About");
                     }
                     if dialog == Dialog::Schedule {
@@ -127,6 +128,7 @@ impl App {
             Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
             Dialog::Setup => self.providers(ui, ctx),
             Dialog::Connect(p) => self.connect_dialog(ui, ctx, *p),
+            Dialog::Learning => self.learning_settings(ui, ctx),
             Dialog::Appearance => self.appearance(ui, ctx),
             Dialog::About => about::show(ui),
             Dialog::Stats => self.usage(ui, ctx),
@@ -559,7 +561,7 @@ impl App {
             self.saved_automations(ui, ctx);
             return;
         }
-        ui.label("Schedule the current chat draft with its model and permissions.");
+
         let s = &self.desk.sessions[self.desk.active];
         let mut order = self.desk.chat_order(s);
         for profile in &mut order.profiles {
@@ -568,31 +570,55 @@ impl App {
         let mut change = false;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(title(format!("{}  ·  {}", s.name(), s.order.route.name())));
-            ui.label(label(order.describe()));
-            for d in &s.folders {
-                ui.label(label(d.display().to_string()));
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(title("Chat draft"));
+                ui.label(label(s.name()));
+            });
             if s.draft.text.trim().is_empty() {
-                ui.label("Type a prompt in the composer first.");
+                ui.label(label("Type a prompt in chat first."));
             } else {
                 ui.label(&s.draft.text);
             }
+            ui.separator();
+            ui.label(label(order.describe()));
+            if !s.folders.is_empty() {
+                let paths = s
+                    .folders
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                ui.add(egui::Label::new(label(&paths)).truncate())
+                    .on_hover_text(paths);
+            }
+        });
+        ui.add_space(5.);
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label("Local time");
+                ui.label(title("Schedule"));
                 ui.selectable_value(&mut self.schedule.weekdays, false, "Daily");
                 ui.selectable_value(&mut self.schedule.weekdays, true, "Weekdays");
-                ui.add(
-                    egui::DragValue::new(&mut self.schedule.hour)
-                        .range(0..=23)
-                        .suffix(" h"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.schedule.minute)
-                        .range(0..=59)
-                        .suffix(" min"),
-                );
             });
+            ui.horizontal(|ui| {
+                ui.label("Local time");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.schedule.minute)
+                            .range(0..=59)
+                            .suffix(" min"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.schedule.hour)
+                            .range(0..=23)
+                            .suffix(" h"),
+                    );
+                });
+            });
+            preferences::setting_switch(ui, &mut self.schedule.start_paused, "Start paused");
+        });
+        ui.add_space(5.);
+        ui.vertical_centered(|ui| {
             let task = Pending {
                 order,
                 draft: s.draft.clone(),
@@ -621,11 +647,16 @@ impl App {
                 Prepared::from(&task, s, &self.setup.info)?;
                 Ok(())
             })();
-            if let Err(e) = &valid {
+            if let Err(e) = &valid
+                && !e.to_string().is_empty()
+            {
                 ui.colored_label(colors().warn, e.to_string());
             }
             if ui
-                .add_enabled(valid.is_ok(), primary("Schedule draft"))
+                .add_enabled(
+                    valid.is_ok(),
+                    primary("Schedule draft").min_size(egui::vec2(ui.available_width(), 30.)),
+                )
                 .clicked()
             {
                 change = true;
@@ -635,7 +666,7 @@ impl App {
                     hour: self.schedule.hour,
                     minute: self.schedule.minute,
                     weekdays: self.schedule.weekdays,
-                    enabled: true,
+                    enabled: !self.schedule.start_paused,
                     last_day: None,
                     status: "Scheduled".into(),
                 });
@@ -653,8 +684,16 @@ impl App {
         }
         let mut change = false;
         for (i, a) in self.desk.schedules.iter_mut().enumerate() {
+            if i > 0 {
+                ui.add_space(8.);
+            }
             ui.push_id(i, |ui| {
-                card().show(ui, |ui| {
+                let border = if a.enabled {
+                    colors().blue.gamma_multiply(0.55)
+                } else {
+                    colors().edge
+                };
+                card().stroke(Stroke::new(1_f32, border)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let name = format!(
                         "{} {:02}:{:02} · {}",
@@ -664,9 +703,11 @@ impl App {
                         a.task.order.route.name()
                     );
                     change |= preferences::setting_switch(ui, &mut a.enabled, &name).changed();
+                    ui.separator();
+                    ui.label(&a.task.draft.text);
                     if let Some(target) = self.desk.sessions.iter().find(|s| s.id == a.session) {
                         ui.label(label(format!(
-                            "{}  ·  {}",
+                            "{} · {}",
                             target.name(),
                             target
                                 .folders
@@ -677,12 +718,25 @@ impl App {
                         )));
                     }
                     ui.label(label(a.task.order.describe()));
-                    ui.label(&a.task.draft.text);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(label(&a.status));
-                        if ui.small_button("Remove").clicked() {
-                            self.dialog = Dialog::Remove(i);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(if a.enabled {
+                            label("Active").color(colors().blue).family(bold())
+                        } else {
+                            label("Paused").family(bold())
+                        });
+                        if !a.status.is_empty() && a.status != "Scheduled" {
+                            ui.add_sized(
+                                [(ui.available_width() - 92.).max(40.), 24.],
+                                egui::Label::new(label(&a.status)).truncate(),
+                            )
+                            .on_hover_text(&a.status);
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Remove").clicked() {
+                                self.dialog = Dialog::Remove(i);
+                            }
+                        });
                     });
                 })
             });

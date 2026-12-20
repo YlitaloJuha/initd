@@ -415,7 +415,10 @@ impl App {
                                     30.,
                                     matches!(
                                         self.dialog,
-                                        Dialog::Appearance | Dialog::Setup | Dialog::About
+                                        Dialog::Appearance
+                                            | Dialog::Setup
+                                            | Dialog::Learning
+                                            | Dialog::About
                                     ),
                                     "Settings",
                                 )

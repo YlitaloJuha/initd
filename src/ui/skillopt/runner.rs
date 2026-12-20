@@ -106,6 +106,10 @@ impl App {
         selected: Selection,
         automatic: bool,
     ) -> Result<()> {
+        ensure!(
+            self.desk.skills.allows_sleep(),
+            "Enable SkillOpt and Sleep in Settings first."
+        );
         ensure!(!self.learning.running(), "Sleep is already running.");
         if automatic {
             ensure!(
@@ -263,7 +267,9 @@ impl App {
     }
 
     pub(in crate::ui) fn poll_sleep_at(&mut self, ctx: &Context, now: Instant) {
-        if self.desk.skills.idle.is_none() && !self.learning.running() {
+        if (!self.desk.skills.allows_sleep() || self.desk.skills.idle.is_none())
+            && !self.learning.running()
+        {
             self.learning.activity = now;
             return;
         }

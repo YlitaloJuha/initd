@@ -38,8 +38,8 @@ Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss
 ## Automations
 
 1. Open a session with a working folder. Write a text prompt in the composer and choose a provider, model and restricted permission mode. Schedules exclude attachments, slash commands and unrestricted access.
-2. Click the **clock** at the bottom of the left rail. Under **New**, check the session, folders and draft. Choose **Daily** or **Weekdays**, set the local hour and minute, then click **Schedule draft**.
-3. **Saved** lists schedules across sessions. Use the switch to pause or resume one. **Remove** asks for confirmation.
+2. Click the **clock** at the bottom of the left rail. Under **New**, check the session, folders and draft. Under **Schedule**, choose **Daily** or **Weekdays** and set the local hour and minute. Turn on **Start paused** to save without running. Click **Schedule draft**.
+3. **Saved** lists schedules across sessions. Each entry shows its prompt, session, model and **Active** or **Paused** status. Use the switch to pause or resume one. **Remove** asks for confirmation.
 
 The schedule keeps a copy of the prompt and its settings, including any enabled macro. Editing your chat draft later leaves that copy unchanged. initd must be open at the scheduled time. Busy or paused sessions and missed times are skipped.
 

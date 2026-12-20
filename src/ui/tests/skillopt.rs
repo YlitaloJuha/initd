@@ -10,6 +10,8 @@ const LEARNED: &str = "Test discounts at the exact threshold.";
 const CONSENT: &str = "I allow sharing these selected turns and using my account once";
 
 pub(super) fn example(app: &mut App, root: PathBuf) {
+    app.desk.skills.enabled = true;
+    app.desk.skills.sleep_enabled = true;
     app.desk.macros[1].insert(MODEL.into(), WRITTEN.into());
     let s = app.desk.session_mut();
     s.folders = vec![root];
@@ -514,5 +516,73 @@ case "$(wc -l < "$0.runs" | tr -d ' ')" in
         app.desk.chat_order(app.desk.session()).profiles[0].steering,
         WRITTEN
     );
+    Ok(())
+}
+
+#[test]
+fn learning_settings_require_opt_in_and_keep_existing_rules() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
+    let folders = vec![model::normalise(dir.path())?];
+    let s = app.desk.session_mut();
+    s.folders = folders.clone();
+    s.order.route = Route::Single(Codex);
+    let profile = &mut s.order.profiles[1];
+    profile.model = MODEL.into();
+    profile.steering = WRITTEN.into();
+    profile.project_rules = folders.clone();
+    app.desk.skills.project_mut(&folders).shared.text = SHARED.into();
+    assert_eq!(
+        app.desk.chat_order(app.desk.session()).profiles[1].steering,
+        WRITTEN
+    );
+    app.dialog = Dialog::Appearance;
+    press(&mut app, &ctx, "Learning");
+    press(&mut app, &ctx, "Sleep");
+    assert!(!app.desk.skills.sleep_enabled);
+    press(&mut app, &ctx, "SkillOpt");
+    assert!(app.desk.skills.enabled && !app.desk.skills.allows_sleep());
+    assert_eq!(
+        app.desk.chat_order(app.desk.session()).profiles[1].steering,
+        format!("{WRITTEN}\n\n{SHARED}")
+    );
+    press(&mut app, &ctx, "Sleep");
+    assert!(app.desk.skills.allows_sleep() && app.desk.skills.idle.is_none());
+    press(&mut app, &ctx, "Configure Sleep");
+    assert!(matches!(app.dialog, Dialog::Macro(Codex, _)));
+    assert!(app.desk.skills.last_run.is_none());
+    app.dialog = Dialog::Learning;
+    allow_idle(&mut app);
+    press(&mut app, &ctx, "SkillOpt");
+    assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
+    assert!(app.desk.skills.idle.is_none());
+    let path = app.store.dir.clone();
+    drop(app);
+    let (_store, desk) = Store::open(path)?;
+    assert!(!desk.skills.enabled && !desk.skills.sleep_enabled && desk.skills.idle.is_none());
+    assert_eq!(desk.skills.project(&folders).unwrap().shared.text, SHARED);
+    assert_eq!(
+        desk.chat_order(desk.session()).profiles[1].steering,
+        WRITTEN
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_idle_plan_does_not_authorize_sleep() -> Result<()> {
+    let (_dir, mut app, _ctx) = fixture()?;
+    allow_idle(&mut app);
+    let mut legacy = serde_json::to_value(&app.desk.skills)?;
+    for key in ["enabled", "sleep_enabled"] {
+        legacy.as_object_mut().unwrap().remove(key);
+    }
+    app.desk.skills = serde_json::from_value(legacy)?;
+    assert!(app.save_now());
+    let path = app.store.dir.clone();
+    drop(app);
+    let (store, desk) = Store::open(path)?;
+    let app = App::new(store, desk);
+    assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
+    assert!(app.desk.skills.idle.is_none());
     Ok(())
 }

@@ -132,7 +132,7 @@ fn macro_button(ui: &mut Ui, profile: &model::Profile, folders: &[PathBuf]) -> b
     let active = !profile.steering.is_empty() || profile.includes_project(folders);
     let available = !profile.model.is_empty() && profile.model != "default";
     let hint = if available {
-        "Edit this model’s macro, review project skills or run Sleep"
+        "Edit this model’s macro"
     } else {
         "Choose a model to add a macro"
     };
@@ -1182,7 +1182,7 @@ impl App {
                             );
                             let mut picker = chooser::Picker {
                                 order: &mut s.order,
-                                folders: &s.folders,
+                                folders: if self.desk.skills.enabled { &s.folders } else { &[] },
                                 info: &self.setup.info,
                                 stars: &mut self.desk.favorite_models,
                                 freehand_models: &mut self.desk.freehand_models,

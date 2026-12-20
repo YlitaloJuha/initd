@@ -1,4 +1,4 @@
-//! The existing model macro dialog owns all SkillOpt controls.
+//! Profile opt-ins live in Settings. Rule review and Sleep use the current model and folders.
 mod review;
 mod runner;
 mod sources;
@@ -56,6 +56,74 @@ impl Default for Learning {
 }
 
 impl App {
+    pub(super) fn learning_settings(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.label(label(
+            "These settings apply across sessions on this computer.",
+        ));
+        let mut enabled = self.desk.skills.enabled;
+        let mut sleep = self.desk.skills.allows_sleep();
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            preferences::setting_switch(ui, &mut enabled, "SkillOpt");
+            ui.label(label("Review model rules and a shared project skill. Choose which models use approved rules in their macros."));
+            ui.separator();
+            if !enabled { sleep = false; }
+            ui.add_enabled_ui(enabled, |ui| {
+                preferences::setting_switch(ui, &mut sleep, "Sleep");
+            });
+            ui.label(label("Requires SkillOpt. Ask a model to suggest rules from selected chats. Runs can incur provider charges and require separate consent."));
+        });
+        if (enabled, sleep) != (self.desk.skills.enabled, self.desk.skills.sleep_enabled) {
+            self.desk.skills.enabled = enabled;
+            self.desk.skills.sleep_enabled = sleep;
+            if !sleep {
+                self.learning.stop();
+                self.desk.skills.idle = None;
+                self.learning.editor = Editor::default();
+            }
+            self.learning.unsaved_disable = !self.save_now();
+            ctx.request_repaint();
+        }
+        if self.learning.unsaved_disable {
+            ui.colored_label(
+                colors().warn,
+                "Settings could not be saved. Previous settings may return after restart.",
+            );
+            if ui.button("Retry saving").clicked() {
+                self.save_now();
+            }
+        }
+        ui.label(label("Turning these off keeps saved rules, handwritten macros and existing queued or scheduled prompts. Turning Sleep off also cancels idle runs."));
+        if !enabled {
+            return;
+        }
+        let session = self.desk.session();
+        let p = session.order.route.provider();
+        let model = &session.order.profiles[p as usize].model;
+        if sleep && let Some(idle) = &self.desk.skills.idle {
+            ui.label(format!(
+                "Idle Sleep on · {} · {}",
+                idle.provider.name(),
+                idle.model
+            ));
+        }
+        if model.is_empty() || model == "default" || session.folders.is_empty() {
+            ui.label("Choose a folder and a specific model in chat to manage project rules.");
+            return;
+        }
+        ui.label(title(format!("{} · {model}", p.name())));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Project rules").clicked() {
+                self.open_macro(p);
+                self.learning.editor.page = Page::Review;
+            }
+            if sleep && ui.button("Configure Sleep").clicked() {
+                self.open_macro(p);
+                self.learning.editor.page = Page::Sleep;
+            }
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn example_tab(&mut self, sleep: bool) {
         self.learning.editor.page = if sleep { Page::Sleep } else { Page::Review };
@@ -143,10 +211,18 @@ impl App {
             .project(folders)
             .is_some_and(|pr| pr.pending(p, id));
         let page = &mut self.learning.editor.page;
+        if !self.desk.skills.enabled || (*page == Page::Sleep && !self.desk.skills.allows_sleep()) {
+            *page = Page::Instructions;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(title(format!("{}  ·  {id}", p.name())));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.selectable_value(page, Page::Sleep, "Sleep");
+                if !self.desk.skills.enabled {
+                    return;
+                }
+                if self.desk.skills.allows_sleep() {
+                    ui.selectable_value(page, Page::Sleep, "Sleep");
+                }
                 ui.selectable_value(
                     page,
                     Page::Review,
@@ -182,9 +258,7 @@ impl App {
 
     fn instructions(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
         ui.label("Your instructions");
-        ui.label(label(
-            "Saved for this model on this computer. Sleep cannot edit these words.",
-        ));
+        ui.label(label("Saved for this model on this computer."));
         ui.add(
             TextEdit::multiline(&mut self.macro_form.text)
                 .id_salt(("macro", p, id))
@@ -202,16 +276,14 @@ impl App {
             "Use for this model in this session",
         );
         let s = self.desk.session();
-        if !s.folders.is_empty() {
+        if self.desk.skills.enabled && !s.folders.is_empty() {
             ui.add_enabled_ui(self.macro_form.enabled, |ui| {
                 ui.checkbox(
                     &mut self.learning.editor.include_project,
                     "Include approved model rules and the shared project skill",
                 );
             });
-            ui.label(label(
-                "Use Sleep to propose changes. Review and approve them under Project rules.",
-            ));
+            ui.label(label("Review approved changes under Project rules."));
         }
         ui.label(label("New chats and model changes start off. Commands skip macros. Queues and schedules keep their original text."));
         ui.horizontal_wrapped(|ui| {

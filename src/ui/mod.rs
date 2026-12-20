@@ -100,6 +100,7 @@ enum Dialog {
     Macro(Provider, String),
     PromptPreview,
     Appearance,
+    Learning,
     About,
     Stack,
     Setup,
@@ -206,6 +207,7 @@ struct Explorer {
 }
 #[derive(Default)]
 struct ScheduleForm {
+    start_paused: bool,
     saved: bool,
     hour: u32,
     minute: u32,
@@ -262,6 +264,11 @@ pub struct App {
 }
 impl App {
     pub fn new(store: Store, mut desk: Desk) -> Self {
+        // An older profile can have idle consent without the new opt-in switches.
+        if !desk.skills.allows_sleep() {
+            desk.skills.sleep_enabled = false;
+            desk.skills.idle = None;
+        }
         desk.show_session(desk.active);
         desk.appearance.chat_size = desk.appearance.chat_size.clamp(11, 24);
         desk.appearance.code_size = desk.appearance.code_size.clamp(10, 22);

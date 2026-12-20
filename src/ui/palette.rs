@@ -60,6 +60,10 @@ impl App {
             ("Provider updates", Target::Window(Dialog::Updates)),
             ("Providers", Target::Window(Dialog::Setup)),
             (
+                "Settings · Learning, SkillOpt and Sleep",
+                Target::Window(Dialog::Learning),
+            ),
+            (
                 "Settings · Appearance, fonts and chat stacks",
                 Target::Window(Dialog::Appearance),
             ),

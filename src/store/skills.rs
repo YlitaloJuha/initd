@@ -21,6 +21,10 @@ impl Plan {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Skills {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub sleep_enabled: bool,
     projects: Vec<Project>,
     pub idle: Option<Plan>,
     pub last_run: Option<i64>,
@@ -115,6 +119,10 @@ impl Project {
 }
 
 impl Skills {
+    pub fn allows_sleep(&self) -> bool {
+        self.enabled && self.sleep_enabled
+    }
+
     pub fn project(&self, folders: &[PathBuf]) -> Option<&Project> {
         if folders.is_empty() {
             return None;
@@ -138,6 +146,9 @@ impl Skills {
     }
 
     pub fn compose(&self, folders: &[PathBuf], p: Provider, id: &str, written: &str) -> String {
+        if !self.enabled {
+            return written.to_owned();
+        }
         let Some(project) = self.project(folders) else {
             return written.to_owned();
         };
