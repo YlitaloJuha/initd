@@ -213,3 +213,38 @@ fn white_button_text_keeps_contrast_on_saturated_custom_accents() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn worktree_completion_does_not_restore_the_previous_tabs_composer() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1240, 800];
+    app.add_folders(vec![model::normalise(dir.path())?], &ctx);
+    render(&mut app, &ctx, size, 0.);
+    app.focus_prompt = true;
+    render(&mut app, &ctx, size, 0.1);
+    let previous = ctx
+        .memory(|m| m.focused())
+        .context("missing composer focus")?;
+    app.open_trees();
+    app.dialog_return_focus = Some(previous);
+    render(&mut app, &ctx, size, 0.2);
+    ctx.memory_mut(|m| m.surrender_focus(previous));
+    app.tx
+        .send(Message::Trees(Ok(trees::Outcome::Created(
+            app.desk.session().folders.clone(),
+        ))))
+        .unwrap();
+    for time in [0.3, 0.4] {
+        let tree = render(&mut app, &ctx, size, time)
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(
+            tree.nodes.iter().any(|(id, _)| *id == tree.focus),
+            "missing accessibility focus {:?}",
+            tree.focus
+        );
+    }
+    Ok(())
+}

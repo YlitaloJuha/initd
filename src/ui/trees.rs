@@ -97,6 +97,9 @@ impl App {
         self.trees = manager;
         match result {
             Ok(Outcome::Created(paths)) => {
+                // The old tab’s composer is absent from the new accessibility tree.
+                // Let activate focus the new composer instead of restoring the old ID.
+                self.dialog_return_focus = None;
                 self.desk.new_session(false);
                 self.desk.session_mut().folders = paths;
                 self.activate(ctx, self.desk.active);
@@ -276,6 +279,10 @@ impl App {
                     .show(ui, |ui| {
                         ui.monospace(&r.summary);
                     });
+                if let Some(reason) = r.blocked {
+                    ui.label(reason);
+                    continue;
+                }
                 if !r.forward && !r.merged {
                     ui.label("Histories diverged. Merge the source branch in the isolated checkout, resolve and commit there, then review again. Use git merge --abort to cancel.");
                     continue;
@@ -297,6 +304,11 @@ impl App {
                     }
                     Ok(()) => {
                         if ui.button(label).clicked() {
+                            // Persist closed tabs before removing the directory they used.
+                            if remove && !self.save_now() {
+                                self.trees.message.clone_from(&self.notice);
+                                return;
+                            }
                             self.tree_job(ctx, move |profile| {
                                 t.finish(&profile, &r, remove)?;
                                 Ok(Outcome::Done(if remove {

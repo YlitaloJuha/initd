@@ -23,6 +23,7 @@ pub(crate) struct Review {
     tip: String,
     pub summary: String,
     pub merged: bool,
+    pub blocked: Option<&'static str>,
     pub forward: bool,
 }
 
@@ -111,7 +112,12 @@ fn clean(p: &Path, remove: bool) -> Result<()> {
             ]
         )?
         .is_empty(),
-        "Keep this checkout until tracked, untracked and ignored changes are saved or moved out of {}",
+        "Save or move pending files{} before continuing in {}",
+        if remove {
+            " (including ignored files)"
+        } else {
+            ""
+        },
         p.display()
     );
     ensure!(
@@ -267,9 +273,37 @@ impl Tree {
                 &tip,
             ],
         )?;
-        let status = git(&self.path, &["status", "--short", "--untracked-files=all"])?;
+        let merged = ancestor == tip;
+        let status = git(
+            &self.path,
+            &[
+                "status",
+                "--short",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+                if merged {
+                    "--ignored=matching"
+                } else {
+                    "--ignored=no"
+                },
+            ],
+        )?;
+        let blocked = if admin(&self.path)?.join("MERGE_HEAD").try_exists()? {
+            Some(
+                "Merge in progress. Resolve conflicts, stage and commit in the isolated checkout, or run git merge --abort there. Then review again.",
+            )
+        } else if merged && !status.is_empty() {
+            Some(
+                "Commits integrated. Save or move pending files, including ignored files marked !!, before removal. Then review again.",
+            )
+        } else if !status.is_empty() {
+            Some("Commit or move pending changes in the isolated checkout, then review again.")
+        } else {
+            None
+        };
         Ok(Review {
-            merged: ancestor == tip,
+            merged,
+            blocked,
             forward: ancestor == base && tip != base,
             summary: format!(
                 "{} → {}\n{commits}\n{}\n\nPending in worktree\n{}",
@@ -358,6 +392,9 @@ pub(crate) mod tests {
         let r = t.review()?;
         for file in ["cache", "untracked", "file"] {
             fs::write(t.path.join(file), "keep")?;
+            let pending = t.review()?;
+            assert!(pending.blocked.is_some());
+            assert!(pending.summary.contains(file));
             assert!(t.finish(&p, &r, true).is_err());
             assert_eq!(fs::read(t.path.join(file))?, b"keep");
             fs::remove_file(t.path.join(file))?;
@@ -413,6 +450,11 @@ pub(crate) mod tests {
         assert!(!r.forward && !r.merged);
         assert!(a.finish(&p, &r, false).is_err());
         assert!(run(&a.path, &["merge", "trunk"]).is_err());
+        assert!(
+            a.review()?
+                .blocked
+                .is_some_and(|s| s.contains("merge --abort"))
+        );
         assert!(a.finish(&p, &r, true).is_err());
         run(&a.path, &["merge", "--abort"])?;
         assert!(run(&a.path, &["merge", "trunk"]).is_err());
