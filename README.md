@@ -97,8 +97,6 @@ Use your existing supported Claude Code or Codex account, connect both, or use t
 
 ## Roadmap
 
-If initd gains traction, here’s what I’d like to explore.
-
 - **More providers.** Bring Google Gemini and other models into the same workspace.
 - **Unified AI billing.** Offer optional paid access to all supported models through initd, with one bill and no separate provider subscriptions or API keys to manage. The editor would remain free and open source.
 - **Debugging tools.** Set breakpoints, inspect variables and step through code.
