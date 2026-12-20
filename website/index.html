@@ -26,7 +26,7 @@
 <div class="wrap">
 <p class="eyebrow">initd <span></span> Mac and Windows</p>
 <h1>Work in multiple repositories at once.</h1>
-<p class="lead">initd is a lightweight, native code and text editor. Bring your own models through Claude Code and Codex. Let the agents split tasks and review each other’s changes.</p>
+<p class="lead">A lightweight (text)editor for developers who want to see what’s going on. Bring Claude Code and Codex together to compare plans, split tasks and review each other’s changes.</p>
 <p class="terms"><strong>Free and <a href="assets/LICENSE.txt">MIT licensed</a>. No initd account or subscription required.</strong><br>
 AI is optional. Third-party AI subscriptions and usage fees are separate. <a href="#privacy">Privacy</a></p>
 <!-- downloads -->
@@ -40,6 +40,11 @@ AI is optional. Third-party AI subscriptions and usage fees are separate. <a hre
 <figure class="preview"><button type="button" class="shot" aria-label="Enlarge editor screenshot"><img data-editor src="assets/initd-dark.png" width="2480" height="1520" alt="Example Rust code and a review in initd"></button></figure>
 <div class="switch" role="group" aria-label="Page and editor appearance"><button data-mode="dark">Dark mode</button><button data-mode="light">Light mode</button></div>
 </div></section>
+<section class="wrap row" id="why">
+<h2>Why I built initd</h2>
+<div><p>Tired of sluggish editors and IDEs, even on cutting-edge hardware? Ever watched an AI desktop app work on your code and wondered which files it was changing, or why?</p>
+<p>I wanted to see the whole project, compare two models’ advice and review their changes without having to be a command-line wizard. Sometimes I just want to fix a typo and get on with my day.</p></div>
+</section>
 <section class="wrap" id="editor">
 <div class="project">
 <div><span class="label">Multi-repo projects</span><h2>Group repositories by task.</h2><p>Open related repositories in a single tab. Save the group as a template. Chats that reuse a folder edit the same files. For parallel changes, choose a separate Git worktree for each repository you want to isolate and review commits before updating the original.</p>
@@ -76,13 +81,21 @@ AI is optional. Third-party AI subscriptions and usage fees are separate. <a hre
 <details><summary>Can I replace my IDE?</summary><p>For editing, Git, terminal work and AI-assisted reviews, try initd. Keep your IDE for integrated debugging. The editor handles UTF-8 text files up to 2 MiB.</p></details>
 </div></section>
 <section class="wrap row" id="privacy" aria-labelledby="privacy-title">
-<h2 id="privacy-title">Privacy</h2>
+<h2 id="privacy-title">Privacy first.<br>Zero initd telemetry.</h2>
 <div>
-<p>initd saves drafts, chat history and attachments on your device without encrypting them.</p>
+<p>You can edit offline without an account. initd collects no usage analytics. It saves drafts, chat history and attachments on your device without encrypting them.</p>
 <p>When you use AI, your installed tools may send prompts, code and attachments to their providers. Joint workflows can share content with both providers. Review permissions and attachments before sending.</p>
-<p>Browsing, GitHub access and update checks also use the network. Sharing a browser tab with an agent is off by default.</p>
+<p>Local Git operations work offline. Remote Git operations, GitHub integration, browsing and provider update checks use the network. Installed AI tools can contact their providers when checking sign-in status and available models. Sharing a browser tab with an agent is off by default.</p>
 </div>
 </section>
+<section class="wrap" id="roadmap">
+<span class="label">Roadmap</span><h2>What would you like to see next?</h2>
+<p>If initd gains traction, I’ll use <a href="https://github.com/YlitaloJuha/initd/issues">your feedback</a> to decide what to build first. Here are three ideas I’d like to explore.</p>
+<div class="columns">
+<div><h3>More providers</h3><p>Bring Google Gemini and other models into the same workspace.</p></div>
+<div><h3>One AI bill</h3><p>Optional paid access to all supported models through initd, without separate provider subscriptions or API keys. The editor would stay free and open source.</p></div>
+<div><h3>Debugging tools</h3><p>Set breakpoints, inspect variables and step through your code.</p></div>
+</div></section>
 <section id="run"><div class="wrap">
 <span class="label">Setup</span><h2>Get started with initd.</h2>
 <div class="columns">

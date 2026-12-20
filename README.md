@@ -6,13 +6,13 @@
 </p>
 
 <p align="center">
-  <strong>A lightweight, native code and text editor for working in multiple repositories at once.</strong><br>
-  Bring your own models through Claude Code and Codex.<br>
+  <strong>A lightweight (text)editor for developers who want to see what’s going on.</strong><br>
+  Work across repositories with Claude Code and Codex.<br>
   Let the agents split tasks, delegate work and review each other’s changes.
 </p>
 
 <p align="center">
-  <strong>Free and <a href="LICENSE">MIT licensed</a>. No initd account or subscription required.</strong><br>
+  <strong>Free and <a href="LICENSE">MIT licensed</a>. Zero initd telemetry. No initd account or subscription required.</strong><br>
   AI is optional. Third-party AI subscriptions and usage fees are separate.
 </p>
 
@@ -29,18 +29,51 @@
   <a href="docs/manual/README.md">Explore the manual</a>
 </p>
 
+## Why I built initd
+
+Tired of editors and IDEs that feel sluggish even on cutting-edge hardware? Ever watched an AI desktop app work on your code and wondered which files it was changing, or why?
+
+I wanted to see the whole project, from the frontend and API to the changes in each repository. I wanted to ask two models to compare plans before either one started writing code. And I wanted to do all that without having to be a command-line wizard.
+
+Sometimes I just want to fix a typo and get on with my day. That’s why I built initd.
+
+## Two AI models. One workspace.
+
+Bring Claude Code and Codex into the same session. Ask one to propose a plan and the other to challenge its assumptions. Give them separate tasks, let them delegate work and have one review the other’s changes.
+
+For example, ask Claude Code to design a checkout API and Codex to look for failure cases. Once you agree on the design, split the frontend and backend work. Review the changes in both repositories before you decide what to keep.
+
+[Explore agent collaboration and reviews](docs/manual/workflows.md#local-workflows)
+
 ## Keep related work together
 
-- **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repos in a tab and save the group as a template. Each tab has its own chat and terminal. Tabs that reuse a folder edit the same files.
-- **[Isolate parallel edits.](docs/manual/workspace.md#git-worktrees)** Choose Git worktrees for a new chat. Give each repository a separate branch and checkout or keep sharing its folder. Review commits before updating the source.
-- **[Choose who leads.](docs/manual/workflows.md#local-workflows)** Either agent can delegate work to the other. In Council, a fresh reviewer checks each revision and sends concerns back to the lead.
+- **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repositories in one tab. Save the folder list, name and color as a reusable template.
+- **[Isolate parallel edits.](docs/manual/workspace.md#git-worktrees)** Tabs sharing a folder edit the same files. Turn on **Use worktree** for each repository that needs its own branch and checkout. Review commits before updating the source.
+- **[See what changed.](docs/manual/workspace.md#files-and-repositories)** Browse files, inspect Git history and review diffs alongside the conversation. Open a terminal when you need one.
 
-## Where initd fits
+## Privacy first. Zero initd telemetry.
 
-[Zed](https://zed.dev/docs/ai/parallel-agents) supports multiple folders and parallel agent threads. [T3 Code](https://t3.codes/) and [Conductor](https://conductor.build/) coordinate coding agents. initd focuses on bringing Claude Code and Codex together on the same task across repositories.
+initd collects no usage analytics. You can edit files offline without an account or an AI provider. Drafts, chat history and attachments are stored locally without encryption.
 
-## Privacy
+Local Git operations work offline. Remote Git operations, GitHub integration, browsing and provider update checks use the network. initd also checks installed AI tools for sign-in status and available models. Those tools can contact their providers.
 
-initd saves drafts, chat history and attachments on your device without encrypting them. When you use AI, your installed tools may send prompts, code and attachments to their providers. Workflows using both agents can share content with both providers. Browsing, GitHub access and update checks also use the network.
+When you use AI, your installed tools may send prompts, code and attachments to their providers. Joint workflows can share content with both providers. Review permissions and attachments before sending.
 
-[Data storage and removal](docs/manual/data.md) · [Credits](docs/manual/credits.md)
+[Data storage and removal](docs/manual/data.md)
+
+## Bring your own AI
+
+Use your existing supported Claude Code or Codex account, connect both, or use the native Rust editor on its own. Provider pricing and usage limits apply. initd adds no markup.
+
+## Roadmap
+
+If initd gains traction, here’s what I’d like to explore.
+
+- **More providers.** Bring Google Gemini and other models into the same workspace.
+- **Unified AI billing.** Offer optional paid access to all supported models through initd, with one bill and no separate provider subscriptions or API keys to manage. The editor would remain free and open source.
+- **Debugging tools.** Set breakpoints, inspect variables and step through code.
+- **Development guided by feedback.** Prioritize the problems you encounter in real projects.
+
+These are ideas for future development. [Tell me what you need](https://github.com/YlitaloJuha/initd/issues) or star the repository if you find initd useful.
+
+[Credits](docs/manual/credits.md)
