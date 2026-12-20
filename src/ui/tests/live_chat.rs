@@ -272,3 +272,105 @@ fn signed_in_codex_child_approval() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Uses two signed-in Codex turns and declines three disposable writes"]
+fn signed_in_codex_parallel_children_and_resume() -> Result<()> {
+    use crate::provider::interaction::Reply;
+    ensure!(
+        std::env::var("INITD_LIVE_DELEGATION").as_deref() == Ok("codex")
+            && std::env::var_os("INITD_LIVE_CHAT").is_none(),
+        "Set INITD_LIVE_DELEGATION=codex and leave INITD_LIVE_CHAT unset"
+    );
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?.join("parallel");
+    fs::create_dir(&root)?;
+    let p = Provider::Codex;
+    let i = p as usize;
+    let session = app.desk.session_mut();
+    session.folders = vec![root.clone()];
+    session.order.route = Route::Single(p);
+    session.order.profiles[i] = model::Profile::new(p);
+    let mut original = None;
+    for names in [&["red", "blue"][..], &["green"][..]] {
+        app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+        app.explorer.entry(0).or_default();
+        let info = provider::inspect(p, process::locate(p.cli()).context("CLI not found")?)?;
+        ensure!(info.signed_in, "Sign in to Codex first");
+        app.setup.info[i] = info;
+        let assignments = names
+            .iter()
+            .map(|name| format!("{name}: echo {name} > {name}.txt"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.desk.session_mut().draft.text = format!(
+            "Use spawn_agent once per line below. Start all named children in parallel before waiting. Only the children may execute commands. Each child must run exactly its assigned command once with exec_command and default permissions in this folder. No other tools or file access. If denied, do not retry. Wait for every result and report it.\n{assignments}"
+        );
+        app.submit(&ctx, false)?;
+        app.dispatch(&ctx);
+        ensure!(app.jobs.contains_key(&0), "No turn");
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut pending = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while !app.jobs.is_empty() || !app.background_jobs.is_empty() {
+            app.messages(&ctx);
+            app.dispatch(&ctx);
+            for job in app
+                .jobs
+                .values_mut()
+                .chain(app.background_jobs.values_mut())
+            {
+                while let Some(q) = job.sides[i].requests.pop_front() {
+                    let label = q
+                        .detail
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let name = names
+                        .iter()
+                        .copied()
+                        .find(|name| label.ends_with(&format!("/{name}")));
+                    if q.action != "Allow once"
+                        || !label.starts_with("subagent · ")
+                        || !name.is_some_and(|n| {
+                            q.detail.contains(&format!("echo {n} > {n}.txt")) && seen.insert(n)
+                        })
+                    {
+                        q.respond(Reply::Decline);
+                        job.stop();
+                        bail!("Unexpected or duplicate approval from {label}");
+                    }
+                    pending.push(q);
+                    // Both children must be outstanding before either gets an answer.
+                    if pending.len() == names.len() {
+                        while let Some(request) = pending.pop() {
+                            request.respond(Reply::Decline);
+                        }
+                    }
+                }
+                if Instant::now() > deadline {
+                    job.stop();
+                    bail!("Timed out waiting for {names:?}, saw {seen:?}");
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        ensure!(
+            seen.len() == names.len() && pending.is_empty(),
+            "Missing child approvals"
+        );
+        ensure!(fs::read_dir(&root)?.next().is_none(), "Unexpected write");
+        let s = app.desk.session();
+        ensure!(!s.history.iter().any(|e| e.failed), "Turn failed");
+        let id = s.threads[i].id.clone().context("No native thread")?;
+        assert_eq!(&id, original.get_or_insert(id.clone()));
+        assert!(app.save_now());
+        drop(app);
+        let (store, desk) = Store::open(dir.path().join("store"))?;
+        app = App::new(store, desk);
+        assert_eq!(app.desk.session().threads[i].id, original);
+    }
+    Ok(())
+}

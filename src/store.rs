@@ -607,6 +607,8 @@ impl Drop for Store {
 #[derive(Default)]
 struct IndexWriter {
     #[cfg(all(test, target_os = "macos"))]
+    after_backup: bool,
+    #[cfg(all(test, target_os = "macos"))]
     gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     #[cfg(target_os = "macos")]
     published_index: Option<File>,
@@ -629,14 +631,22 @@ impl IndexWriter {
         File::open(path)
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    fn wait_at_gate(&mut self) -> Result<()> {
+        if let Some((ready, wait)) = self.gate.take() {
+            ready.send(())?;
+            wait.recv_timeout(std::time::Duration::from_secs(10))?;
+        }
+        Ok(())
+    }
+
     fn publish(&mut self, dir: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         write(tmp.as_file_mut())?;
         tmp.as_file().sync_all()?;
         #[cfg(all(test, target_os = "macos"))]
-        if let Some((ready, wait)) = self.gate.take() {
-            ready.send(())?;
-            wait.recv_timeout(std::time::Duration::from_secs(10))?;
+        if !self.after_backup {
+            self.wait_at_gate()?;
         }
         let current = dir.join("sessions.json");
         // Log writes only append beyond the last published cursor. Keeping the
@@ -652,6 +662,8 @@ impl IndexWriter {
         }
         #[cfg(target_os = "macos")]
         {
+            #[cfg(test)]
+            self.wait_at_gate()?;
             self.published_index = Some(tmp.persist(current)?);
         }
         #[cfg(not(target_os = "macos"))]
@@ -828,34 +840,94 @@ mod tests {
     fn autosave_exit_before_publication_preserves_last_durable_draft() -> Result<()> {
         const CHILD: &str = "INITD_TEST_EXIT_DURING_AUTOSAVE";
         if let Some(base) = std::env::var_os(CHILD) {
+            let profile_stage = std::env::var("INITD_TEST_STAGE")?;
             let profile = PathBuf::from(base).join("profile");
             fs::create_dir(&profile)?;
             let (mut store, mut desk) = Store::open(profile)?;
             desk.session_mut().draft.text = "acknowledged".into();
             store.save(&mut desk)?;
+            store.writer.after_backup = profile_stage == "after";
             let (entered, _resume) = store.hold_publication();
             desk.session_mut().draft.text = "publishing".into();
             assert!(store.start_autosave(&desk)?);
             entered.recv_timeout(std::time::Duration::from_secs(5))?;
             std::process::exit(78);
         }
-        let base = tempfile::tempdir()?;
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "store::tests::autosave_exit_before_publication_preserves_last_durable_draft",
-            ])
-            .env(CHILD, base.path())
-            .status()?;
-        assert_eq!(status.code(), Some(78));
+        for stage in ["before", "after"] {
+            let base = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "store::tests::autosave_exit_before_publication_preserves_last_durable_draft",
+                ])
+                .env(CHILD, base.path())
+                .env("INITD_TEST_STAGE", stage)
+                .status()?;
+            assert_eq!(status.code(), Some(78));
+            let profile = base.path().join("profile");
+            let (mut store, mut desk) = Store::open(profile.clone())?;
+            assert_eq!(desk.session().draft.text, "acknowledged");
+            desk.session_mut().draft.text = "resumed".into();
+            assert!(store.start_autosave(&desk)?);
+            drop(store);
+            let (_, desk) = Store::open(profile)?;
+            assert_eq!(desk.session().draft.text, "resumed");
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires INITD_TEST_VOLUME pointing to an empty disposable 96 MiB disk image"]
+    fn autosave_disk_full_preserves_both_indexes_and_retries() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        const MIB: u64 = 1 << 20;
+        let volume = PathBuf::from(std::env::var("INITD_TEST_VOLUME")?).canonicalize()?;
+        assert_ne!(
+            volume.metadata()?.dev(),
+            volume.parent().unwrap().metadata()?.dev()
+        );
+        assert!(fs2::total_space(&volume)? <= 128 * MIB);
+        assert!(fs2::available_space(&volume)? >= 80 * MIB);
+        let base = tempfile::tempdir_in(&volume)?;
         let profile = base.path().join("profile");
+        fs::create_dir(&profile)?;
         let (mut store, mut desk) = Store::open(profile.clone())?;
-        assert_eq!(desk.session().draft.text, "acknowledged");
-        desk.session_mut().draft.text = "resumed".into();
+        desk.session_mut().note("retained", false);
+        store.save(&mut desk)?;
+        let old = "a".repeat(4 * MIB as usize);
+        desk.session_mut().draft.text = old;
+        store.save(&mut desk)?;
+        let indexes = || -> std::io::Result<_> {
+            Ok((
+                fs::read(profile.join("sessions.json"))?,
+                fs::read(profile.join("sessions.previous.json"))?,
+            ))
+        };
+        let before = indexes()?;
+        let filler = base.path().join("fill");
+        let size = fs2::available_space(&volume)? - 2 * MIB;
+        fs::write(&filler, vec![1; size as usize])?;
+        // Fail first while writing the new index, then copying the old one.
+        for draft in ["b".repeat(5 * MIB as usize), "retry".into()] {
+            desk.session_mut().draft.text = draft;
+            assert!(store.start_autosave(&desk)?);
+            let error = store.finish_autosave().unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+                Some(std::io::ErrorKind::StorageFull),
+                "{error:#}"
+            );
+            assert!(indexes()? == before);
+        }
+        fs::remove_file(filler)?;
+        assert!(fs2::available_space(&volume)? > 8 * MIB);
         assert!(store.start_autosave(&desk)?);
+        store.finish_autosave()?;
         drop(store);
         let (_, desk) = Store::open(profile)?;
-        assert_eq!(desk.session().draft.text, "resumed");
+        assert_eq!(desk.session().draft.text, "retry");
+        assert_eq!(desk.session().history.len(), 1);
         Ok(())
     }
 

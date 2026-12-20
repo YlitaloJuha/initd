@@ -2408,6 +2408,43 @@ fn due_autosave_and_close_publish_once() -> Result<()> {
         previous
     );
     assert!(std::fs::read_to_string(app.store.dir.join("sessions.json"))?.contains("after"));
+    let profile = app.store.dir.clone();
+    drop(app);
+    assert_eq!(
+        std::fs::read(profile.join("sessions.previous.json"))?,
+        previous
+    );
+    assert_eq!(Store::open(profile)?.1.session().draft.text, "after");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn dispatch_leaves_queue_intact_until_autosave_finishes() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    assert!(app.save_now());
+    let (entered, resume) = app.store.hold_publication();
+    assert!(app.store.start_autosave(&app.desk)?);
+    entered.recv_timeout(Duration::from_secs(5))?;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    let mut order = s.order.clone();
+    order.clear = true;
+    s.push(model::Pending {
+        order,
+        draft: model::Draft {
+            text: "/clear".into(),
+            ..Default::default()
+        },
+    })?;
+    app.dispatch(&ctx);
+    assert_eq!(app.desk.session().queue.len(), 1);
+    assert!(app.store.autosave_busy());
+    resume.send(())?;
+    app.store.finish_autosave()?;
+    app.dispatch(&ctx);
+    assert!(app.desk.session().queue.is_empty());
+    assert!(!app.desk.session().interrupted);
     Ok(())
 }
 

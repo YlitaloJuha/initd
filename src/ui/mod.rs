@@ -1078,6 +1078,14 @@ impl App {
             if self.workflows.get(&i).is_some_and(workflows::Board::active) {
                 continue;
             }
+            // Keep servicing the UI and existing jobs while the previous
+            // snapshot is syncing. Leave the queue intact until dispatch
+            // can take its own durable checkpoint.
+            #[cfg(target_os = "macos")]
+            if self.store.autosave_busy() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                continue;
+            }
             if first.order.clear {
                 if let Some(clear) = s.take_turn() {
                     s.clear_context(&clear.order);
@@ -1264,6 +1272,11 @@ impl App {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Dialog::Closing;
+        } else if closing {
+            // The final snapshot is durable. Freeze edits through Drop so
+            // another save cannot rotate the recovery copy away.
+            self.ready_to_close = true;
+            return;
         }
         let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
         self.frame(ctx);
@@ -1359,6 +1372,9 @@ impl eframe::App for App {
 impl Drop for App {
     fn drop(&mut self) {
         self.learning.stop();
+        if self.ready_to_close {
+            return;
+        }
         #[cfg(target_os = "macos")]
         let _ = self.store.finish_autosave();
         let _ = self.store.save(&mut self.desk);

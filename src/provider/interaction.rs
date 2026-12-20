@@ -244,6 +244,7 @@ impl Requests {
     }
 
     pub fn withdraw_matching(&mut self, events: &Events, matches: impl Fn(&str, &Value) -> bool) {
+        let waiting = self.pending();
         self.pending.retain(|q| {
             if matches(&q.thread, &q.native) {
                 events.emit(Signal::Withdraw(q.id));
@@ -252,26 +253,34 @@ impl Requests {
                 true
             }
         });
+        if waiting && !self.pending() {
+            self.since = Instant::now();
+        }
     }
 
     pub fn pending(&self) -> bool {
         !self.pending.is_empty()
     }
 
-    // Keep input, provider callbacks and cancellation on the same reader.
-    // A background task can be silent until the user sends its next prompt.
-    pub fn poll(&mut self, pipe: &mut Pipe, events: &Events) -> Result<Option<Value>> {
-        ensure!(!events.stopped(), "Stopped");
+    fn check_timeout(&mut self, now: Instant) -> Result<()> {
         if !self.pending.is_empty() {
-            self.since = Instant::now();
+            self.since = now;
         }
         if let Some(timeout) = self.timeout {
             ensure!(
-                self.since.elapsed() < timeout,
+                now.duration_since(self.since) < timeout,
                 "No response from the CLI for {} seconds. Check the provider before retrying.",
                 timeout.as_secs()
             );
         }
+        Ok(())
+    }
+
+    // Keep input, provider callbacks and cancellation on the same reader.
+    // A background task can be silent until the user sends its next prompt.
+    pub fn poll(&mut self, pipe: &mut Pipe, events: &Events) -> Result<Option<Value>> {
+        ensure!(!events.stopped(), "Stopped");
+        self.check_timeout(Instant::now())?;
         let mut i = 0;
         while i < self.pending.len() {
             let reply = match self.pending[i].reply.try_recv() {
@@ -326,6 +335,41 @@ mod tests {
         assert!(free.answers().is_none());
         free.other = " somewhere ".into();
         assert_eq!(free.answers().unwrap(), ["somewhere"]);
+    }
+
+    #[test]
+    fn silence_deadlines_exclude_tools_and_pending_approvals() -> Result<()> {
+        let mut requests = Requests::default();
+        let start = requests.since;
+        requests.check_timeout(start + Duration::from_secs(59))?;
+        assert!(
+            requests
+                .check_timeout(start + Duration::from_secs(60))
+                .is_err()
+        );
+        requests.waiting_for_model(false);
+        requests.check_timeout(start + Duration::from_secs(3600))?;
+        requests.waiting_for_model(true);
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        requests.ask(
+            &events,
+            ("child", &json!(1)),
+            "Approval".into(),
+            "Allow once",
+            vec![],
+            |_| Value::Null,
+        )?;
+        requests.check_timeout(start + Duration::from_secs(3600))?;
+        requests.withdraw(&events, "child", None);
+        let resumed = requests.since;
+        requests.check_timeout(resumed + Duration::from_secs(599))?;
+        assert!(
+            requests
+                .check_timeout(resumed + Duration::from_secs(600))
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

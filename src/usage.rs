@@ -137,9 +137,9 @@ impl Window {
     }
     /// Share of the window already elapsed, between 0 and 1.
     pub fn elapsed(&self, now: i64) -> Option<f64> {
-        let length = self.minutes.filter(|m| *m > 0)? * 60;
-        let left = self.reset? - now;
-        Some(((length - left) as f64 / length as f64).clamp(0., 1.))
+        let length = self.minutes.filter(|m| *m > 0)?.checked_mul(60)?;
+        let left = self.reset?.saturating_sub(now);
+        Some((length.saturating_sub(left) as f64 / length as f64).clamp(0., 1.))
     }
     /// Where even spending would leave the remaining share right now.
     pub fn pace_mark(&self, now: i64) -> Option<f64> {
@@ -157,7 +157,7 @@ impl Window {
         })
     }
     pub fn countdown(&self, now: i64) -> Option<Countdown> {
-        let left = self.reset? - now;
+        let left = self.reset?.saturating_sub(now);
         Some(match left {
             ..=0 => Countdown::Passed,
             1..60 => Countdown::Soon,
@@ -197,8 +197,10 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
         .into_iter()
         .filter_map(|key| {
             let v = &snapshot[key];
-            let used = v["usedPercent"].as_f64()?;
-            let minutes = v["windowDurationMins"].as_i64();
+            let used = v["usedPercent"].as_f64().filter(|n| *n >= 0.)?;
+            let minutes = v["windowDurationMins"]
+                .as_i64()
+                .filter(|m| (1..=i64::MAX / 60).contains(m));
             let window = match minutes {
                 Some(10080) => "Weekly".to_owned(),
                 Some(m) if m % 1440 == 0 => format!("{} days", m / 1440),
@@ -235,7 +237,10 @@ pub fn claude_windows(v: &Value, now: i64) -> Vec<Window> {
         };
         windows.push(Window {
             label,
-            used: v["utilization"].as_f64().map(|n| 100. * n),
+            used: v["utilization"]
+                .as_f64()
+                .map(|n| 100. * n)
+                .filter(|n| n.is_finite() && *n >= 0.),
             state: v["status"].as_str().unwrap_or("").replace('_', " "),
             reset: v["resetsAt"].as_i64(),
             seen: now,
@@ -654,6 +659,34 @@ mod tests {
         // A reading from before the window began never reports negative time.
         assert_eq!(window(0.).elapsed(0), Some(0.));
         assert_eq!(window(0.).elapsed(11 * hour), Some(1.));
+    }
+    #[test]
+    fn extreme_provider_values_do_not_break_quota_clocks() {
+        let limits = codex_windows(
+            &json!({"primary":{"usedPercent":130,"windowDurationMins":i64::MAX},"secondary":{"usedPercent":-1}}),
+            0,
+        );
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].used, Some(130.));
+        assert_eq!(limits[0].minutes, None);
+        for n in [-0.5, f64::MAX] {
+            assert_eq!(
+                claude_windows(&json!({"rateLimitType":"five_hour","utilization":n}), 0)[0].used,
+                None
+            );
+        }
+        let mut saved = Window {
+            minutes: Some(i64::MAX),
+            reset: Some(i64::MIN),
+            ..Default::default()
+        };
+        assert_eq!(saved.elapsed(1), None);
+        saved.minutes = Some(300);
+        assert_eq!(saved.elapsed(1), Some(1.));
+        assert_eq!(saved.countdown(1), Some(Countdown::Passed));
+        saved.reset = Some(i64::MAX);
+        assert_eq!(saved.elapsed(-1), Some(0.));
+        assert_eq!(saved.countdown(-1), Some(Countdown::In(i64::MAX)));
     }
     #[test]
     fn reset_countdown_reads_in_days_hours_or_minutes() {

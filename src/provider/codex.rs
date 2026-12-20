@@ -93,7 +93,7 @@ pub fn skills(info: &Installation, root: &Path) -> Result<Vec<String>> {
     loop {
         let v = pipe.next(deadline, || false)?;
         if let Some(msg) = v["error"]["message"].as_str() {
-            bail!("{msg}")
+            bail!("{}", process::failure_detail(msg))
         }
         match v["id"].as_u64() {
             Some(1) => {
@@ -135,7 +135,7 @@ pub fn limits(exe: &Path) -> Result<Vec<crate::usage::Window>> {
     loop {
         let v = pipe.next(deadline, || false)?;
         if let Some(msg) = v["error"]["message"].as_str() {
-            bail!("{msg}")
+            bail!("{}", process::failure_detail(msg))
         }
         match v["id"].as_u64() {
             Some(1) => {
@@ -375,6 +375,22 @@ pub(super) struct Stream {
     listening: bool,
     failure: Option<String>,
 }
+fn error_detail(error: &Value) -> Option<String> {
+    if let Some(message) = error["message"].as_str().filter(|m| !m.trim().is_empty()) {
+        return Some(process::failure_detail(message));
+    }
+    Some(
+        match error["codexErrorInfo"].as_str()? {
+            "usageLimitExceeded" => "Codex reached a usage limit. Check Usage before retrying.",
+            "sessionBudgetExceeded" => "Codex exhausted the session budget.",
+            "rateLimitExceeded" => "Codex reached a rate limit. Try again later.",
+            "contextWindowExceeded" => "Codex ran out of context. Try /compact or a new session.",
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
 impl Stream {
     fn live_children(&self) -> bool {
         self.children.values().any(|a| !a.settled) || self.terminals.live()
@@ -556,12 +572,10 @@ impl Stream {
                 ensure!(
                     t["status"] == "completed",
                     "{}",
-                    process::failure_detail(
-                        t["error"]["message"]
-                            .as_str()
-                            .or(self.failure.as_deref())
-                            .unwrap_or("Codex stopped before completing the turn")
-                    )
+                    error_detail(&t["error"])
+                        .as_deref()
+                        .or(self.failure.as_deref())
+                        .unwrap_or("Codex stopped before completing the turn")
                 );
                 // Some servers only include the final message in turn.items.
                 for item in t["items"].as_array().into_iter().flatten() {
@@ -589,7 +603,7 @@ impl Stream {
                     events.emit(Signal::Activity("Codex is reconnecting".into()));
                     self.failure = None;
                 } else {
-                    self.failure = p["error"]["message"].as_str().map(process::failure_detail);
+                    self.failure = error_detail(&p["error"]);
                 }
             }
             "model/rerouted" if root => {
@@ -1290,6 +1304,27 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_errors_survive_a_missing_or_blank_message() {
+        for (code, detail) in [
+            ("usageLimitExceeded", "usage limit"),
+            ("sessionBudgetExceeded", "budget"),
+            ("rateLimitExceeded", "rate limit"),
+            ("contextWindowExceeded", "context"),
+        ] {
+            assert!(
+                error_detail(&json!({"message":" ","codexErrorInfo":code}))
+                    .unwrap()
+                    .contains(detail)
+            );
+        }
+        assert!(
+            error_detail(&json!({"message":"Bearer private"}))
+                .unwrap()
+                .contains("hidden")
+        );
+        assert!(error_detail(&json!({"message":3})).is_none());
+    }
     #[test]
     #[ignore = "Uses installed Codex app-server for a no-prompt sandbox handshake"]
     fn installed_workflow_copy_handshake() -> Result<()> {

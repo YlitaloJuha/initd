@@ -281,7 +281,16 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
 
 fn check_result(v: &Value, events: &Events) -> Result<()> {
     let reason = v["terminal_reason"].as_str().unwrap_or_default();
-    match (reason, v["api_error_status"].as_u64()) {
+    let status = match &v["api_error_status"] {
+        Value::Null => None,
+        value => Some(
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .context("Invalid Claude API status")?,
+        ),
+    };
+    match (reason, status) {
         ("aborted_tools" | "aborted_streaming", _) => bail!("Claude interrupted the turn"),
         (_, Some(401)) => {
             events.emit(Signal::SignInRequired);
@@ -316,6 +325,9 @@ fn check_result(v: &Value, events: &Events) -> Result<()> {
             bail!("Claude reported an API error. Check Providers and Usage.")
         }
         _ => {}
+    }
+    if let Some(flag) = v.get("is_error") {
+        ensure!(flag.is_boolean(), "Invalid Claude result flag");
     }
     if v["is_error"] == true || v["subtype"] != "success" {
         let detail = v["errors"]
@@ -1009,6 +1021,23 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_success_cannot_hide_a_limit_or_error() {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut v = json!({"subtype":"success","api_error_status":"429"});
+        assert!(
+            check_result(&v, &events)
+                .unwrap_err()
+                .to_string()
+                .contains("usage limit")
+        );
+        v["api_error_status"] = json!({});
+        assert!(check_result(&v, &events).is_err());
+        v["api_error_status"] = Value::Null;
+        v["is_error"] = json!("true");
+        assert!(check_result(&v, &events).is_err());
+    }
     #[test]
     fn only_a_rejected_login_invalidates_the_cached_sign_in() {
         let cancelled = AtomicBool::new(false);

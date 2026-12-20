@@ -20,13 +20,24 @@ fn shows(output: &egui::FullOutput, text: &str) -> bool {
 }
 
 fn wait_for(app: &mut App, ctx: &Context, text: &str) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(12);
+    let mut polls = 0;
     loop {
+        polls += 1;
         let out = screen(app, ctx);
         if shows(&out, text) && !shows(&out, "Checking") {
             break;
         }
         if Instant::now() >= deadline {
+            eprintln!(
+                "Waiting for {text:?} after {:?}, {polls} polls, checking {:?}, running {:?}, target visible {}, Checking visible {}",
+                start.elapsed(),
+                app.setup.checking,
+                app.setup.connections.each_ref().map(|c| c.running()),
+                shows(&out, text),
+                shows(&out, "Checking")
+            );
             label_pos(&out, text); // include visible controls in the failure
             panic!("Timed out waiting for {text}");
         }
