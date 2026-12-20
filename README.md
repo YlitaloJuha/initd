@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <strong>A native code editor for working in multiple repositories at once.</strong><br>
-  Run Claude Code and Codex in parallel and review each repo’s changes in one window.
+  <strong>A lightweight, native code and text editor for working across repositories.</strong><br>
+  Bring your own models through Claude Code or Codex. Use either agent on its own or run both in parallel.
 </p>
 
 <!-- downloads -->
