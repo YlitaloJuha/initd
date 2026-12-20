@@ -25,6 +25,9 @@
 </p>
 <!-- /downloads -->
 
+> **Use at your own risk.** AI agents can modify files, execute commands and incur third-party charges. Review their actions and maintain backups of your work. initd is provided as is, without warranty of any kind.
+
+
 <p align="center">
   <a href="#feature-overview">Feature overview</a> ·
   <a href="#claude-and-codex-in-the-same-chat">See a chat</a> ·
