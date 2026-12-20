@@ -305,7 +305,12 @@ mod tests {
             assert!(verify_download(p, dir.path(), digest(p, cfg!(windows))).is_err());
             let expected = hash(format!("echo {}-fixture", p.cli()).as_bytes());
             verify_download(p, dir.path(), &expected)?;
-            let out = crate::process::output(&mut run, 15, 1024)?;
+            // On hosted Windows ARM64, even a one-line local PS1 took 18–32 s.
+            let hosted_arm64 = cfg!(all(windows, target_arch = "aarch64"))
+                && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted");
+            let timeout = if hosted_arm64 { 60 } else { 15 };
+            let out = crate::process::output(&mut run, timeout, 1024)?;
             assert_eq!(
                 String::from_utf8(out)?.trim(),
                 format!("{}-fixture", p.cli())
