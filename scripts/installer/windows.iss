@@ -52,6 +52,11 @@ const
   ShortWaits = 20;  { 5 seconds at 250 ms }
   ReaderWaits = 480; { 2 minutes for background readers }
   ShareAll = 7;
+  ReadAttributes = $80;
+  OpenReparsePoint = $00200000;
+  DirectoryOrReparsePoint = $410;
+  FileDispositionInfo = 4;
+  SelfRemovalRetries = 40;  { 10 seconds at 250 ms }
   OpenExistingFile = 3;
   FileNotFound = 2;
   PathNotFound = 3;
@@ -218,11 +223,97 @@ begin
   end;
 end;
 
+{ A reader may outlast Inno's own short self-removal retry. Remember only
+  this uninstaller, never search the directory for other executable files. }
+type
+  TFileIdentity = record
+    Attributes, CreatedLow, CreatedHigh, AccessLow, AccessHigh: LongWord;
+    WrittenLow, WrittenHigh, Volume, SizeHigh, SizeLow: LongWord;
+    Links, IndexHigh, IndexLow: LongWord;
+  end;
+
+function FileIdentity(Handle: THandle; var Info: TFileIdentity): Boolean;
+  external 'GetFileInformationByHandle@kernel32.dll stdcall';
+function SetDisposition(Handle: THandle; Kind: Integer; var Value: Byte;
+  Size: LongWord): Boolean;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+
+var
+  Original: TFileIdentity;
+  SelfPath: String;
+
+procedure RememberUninstaller;
+var
+  Handle: THandle;
+  Path: String;
+begin
+  Path := ExpandConstant('{uninstallexe}');
+  Handle := OpenExisting(Path, 0, ShareAll, 0, OpenExistingFile, OpenReparsePoint, 0);
+  if Handle = THandle(-1) then Exit;
+  try
+    if FileIdentity(Handle, Original) and (Original.Links = 1) and
+       ((Original.Attributes and DirectoryOrReparsePoint) = 0) and
+       ((Original.IndexLow <> 0) or (Original.IndexHigh <> 0)) then
+      SelfPath := Path;
+  finally
+    CloseFileHandle(Handle);
+  end;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Handle: THandle;
+  Info: TFileIdentity;
+  Attempt, ErrorCode: Integer;
+  Mark: Byte;
+begin
+  if (Step <> usPostUninstall) or (SelfPath = '') then Exit;
+  for Attempt := 0 to SelfRemovalRetries do begin
+    if FileExists(ChangeFileExt(SelfPath, '.dat')) then Exit;
+    { Open the entry itself, without following a reparse point. Delete by
+      this same handle so a replacement at the old name cannot be removed. }
+    Handle := OpenExisting(SelfPath, DeleteAccess or ReadAttributes, ShareAll, 0,
+      OpenExistingFile, OpenReparsePoint, 0);
+    if Handle = THandle(-1) then
+      ErrorCode := DLLGetLastError
+    else begin
+      try
+        if not FileIdentity(Handle, Info) or (Info.Links <> 1) or
+           ((Info.Attributes and DirectoryOrReparsePoint) <> 0) or
+           (Info.Volume <> Original.Volume) or
+           (Info.IndexLow <> Original.IndexLow) or (Info.IndexHigh <> Original.IndexHigh) or
+           (Info.CreatedLow <> Original.CreatedLow) or (Info.CreatedHigh <> Original.CreatedHigh) or
+           (Info.WrittenLow <> Original.WrittenLow) or (Info.WrittenHigh <> Original.WrittenHigh) or
+           (Info.SizeLow <> Original.SizeLow) or (Info.SizeHigh <> Original.SizeHigh) then Exit;
+        Mark := 1;
+        if SetDisposition(Handle, FileDispositionInfo, Mark, 1) then ErrorCode := 0
+        else ErrorCode := DLLGetLastError;
+      finally
+        CloseFileHandle(Handle);
+      end;
+      if ErrorCode = 0 then begin
+        Log('initd removed its delayed uninstaller');
+        { Never remove a custom install folder. RemoveDir only accepts empty directories. }
+        if CompareText(ExtractFileDir(SelfPath),
+          ExpandConstant('{localappdata}\Programs\{#Shortcut}')) = 0 then
+          RemoveDir(ExtractFileDir(SelfPath));
+        Exit;
+      end;
+    end;
+    if (ErrorCode <> SharingViolation) and (ErrorCode <> LockViolation) and
+       (ErrorCode <> UserMappedFile) and (ErrorCode <> AccessDenied) then Exit;
+    if Attempt = 0 then Log('initd waiting for uninstaller removal');
+    if Attempt < SelfRemovalRetries then Sleep(250);
+  end;
+  Log('initd uninstaller still in use after retry');
+end;
+
 function InitializeUninstall(): Boolean;
 var
   MessageText: String;
 begin
   MessageText := MaintenanceError(False);
   Result := MessageText = '';
-  if not Result then SuppressibleMsgBox(MessageText, mbError, MB_OK, IDOK);
+  if Result then RememberUninstaller
+  else SuppressibleMsgBox(MessageText, mbError, MB_OK, IDOK);
 end;

@@ -39,9 +39,11 @@ function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true
 
 # Release the handle only after the actual installer has detected contention.
 # Keep Start-Process -Wait in the foreground so the uninstaller's child also exits.
-function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$BackgroundReader) {
-    $lockedFile = if ($BackgroundReader) { $uninstaller } else { "$app\initd.exe" }
-    $marker = if ($BackgroundReader) {
+function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$BackgroundReader, [switch]$SelfRemoval) {
+    $lockedFile = if ($SelfRemoval -or $BackgroundReader) { $uninstaller } else { "$app\initd.exe" }
+    $marker = if ($SelfRemoval) {
+        'initd waiting for uninstaller removal'
+    } elseif ($BackgroundReader) {
         'initd waiting for background reader of ' + [IO.Path]::GetFileName($lockedFile)
     } else { 'initd waiting for initd.exe' }
     $log = "$temp\$action.log"
@@ -121,6 +123,15 @@ try {
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.10') { throw 'Unexpected installed version' }
     Invoke-SetupTest $uninstaller Uninstall
     Assert-Uninstalled
+    if (Test-Path $uninstaller) { throw 'Uninstaller remained after ordinary removal.' }
+
+    Invoke-SetupTest "$temp\0.2.10.exe" Install
+    Invoke-LockRecoveryTest $uninstaller Uninstall -SelfRemoval
+    Assert-Uninstalled
+    if ((Test-Path $uninstaller) -or
+        !(Select-String -Quiet -SimpleMatch 'initd removed its delayed uninstaller' "$temp\Uninstall.log")) {
+        throw 'A temporary reader left the active uninstaller behind.'
+    }
 
     # Inno reserves occupied slots. Simulate an orphaned executable still
     # held open by Windows after removing the corresponding uninstall log.
@@ -151,6 +162,9 @@ try {
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.2.10') { throw 'Update did not commit' }
     Invoke-LockRecoveryTest $uninstaller Uninstall
     Assert-Uninstalled
+    if ((Get-Content "$app\unins000.exe") -ne 'orphan') {
+        throw 'Removal touched an unrelated uninstaller slot.'
+    }
 } finally {
     # An orphan has no uninstall data. Never execute it during cleanup.
     if ((Test-Path $key) -and (Test-Path $uninstaller) -and
