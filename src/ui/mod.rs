@@ -7,6 +7,7 @@ mod palette;
 mod trees;
 mod workflows;
 use art::{Flick, Icon};
+mod automation;
 mod dialogs;
 #[cfg(any(windows, target_os = "macos"))]
 mod dock;
@@ -209,9 +210,8 @@ struct Explorer {
 struct ScheduleForm {
     start_paused: bool,
     saved: bool,
-    hour: u32,
-    minute: u32,
-    weekdays: bool,
+    selection: automation::Selection,
+    source: Option<(String, Vec<PathBuf>)>,
 }
 #[derive(Default)]
 struct MacroForm {
@@ -304,10 +304,7 @@ impl App {
             },
             macro_form: Default::default(),
             learning: Default::default(),
-            schedule: ScheduleForm {
-                hour: 9,
-                ..Default::default()
-            },
+            schedule: ScheduleForm::default(),
             session_editor: Default::default(),
             dialog: Dialog::None,
             documents: Default::default(),

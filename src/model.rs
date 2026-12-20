@@ -875,13 +875,43 @@ pub fn command(text: &str, route: Route) -> Command {
     }
 }
 
+// Keep the original boolean representation for daily and weekday schedules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Repeat {
+    WeekdaysOnly(bool),
+    Days([bool; 7]),
+}
+
+impl Repeat {
+    pub const WEEKDAYS: [bool; 7] = [true, true, true, true, true, false, false];
+    pub fn days(self) -> [bool; 7] {
+        match self {
+            Self::WeekdaysOnly(false) => [true; 7],
+            Self::WeekdaysOnly(true) => Self::WEEKDAYS,
+            Self::Days(days) => days,
+        }
+    }
+
+    pub fn from_days(days: [bool; 7]) -> Self {
+        if days == Self::WEEKDAYS {
+            Self::WeekdaysOnly(true)
+        } else if days == [true; 7] {
+            Self::WeekdaysOnly(false)
+        } else {
+            Self::Days(days)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Schedule {
     pub session: String,
     pub task: Pending,
     pub hour: u32,
     pub minute: u32,
-    pub weekdays: bool,
+    #[serde(rename = "weekdays")]
+    pub repeat: Repeat,
     pub enabled: bool,
     pub last_day: Option<i32>,
     pub status: String,
@@ -892,7 +922,7 @@ impl Schedule {
             && now.hour() as u32 == self.hour
             && now.minute() as u32 == self.minute
             && self.last_day != Some(crate::model::schedule_day(now.date()))
-            && (!self.weekdays || now.weekday().to_monday_one_offset() <= 5)
+            && self.repeat.days()[now.weekday().to_monday_zero_offset() as usize]
     }
 }
 
@@ -1316,7 +1346,7 @@ mod tests {
             },
             hour: 9,
             minute: 0,
-            weekdays: true,
+            repeat: Repeat::WeekdaysOnly(true),
             enabled: true,
             last_day: None,
             status: String::new(),
@@ -1326,5 +1356,15 @@ mod tests {
         assert!(!clock.due(now));
         assert!(!clock.due(now + jiff::SignedDuration::from_secs(3 * 86400)));
         assert!(clock.due(now + jiff::SignedDuration::from_secs(86400)));
+        let legacy = serde_json::to_value(&clock).unwrap();
+        assert_eq!(legacy["weekdays"], true);
+        clock.last_day = None;
+        clock.repeat = Repeat::from_days([false, true, false, false, false, true, true]);
+        let restored: Schedule =
+            serde_json::from_slice(&serde_json::to_vec(&clock).unwrap()).unwrap();
+        for day in 0..7 {
+            let time = DateTime::new(2026, 12, 14 + day, 9, 0, 0, 0).unwrap();
+            assert_eq!(restored.due(time), matches!(day, 1 | 5 | 6));
+        }
     }
 }

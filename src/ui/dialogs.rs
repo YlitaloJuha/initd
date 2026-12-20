@@ -563,7 +563,19 @@ impl App {
         }
 
         let s = &self.desk.sessions[self.desk.active];
-        let mut order = self.desk.chat_order(s);
+        if self
+            .schedule
+            .source
+            .as_ref()
+            .is_none_or(|(id, folders)| *id != s.id || *folders != s.folders)
+        {
+            self.schedule.source = Some((s.id.clone(), s.folders.clone()));
+            self.schedule.selection.folders.clone_from(&s.folders);
+        }
+        let selection = &mut self.schedule.selection;
+        let other = selection.target(s);
+        let target = other.as_ref().unwrap_or(s);
+        let mut order = self.desk.chat_order(target);
         for profile in &mut order.profiles {
             profile.freehand_meter.clear();
         }
@@ -581,50 +593,44 @@ impl App {
             }
             ui.separator();
             ui.label(label(order.describe()));
-            if !s.folders.is_empty() {
-                let paths = s
-                    .folders
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                ui.add(egui::Label::new(label(&paths)).truncate())
-                    .on_hover_text(paths);
-            }
         });
         ui.add_space(5.);
+        let mut edited = false;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(title("Schedule"));
-                ui.selectable_value(&mut self.schedule.weekdays, false, "Daily");
-                ui.selectable_value(&mut self.schedule.weekdays, true, "Weekdays");
+                ui.label(title("Local time"));
+                edited = selection.button(ui, &s.folders, false);
             });
-            ui.horizontal(|ui| {
-                ui.label("Local time");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut self.schedule.minute)
-                            .range(0..=59)
-                            .suffix(" min"),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut self.schedule.hour)
-                            .range(0..=23)
-                            .suffix(" h"),
-                    );
-                });
-            });
+            let paths = selection
+                .folders
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if paths.is_empty() {
+                ui.label(label("Choose folders with the local time button."));
+            } else {
+                ui.add(egui::Label::new(label(&paths)).truncate())
+                    .on_hover_text(paths);
+                if selection.folders != s.folders {
+                    ui.label(label("Runs in a separate session with these folders."));
+                }
+            }
             preferences::setting_switch(ui, &mut self.schedule.start_paused, "Start paused");
         });
         ui.add_space(5.);
+        if edited {
+            ctx.request_repaint();
+            return;
+        }
         ui.vertical_centered(|ui| {
             let task = Pending {
                 order,
                 draft: s.draft.clone(),
             };
             let valid = (|| -> Result<()> {
-                ensure!(!s.folders.is_empty(), "Choose folders first.");
+                ensure!(!target.folders.is_empty(), "");
                 ensure!(!s.draft.text.trim().is_empty(), "");
                 ensure!(
                     s.draft.images.is_empty()
@@ -644,7 +650,7 @@ impl App {
                         .any(|p| s.order.profiles[*p as usize].unrestricted()),
                     "Choose a restricted permission mode."
                 );
-                Prepared::from(&task, s, &self.setup.info)?;
+                Prepared::from(&task, target, &self.setup.info)?;
                 Ok(())
             })();
             if let Err(e) = &valid
@@ -661,11 +667,11 @@ impl App {
             {
                 change = true;
                 self.desk.schedules.push(Schedule {
-                    session: s.id.clone(),
+                    session: target.id.clone(),
                     task,
-                    hour: self.schedule.hour,
-                    minute: self.schedule.minute,
-                    weekdays: self.schedule.weekdays,
+                    hour: selection.hour,
+                    minute: selection.minute,
+                    repeat: model::Repeat::from_days(selection.days),
                     enabled: !self.schedule.start_paused,
                     last_day: None,
                     status: "Scheduled".into(),
@@ -673,6 +679,10 @@ impl App {
             }
         });
         if change {
+            if let Some(new_session) = other {
+                self.desk.sessions.push(new_session);
+            }
+            self.schedule.source = None;
             self.schedule.saved = true;
             self.changed(ctx);
         }
@@ -695,14 +705,32 @@ impl App {
                 };
                 card().stroke(Stroke::new(1_f32, border)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let name = format!(
-                        "{} {:02}:{:02} · {}",
-                        if a.weekdays { "Weekdays" } else { "Daily" },
-                        a.hour,
-                        a.minute,
-                        a.task.order.route.name()
-                    );
+                    let name = format!("{} automation", a.task.order.route.name());
                     change |= preferences::setting_switch(ui, &mut a.enabled, &name).changed();
+                    if let Some(source) = self.desk.sessions.iter().find(|s| s.id == a.session) {
+                        let mut selection = automation::Selection {
+                            hour: a.hour,
+                            minute: a.minute,
+                            days: a.repeat.days(),
+                            folders: source.folders.clone(),
+                        };
+                        let locked = a
+                            .task
+                            .order
+                            .profiles
+                            .iter()
+                            .any(|p| !p.project_rules.is_empty());
+                        if selection.button(ui, &source.folders, locked) {
+                            if let Some(new_session) = selection.target(source) {
+                                a.session = new_session.id.clone();
+                                self.desk.sessions.push(new_session);
+                            }
+                            a.hour = selection.hour;
+                            a.minute = selection.minute;
+                            a.repeat = model::Repeat::from_days(selection.days);
+                            change = true;
+                        }
+                    }
                     ui.separator();
                     ui.label(&a.task.draft.text);
                     if let Some(target) = self.desk.sessions.iter().find(|s| s.id == a.session) {

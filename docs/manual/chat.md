@@ -38,8 +38,12 @@ Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss
 ## Automations
 
 1. Open a session with a working folder. Write a text prompt in the composer and choose a provider, model and restricted permission mode. Schedules exclude attachments, slash commands and unrestricted access.
-2. Click the **clock** at the bottom of the left rail. Under **New**, check the session, folders and draft. Under **Schedule**, choose **Daily** or **Weekdays** and set the local hour and minute. Turn on **Start paused** to save without running. Click **Schedule draft**.
-3. **Saved** lists schedules across sessions. Each entry shows its prompt, session, model and **Active** or **Paused** status. Use the switch to pause or resume one. **Remove** asks for confirmation.
+2. Click the **clock** at the bottom of the left rail and choose **New**. Click the button beside **Local time**. Enter the hour and minute in 24-hour time, then toggle the days you want. **Daily** and **Weekdays** are shortcuts.
+3. Switch individual folders on or off or choose **+ Add folders…**. Select at least one folder and one day. Choose **Done** to apply your choices or **Cancel** to discard them.
+4. Review the draft and folders. Turn on **Start paused** to save without running. Click **Schedule draft**.
+5. **Saved** lists schedules across sessions. Click a time button to edit the schedule. The switch pauses or resumes it. **Remove** asks for confirmation.
+
+Keeping the same folders runs the prompt in the original session. Changing folders creates a separate session for the automation. The original conversation stays where it is. Sessions sharing a folder can still edit the same files. If a saved prompt includes project rules, create a new automation to use different folders.
 
 The schedule keeps a copy of the prompt and its settings, including any enabled macro. Editing your chat draft later leaves that copy unchanged. initd must be open at the scheduled time. Busy or paused sessions and missed times are skipped.
 

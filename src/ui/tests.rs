@@ -1445,7 +1445,7 @@ fn schedule_for(s: &model::Session, now: &Local) -> Schedule {
         },
         hour: now.hour() as u32,
         minute: now.minute() as u32,
-        weekdays: false,
+        repeat: model::Repeat::WeekdaysOnly(false),
         enabled: true,
         last_day: None,
         status: String::new(),
@@ -1620,6 +1620,7 @@ fn previews() -> Result<()> {
             1.
         };
         let expected = match name {
+            "automation-picker" => Some("Done"),
             "commands" => Some("Commands"),
             "freehand-tooltip" => Some(chat::FREEHAND_HINT),
             "commit-tree" => Some("Merge cart totals"),
@@ -1638,11 +1639,23 @@ fn previews() -> Result<()> {
             let events = if name == "polish-hover" {
                 vec![egui::Event::PointerMoved(egui::pos2(300., 465.))]
             } else if let Some(at) = marker {
-                vec![egui::Event::PointerMoved(at)]
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                if name == "automation-picker" && matches!(pass, 3 | 4) {
+                    events.push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: pass == 3,
+                        modifiers,
+                    });
+                }
+                events
             } else {
                 vec![]
             };
             let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
+            if name == "automation-picker" && pass == 2 {
+                marker = Some(label_pos(&out, "09:00 · Weekdays"));
+            }
             if name == "freehand-tooltip" {
                 marker = (pass == 2).then(|| label_pos(&out, "FreeHand on"));
             }
@@ -1666,7 +1679,10 @@ fn previews() -> Result<()> {
                 thread::sleep(Duration::from_millis(12));
                 continue;
             }
-            if pass < 3 || (name == "freehand-tooltip" && pass < 12) {
+            if pass < 3
+                || (name == "automation-picker" && pass < 8)
+                || (name == "freehand-tooltip" && pass < 12)
+            {
                 continue;
             }
             if let Some(text) = expected
@@ -1699,22 +1715,22 @@ fn previews() -> Result<()> {
     }
     if matches!(
         std::env::var("INITD_SHOTS").as_deref(),
-        Ok("automation" | "saved-automations")
+        Ok("automation" | "saved-automations" | "automation-picker")
     ) {
         chat_transcript::collaboration(&mut app, Path::new("Projects"));
         app.desk.session_mut().draft.text =
             "Review yesterday’s changes in web and api. Flag any shipping rules that disagree."
                 .into();
-        app.schedule.weekdays = true;
+        app.schedule.selection.days = model::Repeat::WEEKDAYS;
         app.dialog = Dialog::Schedule;
         if std::env::var("INITD_SHOTS").as_deref() == Ok("saved-automations") {
             let mut first = schedule_for(app.desk.session(), &Local::now());
             first.task.draft = app.desk.session().draft.clone();
-            first.weekdays = true;
+            first.repeat = model::Repeat::WeekdaysOnly(true);
             first.hour = 9;
             first.minute = 0;
             let mut second = first.clone();
-            second.weekdays = false;
+            second.repeat = model::Repeat::WeekdaysOnly(false);
             second.enabled = false;
             second.hour = 16;
             second.task.order.route = Route::Single(Provider::Codex);
@@ -1723,6 +1739,9 @@ fn previews() -> Result<()> {
             app.desk.schedules = vec![first, second];
             app.schedule.saved = true;
             return draw(&mut app, "saved-automations", [970, 690]);
+        }
+        if std::env::var("INITD_SHOTS").as_deref() == Ok("automation-picker") {
+            return draw(&mut app, "automation-picker", [970, 690]);
         }
         return draw(&mut app, "automation", [970, 690]);
     }
@@ -1770,6 +1789,13 @@ fn previews() -> Result<()> {
         skillopt::open_review(&mut app);
         draw(&mut app, "skillopt", [1100, 720])?;
         draw(&mut app, "skillopt-small", [790, 570])?;
+        let folders = app.desk.session().folders.clone();
+        let project = app.desk.skills.project_mut(&folders);
+        project.learned_mut(Provider::Codex, "sample").accept();
+        project.shared.accept();
+        app.desk.session_mut().order.profiles[1].project_rules = folders;
+        app.dialog = Dialog::PromptPreview;
+        draw(&mut app, "applied-rules", [860, 590])?;
         return Ok(());
     }
     if std::env::var_os("INITD_STACK_PREVIEW").is_some() {
@@ -2551,6 +2577,9 @@ fn autosave_error_is_visible_and_retry_preserves_prior_checkpoint() -> Result<()
 fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     chat_transcript::collaboration(&mut app, dir.path());
+    for folder in &app.desk.session().folders {
+        std::fs::create_dir_all(folder)?;
+    }
     app.desk.session_mut().draft.text = "Review recent changes".into();
     let size = [790, 570];
     app.dialog = Dialog::Schedule;
@@ -2560,16 +2589,19 @@ fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
         render(app, &ctx, size, time);
         let out = render(app, &ctx, size, time + 0.2);
         let at = label_pos(&out, caption);
-        if caption == "Weekdays" {
+        if caption == "09:00 · Daily" {
             assert!(label_pos(&out, "Automations").x < 150.);
         }
         click(app, &ctx, size, at);
     };
+    press(&mut app, "09:00 · Daily");
     press(&mut app, "Weekdays");
+    press(&mut app, "Done");
     press(&mut app, "Schedule draft");
     assert_eq!(app.desk.schedules.len(), 1);
     assert!(app.schedule.saved);
-    press(&mut app, "Weekdays 09:00 · Claude");
+    assert_eq!(app.desk.schedules[0].repeat.days(), model::Repeat::WEEKDAYS);
+    press(&mut app, "Claude automation");
     assert!(!app.desk.schedules[0].enabled);
     press(&mut app, "New");
     press(&mut app, "Saved (1)");
@@ -2580,8 +2612,76 @@ fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
     press(&mut app, "Start paused");
     press(&mut app, "Schedule draft");
     assert!(!app.desk.schedules[0].enabled);
-    press(&mut app, "Weekdays 09:00 · Claude");
+    press(&mut app, "Claude automation");
     assert!(app.desk.schedules[0].enabled);
     assert_eq!(app.desk.session().draft.text, "Review recent changes");
+    Ok(())
+}
+
+#[test]
+fn automation_selection_keeps_source_and_restores_the_chosen_days_and_folders() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?;
+    chat_transcript::collaboration(&mut app, &root);
+    let source = app.desk.session().folders.clone();
+    for folder in &source {
+        std::fs::create_dir_all(folder)?;
+    }
+    app.desk.session_mut().draft.text = "Check the storefront".into();
+    app.dialog = Dialog::Schedule;
+    let size = [790, 570];
+    let mut time = 0.;
+    let mut press = |app: &mut App, caption: &str| {
+        time += 1.;
+        render(app, &ctx, size, time);
+        let out = render(app, &ctx, size, time + 0.3);
+        click(app, &ctx, size, label_pos(&out, caption));
+    };
+    press(&mut app, "09:00 · Daily");
+    press(&mut app, "09");
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        ctx.input(|i| i.time) + 0.1,
+        vec![egui::Event::Text("17".into())],
+    );
+    press(&mut app, "00");
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        ctx.input(|i| i.time) + 0.1,
+        vec![egui::Event::Text("35".into())],
+    );
+    press(&mut app, "Weekdays");
+    press(&mut app, "Tue");
+    press(&mut app, "Thu");
+    press(&mut app, &source[1].display().to_string());
+    press(&mut app, "Done");
+    assert_eq!(app.schedule.selection.folders, source[..1]);
+    press(&mut app, "Schedule draft");
+    assert_eq!(app.desk.session().folders, source);
+    assert_eq!(app.desk.sessions.len(), 2);
+    press(&mut app, "17:35 · Mon, Wed, Fri");
+    press(&mut app, "Daily");
+    press(&mut app, "Cancel");
+    press(&mut app, "17:35 · Mon, Wed, Fri");
+    press(&mut app, "Sun");
+    press(&mut app, "Done");
+    let path = app.store.dir.clone();
+    assert!(app.save_now());
+    drop(app);
+    let (_store, desk) = Store::open(path)?;
+    assert_eq!(desk.session().folders, source);
+    let saved = &desk.schedules[0];
+    assert_eq!(
+        saved.repeat.days(),
+        [true, false, true, false, true, false, true]
+    );
+    assert_eq!(saved.session, desk.sessions[1].id);
+    assert_eq!(desk.sessions[1].folders, source[..1]);
+    assert!(desk.sessions[1].history.is_empty());
+    assert_eq!(desk.session().draft.text, saved.task.draft.text);
     Ok(())
 }
