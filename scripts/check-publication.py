@@ -1,0 +1,72 @@
+"""Check static site links and exercise both download templates offline."""
+import hashlib
+from html.parser import HTMLParser
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / "website"
+
+
+class Page(HTMLParser):
+    def __init__(self, path):
+        super().__init__()
+        self.ids = set()
+        self.links = []
+        self.feed(path.read_text(encoding="utf-8"))
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        for key, value in attrs:
+            if key == "id":
+                self.ids.add(value)
+            if key in ("src", "href") and value:
+                self.links.append(value)
+
+
+def check_site():
+    pages = {path: Page(path) for path in SITE.rglob("*.html")}
+    for path, page in pages.items():
+        for link in page.links:
+            url = urlsplit(link)
+            if url.scheme in ("https", "mailto"):
+                continue
+            target = (path.parent / url.path).resolve() if url.path else path
+            if target.is_dir():
+                target /= "index.html"
+            if url.scheme or url.netloc or SITE not in target.parents or not target.is_file():
+                raise SystemExit(f"Invalid local link in {path}: {link}")
+            if url.fragment and (target not in pages or url.fragment not in pages[target].ids):
+                raise SystemExit(f"Missing anchor in {path}: {link}")
+
+
+def check_downloads(folder):
+    version = re.search(r'^version = "([0-9.]+)"$', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    command = [sys.executable, ROOT / "scripts/prepare-downloads.py", folder]
+    for platform in ("macos-universal", "windows-x64", "windows-arm64"):
+        base = f"initd-{version}-{platform}"
+        mac = platform.startswith("macos")
+        package = folder / (base + ("-setup.zip" if mac else "-setup.exe"))
+        data = platform.encode()
+        package.write_bytes(data)
+        checksum = folder / ((base if mac else package.name) + ".sha256")
+        checksum.write_text(f"{hashlib.sha256(data).hexdigest()}  {package.name}\n")
+    output = subprocess.check_output(command, text=True)
+    for package in folder.glob("*-setup.*"):
+        if package.suffix != ".sha256" and output.count(f"/download/v{version}/{package.name}") != 2:
+            raise SystemExit(f"Missing download link for {package.name}")
+    package = next(folder.glob("*.zip"))
+    package.write_bytes(b"changed")
+    failure = subprocess.run(command, capture_output=True, text=True)
+    if not failure.returncode or "incorrect SHA-256" not in failure.stderr:
+        raise SystemExit("Corrupt installer was not rejected by the checksum check")
+
+
+if __name__ == "__main__":
+    check_site()
+    with tempfile.TemporaryDirectory() as folder:
+        check_downloads(Path(folder))

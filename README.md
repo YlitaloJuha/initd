@@ -18,8 +18,10 @@
 
 <!-- downloads -->
 <p align="center">
-  <strong>Download initd · Coming soon</strong><br>
-  Mac (Apple silicon and Intel) · Windows (x64) · Windows (ARM64)
+  <strong>Download initd</strong><br>
+  <a href="https://github.com/YlitaloJuha/initd/archive/refs/heads/main.zip">Download source (ZIP)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases">Check releases</a><br>
+  Mac and Windows installers are in preparation.
 </p>
 <!-- /downloads -->
 
@@ -28,7 +30,8 @@
   <a href="#claude-and-codex-in-the-same-chat">See a chat</a> ·
   <a href="docs/manual/getting-started.md">Get started</a> ·
   <a href="docs/manual/building.md#installers">Build from source</a> ·
-  <a href="docs/manual/README.md">Explore the manual</a>
+  <a href="docs/manual/README.md">Explore the manual</a> ·
+  <a href="SECURITY.md">Security</a>
 </p>
 
 ## Why was initd built?

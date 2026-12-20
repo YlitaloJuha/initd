@@ -1,15 +1,31 @@
 name: Desktop verification
-on: [pull_request, workflow_dispatch]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  dependency-review:
+    if: github.event_name == 'pull_request' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
   mac:
+    if: github.event_name != 'push' || !github.event.repository.private
+    timeout-minutes: 90
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: |
+          python3 scripts/check-publication.py
           rustup component add clippy rustfmt
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           sh scripts/check-rust.sh --previews --benchmark
@@ -24,6 +40,8 @@ jobs:
           cd build/rust
           shasum -a 256 -c ./*.sha256
   windows:
+    if: github.event_name != 'push' || !github.event.repository.private
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +50,7 @@ jobs:
           - {runner: windows-11-arm, cpu: arm64}
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Native tests

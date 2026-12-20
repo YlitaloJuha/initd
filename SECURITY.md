@@ -1,0 +1,16 @@
+# Reporting a security issue
+
+Please use [GitHub’s private vulnerability report form](https://github.com/YlitaloJuha/initd/security/advisories/new). If the form is unavailable, open an issue asking only for a private reporting channel. Keep vulnerability details, proof of concept code and logs private.
+
+Include the app version or commit, operating system, affected feature, expected and observed behavior, impact and minimal steps using a disposable project. Remove credentials, private paths, prompts, attachments and personal information. Please allow time to investigate and coordinate a fix before disclosure.
+
+## Scope and updates
+
+Reports about the editor, installers, provider integrations, automations, browser controls and Git operations are welcome. Fixes target the current development branch and the next release. Older builds have no guaranteed support period.
+
+## Using initd
+
+- Review the project and provider permissions before starting an agent. Inspect commands, file access and browser requests before approving them.
+- Git worktrees separate checked-out files. They share repository metadata and do not sandbox commands. Review scheduled prompts and folders before enabling unattended work.
+- Local history and attachments are unencrypted. Review screenshots and tool output before sharing. Provider requests are subject to the selected provider’s data policies.
+- Use the [official releases](https://github.com/YlitaloJuha/initd/releases) and compare installer SHA-256 values with the published checksums. A checksum alone cannot verify the publisher. Keep operating system protections enabled.
