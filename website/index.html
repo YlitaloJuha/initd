@@ -11,29 +11,36 @@
 <meta property="og:image" content="assets/initd-dark.png">
 <meta property="og:image:alt" content="An example shipping test in initd with Claude Code and Codex">
 <link rel="icon" href="assets/icon.png">
-<script>try{if(localStorage.getItem('initd-theme')==='light')document.documentElement.dataset.theme='light'}catch{}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('initd-theme') || (matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}catch{}</script>
 <link rel="stylesheet" href="site.css">
 <script src="theme.js" defer></script>
 </head>
-<body id="top">
+<body id="top" class="home">
 <header><nav class="wrap" aria-label="Main"><a class="brand" href="#top"><img src="assets/flick.png" alt="">initd<i></i></a>
 <div class="links"><a href="#editor">Multi-repo</a><a href="#review">Code review</a><a href="#guides">Guides</a><a href="#faq">FAQ</a></div>
 <div class="actions"><div class="theme" role="group" aria-label="Theme"><button data-mode="dark" aria-label="Dark mode" title="Dark mode"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/></svg></button><button data-mode="light" aria-label="Light mode" title="Light mode"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg></button></div><a class="btn small" href="#run">Get started <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a></div>
 </nav></header>
 <main>
 <section class="hero">
-<div class="ribbons"></div>
+
 <div class="wrap">
-<p class="eyebrow">Windows <span></span> macOS <span></span> Built in Rust</p>
-<h1>Claude Code + Codex<br><span class="accent">in one session.</span></h1>
-<p class="lead">A fast, lightweight text editor for multi-repo projects. Run both agents on separate tasks at once, or let one review the other’s work.</p>
-<div class="ctas"><a class="btn" href="#run">Get started <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a><a class="btn alt" href="#review">See the workflow <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a></div>
-<figure class="preview"><button type="button" class="shot" aria-label="Enlarge editor screenshot"><img data-editor src="assets/initd-dark.png" width="2480" height="1520" alt="Example Rust code and a review in initd"></button><picture class="wave"><source media="(prefers-reduced-motion: no-preference)" srcset="assets/flick-wave.gif"><img src="assets/flick-wave.png" width="288" height="288" alt=""></picture></figure>
+<p class="eyebrow">initd <span></span> Mac and Windows</p>
+<h1>Work in multiple repositories at once.</h1>
+<p class="lead">A lightweight, native code editor for working across repos. Run Claude Code and Codex in parallel and review each repo’s changes in one window.</p>
+<!-- downloads -->
+<div class="ctas">
+  <span class="btn" aria-disabled="true">Download for Mac ↓</span>
+  <span class="btn alt" aria-disabled="true">Download for Windows ↓</span>
+</div>
+<p class="availability">Coming soon · Apple silicon and Intel · Windows x64 and ARM64</p>
+<p class="source"><a href="https://github.com/YlitaloJuha/initd/blob/main/docs/manual/building.md#installers">Build from source</a></p>
+<!-- /downloads -->
+<figure class="preview"><button type="button" class="shot" aria-label="Enlarge editor screenshot"><img data-editor src="assets/initd-dark.png" width="2480" height="1520" alt="Example Rust code and a review in initd"></button></figure>
 <div class="switch" role="group" aria-label="Page and editor appearance"><button data-mode="dark">Dark mode</button><button data-mode="light">Light mode</button></div>
 </div></section>
 <section class="wrap" id="editor">
 <div class="project">
-<div><span class="label">Multi-repo projects</span><h2>One feature.<br>More than one repo.</h2><p>Ask Claude Code to update the shipping rule in the API while Codex checks the checkout page in the web repo. Follow both tasks in Agents, then review each repository’s diff.</p>
+<div><span class="label">Multi-repo projects</span><h2>Group repositories by task.</h2><p>Open related repositories in a single tab. Keep each group’s files, chat and terminal together, then save the group as a template to use again.</p>
 <a class="textlink" href="multi-repo-projects/index.html">Set up a multi-repo project <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a></div>
 <div class="tree"><span class="treehead">checkout</span><div><strong>api</strong><small>feat/shipping</small></div><code>src/main.rs</code>
 <div><strong>web</strong><small>feat/checkout</small></div><code>src/checkout.ts</code></div></div></section>
@@ -47,12 +54,11 @@
 <div><h3>Send the useful part</h3><p>Mark a bug on a page or add a failed terminal command to a draft. Check exactly what you’re sharing before you send it.</p></div>
 </div></section>
 <section class="workflow" id="review"><div class="wrap">
-<div><span class="label">Code review</span><h2>One writes the fix.<br>One checks it.</h2><p>Ask Claude Code to fix a shipping rule. Have Codex check the saved changes against the case you’re worried about. Switch their roles whenever you like.</p><a class="textlink" href="claude-code-and-codex-together/index.html">Try the review walkthrough <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a></div>
-<dl class="exchange"><dt><i class="agent-mark"></i>Claude Code</dt><dd>Make shipping free at exactly €50.
-<pre><span>if</span> subtotal &gt;= FREE_SHIPPING {
-    <span>return</span> 0;
-}</pre></dd>
-<dt><i class="agent-mark second"></i>Codex</dt><dd>Check an order of €52 with a €5 discount. At €47 it falls below the cutoff. With €4.99 shipping, the total should be €51.99.</dd></dl>
+<div><span class="label">Code review</span><h2>One writes the fix.<br>One checks it.</h2><p>Choose which agent leads and which reviews. Check the saved changes in each repository and keep the final decision in your hands.</p><a class="textlink" href="claude-code-and-codex-together/index.html">Try the review walkthrough <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a></div>
+<dl class="exchange">
+<dt><i class="agent-mark"></i>Parallel work</dt><dd>Assign separate tasks to Claude Code and Codex. Track progress and answer requests from the Agents panel.</dd>
+<dt><i class="agent-mark second"></i>Independent review</dt><dd>Ask a fresh reviewer to check the patch. Send concerns back to the lead for another pass.</dd>
+</dl>
 </div></section>
 <section id="guides" class="wrap"><span class="label">Guides</span><h2>Find your workflow.</h2><div class="guide-list"><a href="multi-repo-projects/index.html"><span class="tag">Projects</span>Work across multiple Git repositories in one session</a>
 <a href="vscode-alternative/index.html"><span class="tag">Editors</span>A lightweight VS Code alternative with AI</a>

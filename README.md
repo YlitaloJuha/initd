@@ -1,31 +1,35 @@
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="website/assets/flick-wave.png">
-    <img src="website/assets/flick-wave.gif" width="104" alt="Flick, the initd fox, waving">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/initd-dark.png">
+    <img src="docs/images/initd-light.png" width="100%" alt="initd — Work in multiple repositories at once. Two repositories, a code editor and Claude Code and Codex in one session.">
   </picture>
 </p>
-<h1 align="center">initd</h1>
-<p align="center"><strong>Work in multiple repositories at once.</strong></p>
+
 <p align="center">
-  initd is a lightweight, native code editor for macOS and Windows.<br>
-  Open several repos in one session, run Claude Code and Codex in parallel<br>
-  and review each repo’s changes as you go.
-</p>
-<p align="center">
-  <a href="docs/manual/getting-started.md"><strong>Get started →</strong></a> ·
-  <a href="docs/manual/building.md">Build from source</a> ·
-  <a href="docs/manual/README.md">Manual</a>
+  <strong>A native code editor for working in multiple repositories at once.</strong><br>
+  Run Claude Code and Codex in parallel and review each repo’s changes in one window.
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/initd-dark.png">
-  <img src="website/assets/initd-light.png" width="100%" alt="The initd workspace with two repositories, the code editor and a shared Claude Code and Codex chat">
-</picture>
+<!-- downloads -->
+<p align="center">
+  <strong>Download initd · Coming soon</strong><br>
+  Mac (Apple silicon and Intel) · Windows (x64) · Windows (ARM64)
+</p>
+<!-- /downloads -->
+
+<p align="center">
+  <a href="docs/manual/getting-started.md">Get started</a> ·
+  <a href="docs/manual/building.md#installers">Build from source</a> ·
+  <a href="docs/manual/README.md">Explore the manual</a>
+</p>
+
+## Keep related work together
+
+- **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repos in a tab and save the group as a template. Each tab keeps its own files, chat and terminal.
+- **[Work in parallel.](docs/manual/workflows.md#local-workflows)** Give Claude Code and Codex separate tasks or let them review each other’s changes. Follow both while you keep editing.
 
 ## Where initd fits
 
-The closest alternatives are [Zed](https://zed.dev/docs/ai/external-agents) for editing with external agents, [T3 Code](https://t3.codes/) for coordinating multiple agents and [Conductor](https://conductor.build/) for managing agent workspaces.
-
-In initd, [one session can span several repositories](docs/manual/workspace.md#multi-repo-projects). Keep related repos together in a tab, save the group for next time and switch between sessions while agents keep working.
+[Zed](https://zed.dev/docs/ai/external-agents) brings external agents into a code editor. [T3 Code](https://t3.codes/) and [Conductor](https://conductor.build/) bring multiple agents into a shared workspace. initd puts both in a lightweight editor where each tab can hold several repositories.
 
 [Privacy](docs/manual/data.md) · [MIT license](LICENSE) · [Credits](docs/manual/credits.md)

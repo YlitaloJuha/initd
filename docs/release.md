@@ -30,3 +30,9 @@ At `cade6e5`, cargo-audit 0.23.0 reported four unmaintained packages and no know
 ### Provider installers
 
 For each provider installer change, fetch the exact HTTPS URL from src/provider/setup/installer.rs without executing it. Review redirects, script differences and vendor provenance independently. Compute SHA-256 over the downloaded bytes, update the matching digest only after review, then run the installer tests and compare all four downloads. Never accept a mismatch automatically. The pins cover the bootstrap scripts only. Review their downstream package verification separately.
+
+## Website and README downloads
+
+Preview links with `python3 scripts/prepare-downloads.py <installer-directory>`. The script expects the universal Mac setup ZIP and both Windows setup EXEs with their original filenames. It uses the Cargo version and a GitHub release tag of `v<version>`. It only checks filenames and nonempty files. Verify package hashes and release approval separately.
+
+Add `--write` to replace the two download sections locally. Review the diff and verify all three assets and the release notes are available before making the links public. The script makes no network requests and publishes nothing.
