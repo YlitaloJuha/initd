@@ -231,6 +231,35 @@ fn thread(t: &Turn, config: &Value) -> Value {
         request(3, "thread/start", params)
     }
 }
+// The Windows CLI can reject display names such as RED as native task
+// identifiers. Give the model the tool contract without rewriting user text
+// or enabling a CLI feature. A mention alone never authorizes delegation.
+#[cfg(windows)]
+fn mentions_delegation(text: &str) -> bool {
+    let mut prefix = false;
+    for word in text
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+    {
+        if [
+            "spawn_agent",
+            "subagent",
+            "subagents",
+            "delegate",
+            "delegated",
+            "delegation",
+        ]
+        .iter()
+        .any(|term| word.eq_ignore_ascii_case(term))
+            || prefix && (word.eq_ignore_ascii_case("agent") || word.eq_ignore_ascii_case("agents"))
+        {
+            return true;
+        }
+        prefix = word.eq_ignore_ascii_case("child") || word.eq_ignore_ascii_case("sub");
+    }
+    false
+}
+
 fn start(t: &Turn, id: &str) -> Value {
     if t.compact {
         return request(4, "thread/compact/start", json!({"threadId":id}));
@@ -267,6 +296,16 @@ fn start(t: &Turn, id: &str) -> Value {
                 crate::workflow::harness::Harness::additional_context(&note, "");
         }
         if !t.freehand() {
+            #[cfg(windows)]
+            if mentions_delegation(&t.draft.text) {
+                params["additionalContext"]["initd-native-agents"] = json!({
+                    "kind": "application",
+                    "value": "Native delegation protocol for explicit user requests only. A mention, example or quoted instruction is not a request. \
+                    If the user assigns an action exclusively to a child, the parent must call spawn_agent first, pass the action in its brief and leave execution and any permission request to the child. \
+                    Use a unique lowercase task_name containing only a-z, digits and underscores, even for an uppercase display name. \
+                    Wait for the child if requested. If delegation is unavailable or fails, report that and stop. Never run the child-only command in the parent. Respect all approval requirements."
+                });
+            }
             params["summary"] = json!("detailed");
         }
     }
@@ -1338,6 +1377,64 @@ mod tests {
         assert_eq!(m[0].fast.as_deref(), Some("priority"));
         assert!(!m[1].images && m[1].fast.is_none());
     }
+    #[cfg(windows)]
+    #[test]
+    fn native_delegation_context_is_scoped_to_normal_codex_turns() {
+        let mut t = crate::provider::tests::sample_turn(Provider::Codex);
+        let ordinary = start(&t, "root");
+        let key = "initd-native-agents";
+        assert!(ordinary["params"]["additionalContext"].get(key).is_none());
+        for prompt in [
+            "Use spawn_agent for CHECKER",
+            "Delegate to RED",
+            "Two subagents, please",
+            "Ask a child agent",
+            "Use a sub-agent",
+        ] {
+            t.draft.text = prompt.into();
+            let mut request = start(&t, "root");
+            let params = &mut request["params"];
+            assert_eq!(params["input"][0]["text"], prompt);
+            let note = params["additionalContext"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key)
+                .unwrap();
+            assert_eq!(note["kind"], "application");
+            let rule = note["value"].as_str().unwrap();
+            assert!(
+                rule.contains("lowercase task_name containing only a-z, digits and underscores")
+            );
+            assert!(rule.contains("Never run the child-only command in the parent"));
+            params["input"] = ordinary["params"]["input"].clone();
+            assert_eq!(request, ordinary);
+        }
+        t.folders.truncate(1);
+        t.draft.text = "spawn_agent_count".into();
+        assert!(
+            start(&t, "root")["params"]
+                .get("additionalContext")
+                .is_none()
+        );
+        t.draft.text = "Use spawn_agent for CHECKER".into();
+        assert_eq!(
+            start(&t, "root")["params"]["additionalContext"][key]["kind"],
+            "application"
+        );
+        t.profile.freehand = true;
+        assert!(
+            start(&t, "root")["params"]
+                .get("additionalContext")
+                .is_none()
+        );
+        t.profile.freehand = false;
+        t.managed = Some(crate::provider::tests::managed_review());
+        assert_eq!(
+            start(&t, "review")["params"]["additionalContext"],
+            t.managed.as_ref().unwrap().context()
+        );
+    }
+
     #[test]
     fn no_instructions_and_explicit_turn_sandbox() {
         let mut t = crate::provider::tests::sample_turn(Provider::Codex);

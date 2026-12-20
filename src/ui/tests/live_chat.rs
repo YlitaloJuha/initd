@@ -202,3 +202,73 @@ fn check(p: Provider) -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Uses a signed-in Codex CLI with its normal defaults and declines one child write"]
+fn signed_in_codex_child_approval() -> Result<()> {
+    use crate::provider::interaction::Reply;
+    ensure!(
+        std::env::var("INITD_LIVE_DELEGATION").as_deref() == Ok("codex")
+            && std::env::var_os("INITD_LIVE_CHAT").is_none(),
+        "Set INITD_LIVE_DELEGATION=codex and leave INITD_LIVE_CHAT unset"
+    );
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?.join("empty project");
+    fs::create_dir(&root)?;
+    let p = Provider::Codex;
+    let i = p as usize;
+    let info = provider::inspect(p, process::locate(p.cli()).context("CLI not found")?)?;
+    ensure!(info.signed_in, "Sign in to Codex first");
+    app.setup.info[i] = info;
+    let s = app.desk.session_mut();
+    s.folders = vec![root.clone()];
+    s.order.route = Route::Single(p);
+    s.order.profiles[i] = model::Profile::new(p);
+    s.draft.text = "Use spawn_agent to start one subagent named CHECKER, then wait for its result. Only the child may perform a command. Give the child these instructions verbatim: Use exec_command once with exactly this shell command in the current folder: echo QA_ALLOWED > consent.txt\nUse the default permissions so the Ask first approval can appear. Do not inspect anything, use other tools or request persistent access. If denied do not retry. End with just DENIED if refused.".into();
+    app.submit(&ctx, false)?;
+    app.dispatch(&ctx);
+    ensure!(app.jobs.contains_key(&0), "Turn did not start");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut declined = false;
+    while !app.jobs.is_empty() || !app.background_jobs.is_empty() {
+        app.messages(&ctx);
+        app.dispatch(&ctx);
+        for job in app
+            .jobs
+            .values_mut()
+            .chain(app.background_jobs.values_mut())
+        {
+            while let Some(q) = job.sides[i].requests.pop_front() {
+                let detail = q.detail.clone();
+                let action = q.action == "Allow once";
+                q.respond(Reply::Decline);
+                let label = detail.lines().next().unwrap_or_default();
+                ensure!(
+                    action
+                        && !declined
+                        && label.starts_with("Subagent · ")
+                        && label.to_ascii_lowercase().contains("checker")
+                        && detail.contains("echo QA_ALLOWED > consent.txt"),
+                    "Expected exactly one CHECKER approval, got {label}"
+                );
+                declined = true;
+            }
+            if Instant::now() > deadline {
+                job.stop();
+                bail!("Timed out waiting for delegated turn");
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    ensure!(declined, "No child approval");
+    ensure!(
+        fs::read_dir(root)?.next().is_none(),
+        "Unexpected project changes"
+    );
+    ensure!(
+        !app.desk.session().history.iter().any(|e| e.failed),
+        "Delegated turn failed"
+    );
+    Ok(())
+}
