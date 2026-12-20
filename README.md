@@ -1,12 +1,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/initd-dark.png">
-    <img src="docs/images/initd-light.png" width="100%" alt="initd — Claude Code + Codex in one session. The editor shows the code beside the agents’ conversation.">
+    <img src="docs/images/initd-light.png" width="100%" alt="initd — A (text)editor with a little more intelligence. The editor shows the code beside the agents’ conversation.">
   </picture>
 </p>
 
 <p align="center">
-  <strong>A lightweight (text)editor for developers who want to see what’s going on.</strong><br>
+  <strong>Work with Claude Code and Codex in the same chat.</strong><br>
   Keep your code and the conversation side by side.<br>
   Let the agents split tasks, delegate work and review each other’s changes.
 </p>
