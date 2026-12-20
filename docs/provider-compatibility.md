@@ -1,6 +1,6 @@
 # CLI compatibility review
 
-This review covers the [Rust desktop app](../README.md). The [signed-in checks on macOS](#signed-in-checks-on-macos) cover the 17 December background-agent fixes. See the [verification checklist](../CHECKLIST.md#windows-arm64-and-other-manual-checks) for the remaining Windows and account checks.
+This review covers the [Rust desktop app](../README.md). The [signed-in checks on macOS](#signed-in-checks-on-macos) cover the 17 December background-agent fixes. See the [release checks](release.md#distribution-gates) for the remaining Windows and account checks.
 
 Reviewed the Rust desktop adapters against [T3 Code at `8d0b009`](https://github.com/pingdotgg/t3code/tree/8d0b009648517e4d244ee12f50306b850d5ca613) on 16 December 2026. The review used T3’s source, regression tests and public recordings, the locally installed Codex app-server schema and the provider guides for [Codex](https://developers.openai.com/codex/app-server/) and [Claude](https://code.claude.com/docs/en/agent-sdk/user-input).
 
