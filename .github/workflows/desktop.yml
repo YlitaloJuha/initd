@@ -57,10 +57,18 @@ jobs:
         timeout-minutes: 3
         run: |
           $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-          $timer = [Diagnostics.Stopwatch]::StartNew()
-          & $shell -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
-          if ($LASTEXITCODE) { exit 1 }
-          Write-Host "Windows PowerShell startup took $($timer.Elapsed)"
+          $probe = Join-Path $env:RUNNER_TEMP 'local shell probe.ps1'
+          Set-Content -LiteralPath $probe -Value 'Write-Output "local-script-ok"' -Encoding Ascii
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $env:PATH = Join-Path $env:SystemRoot 'System32'
+            Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+            $output = & $shell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $probe
+            if ($LASTEXITCODE -or $output -ne 'local-script-ok') { throw 'Windows PowerShell failed to run a local script' }
+            Write-Host "Local script startup took $($timer.Elapsed)"
+          } finally {
+            Remove-Item -LiteralPath $probe
+          }
       - name: Native tests
         run: |
           rustup component add clippy
