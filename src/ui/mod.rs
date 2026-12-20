@@ -1273,6 +1273,11 @@ impl App {
         self.dispatch(ctx);
         self.poll_sleep(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing && self.session_editor.finding_busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dialog = Dialog::SessionTemplates;
+            return;
+        }
         if closing && self.trees.busy {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Dialog::Worktrees;

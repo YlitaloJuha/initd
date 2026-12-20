@@ -756,3 +756,45 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     );
     Ok(())
 }
+
+#[test]
+fn project_browser_keeps_session_setup_and_only_lists_on_request() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "demo")?;
+    app.add_folders(vec![root.clone()], &ctx);
+    let size = [790, 570];
+    app.open_session_setup();
+    render(&mut app, &ctx, size, 0.);
+    let out = frame(
+        &mut app,
+        &ctx,
+        size,
+        0.2,
+        vec![egui::Event::Text("Prototype".into())],
+    );
+    click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
+    let out = render(&mut app, &ctx, size, 0.6);
+    click(&mut app, &ctx, size, label_pos(&out, "Find Git projects…"));
+    for (n, (_, label)) in workspace::projects::Host::CHOICES.iter().enumerate() {
+        let t = 1. + n as f64;
+        let out = render(&mut app, &ctx, size, t);
+        click(&mut app, &ctx, size, label_pos(&out, label));
+        let out = render(&mut app, &ctx, size, t + 0.4);
+        label_pos(
+            &out,
+            match *label {
+                "Local" => "Choose folder to search…",
+                "Git URL" => "Clone & add…",
+                _ => "List repositories",
+            },
+        );
+        assert!(!app.session_editor.finding_busy());
+    }
+    let out = render(&mut app, &ctx, size, 10.);
+    click(&mut app, &ctx, size, label_pos(&out, "← Back to session"));
+    let out = render(&mut app, &ctx, size, 10.5);
+    click(&mut app, &ctx, size, label_pos(&out, "Start session"));
+    assert_eq!(app.desk.session().title, "Prototype");
+    assert_eq!(app.desk.session().folders, [root]);
+    Ok(())
+}

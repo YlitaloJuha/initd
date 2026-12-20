@@ -12,7 +12,7 @@ Each top tab has its own draft, folder list and side panel. Tabs pointing to the
 
 Double-click a top tab or right-click it and choose **Rename and color…**. Enter a name, pick a color or **None**, then select **Save changes**. The colored dot replaces the folder icon. Hover over the tab to see the full folder list.
 
-Choose **+** in the top bar or press **⌘N** on Mac or **Ctrl+N** on Windows. Select **+ Add folders**, **Use current folders** or a saved template. The tab name and color are optional. **Start session** opens the tab. Leave the fields empty to start blank.
+Choose **+** in the top bar or press **⌘N** on Mac or **Ctrl+N** on Windows. Select **+ Add folders**, [**Find Git projects…**](#find-git-projects), **Use current folders** or a saved template. The tab name and color are optional. **Start session** opens the tab. Leave the fields empty to start blank.
 
 A warning names other sessions using the same files. Turn on **Use worktree** beside each Git root you want to isolate. **(?)** explains how it works. **Save template** remembers the source folders and isolation choices. Each start creates a fresh checkout for each selected repository.
 
@@ -82,6 +82,24 @@ Markdown files open in **Formatted** view. Switch to **Edit** for source text. S
 The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
 
 **Clone from GitHub** uses the [GitHub CLI](https://cli.github.com/) after `gh auth login`. Nothing is listed until **Allow scan**. **Recent commits** is the default and uses [GitHub’s recent contribution history](https://docs.github.com/en/graphql/reference/users). **All accessible** includes personal, organisation and collaborator repositories. Results depend on the account’s access. Pages contain up to 50 names and visibility flags. Select a repository and parent folder to request a filtered clone into a new directory.
+
+## Find Git projects
+
+Open **+ → Find Git projects…** and choose a host. Nothing is listed until you click **List repositories**. Results depend on your account and token permissions.
+
+| Host | What to enter |
+| --- | --- |
+| GitHub | Leave the token blank to use a signed-in GitHub CLI, or enter a GitHub access token. |
+| GitLab | Enter the HTTPS server URL and access token to list projects you’re a member of. |
+| Forgejo or Gitea | Enter your server’s HTTPS base URL and access token. Forgejo defaults to Codeberg. |
+| Bitbucket Cloud | Enter your workspace slug, Atlassian account email and API token. |
+| Azure DevOps | Enter your organization name and personal access token. |
+
+Use **Filter loaded projects** to narrow the results or **Load more** for another page when available. Choose **Clone & add…** and select a parent folder. The repository needs a new directory under that folder. After cloning, review the folders and worktree settings, then choose **Start session**. Closing setup leaves the clone on disk.
+
+For another host, choose **Git URL** and paste an HTTPS clone URL without credentials. For an existing checkout, choose **Local → Choose folder to search…**. initd checks that folder and its immediate subfolders. Choose **Add folder** to use an existing checkout.
+
+**Credentials and privacy.** Check the server address before entering a token. Give it only the read access needed to list repositories. initd uses curl for token-based listings and sends the token to the selected service. It does not save that token in the session or pass it to Git. For private clones, configure Git credentials separately. If you listed repositories through GitHub CLI, initd uses that CLI to clone them too.
 
 ## Git worktrees
 

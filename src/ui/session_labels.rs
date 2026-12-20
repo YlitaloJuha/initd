@@ -1,8 +1,10 @@
+mod finder;
 use super::*;
 use crate::store::SessionTemplate;
 
 #[derive(Default)]
 pub(super) struct Editor {
+    finder: Option<finder::Finder>,
     selected: Option<usize>,
     help: bool,
     roots: HashMap<PathBuf, Option<PathBuf>>,
@@ -195,6 +197,9 @@ impl Editor {
                     }
                     self.error.clear();
                 }
+                if ui.button("Find Git projects…").clicked() {
+                    self.finder = Some(finder::Finder::default());
+                }
                 if self.draft.folders.is_empty()
                     && !desk.session().folders.is_empty()
                     && ui.button("Use current folders").clicked()
@@ -321,6 +326,10 @@ impl App {
     }
 
     pub(super) fn session_templates(&mut self, ui: &mut Ui, ctx: &Context) {
+        if self.session_editor.finding() {
+            self.session_editor.project_browser(ui, ctx);
+            return;
+        }
         if self.trees.busy {
             ui.spinner();
             ui.label("Creating worktrees…");

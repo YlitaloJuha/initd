@@ -7,6 +7,7 @@ impl App {
             Dialog::Worktrees => "Git worktrees",
             Dialog::None => return,
             Dialog::EditSession(_) => "Rename and color session",
+            Dialog::SessionTemplates if self.session_editor.finding() => "Find Git projects",
             Dialog::SessionTemplates => "New session",
             Dialog::Stack => return self.stack_dialog(ctx),
             Dialog::PromptPreview => "Prompt preview",
@@ -70,7 +71,9 @@ impl App {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let running = matches!(dialog, Dialog::Connect(p) if self.setup.connections[p as usize].running());
-                        close = ui.button(if running { "Hide" } else { "Close" }).clicked();
+                        let finding = dialog == Dialog::SessionTemplates && self.session_editor.finding();
+                        let label = if running { "Hide" } else if finding { "Back" } else { "Close" };
+                        close = ui.add_enabled(!(finding && self.session_editor.finding_busy()), Button::new(label)).clicked();
                     });
                 });
                 ui.separator();
@@ -83,11 +86,18 @@ impl App {
                         .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                 }
             });
+        // Escape is consumed by should_close, so evaluate it once.
         if (close || modal.should_close())
             && !(matches!(dialog, Dialog::Worktrees | Dialog::SessionTemplates) && self.trees.busy)
         {
-            self.dialog = Dialog::None;
-            self.commit = None;
+            if dialog == Dialog::SessionTemplates && self.session_editor.finding() {
+                if !self.session_editor.finding_busy() {
+                    self.session_editor.dismiss_finder();
+                }
+            } else {
+                self.dialog = Dialog::None;
+                self.commit = None;
+            }
             ctx.request_repaint();
         } else if self.dialog == Dialog::None {
             // An action (e.g. opening a file) owns its new focus target.

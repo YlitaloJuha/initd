@@ -47,6 +47,7 @@ For example, ask Claude Code to design a checkout API and Codex to look for fail
 
 ## Keep related work together
 
+- **[Find Git projects.](docs/manual/workspace.md#find-git-projects)** From **+**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repository into a folder you choose and add it to the session. You can also paste an HTTPS clone URL or find repositories on disk.
 - **[Group repositories by task.](docs/manual/workspace.md#multi-repo-projects)** Open several repositories in one tab. Save the folder list, name and color as a reusable template.
 - **[Isolate parallel edits.](docs/manual/workspace.md#git-worktrees)** Tabs sharing a folder edit the same files. Turn on **Use worktree** for each repository that needs its own branch and checkout. Review commits before updating the source.
 - **[See what changed.](docs/manual/workspace.md#files-and-repositories)** Browse files, inspect Git history and review diffs alongside the conversation. Open a terminal when you need one.
@@ -55,7 +56,7 @@ For example, ask Claude Code to design a checkout API and Codex to look for fail
 
 initd collects no usage analytics. You can edit files offline without an account or an AI provider. Drafts, chat history and attachments are stored locally without encryption.
 
-Local Git operations work offline. Remote Git operations, GitHub integration, browsing and provider update checks use the network. initd also checks installed AI tools for sign-in status and available models. Those tools can contact their providers.
+Local Git operations work offline. Remote Git operations, repository listings from hosting services, browsing and provider update checks use the network. initd also checks installed AI tools for sign-in status and available models. Those tools can contact their providers.
 
 When you use AI, your installed tools may send prompts, code and attachments to their providers. Joint workflows can share content with both providers. Review permissions and attachments before sending.
 
