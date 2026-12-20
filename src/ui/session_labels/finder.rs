@@ -16,19 +16,19 @@ pub(super) struct Finder {
     pending: Option<Receiver<Result<ResultPage>>>,
 }
 
-fn field(ui: &mut Ui, name: &str, value: &mut String, password: bool) -> bool {
+fn field(ui: &mut Ui, name: &str, value: &mut String, mask_input: bool) -> bool {
     let label = ui.label(name);
     let response = ui
         .add(
             TextEdit::singleline(value)
                 .id_salt(("repository field", name))
-                .password(password)
+                .password(mask_input)
                 .desired_width(f32::INFINITY)
                 .char_limit(2048),
         )
         .labelled_by(label.id);
     // A provider or server switch must not let Undo resurrect a previous token.
-    if password && let Some(mut state) = TextEdit::load_state(ui.ctx(), response.id) {
+    if mask_input && let Some(mut state) = TextEdit::load_state(ui.ctx(), response.id) {
         state.clear_undoer();
         state.store(ui.ctx(), response.id);
     }

@@ -594,6 +594,14 @@ pub fn fingerprint(exe: &Path) -> Option<Fingerprint> {
     })
 }
 
+// Even a one-line local PS1 took 18–32 s on GitHub's Windows ARM64 image.
+#[cfg(test)]
+pub(crate) fn hosted_windows_arm64() -> bool {
+    cfg!(all(windows, target_arch = "aarch64"))
+        && env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

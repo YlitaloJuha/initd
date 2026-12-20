@@ -823,13 +823,23 @@ mod tests {
     fn powershell_round_trip() {
         let mut size = PtySize::default();
         let mut shell = Shell::start(&Context::default(), std::env::temp_dir(), size);
-        let until = Instant::now() + Duration::from_secs(20);
+        let slow_start = crate::process::hosted_windows_arm64();
+        let interaction = Duration::from_secs(20);
+        let mut until = Instant::now()
+            + if slow_start {
+                Duration::from_secs(60)
+            } else {
+                interaction
+            };
         let mut sent = false;
         let mut interrupted = false;
         while Instant::now() < until {
             shell.exit = shell.finished.try_recv().ok();
             let text = shell.screen.lock().unwrap().screen().contents();
             if !sent && text.contains("PS ") {
+                if slow_start {
+                    until = Instant::now() + interaction;
+                }
                 size.cols = 60;
                 shell.resize(size);
                 shell

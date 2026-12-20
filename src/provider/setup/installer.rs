@@ -305,7 +305,12 @@ mod tests {
             assert!(verify_download(p, dir.path(), digest(p, cfg!(windows))).is_err());
             let expected = hash(format!("echo {}-fixture", p.cli()).as_bytes());
             verify_download(p, dir.path(), &expected)?;
-            let out = crate::process::output(&mut run, 15, 1024)?;
+            let timeout = if crate::process::hosted_windows_arm64() {
+                60
+            } else {
+                15
+            };
+            let out = crate::process::output(&mut run, timeout, 1024)?;
             assert_eq!(
                 String::from_utf8(out)?.trim(),
                 format!("{}-fixture", p.cli())

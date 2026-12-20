@@ -10,7 +10,7 @@ Windows and macOS build the same Rust and egui app from `src/`. The editor, chat
 
 On Windows, initd uses OpenGL when the primary display adapter is Parallels so the VM can send drawing work to Metal. Other Windows systems use Direct3D 12. To override detection, set `INITD_RENDERER` to `dx12` or `glow` before launching initd.
 
-[Background agents](chat.md#background-agents) · [FreeHand](workflows.md#freehand) · [SkillOpt and Sleep](workflows.md#skillopt-and-sleep) · [Local workflows](workflows.md#local-workflows) · [CLI compatibility](../provider-compatibility.md) · [Verification checklist](../../CHECKLIST.md)
+[Background agents](chat.md#background-agents) · [FreeHand](workflows.md#freehand) · [SkillOpt and Sleep](workflows.md#skillopt-and-sleep) · [Local workflows](workflows.md#local-workflows) · [CLI compatibility](../provider-compatibility.md)
 
 ### Installers
 
@@ -70,7 +70,7 @@ rustup target add aarch64-pc-windows-gnullvm
 sh scripts/package-rust.sh windows-arm64
 ```
 
-The regular tests use local files and, on Unix, Python 3 stand-ins for the providers and GitHub. Run the manual workflow with any combination of the optional flags. Preview rendering writes PNGs to `build/` without opening a window. The benchmark measures CPU layout and tessellation, excluding the GPU and provider network. The optional provider probes use empty config folders and submit no model prompts. The feeds step downloads only public samples. See the [verification checklist](../../CHECKLIST.md) for what still needs the target VM or signed-in accounts.
+The regular tests use local files and, on Unix, Python 3 stand-ins for the providers and GitHub. Run the manual workflow with any combination of the optional flags. Preview rendering writes PNGs to `build/` without opening a window. The benchmark measures CPU layout and tessellation, excluding the GPU and provider network. The optional provider probes use empty config folders and submit no model prompts. The feeds step downloads only public samples. See the [release checks](../release.md#distribution-gates) for what still needs the target VM or signed-in accounts.
 
 ```sh
 rustup component add clippy rustfmt
