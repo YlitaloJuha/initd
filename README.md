@@ -5,27 +5,26 @@
   </picture>
 </p>
 <h1 align="center">initd</h1>
-<p align="center"><strong>Claude Code and Codex in one native editor for macOS and Windows.</strong></p>
-<p align="center">Give one agent the bug and the other the review. Keep code, chat and diffs in one window.</p>
+<p align="center"><strong>A lightweight, native code editor for macOS and Windows.</strong></p>
 <p align="center">
-  <a href="docs/manual/getting-started.md"><strong>Get started</strong></a> ·
+  initd brings Claude Code and Codex into the same editing session.<br>
+  Work across repositories, run both agents in parallel and review their changes alongside your code.
+</p>
+<p align="center">
+  <a href="docs/manual/getting-started.md"><strong>Get started →</strong></a> ·
   <a href="docs/manual/building.md">Build from source</a> ·
-  <a href="docs/manual/README.md">Explore the manual</a>
+  <a href="docs/manual/README.md">Manual</a>
 </p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="website/assets/initd-dark.png">
-  <img src="website/assets/initd-light.png" width="100%" alt="initd with the API and web folders open, a Rust file in the editor and a shipping rule under review in chat">
+  <img src="website/assets/initd-light.png" width="100%" alt="The initd workspace with two repositories, the code editor and a shared Claude Code and Codex chat">
 </picture>
 
-## One bug, two repositories
+## Where initd fits
 
-A customer applies a discount and free shipping disappears. Open the API and storefront together in initd.
+The closest alternatives are [Zed](https://zed.dev/docs/ai/external-agents) for editing with external agents, [T3 Code](https://t3.codes/) for coordinating multiple agents and [Conductor](https://conductor.build/) for managing agent workspaces.
 
-- **Trace the bug.** Mark the shipping total in the [built-in browser](docs/manual/workspace.md#side-panel). Ask Claude Code to trace it back to the API and fix the calculation.
-- **Get a second opinion.** Ask Codex to [review the patch](docs/manual/workflows.md#local-workflows). What happens when the cart lands exactly on the free shipping threshold?
-- **Verify the change.** Inspect the diffs and run the checkout tests in the terminal.
+initd focuses on the handoff between writing code yourself and directing agents. You can edit without an account, connect your existing CLIs and [let Claude Code and Codex review each other’s work](docs/manual/workflows.md#local-workflows).
 
-You can edit without an account. For chat, [connect Claude Code, Codex or both](docs/manual/getting-started.md#setting-up-a-provider).
-
-[Dark screenshot](website/assets/initd-dark.png) · [Light screenshot](website/assets/initd-light.png) · [Data and privacy](docs/manual/data.md) · [MIT license](LICENSE) · [Credits](docs/manual/credits.md)
+[Privacy](docs/manual/data.md) · [MIT license](LICENSE) · [Credits](docs/manual/credits.md)
