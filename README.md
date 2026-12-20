@@ -25,7 +25,7 @@
 </p>
 <!-- /downloads -->
 
-> **Use at your own risk.** AI agents can modify files, execute commands and incur third-party charges. Review their actions and maintain backups of your work. initd is provided as is, without warranty of any kind.
+<p align="center">AI can make mistakes. Review commands and file changes, and keep backups of your work.</p>
 
 
 <p align="center">
