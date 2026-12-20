@@ -232,7 +232,10 @@ fn worktree_completion_does_not_restore_the_previous_tabs_composer() -> Result<(
     ctx.memory_mut(|m| m.surrender_focus(previous));
     app.tx
         .send(Message::Trees(Ok(trees::Outcome::Created(
-            app.desk.session().folders.clone(),
+            crate::store::SessionTemplate {
+                folders: app.desk.session().folders.clone(),
+                ..Default::default()
+            },
         ))))
         .unwrap();
     for time in [0.3, 0.4] {

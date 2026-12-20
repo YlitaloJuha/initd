@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::SessionTemplate;
 use workspace::trees::{self as git, Review, Tree};
 
 #[derive(Default)]
@@ -11,7 +12,7 @@ pub(super) struct Manager {
     pub busy: bool,
 }
 pub(super) enum Outcome {
-    Created(Vec<PathBuf>),
+    Created(SessionTemplate),
     Reviewed(PathBuf, Review),
     Done(&'static str),
 }
@@ -75,6 +76,23 @@ impl App {
             self.open_trees();
         }
     }
+    pub(super) fn create_worktrees(
+        &mut self,
+        ctx: &Context,
+        mut settings: SessionTemplate,
+        topic: String,
+    ) {
+        self.tree_job(ctx, move |profile| {
+            for path in &mut settings.folders {
+                if settings.worktrees.contains(path) {
+                    *path = Tree::create(&profile, path, &topic)?.path;
+                }
+            }
+            settings.folders = model::folders(&settings.folders)?;
+            Ok(Outcome::Created(settings))
+        });
+    }
+
     fn tree_job(
         &mut self,
         ctx: &Context,
@@ -96,15 +114,8 @@ impl App {
         manager.selected = std::mem::take(&mut self.trees.selected);
         self.trees = manager;
         match result {
-            Ok(Outcome::Created(paths)) => {
-                // The old tab’s composer is absent from the new accessibility tree.
-                // Let activate focus the new composer instead of restoring the old ID.
-                self.dialog_return_focus = None;
-                self.desk.new_session(false);
-                self.desk.session_mut().folders = paths;
-                self.activate(ctx, self.desk.active);
-                self.show_tab(ctx, Tab::Files);
-                self.dialog = Dialog::None;
+            Ok(Outcome::Created(settings)) => {
+                self.start_configured_session(ctx, settings);
                 self.save_now();
             }
             Ok(Outcome::Reviewed(path, r)) => self.trees.review = Some((path, r)),
@@ -112,6 +123,10 @@ impl App {
                 self.trees.message = msg.into();
                 self.refresh(ctx, self.desk.active);
                 self.refresh_documents(ctx, self.desk.active);
+            }
+            Err(error) if self.dialog == Dialog::SessionTemplates => {
+                self.session_editor.error =
+                    format!("{error} Check Git worktrees for any completed checkouts.");
             }
             Err(error) => self.trees.message = error,
         }
@@ -184,7 +199,7 @@ impl App {
         if !self.trees.message.is_empty() {
             ui.label(&self.trees.message);
         }
-        let mut paths = self.desk.session().folders.clone();
+        let paths = self.desk.session().folders.clone();
         if !paths.is_empty() {
             ui.strong("New chat from these folders");
             ui.label("Shared folders allow concurrent edits. Isolate a Git root to start from its last commit. Unsaved and uncommitted changes stay here.");
@@ -225,16 +240,15 @@ impl App {
                 );
             }
             if ui.button("Start new chat").clicked() {
-                let chosen = self.trees.selected.clone();
-                let label = self.trees.label.clone();
-                self.tree_job(ctx, move |profile| {
-                    for path in &mut paths {
-                        if chosen.contains(path) {
-                            *path = Tree::create(&profile, path, &label)?.path;
-                        }
-                    }
-                    Ok(Outcome::Created(model::folders(&paths)?))
-                });
+                self.create_worktrees(
+                    ctx,
+                    SessionTemplate {
+                        folders: paths,
+                        worktrees: self.trees.selected.iter().cloned().collect(),
+                        ..Default::default()
+                    },
+                    self.trees.label.clone(),
+                );
                 return;
             }
         }
@@ -264,7 +278,10 @@ impl App {
                 self.tree_job(ctx, move |_| {
                     if open {
                         t.verify()?;
-                        Ok(Outcome::Created(vec![t.path]))
+                        Ok(Outcome::Created(SessionTemplate {
+                            folders: vec![t.path],
+                            ..Default::default()
+                        }))
                     } else {
                         let r = t.review()?;
                         Ok(Outcome::Reviewed(t.path, r))

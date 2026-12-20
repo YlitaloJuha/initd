@@ -13,7 +13,7 @@ impl App {
             self.dialog = Dialog::Stats;
         }
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
-            self.new_chat(ctx, false)
+            self.open_session_setup()
         }
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
             self.toggle_workspace(ctx);
@@ -319,7 +319,7 @@ impl App {
                 } else if self.tab == Tab::Sessions
                     && Icon::Add.button(ui, 22., false, "New session").clicked()
                 {
-                    self.new_chat(ctx, false);
+                    self.open_session_setup();
                 }
             });
         });

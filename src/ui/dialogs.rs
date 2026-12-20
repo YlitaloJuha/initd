@@ -7,7 +7,7 @@ impl App {
             Dialog::Worktrees => "Git worktrees",
             Dialog::None => return,
             Dialog::EditSession(_) => "Rename and color session",
-            Dialog::SessionTemplates => "Session templates",
+            Dialog::SessionTemplates => "New session",
             Dialog::Stack => return self.stack_dialog(ctx),
             Dialog::PromptPreview => "Prompt preview",
             Dialog::Palette => "Search everywhere",
@@ -42,7 +42,10 @@ impl App {
                     590.
                 }));
                 let room = ctx.content_rect().height() - 110.;
-                if wide {
+                if dialog == Dialog::SessionTemplates {
+                    // Keep the template strip stationary as folder warnings appear.
+                    ui.set_height(room.min(450.));
+                } else if wide {
                     ui.set_height(room.min(if usage { 780. } else { 580. }));
                 } else {
                     ui.set_max_height(room);
@@ -71,7 +74,7 @@ impl App {
                     });
                 });
                 ui.separator();
-                if wide {
+                if wide || dialog == Dialog::SessionTemplates {
                     self.dialog_content(ui, ctx, &dialog);
                 } else {
                     ScrollArea::vertical()
@@ -80,7 +83,9 @@ impl App {
                         .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                 }
             });
-        if (close || modal.should_close()) && !(dialog == Dialog::Worktrees && self.trees.busy) {
+        if (close || modal.should_close())
+            && !(matches!(dialog, Dialog::Worktrees | Dialog::SessionTemplates) && self.trees.busy)
+        {
             self.dialog = Dialog::None;
             self.commit = None;
             ctx.request_repaint();

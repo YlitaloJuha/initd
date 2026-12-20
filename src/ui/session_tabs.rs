@@ -3,6 +3,20 @@
 use super::*;
 use egui::{Align, FontId, Layout, Sense, vec2};
 
+pub(super) fn tab_name(s: &model::Session) -> String {
+    if s.custom_title || s.folders.is_empty() {
+        return s.name().to_owned();
+    }
+    let mut name = file_name(&s.folders[0]);
+    if s.folders.len() > 1 {
+        name.push_str(&format!(" +{}", s.folders.len() - 1));
+    }
+    if !s.title.is_empty() {
+        name.push_str(&format!("  ·  {}", s.title));
+    }
+    name
+}
+
 impl App {
     pub(super) fn folders_locked(&self, index: usize) -> bool {
         self.desk.folders_locked(index) || self.session_jobs(index).next().is_some()
@@ -57,7 +71,8 @@ impl App {
     pub(super) fn session_tabs(&mut self, ctx: &Context) {
         let mut switch = None;
         let mut close = None;
-        let mut new = None;
+        let mut previous = false;
+        let mut setup = false;
         let mut edit = None;
         let mut templates = false;
         let mut trees = false;
@@ -101,19 +116,7 @@ impl App {
                                 for &i in &self.desk.open_tabs {
                                     let s = &self.desk.sessions[i];
                                     let active = i == self.desk.active;
-                                    let mut name = s
-                                        .folders
-                                        .first()
-                                        .map_or_else(|| s.name().to_owned(), |p| file_name(p));
-                                    if s.folders.len() > 1 {
-                                        name.push_str(&format!(" +{}", s.folders.len() - 1));
-                                    }
-                                    if !s.title.is_empty() && !s.folders.is_empty() {
-                                        name.push_str(&format!("  ·  {}", s.title));
-                                    }
-                                    if s.custom_title {
-                                        name.clone_from(&s.title);
-                                    }
+                                    let name = tab_name(s);
                                     let (area, _) =
                                         ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
                                     let r = area.shrink2(vec2(0., 3.));
@@ -265,7 +268,7 @@ impl App {
                         hints::badge(ctx, plus.rect.right_bottom() - vec2(1., 3.), "N");
                     }
                     if plus.clicked() {
-                        new = Some(false);
+                        setup = true;
                     }
                     let more = Icon::Down.button(ui, 23., false, "New session options");
                     egui::Popup::menu(&more).show(|ui| {
@@ -277,7 +280,7 @@ impl App {
                             .on_disabled_hover_text("This session has no folders")
                             .clicked()
                         {
-                            new = Some(true);
+                            previous = true;
                             ui.close();
                         }
                         if ui.button("Git worktrees…").clicked() {
@@ -319,8 +322,10 @@ impl App {
             self.open_trees();
         } else if templates {
             self.open_templates();
-        } else if let Some(same) = new {
-            self.new_chat(ctx, same);
+        } else if setup {
+            self.open_session_setup();
+        } else if previous {
+            self.new_chat(ctx, true);
         } else if let Some(i) = close {
             self.close_tab(ctx, i);
         } else if let Some(i) = switch {

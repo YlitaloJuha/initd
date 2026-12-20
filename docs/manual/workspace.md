@@ -12,7 +12,11 @@ Each top tab has its own draft, folder list and side panel. Tabs pointing to the
 
 Double-click a top tab or right-click it and choose **Rename and color…**. Enter a name, pick a color or **None**, then select **Save changes**. The colored dot replaces the folder icon. Hover over the tab to see the full folder list.
 
-Use **+** in the top bar for a blank session. The arrow beside it offers these shortcuts.
+Choose **+** in the top bar or press **⌘N** on Mac or **Ctrl+N** on Windows. Select **+ Add folders**, **Use current folders** or a saved template. The tab name and color are optional. **Start session** opens the tab. Leave the fields empty to start blank.
+
+A warning names other sessions using the same files. Turn on **Use worktree** beside each Git root you want to isolate. **(?)** explains how it works. **Save template** remembers the source folders and isolation choices. Each start creates a fresh checkout for each selected repository.
+
+The arrow beside **+** offers these shortcuts.
 
 - **Start session with previous folders** opens a fresh chat with the active tab’s folders.
 - **Git worktrees…** lets you [isolate selected repositories](#git-worktrees) in a new chat.
@@ -83,8 +87,8 @@ The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for
 
 Reusing folders, opening a template or starting a side chat shares the files on disk, even inside a linked checkout. Concurrent agents can overwrite each other’s work. Files warns about overlapping tabs and running chats. Managed workflow worker copies have a separate lifecycle.
 
-1. Open the arrow beside **+** in the top bar and choose **Git worktrees…**. You can also click the mode or overlap warning in Files.
-2. Leave **Share folder** selected for common resources. Choose **Isolate in Git** for each repository that needs separate edits. Select the repository root with a local branch and at least one commit. Non-Git folders stay shared.
+1. Use **+** to set up a tab. For branch review, cleanup or creation with a separate branch topic, open the arrow beside **+** and choose **Git worktrees…**. You can also click the mode or overlap warning in Files.
+2. In **Git worktrees…**, leave **Share folder** selected for common resources. Choose **Isolate in Git** for each repository that needs separate edits. Select the repository root with a local branch and at least one commit. Non-Git folders stay shared.
 3. Enter an optional branch topic and select **Start new chat**. Each isolated checkout starts at its source’s committed HEAD in a new sibling directory. The branch includes the repository, topic and a unique suffix. Keep the parent directory writable. The original retains all pending changes. Folder order determines the terminal’s starting directory.
 4. Save and commit in the isolated checkout. Choose **Review commits** to see the patch and pending files. Stop agents and external writers, close project terminals and save both checkouts. **Fast-forward source to reviewed commit** updates one repository at a time. Review again if either tip changes.
 

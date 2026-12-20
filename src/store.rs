@@ -75,6 +75,9 @@ pub struct SessionTemplate {
     pub name: String,
     pub color: Option<[u8; 3]>,
     pub folders: Vec<PathBuf>,
+    /// Source roots only. A template never reuses a generated checkout.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

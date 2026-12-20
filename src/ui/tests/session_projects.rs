@@ -240,6 +240,10 @@ fn top_tabs_switch_projects_and_reopen_closed_conversations() -> Result<()> {
         size,
         egui::pos2(inset + 218. + 21., north.y),
     );
+    assert!(app.dialog == Dialog::SessionTemplates);
+    assert_eq!(app.desk.open_tabs, [0]);
+    let out = render(&mut app, &ctx, size, 0.6);
+    click(&mut app, &ctx, size, label_pos(&out, "Start session"));
     assert_eq!(app.desk.open_tabs, [0, 1]);
     assert!(app.desk.session().folders.is_empty());
     app.add_folders(vec![b.clone()], &ctx);
@@ -536,6 +540,7 @@ fn previous_folders_start_a_clean_session_and_stale_templates_stay_open() -> Res
             name: "Missing".into(),
             color: None,
             folders: vec![dir.path().join("gone")],
+            ..Default::default()
         });
     app.open_templates();
     render(&mut app, &ctx, size, 1.);
@@ -663,5 +668,91 @@ fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() 
     assert_eq!(desk.sessions[0].draft.text, "Private draft");
     assert_eq!(fs::read(source.join("file"))?, b"base\n");
     assert_eq!(fs::read(linked.join("file"))?, b"pending");
+    Ok(())
+}
+
+#[test]
+fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() -> Result<()> {
+    let (dir, profile, source) = workspace::trees::tests::fixture()?;
+    let notes = project(dir.path(), "notes")?;
+    let (store, desk) = Store::open(profile.clone())?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let ctx = Context::default();
+    configure(&ctx);
+    ctx.enable_accesskit();
+    let size = [1100, 800];
+    app.add_folders(vec![source.clone(), notes.clone()], &ctx);
+    app.desk.session_mut().title = "Original".into();
+    app.desk.session_mut().custom_title = true;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let plus = egui::pos2(6. + 218. + 21., label_pos(&out, "Original").y);
+    click(&mut app, &ctx, size, plus);
+    assert_eq!(app.desk.open_tabs, [0]);
+    render(&mut app, &ctx, size, 0.5);
+    let out = frame(
+        &mut app,
+        &ctx,
+        size,
+        0.6,
+        vec![egui::Event::Text("Fix sidebar".into())],
+    );
+    click(&mut app, &ctx, size, label_pos(&out, "●"));
+    let out = render(&mut app, &ctx, size, 1.);
+    click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
+    let out = render(&mut app, &ctx, size, 1.5);
+    let count = |out: &egui::FullOutput, needle: &str| {
+        out.shapes
+            .iter()
+            .filter(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(needle)))
+            .count()
+    };
+    assert_eq!(count(&out, "Shared with “Original”"), 2);
+    assert_eq!(count(&out, "Use worktree"), 1);
+    click(&mut app, &ctx, size, label_pos(&out, "Use worktree"));
+    let out = render(&mut app, &ctx, size, 2.);
+    assert_eq!(count(&out, "Shared with “Original”"), 1);
+    click(&mut app, &ctx, size, label_pos(&out, "(?)"));
+    let out = render(&mut app, &ctx, size, 2.4);
+    assert!(count(&out, "A worktree gives") > 0);
+    click(&mut app, &ctx, size, label_pos(&out, "Save template"));
+    assert_eq!(app.desk.session_templates.len(), 1);
+    assert!(workspace::trees::list(&profile)?.is_empty());
+    assert!(app.save_now());
+    drop(app);
+    let (store, desk) = Store::open(profile.clone())?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let template = app.desk.session_templates[0].clone();
+    assert_eq!(template.worktrees, std::slice::from_ref(&source));
+    assert!(template.color.is_some());
+    let mut paths = HashSet::new();
+    for time in [4., 6.] {
+        app.open_session_setup();
+        render(&mut app, &ctx, size, time);
+        let out = render(&mut app, &ctx, size, time + 0.1);
+        click(&mut app, &ctx, size, label_pos(&out, "Fix sidebar"));
+        let out = render(&mut app, &ctx, size, time + 0.5);
+        click(&mut app, &ctx, size, label_pos(&out, "Start session"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.trees.busy {
+            ensure!(Instant::now() < deadline, "Worktree creation timed out");
+            thread::sleep(Duration::from_millis(20));
+            app.messages(&ctx);
+        }
+        let s = app.desk.session();
+        assert_eq!(s.title, "Fix sidebar");
+        assert_eq!(s.label_color, template.color);
+        assert_eq!(s.folders[1], notes);
+        assert_ne!(s.folders[0], source);
+        assert!(paths.insert(s.folders[0].clone()));
+        assert_eq!(app.desk.session_templates[0].folders[0], source);
+    }
+    assert!(
+        workspace::trees::list(&profile)?
+            .iter()
+            .all(|t| t.branch.contains("-fix-sidebar-"))
+    );
     Ok(())
 }
