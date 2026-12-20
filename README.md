@@ -31,7 +31,7 @@
   <a href="docs/manual/README.md">Explore the manual</a>
 </p>
 
-## Why I built initd
+## Why was initd built?
 
 Tired of editors and IDEs that feel sluggish even on cutting-edge hardware? Ever watched an AI desktop app work on your code and wondered which files it was changing, or why?
 
