@@ -163,4 +163,18 @@ mod tests {
         assert_eq!(a.render(), a.original);
         Ok(())
     }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a disposable Windows clipboard seeded with initd-test-Ω or a 42×30 bitmap"]
+    fn native_clipboard_fixture() -> Result<()> {
+        match std::env::var("INITD_TEST_CLIPBOARD")?.as_str() {
+            "text" => ensure!(
+                arboard::Clipboard::new()?.get_text()? == "initd-test-Ω",
+                "Unexpected clipboard text"
+            ),
+            "bitmap" => assert_eq!(paste()?.dimensions(), (42, 30)),
+            _ => bail!("Expected text or bitmap fixture"),
+        }
+        Ok(())
+    }
 }

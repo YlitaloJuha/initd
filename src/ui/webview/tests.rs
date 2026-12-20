@@ -88,9 +88,76 @@ fn native_webview_loopback() -> anyhow::Result<()> {
     let server = TcpListener::bind("127.0.0.1:0")?;
     server.set_nonblocking(true)?;
     let url = format!("http://{}/", server.local_addr()?);
-    let mut tab = WebView::new(host.0.0 as isize, dir.path(), egui::Context::default())?;
+    let profile = dir.path().join("WebView2");
+    let history = dir.path().join("sessions.json");
+    std::fs::write(&history, "untouched")?;
+    for phase in 0..3 {
+        if phase == 2 {
+            std::fs::remove_dir_all(&profile)?;
+        }
+        check_tab(&host, &profile, &server, &url, phase)?;
+        assert_eq!(std::fs::read(&history)?, b"untouched");
+    }
+    dir.close()?;
+    Ok(())
+}
+
+// The last tab can close before the WebView2 browser releases its data
+// directory. Wait for that specific process and keep servicing STA messages.
+fn close_browser(tab: WebView) -> anyhow::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let mut pid = 0;
+    let (_, browser) = tab.state.native.get().unwrap();
+    // SAFETY: query this live view, then own a wait-only handle before
+    // dropping it. No other browser is signalled or terminated.
+    let process = unsafe {
+        browser.BrowserProcessId(&mut pid)?;
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        OwnedHandle::from_raw_handle(handle)
+    };
+    drop(tab);
+    let start = Instant::now();
+    loop {
+        pump_messages();
+        // SAFETY: the process handle remains owned throughout this wait.
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 25) } {
+            WAIT_OBJECT_0 => return Ok(()),
+            WAIT_TIMEOUT => anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(30),
+                "WebView2 did not release its profile"
+            ),
+            _ => return Err(std::io::Error::last_os_error().into()),
+        }
+    }
+}
+
+fn pump_messages() {
+    let mut msg = MSG::default();
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn check_tab(
+    host: &Window,
+    profile: &Path,
+    server: &TcpListener,
+    url: &str,
+    phase: u8,
+) -> anyhow::Result<()> {
+    let mut tab = WebView::new(host.0.0 as isize, profile, egui::Context::default())?;
     tab.bounds(Some([0, 0, 640, 480]));
-    tab.navigate(&url);
+    tab.navigate(url);
 
     let start = Instant::now();
     let mut ready = false;
@@ -98,14 +165,9 @@ fn native_webview_loopback() -> anyhow::Result<()> {
     let mut title = false;
     let mut script = false;
     let mut captured = false;
-    let mut msg = MSG::default();
+    let mut storage = false;
     while start.elapsed() < Duration::from_secs(30) {
-        unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+        pump_messages();
         if let Ok((mut stream, _)) = server.accept() {
             stream.set_nonblocking(false)?;
             stream.set_read_timeout(Some(Duration::from_millis(100)))?;
@@ -124,27 +186,43 @@ fn native_webview_loopback() -> anyhow::Result<()> {
                 Event::Title(name) => title |= name == "initd test",
                 Event::Loading(false) => {
                     let calls = [
-                        page_script(&url, json!({"action":"inspect"})),
-                        page_script(&url, json!({"action":"pick", "x":0.2, "y":0.1})),
+                        page_script(url, json!({"action":"inspect"})),
+                        page_script(url, json!({"action":"pick", "x":0.2, "y":0.1})),
                         page_script(
-                            &url,
+                            url,
                             json!({"action":"type", "selector":"#name","text":"tested"}),
                         ),
-                        page_script(&url, json!({"action":"click","selector":"#go"})),
-                        page_script(&url, json!({"action":"inspect"})),
+                        page_script(url, json!({"action":"click","selector":"#go"})),
+                        page_script(url, json!({"action":"inspect"})),
                         page_script(
-                            &url,
+                            url,
                             json!({"action":"type","selector":"#protected","text":"refuse"}),
                         ),
                         page_script(&format!("{url}other"), json!({"action":"inspect"})),
-                        page_script(&url, json!({"action":"scroll","x":0,"y":500})),
+                        page_script(url, json!({"action":"scroll","x":0,"y":500})),
                     ];
                     tab.execute(1, &format!("[{}]", calls.join(",")));
                     tab.screenshot(2);
+                    tab.execute(3, if phase == 0 {
+                        "(()=>{document.cookie='qa=only;Max-Age=3600';localStorage.setItem('test','kept');return [document.cookie,localStorage.getItem('test')]})()"
+                    } else { "[document.cookie,localStorage.getItem('test')]" });
                 }
                 Event::Script(1, result) => {
                     check_page(serde_json::from_str(&result.map_err(anyhow::Error::msg)?)?);
                     script = true;
+                }
+                Event::Script(3, result) => {
+                    let actual: Value = serde_json::from_str(&result.map_err(anyhow::Error::msg)?)?;
+                    assert_eq!(
+                        actual,
+                        if phase == 2 {
+                            json!(["", null])
+                        } else {
+                            json!(["qa=only", "kept"])
+                        },
+                        "storage phase {phase}"
+                    );
+                    storage = true;
                 }
                 Event::Screenshot(2, result) => {
                     let bytes = result.map_err(anyhow::Error::msg)?;
@@ -157,17 +235,17 @@ fn native_webview_loopback() -> anyhow::Result<()> {
                 _ => {}
             }
         }
-        if ready && source && title && script && captured {
+        if ready && source && title && script && captured && storage {
             tab.bounds(None);
             let mut visible = BOOL::default();
             let (controller, _) = tab.state.native.get().unwrap();
             unsafe { controller.0.IsVisible(&mut visible)? };
             assert!(!visible.as_bool());
-            return Ok(());
+            return close_browser(tab);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     anyhow::bail!(
-        "Timed out waiting for WebView2. Ready {ready}, source {source}, title {title}, script {script}, capture {captured}"
+        "Timed out waiting for WebView2. Ready {ready}, source {source}, title {title}, script {script}, capture {captured}, storage {storage}, phase {phase}"
     )
 }

@@ -132,3 +132,84 @@ fn appearance_controls_have_accessible_names() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn keyboard_focus_and_unicode_paste_survive_dpi_and_zoom_changes() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.desk.session_mut().folders = vec![dir.path().to_owned()];
+    let mut time = 0.;
+    app.desk.appearance.chat_size = 24;
+    app.desk.appearance.code_size = 22;
+    let mut expected = String::new();
+    for (scale, zoom, scheme) in [
+        (1., 100, crate::store::Scheme::Dark),
+        (1.25, 125, crate::store::Scheme::Light),
+        (2., 150, crate::store::Scheme::Dark),
+        (1., 100, crate::store::Scheme::Light),
+    ] {
+        app.desk.appearance.scale = zoom;
+        app.desk.appearance.scheme = scheme;
+        let mut frame = |events| {
+            time += 0.1;
+            frame_at_scale(
+                &mut app,
+                &ctx,
+                [1240, 800],
+                time,
+                events,
+                scale,
+                egui::Modifiers::NONE,
+            )
+        };
+        frame(vec![]);
+        frame(vec![]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::Key {
+                key: Key::L,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: command(),
+            }]);
+        }
+        let text = "Ää Ω 日本語 🦊\n";
+        expected.push_str(text);
+        let out = frame(vec![egui::Event::Paste(text.into())]);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(id, node)| *id == tree.focus && node.label() == Some("Message"))
+        );
+        assert!((out.pixels_per_point - scale * f32::from(zoom) / 100.).abs() < 0.01);
+        assert_eq!(app.desk.session().draft.text, expected);
+        assert!(app.jobs.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn white_button_text_keeps_contrast_on_saturated_custom_accents() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let mut custom = theme::theme_at(0, &[]);
+    app.desk.appearance.theme = theme::PRESETS.len();
+    for scheme in [crate::store::Scheme::Dark, crate::store::Scheme::Light] {
+        app.desk.appearance.scheme = scheme;
+        for rgb in [
+            [255, 255, 255],
+            [0, 255, 0],
+            [255, 0, 0],
+            [255, 0, 255],
+            [0, 0, 0],
+            [0, 255, 255],
+        ] {
+            custom.accent = rgb;
+            theme::apply(&ctx, &app.desk.appearance, std::slice::from_ref(&custom));
+            let c = egui::Rgba::from(theme::colors().accent);
+            let contrast = 1.05 / (0.05 + 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b());
+            assert!(contrast >= 4.5, "{rgb:?} contrast {contrast}");
+        }
+    }
+    Ok(())
+}

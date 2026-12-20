@@ -300,13 +300,20 @@ pub(super) fn apply(ctx: &Context, prefs: &Appearance, custom: &[ThemePair]) {
     let mut accent = rgb(selected.accent);
     // Keep white control text legible even with a very bright custom color.
     let brightness = |v: Color32| v.r() as u32 * 3 + v.g() as u32 * 6 + v.b() as u32;
-    while brightness(accent) > 1260 {
-        accent = mix(accent, Color32::BLACK, 0.12);
-    }
     if !light {
         while brightness(accent) < 760 {
             accent = mix(accent, Color32::WHITE, 0.12);
         }
+    }
+    // Relative luminance must use linear channels. Weighted sRGB bytes
+    // underestimate saturated colors, particularly green.
+    loop {
+        let c = egui::Rgba::from(accent);
+        let luminance = 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b();
+        if 1.05 / (luminance + 0.05) >= 4.5 {
+            break;
+        }
+        accent = mix(accent, Color32::BLACK, 0.06);
     }
     c.accent = accent;
     if prefs.theme != 0 {

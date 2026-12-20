@@ -877,9 +877,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "requires INITD_TEST_VOLUME pointing to an empty disposable 96 MiB disk image"]
-    fn autosave_disk_full_preserves_both_indexes_and_retries() -> Result<()> {
+    fn disposable_volume() -> Result<PathBuf> {
         use std::os::unix::fs::MetadataExt;
         const MIB: u64 = 1 << 20;
         let volume = PathBuf::from(std::env::var("INITD_TEST_VOLUME")?).canonicalize()?;
@@ -889,6 +887,15 @@ mod tests {
         );
         assert!(fs2::total_space(&volume)? <= 128 * MIB);
         assert!(fs2::available_space(&volume)? >= 80 * MIB);
+        Ok(volume)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires INITD_TEST_VOLUME pointing to an empty disposable 96 MiB disk image"]
+    fn autosave_disk_full_preserves_both_indexes_and_retries() -> Result<()> {
+        const MIB: u64 = 1 << 20;
+        let volume = disposable_volume()?;
         let base = tempfile::tempdir_in(&volume)?;
         let profile = base.path().join("profile");
         fs::create_dir(&profile)?;
@@ -928,6 +935,61 @@ mod tests {
         let (_, desk) = Store::open(profile)?;
         assert_eq!(desk.session().draft.text, "retry");
         assert_eq!(desk.session().history.len(), 1);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires INITD_TEST_VOLUME pointing to an empty disposable 96 MiB disk image"]
+    fn disk_full_at_index_replacement_recovers_a_complete_snapshot() -> Result<()> {
+        let volume = disposable_volume()?;
+        let base = tempfile::tempdir_in(&volume)?;
+        let profile = base.path().join("profile");
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        desk.session_mut().note("saved row", false);
+        desk.session_mut().draft.text = "before".into();
+        store.save(&mut desk)?;
+        let before = fs::read(profile.join("sessions.json"))?;
+        store.writer.after_backup = true;
+        let (entered, resume) = store.hold_publication();
+        desk.session_mut().draft.text = "after".into();
+        assert!(store.start_autosave(&desk)?);
+        entered.recv_timeout(std::time::Duration::from_secs(5))?;
+        let filler = base.path().join("fill");
+        let mut file = File::create(&filler)?;
+        let error =
+            std::io::copy(&mut std::io::repeat(0x55).take(129 << 20), &mut file).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+        drop(file);
+        assert!(fs2::available_space(&volume)? < 4096);
+        resume.send(())?;
+        // A metadata-only rename may still succeed on a full filesystem.
+        let result = store.finish_autosave();
+        fs::remove_file(filler)?;
+        eprintln!("Replacement on full volume: {result:?}");
+        assert_eq!(fs::read(profile.join("sessions.previous.json"))?, before);
+        let expected = match result {
+            Ok(()) => "after",
+            Err(e) => {
+                assert_eq!(
+                    e.downcast_ref::<tempfile::PersistError>()
+                        .unwrap()
+                        .error
+                        .kind(),
+                    std::io::ErrorKind::StorageFull
+                );
+                assert_eq!(fs::read(profile.join("sessions.json"))?, before);
+                "before"
+            }
+        };
+        drop(store);
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        assert_eq!(desk.session().draft.text, expected);
+        assert_eq!(desk.session().history.len(), 1);
+        desk.session_mut().draft.text = "retry".into();
+        store.save(&mut desk)?;
+        drop(store);
+        assert_eq!(Store::open(profile)?.1.session().draft.text, "retry");
         Ok(())
     }
 

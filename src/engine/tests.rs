@@ -741,6 +741,18 @@ fn background_disconnect_preserves_foreground_success_and_marks_work_interrupted
         assert_eq!(s.subsessions[0].status, "disconnected");
         assert_eq!(s.ledger.records.len(), 1);
         assert!(!s.background[p as usize]);
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = crate::store::Store::open(dir.path().into())?;
+        let rows = s.history.len();
+        *desk.session_mut() = s;
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = crate::store::Store::open(dir.path().into())?;
+        let restored = desk.session();
+        assert_eq!(restored.history.len(), rows);
+        assert_eq!(restored.ledger.records.len(), 1);
+        assert!(!restored.background[p as usize] && restored.queue.is_empty());
+        assert_eq!(restored.subsessions[0].status, "disconnected");
     }
     Ok(())
 }
@@ -777,5 +789,27 @@ fn claude_background_snapshot_replaces_tasks_and_skips_ambient_watchers() -> Res
     assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
     assert_eq!(s.subsessions[0].status, "finished");
     assert_eq!(s.history.last().unwrap().body, "Review complete.");
+    Ok(())
+}
+
+#[test]
+fn late_reply_after_stop_cannot_restart_a_background_turn() -> Result<()> {
+    for p in BOTH {
+        let (f, ctx, mut s, mut job) = background_fixture(p, "bg-ask")?;
+        let i = p as usize;
+        assert!(!wait_for(&mut job, &mut s, &ctx, |j| !j.sides[i]
+            .requests
+            .is_empty())?);
+        let mut stale = job.sides[i].requests.pop_front().unwrap();
+        stale.questions[0].select(1);
+        let answer = stale.answer().unwrap();
+        job.stop();
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        stale.respond(answer);
+        assert!(!s.background[i] && !job.background());
+        assert_eq!(s.ledger.records.len(), 1);
+        assert!(!s.history.iter().any(|e| e.body == "Review complete."));
+        assert!(!f.root.join("review.txt").exists());
+    }
     Ok(())
 }

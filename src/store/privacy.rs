@@ -331,7 +331,9 @@ mod tests {
             root.join("media/restored.png"),
             root.join("history/restored.tool.txt"),
             root.join("recovered-test.json"),
+            root.join("workflows/restored/nested/baseline.bin"),
         ];
+        fs::create_dir_all(root.join("workflows/restored/nested"))?;
         for path in &paths[3..] {
             fs::write(path, "restored")?;
         }

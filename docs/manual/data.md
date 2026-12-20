@@ -23,7 +23,7 @@ Before sending, review the project folders, prompt preview, attachments and perm
 To remove the local Rust profile without changing your projects:
 
 1. Finish or stop jobs, save edited files and close all embedded browser tabs. On macOS, use **Settings → About → Clear browser data** and wait for confirmation before removing the profile. WebKit stores cookies outside it. Windows WebView2 uses the WebView2 folder inside the profile.
-2. Quit initd. Locate the exact [local data directory](#local-data). Check for any project you intentionally stored inside it and move that project to safety first. Back up the entire closed folder if you intend to recover it.
+2. Quit initd. On Windows, WebView2 can briefly keep files open after the window closes. If Windows reports a file in use, wait for the browser to finish closing and retry. Locate the exact [local data directory](#local-data). Check for any project you intentionally stored inside it and move that project to safety first. Back up the entire closed folder if you intend to recover it.
 3. Move only that directory to Trash or Recycle Bin. This includes both session indexes, history and tool output, media, workflows and pending baselines, learned settings, private readers and local browser profile files. Relaunch to check for a blank profile. Permanently delete the moved folder only after checking the result. Review separate backups and exported files as well.
 4. Sign out of provider CLIs separately. Their logs, accounts, remote retention, Git clones, shared files, exported skills and legacy Swift data are independent. Local deletion cannot retract material already sent.
 

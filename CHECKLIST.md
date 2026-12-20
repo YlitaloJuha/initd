@@ -7,7 +7,7 @@
 - [x] Disable detail retention and check that the step index remains readable without creating an output file. Check legacy history and invalid file references.
 - [ ] With explicit account authorization on Windows and macOS, check which models actually supply display summaries and compare a long command with what each local client sends.
 
-## Rust desktop · local workflows · 18 December 2026
+## Rust desktop · local workflows · updated 20 December 2026
 
 ### Deterministic Windows ARM64 verification
 
@@ -22,14 +22,16 @@
 
 ### Live Windows verification · explicit account authorization required
 
+- [x] Exercise Delegate, both Council directions, Review, Collaborate and Swarm through the live integration drivers on Windows 11 ARM64 (19 December). A claimed delivery stayed paused on reload. Separate approval cases passed. The following manual scenarios still need the packaged UI.
 - [ ] Follow the [Delegate example](docs/manual/workflows.md#local-workflows) with Claude as lead and Codex as the managed worker. Verify the worker receives the selected evidence, the lead receives its report and the original draft stays intact.
 - [ ] In a disposable project use the [two Council runs](docs/manual/workflows.md#local-workflows). Verify the native worker and approval owner, saved revision, reported checks and a single final answer. Inspect actual tool registration, read-only policy and context after compaction.
 - [ ] Test Stop under load, hand off at a safe point, edit a reviewed file, then restart while a delivery is claimed. Verify no prompt runs before the user resolves uncertainty.
 
-### macOS verification · pending
+### macOS verification
 
-- [ ] Run the pinned Rust checks and offline fixtures on macOS with Git and Python 3.
-- [ ] With explicit account authorization, repeat both live Council directions, approval, compaction, transfer, copy conflict, Stop and recovery checks on macOS. Historical signed-in results below cover earlier features only.
+- [x] Run the pinned Rust checks and offline fixtures on macOS with Git and Python 3.
+- [x] Run both Council directions with real clients in the earlier authorized integration matrix. Test approvals and transfer separately.
+- [ ] With explicit account authorization, exercise compaction, copy conflicts, Stop and recovery together in the packaged app.
 
 ## Rust desktop · 17 December 2026
 
@@ -72,9 +74,12 @@ The macOS and Windows ARM64 archives passed extraction and executable checks. Th
 
 ### Windows ARM64 and other manual checks
 
-- [ ] Run the packaged build in a Windows ARM VM. Check graphics, clipboard formats, file dialogues, Stop and keyboard layout.
+- [x] Run the ARM64 and emulated x64 packages in Parallels. Check OpenGL and DirectX 12 rendering, open and cancel the folder chooser, and check US keyboard input.
+- [x] Test Unicode text and bitmap clipboard reads in an isolated Windows station. Check keyboard focus, large fonts, simulated DPI changes and custom accent contrast in automated UI tests.
+- [ ] Check paste in the interactive app, additional keyboard layouts, Windows contrast themes, monitor transitions and Stop during live provider work.
 - [ ] Repeat the two-agent test in the Windows app with each native CLI. Switch sessions, answer a late approval and send a follow-up. Stop one agent, send another follow-up and verify only the survivor finishes. Check session closure.
-- [ ] Check real Codex permission requests, CLI updates, other account-specific models and a private GitHub clone with user approval.
+- [x] Check real Codex permission requests on Windows, including concurrent child requests and replies in reverse order.
+- [ ] Check CLI updates, other account-specific models and a private GitHub clone with user approval.
 - [ ] Measure long-session performance and external network usage on the target VM. Local JSON sizes do not measure provider network traffic.
 
 ## Swift editor
