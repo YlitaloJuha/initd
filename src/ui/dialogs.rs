@@ -99,7 +99,10 @@ impl App {
             });
         // Escape is consumed by should_close, so evaluate it once.
         if (close || modal.should_close())
-            && !(matches!(dialog, Dialog::Worktrees | Dialog::SessionTemplates) && self.trees.busy)
+            && !(matches!(
+                dialog,
+                Dialog::Worktrees | Dialog::SessionTemplates | Dialog::Schedule
+            ) && self.trees.busy)
         {
             if dialog == Dialog::SessionTemplates && self.session_editor.finding() {
                 if !self.session_editor.finding_busy() {
@@ -302,6 +305,9 @@ impl App {
                 }
             }
             Dialog::Remove(i) => {
+                if !self.desk.schedules[*i].worktrees.is_empty() {
+                    ui.label("Worktrees, branches and changes will remain on disk.");
+                }
                 ui.label(&self.desk.schedules[*i].task.draft.text);
                 if ui.button("Remove automation").clicked() {
                     self.desk.schedules.remove(*i);
@@ -556,6 +562,14 @@ impl App {
     }
 
     fn schedules(&mut self, ui: &mut Ui, ctx: &Context) {
+        if self.trees.busy {
+            ui.spinner();
+            ui.label("Preparing worktrees…");
+            return;
+        }
+        if !self.schedule.error.is_empty() {
+            ui.colored_label(colors().warn, &self.schedule.error);
+        }
         ui.label(label("Runs on this computer while initd is open. Busy or paused sessions and missed times are skipped."));
         if self.schedule.saved {
             self.saved_automations(ui, ctx);
@@ -570,16 +584,17 @@ impl App {
             .is_none_or(|(id, folders)| *id != s.id || *folders != s.folders)
         {
             self.schedule.source = Some((s.id.clone(), s.folders.clone()));
+            self.schedule.selection.worktrees.clear();
             self.schedule.selection.folders.clone_from(&s.folders);
         }
         let selection = &mut self.schedule.selection;
-        let other = selection.target(s);
+        let other = selection.target(s, &[]);
         let target = other.as_ref().unwrap_or(s);
         let mut order = self.desk.chat_order(target);
         for profile in &mut order.profiles {
             profile.freehand_meter.clear();
         }
-        let mut change = false;
+        let mut pending = None;
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -602,18 +617,18 @@ impl App {
                 ui.label(title("Local time"));
                 edited = selection.button(ui, &s.folders, false);
             });
-            let paths = selection
-                .folders
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            if paths.is_empty() {
+            if selection.folders.is_empty() {
                 ui.label(label("Choose folders with the local time button."));
             } else {
-                ui.add(egui::Label::new(label(&paths)).truncate())
-                    .on_hover_text(paths);
-                if selection.folders != s.folders {
+                for path in &selection.folders {
+                    let mode = if selection.worktrees.contains(path) { "Worktree" } else { "Shared" };
+                    let full = path.display().to_string();
+                    ui.add(egui::Label::new(label(format!("{mode} · {full}"))).truncate())
+                        .on_hover_text(full);
+                }
+                if !selection.worktrees.is_empty() {
+                    ui.label(label("Runs reuse the isolated checkouts. Project rules from the source folders stay there."));
+                } else if selection.folders != s.folders {
                     ui.label(label("Runs in a separate session with these folders."));
                 }
             }
@@ -665,8 +680,8 @@ impl App {
                 )
                 .clicked()
             {
-                change = true;
-                self.desk.schedules.push(Schedule {
+                pending = Some(Schedule {
+                    worktrees: vec![],
                     session: target.id.clone(),
                     task,
                     hour: selection.hour,
@@ -678,13 +693,25 @@ impl App {
                 });
             }
         });
-        if change {
-            if let Some(new_session) = other {
-                self.desk.sessions.push(new_session);
+        if let Some(schedule) = pending {
+            if let Some(target) = other {
+                let isolated = selection.worktrees.clone();
+                self.prepare_automation(
+                    ctx,
+                    automation::Change {
+                        index: None,
+                        schedule,
+                        target,
+                        isolated,
+                    },
+                );
+            } else {
+                self.desk.schedules.push(schedule);
+                self.schedule.source = None;
+                self.schedule.error.clear();
+                self.schedule.saved = true;
+                self.changed(ctx);
             }
-            self.schedule.source = None;
-            self.schedule.saved = true;
-            self.changed(ctx);
         }
     }
 
@@ -693,6 +720,7 @@ impl App {
             ui.label("No saved automations. Write a prompt in chat, then choose New.");
         }
         let mut change = false;
+        let mut pending = None;
         for (i, a) in self.desk.schedules.iter_mut().enumerate() {
             if i > 0 {
                 ui.add_space(8.);
@@ -708,27 +736,50 @@ impl App {
                     let name = format!("{} automation", a.task.order.route.name());
                     change |= preferences::setting_switch(ui, &mut a.enabled, &name).changed();
                     if let Some(source) = self.desk.sessions.iter().find(|s| s.id == a.session) {
+                        let roots = source
+                            .folders
+                            .iter()
+                            .map(|p| {
+                                a.worktrees
+                                    .iter()
+                                    .find(|(_, checkout)| checkout == p)
+                                    .map_or_else(|| p.clone(), |(root, _)| root.clone())
+                            })
+                            .collect::<Vec<_>>();
                         let mut selection = automation::Selection {
                             hour: a.hour,
                             minute: a.minute,
                             days: a.repeat.days(),
-                            folders: source.folders.clone(),
+                            folders: roots.clone(),
+                            worktrees: a.worktrees.iter().map(|(root, _)| root.clone()).collect(),
                         };
-                        let locked = a
-                            .task
-                            .order
-                            .profiles
-                            .iter()
-                            .any(|p| !p.project_rules.is_empty());
-                        if selection.button(ui, &source.folders, locked) {
-                            if let Some(new_session) = selection.target(source) {
-                                a.session = new_session.id.clone();
-                                self.desk.sessions.push(new_session);
+                        let locked = !a.task.order.profiles[a.task.order.primary() as usize]
+                            .project_rules
+                            .is_empty();
+                        if selection.button(ui, &roots, locked) {
+                            let mut proposed = a.clone();
+                            proposed.hour = selection.hour;
+                            proposed.minute = selection.minute;
+                            proposed.repeat = model::Repeat::from_days(selection.days);
+                            if let Some(target) = selection.target(source, &a.worktrees) {
+                                pending = Some(automation::Change {
+                                    index: Some(i),
+                                    schedule: proposed,
+                                    target,
+                                    isolated: selection.worktrees,
+                                });
+                            } else {
+                                *a = proposed;
+                                change = true;
                             }
-                            a.hour = selection.hour;
-                            a.minute = selection.minute;
-                            a.repeat = model::Repeat::from_days(selection.days);
-                            change = true;
+                        }
+                        for (root, checkout) in &a.worktrees {
+                            let branch = self
+                                .trees
+                                .branch_for(checkout)
+                                .unwrap_or("Check Git worktrees");
+                            ui.label(label(format!("Isolated · {} · {branch}", file_name(root))))
+                                .on_hover_text(checkout.display().to_string());
                         }
                     }
                     ui.separator();
@@ -746,6 +797,11 @@ impl App {
                         )));
                     }
                     ui.label(label(a.task.order.describe()));
+                    if let Some((provider, instructions)) = a.task.macros().first() {
+                        ui.collapsing(format!("Saved {} instructions", provider.name()), |ui| {
+                            ui.add(egui::Label::new(instructions).wrap().selectable(true));
+                        });
+                    }
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(if a.enabled {
@@ -769,7 +825,9 @@ impl App {
                 })
             });
         }
-        if change {
+        if let Some(change) = pending {
+            self.prepare_automation(ctx, change);
+        } else if change {
             self.changed(ctx);
         }
     }

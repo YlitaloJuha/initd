@@ -59,7 +59,7 @@ Use **Ask Codex** or **Ask Claude** on a reply to put it in a draft for the othe
 | Feature | Where to find it |
 | --- | --- |
 | [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Open the **model menu**, choose a specific model and select **Macro**. Write instructions once and enable them for this session. **Preview prompt** shows what will be sent. |
-| [Scheduled prompts](docs/manual/chat.md#automations) | Write a draft, click the **clock on the left** and choose **New**. Click the time button to choose the hour, days and working folders. Choose **Start paused** to save it for later. Manage runs under **Saved**. |
+| [Scheduled prompts](docs/manual/chat.md#automations) | Write a draft, click the **clock on the left** and choose **New**. Click the time button to choose days, folders and **Use worktree** for each repository that needs isolation. Choose **Start paused** to save it for later. Manage runs under **Saved**. |
 | [FreeHand](docs/manual/workflows.md#freehand) | Toggle **FreeHand** in the model menu for a separate conversation with shorter instructions and a different tool set. The badge marks replies sent in this mode. |
 | [SkillOpt and Sleep](docs/manual/workflows.md#skillopt-and-sleep) | Both start off in **Settings → Learning**. Enable SkillOpt to manage project rules. Enable Sleep to propose changes from selected chats, then review the evidence before accepting them. |
 | [Microsoft MarkItDown](docs/manual/chat.md#sending-and-reviewing) | Choose **Paperclip → Attach documents…**, then **MarkItDown** beside **Preview prompt** to convert Word, Excel, PowerPoint, PDF, CSV or HTML files to Markdown locally. |

@@ -82,7 +82,7 @@ fn rules_card(ui: &mut Ui, rules: &Rules, shared: bool) -> Option<Action> {
             ui.horizontal_wrapped(|ui| {
                 ui.label(title(format!("{name} · v{}", rules.version)));
                 if let Some(change) = &rules.pending {
-                    ui.label(label(&change.origin));
+                    ui.label(label(format!("Pending · {}",change.origin)));
                 }
             });
             if shared {

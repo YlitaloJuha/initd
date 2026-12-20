@@ -65,13 +65,24 @@ impl App {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             preferences::setting_switch(ui, &mut enabled, "SkillOpt");
-            ui.label(label("Review model rules and a shared project skill. Choose which models use approved rules in their macros."));
+            ui.label(label("Review suggested instructions for a model or the whole project. Enable approved rules in Macro, then check Preview prompt before sending."));
             ui.separator();
             if !enabled { sleep = false; }
             ui.add_enabled_ui(enabled, |ui| {
                 preferences::setting_switch(ui, &mut sleep, "Sleep");
             });
-            ui.label(label("Requires SkillOpt. Ask a model to suggest rules from selected chats. Runs can incur provider charges and require separate consent."));
+            ui.label(label("Requires SkillOpt. Run once uses turns you select. Idle runs can use future turns. Both require separate consent and may incur provider charges."));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label("Microsoft projects"));
+            ui.hyperlink_to(
+                "SkillOpt repository",
+                "https://github.com/microsoft/SkillOpt",
+            );
+            ui.hyperlink_to(
+                "Sleep guide",
+                "https://github.com/microsoft/SkillOpt/blob/main/docs/sleep/README.md",
+            );
         });
         if (enabled, sleep) != (self.desk.skills.enabled, self.desk.skills.sleep_enabled) {
             self.desk.skills.enabled = enabled;
@@ -84,15 +95,7 @@ impl App {
             self.learning.unsaved_disable = !self.save_now();
             ctx.request_repaint();
         }
-        if self.learning.unsaved_disable {
-            ui.colored_label(
-                colors().warn,
-                "Settings could not be saved. Previous settings may return after restart.",
-            );
-            if ui.button("Retry saving").clicked() {
-                self.save_now();
-            }
-        }
+        self.idle_plan(ui, ctx);
         ui.label(label("Turning these off keeps saved rules, handwritten macros and existing queued or scheduled prompts. Turning Sleep off also cancels idle runs."));
         if !enabled {
             return;
@@ -100,13 +103,6 @@ impl App {
         let session = self.desk.session();
         let p = session.order.route.provider();
         let model = &session.order.profiles[p as usize].model;
-        if sleep && let Some(idle) = &self.desk.skills.idle {
-            ui.label(format!(
-                "Idle Sleep on · {} · {}",
-                idle.provider.name(),
-                idle.model
-            ));
-        }
         if model.is_empty() || model == "default" || session.folders.is_empty() {
             ui.label("Choose a folder and a specific model in chat to manage project rules.");
             return;
@@ -124,6 +120,38 @@ impl App {
         });
     }
 
+    fn idle_plan(&mut self, ui: &mut Ui, ctx: &Context) {
+        if self.learning.unsaved_disable {
+            ui.colored_label(
+                colors().warn,
+                "Settings could not be saved. Previous settings may return after restart.",
+            );
+            if ui.button("Retry saving").clicked() {
+                self.save_now();
+            }
+        }
+        if let Some(idle) = &self.desk.skills.idle {
+            ui.label(format!(
+                "Idle on · {} → {} · {} · {}",
+                idle.sources(),
+                idle.provider.name(),
+                idle.model,
+                mode(idle)
+            ));
+            for path in &idle.folders {
+                ui.label(label(path.display().to_string()));
+            }
+            if ui.button("Disable idle Sleep").clicked() {
+                self.desk.skills.idle = None;
+                self.learning.stop_automatic();
+                self.learning.unsaved_disable = !self.save_now();
+                self.learning.editor.consent = false;
+                ctx.request_repaint();
+            }
+            ui.separator();
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn example_tab(&mut self, sleep: bool) {
         self.learning.editor.page = if sleep { Page::Sleep } else { Page::Review };
@@ -137,7 +165,7 @@ impl App {
         if id.is_empty() || id == "default" {
             return;
         }
-        let include_project = profile.includes_project(&s.folders);
+        let include_project = self.desk.skills.enabled && profile.includes_project(&s.folders);
         let enabled = !profile.steering.is_empty() || include_project;
         let text = if enabled {
             profile.steering.clone()
@@ -176,9 +204,12 @@ impl App {
                 self.desk.macros[i].insert(id.to_owned(), text.clone());
             }
         }
+        let skillopt = self.desk.skills.enabled;
         let s = self.desk.session_mut();
         let profile = &mut s.order.profiles[i];
-        profile.project_rules.clear();
+        if skillopt {
+            profile.project_rules.clear();
+        }
         if enabled && self.learning.editor.include_project {
             profile.project_rules.clone_from(&s.folders);
         }
@@ -339,35 +370,7 @@ impl App {
                     .selectable(true),
             );
         }
-        if self.learning.unsaved_disable {
-            ui.colored_label(
-                colors().warn,
-                "Idle Sleep is off, but saving failed. It may turn back on after restart.",
-            );
-            if ui.button("Retry saving").clicked() {
-                self.save_now();
-            }
-        }
-        if let Some(idle) = &self.desk.skills.idle {
-            ui.label(format!(
-                "Idle on · {} → {} · {} · {}",
-                idle.sources(),
-                idle.provider.name(),
-                idle.model,
-                mode(idle)
-            ));
-            for path in &idle.folders {
-                ui.label(label(path.display().to_string()));
-            }
-            if ui.button("Disable idle Sleep").clicked() {
-                self.desk.skills.idle = None;
-                self.learning.stop_automatic();
-                self.learning.unsaved_disable = !self.save_now();
-                self.learning.editor.consent = false;
-                ctx.request_repaint();
-            }
-            ui.separator();
-        }
+        self.idle_plan(ui, ctx);
         if self.desk.session().folders.is_empty() {
             ui.label("Choose a working folder to use Sleep.");
             return;

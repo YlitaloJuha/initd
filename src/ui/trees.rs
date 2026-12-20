@@ -13,10 +13,26 @@ pub(super) struct Manager {
 }
 pub(super) enum Outcome {
     Created(SessionTemplate),
+    Scheduled(Box<automation::Change>),
     Reviewed(PathBuf, Review),
     Done(&'static str),
 }
 impl Manager {
+    pub(super) fn branch_for(&self, path: &Path) -> Option<&str> {
+        self.owned
+            .iter()
+            .find(|t| t.path == path)
+            .map(|t| t.branch.as_str())
+    }
+    pub(super) fn automation_ready(&self, a: &Schedule, s: &model::Session) -> bool {
+        a.worktrees.iter().all(|(source, path)| {
+            s.folders.contains(path)
+                && self.owned.iter().any(|tree| {
+                    tree.path == *path && tree.source == *source && tree.automation_ready().is_ok()
+                })
+        })
+    }
+
     pub fn load(profile: &Path) -> Self {
         let mut state = Self::default();
         match git::list(profile) {
@@ -93,7 +109,7 @@ impl App {
         });
     }
 
-    fn tree_job(
+    pub(super) fn tree_job(
         &mut self,
         ctx: &Context,
         job: impl FnOnce(PathBuf) -> Result<Outcome> + Send + 'static,
@@ -113,7 +129,13 @@ impl App {
         manager.label = std::mem::take(&mut self.trees.label);
         manager.selected = std::mem::take(&mut self.trees.selected);
         self.trees = manager;
+        self.schedule.updating = None;
         match result {
+            Ok(Outcome::Scheduled(change)) => self.install_automation(ctx, *change),
+            Err(error) if self.dialog == Dialog::Schedule => {
+                self.schedule.error =
+                    format!("{error} Check Git worktrees for any completed checkouts.");
+            }
             Ok(Outcome::Created(settings)) => {
                 self.start_configured_session(ctx, settings);
                 self.save_now();

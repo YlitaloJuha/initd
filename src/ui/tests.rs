@@ -1435,6 +1435,7 @@ fn waiting_prompts_run_separately_after_a_running_turn_in_the_selected_session()
 }
 fn schedule_for(s: &model::Session, now: &Local) -> Schedule {
     Schedule {
+        worktrees: vec![],
         session: s.id.clone(),
         task: Pending {
             order: s.order.clone(),
@@ -1741,6 +1742,15 @@ fn previews() -> Result<()> {
             return draw(&mut app, "saved-automations", [970, 690]);
         }
         if std::env::var("INITD_SHOTS").as_deref() == Ok("automation-picker") {
+            app.schedule
+                .selection
+                .worktrees
+                .push(app.desk.session().folders[0].clone());
+            app.schedule.source = Some((
+                app.desk.session().id.clone(),
+                app.desk.session().folders.clone(),
+            ));
+            app.schedule.selection.folders = app.desk.session().folders.clone();
             return draw(&mut app, "automation-picker", [970, 690]);
         }
         return draw(&mut app, "automation", [970, 690]);

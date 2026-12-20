@@ -586,3 +586,51 @@ fn legacy_idle_plan_does_not_authorize_sleep() -> Result<()> {
     assert!(app.desk.skills.idle.is_none());
     Ok(())
 }
+
+#[test]
+fn preview_sources_match_active_rules_and_ignore_pending_changes() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    let folders = app.desk.session().folders.clone();
+    app.desk.session_mut().order.profiles[1].project_rules = folders.clone();
+    let project = app.desk.skills.project_mut(&folders);
+    project.shared.text = SHARED.into();
+    project.learned_mut(Codex, MODEL).text = LEARNED.into();
+    project
+        .shared
+        .propose("Awaiting approval".into(), "Example", "Evidence");
+    app.dialog = Dialog::PromptPreview;
+    let out = press(&mut app, &ctx, "Learned rules");
+    label_pos(&out, "Your macro");
+    label_pos(&out, "Shared skill");
+    label_pos(&out, LEARNED);
+    label_pos(
+        &out,
+        &format!("{WRITTEN}\n\n{LEARNED}\n\n{SHARED}\n\nReview the cart changes."),
+    );
+    app.desk.skills.enabled = false;
+    app.desk.session_mut().order.profiles[1].steering.clear();
+    app.open_macro(Codex);
+    assert!(!app.macro_form.enabled);
+    assert_eq!(app.macro_form.text, WRITTEN);
+    app.save_macro(&ctx, Codex, MODEL);
+    assert!(
+        app.desk.chat_order(app.desk.session()).profiles[1]
+            .project_rules
+            .is_empty()
+    );
+    assert_eq!(app.desk.session().order.profiles[1].project_rules, folders);
+    Ok(())
+}
+
+#[test]
+fn idle_plan_can_be_disabled_from_a_blank_chat() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    allow_idle(&mut app);
+    app.desk.new_session(false);
+    app.explorer.entry(app.desk.active).or_default();
+    app.dialog = Dialog::Learning;
+    press(&mut app, &ctx, "Disable idle Sleep");
+    assert!(app.desk.skills.idle.is_none());
+    assert!(app.desk.skills.allows_sleep());
+    Ok(())
+}

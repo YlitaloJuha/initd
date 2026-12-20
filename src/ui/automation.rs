@@ -9,6 +9,7 @@ pub(super) struct Selection {
     pub minute: u32,
     pub days: [bool; 7],
     pub folders: Vec<PathBuf>,
+    pub worktrees: Vec<PathBuf>,
 }
 
 impl Default for Selection {
@@ -18,6 +19,7 @@ impl Default for Selection {
             minute: 0,
             days: [true; 7],
             folders: vec![],
+            worktrees: vec![],
         }
     }
 }
@@ -57,6 +59,12 @@ impl Selection {
                 };
                 draft.time_and_days(ui);
                 draft.folder_picker(ui, current, locked);
+                if self.worktrees.iter().any(|p| draft.folders.contains(p) && !draft.worktrees.contains(p)) {
+                    ui.colored_label(
+                        colors().warn,
+                        "Turning off isolation sends future edits to the original folder. Existing checkouts are kept.",
+                    );
+                }
                 let valid = draft.days.contains(&true) && !draft.folders.is_empty();
                 if !valid {
                     ui.colored_label(colors().warn, "Choose at least one day and folder.");
@@ -84,6 +92,7 @@ impl Selection {
                             }
                         }
                         if error.is_empty() {
+                            draft.worktrees.retain(|p| draft.folders.contains(p));
                             *self = draft.clone();
                             applied = true;
                             ui.close();
@@ -174,6 +183,11 @@ impl Selection {
             }
         });
         let mut choices = current.to_vec();
+        for path in &self.worktrees {
+            if !choices.contains(path) {
+                choices.push(path.clone());
+            }
+        }
         for path in &self.folders {
             if !choices.contains(path) {
                 choices.push(path.clone());
@@ -181,7 +195,7 @@ impl Selection {
         }
         let mut selected = vec![];
         ScrollArea::vertical()
-            .max_height(105.)
+            .max_height(142.)
             .id_salt("folder choices")
             .show(ui, |ui| {
                 for path in choices {
@@ -189,6 +203,23 @@ impl Selection {
                     ui.push_id(&path, |ui| {
                         ui.add_enabled_ui(!locked, |ui| {
                             preferences::setting_switch(ui, &mut on, &path.display().to_string());
+                            let mut isolated = self.worktrees.contains(&path);
+                            if on && (isolated || path.join(".git").exists()) {
+                                ui.indent("isolation", |ui| {
+                                    if preferences::setting_switch(
+                                        ui,
+                                        &mut isolated,
+                                        "Use worktree",
+                                    )
+                                    .changed()
+                                    {
+                                        self.worktrees.retain(|p| p != &path);
+                                        if isolated {
+                                            self.worktrees.push(path.clone());
+                                        }
+                                    }
+                                });
+                            }
                         })
                     });
                     if on {
@@ -197,20 +228,39 @@ impl Selection {
                 }
             });
         self.folders = selected;
+
+        if !self.worktrees.is_empty() {
+            ui.label(label("Each run reuses the same checkout. New worktrees start at the last commit. Shared folders still edit the originals."));
+        }
         if locked {
             ui.label(label(
                 "This prompt includes project rules. Create a new automation to change folders.",
             ));
-        } else if self.folders != current && !self.folders.is_empty() {
+        } else if self.worktrees.is_empty() && self.folders != current && !self.folders.is_empty() {
             ui.label(label("Different folders start a separate session. Shared folders still edit the same files."));
         }
     }
 
-    pub(super) fn target(&self, source: &Session) -> Option<Session> {
-        if self.folders == source.folders {
+    pub(super) fn target(
+        &self,
+        source: &Session,
+        previous: &[(PathBuf, PathBuf)],
+    ) -> Option<Session> {
+        let mut folders = self.folders.clone();
+        let mut creating = false;
+        for path in &mut folders {
+            if self.worktrees.contains(path) {
+                if let Some((_, checkout)) = previous.iter().find(|(root, _)| root == path) {
+                    *path = checkout.clone();
+                } else {
+                    creating = true;
+                }
+            }
+        }
+        if !creating && folders == source.folders {
             return None;
         }
-        let mut target = Session::new(self.folders.clone(), source.order.route);
+        let mut target = Session::new(folders, source.order.route);
         target.order = source.order.clone();
         for p in &mut target.order.profiles {
             p.project_rules.clear();
@@ -218,5 +268,86 @@ impl Selection {
         target.title = format!("Automation · {}", file_name(self.folders.first()?));
         target.custom_title = true;
         Some(target)
+    }
+}
+
+pub(super) struct Change {
+    pub index: Option<usize>,
+    pub schedule: Schedule,
+    pub target: Session,
+    pub isolated: Vec<PathBuf>,
+}
+
+impl App {
+    pub(super) fn prepare_automation(&mut self, ctx: &Context, mut change: Change) {
+        self.schedule.error.clear();
+        change
+            .schedule
+            .worktrees
+            .retain(|(source, _)| change.isolated.contains(source));
+        change.schedule.session = change.target.id.clone();
+        if change.isolated.is_empty() && change.index.is_none() {
+            self.install_automation(ctx, change);
+            return;
+        }
+        self.schedule.updating = change.index;
+        self.tree_job(ctx, move |profile| {
+            let topic = format!(
+                "automation-{:02}{:02}",
+                change.schedule.hour, change.schedule.minute
+            );
+            let mut folders = model::folders(&change.target.folders)?;
+            ensure!(
+                folders == change.target.folders,
+                "Folder paths changed. Choose the folders again."
+            );
+            for root in &change.isolated {
+                if change
+                    .schedule
+                    .worktrees
+                    .iter()
+                    .any(|(source, _)| source == root)
+                {
+                    continue;
+                }
+                let folder = folders
+                    .iter_mut()
+                    .find(|p| *p == root)
+                    .context("Missing worktree source")?;
+                let tree = workspace::trees::Tree::create(&profile, root, &topic)?;
+                *folder = tree.path.clone();
+                change.schedule.worktrees.push((root.clone(), tree.path));
+            }
+            change.target.folders = model::folders(&folders)?;
+            Ok(trees::Outcome::Scheduled(Box::new(change)))
+        });
+    }
+
+    pub(super) fn install_automation(&mut self, ctx: &Context, mut change: Change) {
+        if !self
+            .trees
+            .automation_ready(&change.schedule, &change.target)
+        {
+            self.schedule.error =
+                "Worktree unavailable. Check Git worktrees before retrying.".into();
+            return;
+        }
+        if let Some(index) = change.index {
+            let Some(saved) = self.desk.schedules.get_mut(index) else {
+                return;
+            };
+            change.schedule.last_day = saved.last_day;
+            change.schedule.status.clone_from(&saved.status);
+            *saved = change.schedule;
+        } else {
+            self.desk.schedules.push(change.schedule);
+        }
+        self.desk.sessions.push(change.target);
+        self.schedule.source = None;
+        self.schedule.saved = true;
+        if !self.save_now() {
+            self.schedule.error = "Automation changed in memory. Saving failed.".into();
+        }
+        ctx.request_repaint();
     }
 }

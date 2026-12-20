@@ -515,6 +515,32 @@ impl App {
 
     pub(super) fn provider_defaults(&mut self, ui: &mut Ui, ctx: &Context) {
         let mut changed = false;
+        ui.label(title("FreeHand"));
+        ui.label(label("Applies to this provider and model in existing and new chats. Queued and scheduled prompts keep their original settings."));
+        ui.hyperlink_to(
+            "Microsoft FreeHand on GitHub",
+            "https://github.com/microsoft/FreeHand",
+        );
+        for p in BOTH {
+            let i = p as usize;
+            let model = &self.desk.sessions[self.desk.active].order.profiles[i].model;
+            let name = if model.is_empty() {
+                "CLI default"
+            } else {
+                model.as_str()
+            };
+            let models = &mut self.desk.freehand_models[i];
+            let mut active = models.contains(model);
+            if setting_switch(ui, &mut active, &format!("{} · {name}", p.name())).changed() {
+                if active {
+                    models.insert(model.clone());
+                } else {
+                    models.remove(model);
+                }
+                changed = true;
+            }
+        }
+        ui.separator();
         ui.label(title("New chats"));
         ui.horizontal_wrapped(|ui| {
             ui.label("Start with");
@@ -588,6 +614,9 @@ impl App {
                         "Model unavailable. Check your installation or choose CLI default.",
                     );
                 }
+                ui.label(label(
+                    "FreeHand changes apply across chats for the selected model.",
+                ));
                 ui.horizontal_wrapped(|ui| {
                     changed |=
                         chat::model_modes(ui, profile, models, &mut self.desk.freehand_models[i]);

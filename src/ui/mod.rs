@@ -208,6 +208,8 @@ struct Explorer {
 }
 #[derive(Default)]
 struct ScheduleForm {
+    error: String,
+    updating: Option<usize>,
     start_paused: bool,
     saved: bool,
     selection: automation::Selection,
@@ -1129,6 +1131,17 @@ impl App {
             {
                 continue;
             }
+            if self
+                .desk
+                .schedules
+                .iter()
+                .any(|a| a.session == s.id && !self.trees.automation_ready(a, s))
+            {
+                s.paused = true;
+                s.note("Queue paused. Check the automation’s Git worktree ownership and branch before resuming.",true);
+                self.changed(ctx);
+                continue;
+            }
             let Some(pending) = s.take_turn() else {
                 continue;
             };
@@ -1207,7 +1220,7 @@ impl App {
                 self.feeds(ctx);
             }
             let mut fired = false;
-            for a in &mut self.desk.schedules {
+            for (index, a) in self.desk.schedules.iter_mut().enumerate() {
                 if !a.due(now.datetime()) {
                     continue;
                 }
@@ -1222,7 +1235,11 @@ impl App {
                     a.enabled = false;
                     continue;
                 };
-                let result = if s.paused
+                let result = if self.schedule.updating == Some(index) {
+                    "Skipped · updating worktrees".into()
+                } else if !self.trees.automation_ready(a, s) {
+                    "Skipped · check Git worktree ownership and branch".into()
+                } else if s.paused
                     || s.interrupted
                     || !s.queue.is_empty()
                     || s.background.contains(&true)
@@ -1285,7 +1302,9 @@ impl App {
         }
         if closing && self.trees.busy {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Dialog::Worktrees;
+            if self.dialog != Dialog::Schedule {
+                self.dialog = Dialog::Worktrees;
+            }
             return;
         }
         // A close must wait for durable publication. Reuse a due save in

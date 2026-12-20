@@ -6,6 +6,7 @@ fn recipient(
     p: Provider,
     has_thread: bool,
     folders: &[std::path::PathBuf],
+    parts: &[(&str, &str)],
 ) {
     let profile = &task.order.profiles[p as usize];
     let draft = task.for_provider(p);
@@ -40,6 +41,27 @@ fn recipient(
             "New conversation"
         };
         ui.label(label(format!("{name}  ·  {context}")));
+        if !parts.is_empty() {
+            let key = ui.id().with("instruction source");
+            let mut selected = ui.data(|d| d.get_temp::<Option<usize>>(key)).flatten();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label("Applied"));
+                for (i, &(name, text)) in parts.iter().enumerate() {
+                    let active = selected == Some(i);
+                    if ui
+                        .add(Button::new(name).selected(active).corner_radius(6))
+                        .on_hover_text(text)
+                        .clicked()
+                    {
+                        selected = (!active).then_some(i);
+                    }
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(key, selected));
+            if let Some((_, text)) = selected.and_then(|i| parts.get(i)) {
+                ui.add(egui::Label::new(label(*text)).wrap().selectable(true));
+            }
+        }
         ui.separator();
         if draft.text.is_empty() {
             ui.label(label(if draft.images.is_empty() {
@@ -87,8 +109,21 @@ impl App {
         ui.add_space(6.);
         let p = task.order.primary();
         let thread = s.thread(p, task.order.freehand());
+        let original = &s.order.profiles[p as usize];
+        let parts = if task.macros().is_empty() {
+            Vec::new()
+        } else {
+            let scope = if original.includes_project(&s.folders) {
+                s.folders.as_slice()
+            } else {
+                &[]
+            };
+            self.desk
+                .skills
+                .parts(scope, p, &original.model, &original.steering)
+        };
         ui.push_id(p, |ui| {
-            recipient(ui, &task, p, thread.id.is_some(), &s.folders)
+            recipient(ui, &task, p, thread.id.is_some(), &s.folders, &parts)
         });
         ui.add_space(4.);
         ui.label(label("This is the message initd prepares, including any enabled macro. The CLI may load additional instructions."));

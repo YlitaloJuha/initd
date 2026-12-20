@@ -798,3 +798,88 @@ fn project_browser_keeps_session_setup_and_only_lists_on_request() -> Result<()>
     assert_eq!(app.desk.session().folders, [root]);
     Ok(())
 }
+
+#[test]
+fn automation_worktree_is_reused_and_never_falls_back_to_source() -> Result<()> {
+    let (dir, profile, source) = workspace::trees::tests::fixture()?;
+    let shared = project(dir.path(), "notes")?;
+    let (store, desk) = Store::open(profile.clone())?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    app.explorer.entry(0).or_default();
+    chat_transcript::collaboration(&mut app, dir.path());
+    app.desk.session_mut().folders = vec![source.clone(), shared.clone()];
+    app.desk.session_mut().draft.text = "Check reports".into();
+    fs::write(source.join("file"), "source draft")?;
+    let ctx = Context::default();
+    configure(&ctx);
+    app.dialog = Dialog::Schedule;
+    let size = [790, 570];
+    let mut time = 0.;
+    let mut press = |app: &mut App, name: &str| {
+        time += 1.;
+        render(app, &ctx, size, time);
+        let out = render(app, &ctx, size, time + 0.2);
+        click(app, &ctx, size, label_pos(&out, name));
+    };
+    press(&mut app, "09:00 · Daily");
+    press(&mut app, "Use worktree");
+    press(&mut app, "Done");
+    assert_eq!(
+        app.schedule.selection.worktrees.as_slice(),
+        std::slice::from_ref(&source)
+    );
+    press(&mut app, "Schedule draft");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.trees.busy {
+        ensure!(Instant::now() < deadline, "worktree creation timed out");
+        thread::sleep(Duration::from_millis(10));
+        app.messages(&ctx);
+    }
+    ensure!(app.schedule.error.is_empty(), "{}", app.schedule.error);
+    let list = workspace::trees::list(&profile)?;
+    assert_eq!(list.len(), 1);
+    let linked = &list[0].path;
+    assert_eq!(app.desk.schedules.len(), 1);
+    assert_eq!(app.desk.sessions[1].folders, [linked.clone(), shared]);
+    assert_eq!(app.desk.schedules[0].session, app.desk.sessions[1].id);
+    assert_eq!(fs::read(linked.join("file"))?, b"base\n");
+    fs::write(linked.join("file"), "automation draft")?;
+    press(&mut app, "09:00 · Daily");
+    press(&mut app, &source.display().to_string());
+    press(&mut app, &source.display().to_string());
+    press(&mut app, "Weekdays");
+    press(&mut app, "Done");
+    assert!(!app.trees.busy);
+    assert_eq!(app.desk.sessions.len(), 2);
+    assert_eq!(workspace::trees::list(&profile)?.len(), 1);
+    assert!(app.save_now());
+    drop(app);
+    let (store, desk) = Store::open(profile)?;
+    let mut restored = App::new(store, desk);
+    restored.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let now = Local::now();
+    let a = &mut restored.desk.schedules[0];
+    a.hour = now.hour() as u32;
+    a.minute = now.minute() as u32;
+    a.repeat = model::Repeat::WeekdaysOnly(false);
+    a.last_day = None;
+    restored.tick = -1;
+    restored.timers(&ctx, &now);
+    assert_eq!(restored.desk.sessions[1].queue.len(), 1);
+    assert!(restored.desk.session().queue.is_empty());
+    fs::rename(linked.join(".git"), linked.join("saved-git"))?;
+    restored.dispatch(&ctx);
+    assert!(restored.desk.sessions[1].paused && restored.jobs.is_empty());
+    assert_eq!(restored.desk.sessions[1].queue.len(), 1);
+    restored.desk.sessions[1].queue.clear();
+    restored.desk.schedules[0].last_day = None;
+    restored.tick = -1;
+    restored.timers(&ctx, &now);
+    assert!(restored.desk.schedules[0].status.contains("Skipped"));
+    assert!(restored.desk.sessions.iter().all(|s| s.queue.is_empty()));
+    fs::rename(linked.join("saved-git"), linked.join(".git"))?;
+    assert_eq!(fs::read(source.join("file"))?, b"source draft");
+    assert_eq!(fs::read(linked.join("file"))?, b"automation draft");
+    Ok(())
+}

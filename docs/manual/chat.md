@@ -39,13 +39,15 @@ Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss
 
 1. Open a session with a working folder. Write a text prompt in the composer and choose a provider, model and restricted permission mode. Schedules exclude attachments, slash commands and unrestricted access.
 2. Click the **clock** at the bottom of the left rail and choose **New**. Click the button beside **Local time**. Enter the hour and minute in 24-hour time, then toggle the days you want. **Daily** and **Weekdays** are shortcuts.
-3. Switch individual folders on or off or choose **+ Add folders…**. Select at least one folder and one day. Choose **Done** to apply your choices or **Cancel** to discard them.
+3. Switch individual folders on or off or choose **+ Add folders…**. Select at least one folder and one day. Turn on **Use worktree** for each Git root that needs an isolated checkout. Choose **Done** to apply your choices or **Cancel** to discard them.
 4. Review the draft and folders. Turn on **Start paused** to save without running. Click **Schedule draft**.
 5. **Saved** lists schedules across sessions. Click a time button to edit the schedule. The switch pauses or resumes it. **Remove** asks for confirmation.
 
 Keeping the same folders runs the prompt in the original session. Changing folders creates a separate session for the automation. The original conversation stays where it is. Sessions sharing a folder can still edit the same files. If a saved prompt includes project rules, create a new automation to use different folders.
 
-The schedule keeps a copy of the prompt and its settings, including any enabled macro. Editing your chat draft later leaves that copy unchanged. initd must be open at the scheduled time. Busy or paused sessions and missed times are skipped.
+**Worktrees.** Saving creates one persistent checkout and branch per isolated repository, starting at its last commit. Uncommitted files stay in the original folder. Each run reuses that checkout. Other folders stay shared. Check the branch under **Saved**. If the checkout or branch no longer matches, the automation skips the run. Review changes in **Git worktrees…**. Removing an automation or switching back to shared folders keeps its checkout and branch. Remove the schedule before cleaning up its worktree. If setup is interrupted, check **Git worktrees…** for completed checkouts.
+
+The schedule keeps a copy of the prompt and its settings, including any enabled macro. Expand **Saved Claude instructions** or **Saved Codex instructions** to inspect an included macro. Editing your chat draft later leaves that copy unchanged. initd must be open at the scheduled time. Busy or paused sessions and missed times are skipped.
 
 ## Background agents
 

@@ -145,32 +145,54 @@ impl Skills {
         &mut self.projects[index]
     }
 
-    pub fn compose(&self, folders: &[PathBuf], p: Provider, id: &str, written: &str) -> String {
-        if !self.enabled {
-            return written.to_owned();
-        }
-        let Some(project) = self.project(folders) else {
-            return written.to_owned();
-        };
-        let learned = project
-            .learned(p, id)
-            .map_or("", |rules| rules.text.as_str());
+    pub fn parts<'a>(
+        &'a self,
+        folders: &[PathBuf],
+        p: Provider,
+        id: &str,
+        written: &'a str,
+    ) -> Vec<(&'static str, &'a str)> {
         let mut parts = Vec::new();
-        for part in [written, learned, &project.shared.text] {
-            if !part.trim().is_empty() && !parts.contains(&part) {
-                parts.push(part);
+        if !written.trim().is_empty() {
+            parts.push(("Your macro", written));
+        }
+        if self.enabled
+            && let Some(project) = self.project(folders)
+        {
+            let learned = project.learned(p, id).map_or("", |r| r.text.as_str());
+            for (name, text) in [
+                ("Learned rules", learned),
+                ("Shared skill", project.shared.text.as_str()),
+            ] {
+                if !text.trim().is_empty() && !parts.iter().any(|(_, t)| *t == text) {
+                    parts.push((name, text));
+                }
             }
         }
-        parts.join("\n\n")
+        parts
+    }
+
+    pub fn compose(&self, folders: &[PathBuf], p: Provider, id: &str, written: &str) -> String {
+        self.parts(folders, p, id, written)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     pub fn order(&self, s: &Session) -> Order {
         let mut order = s.order.clone();
         for p in BOTH {
             let profile = &mut order.profiles[p as usize];
-            if profile.includes_project(&s.folders) {
-                profile.steering = self.compose(&s.folders, p, &profile.model, &profile.steering);
+            if self.enabled && profile.includes_project(&s.folders) {
+                let composed = self.compose(&s.folders, p, &profile.model, &profile.steering);
+                if composed != profile.steering && !composed.is_empty() {
+                    profile.steering = composed;
+                    continue;
+                }
             }
+            // Only snapshots containing project text are bound to these folders.
+            profile.project_rules.clear();
         }
         order
     }

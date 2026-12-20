@@ -177,7 +177,7 @@ pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hin
     .clicked()
 }
 
-pub(super) const FREEHAND_HINT: &str = "FreeHand replaces the usual instructions with a short brief and favors shell commands. Permissions stay the same.\n\nFrom the next prompt, this model uses a separate conversation in each chat. Turn off to switch back.";
+pub(super) const FREEHAND_HINT: &str = "FreeHand uses a short brief and a separate conversation for this model across chats. Files and permissions stay the same. Claude uses Bash only. Codex limits search, integrations and multi-agent tools. Turn off to resume the ordinary conversation.";
 
 pub(super) fn model_modes(
     ui: &mut Ui,

@@ -223,6 +223,31 @@ impl Tree {
         t.verify()?;
         Ok(t)
     }
+    // Timer checks must not spawn blocking Git commands on the UI thread.
+    pub(crate) fn automation_ready(&self) -> Result<()> {
+        ensure!(normalise(&self.path)? == self.path, "Worktree moved");
+        let link = self.path.join(".git");
+        let text = fs::read_to_string(&link)?;
+        let admin = Path::new(
+            text.trim_end()
+                .strip_prefix("gitdir: ")
+                .context("Missing Git directory")?,
+        );
+        ensure!(
+            admin.is_absolute()
+                && normalise(admin)? == admin
+                && admin.file_name() == self.path.file_name()
+                && fs::read_to_string(admin.join("initd-owner"))? == self.id
+                && normalise(Path::new(
+                    fs::read_to_string(admin.join("gitdir"))?.trim_end()
+                ))? == link
+                && fs::read_to_string(admin.join("HEAD"))?.trim_end()
+                    == format!("ref: refs/heads/{}", self.branch),
+            "Worktree identity or branch changed"
+        );
+        Ok(())
+    }
+
     pub fn verify(&self) -> Result<()> {
         root(&self.source)?;
         root(&self.path)?;

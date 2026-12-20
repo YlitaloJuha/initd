@@ -906,6 +906,9 @@ impl Repeat {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Schedule {
+    /// Original Git root and persistent checkout for each isolated folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<(PathBuf, PathBuf)>,
     pub session: String,
     pub task: Pending,
     pub hour: u32,
@@ -1339,6 +1342,7 @@ mod tests {
         let s = session();
         let now = DateTime::new(2026, 12, 16, 9, 0, 30, 0).unwrap();
         let mut clock = Schedule {
+            worktrees: vec![],
             session: s.id,
             task: Pending {
                 order: s.order,

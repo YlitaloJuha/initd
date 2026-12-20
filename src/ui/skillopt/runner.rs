@@ -85,6 +85,8 @@ impl App {
             && !self.workflows.values().any(|b| b.busy() || b.active())
             && self.explorer.values().all(|e| e.saving.is_empty())
             && !self.paint.busy()
+            && !self.trees.busy
+            && !self.session_editor.finding_busy()
             && !self.github.busy
             && !self.setup.updating.contains(&true)
             && !self
