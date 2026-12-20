@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong>Free and <a href="LICENSE">MIT licensed</a>. Zero initd telemetry. No initd account or subscription required.</strong><br>
+  <strong>Free and <a href="LICENSE">MIT licensed</a>. Zero initd telemetry. initd has no accounts or subscriptions.</strong><br>
   AI is optional. Third-party AI subscriptions and usage fees are separate.
 </p>
 
