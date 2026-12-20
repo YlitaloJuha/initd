@@ -22,6 +22,7 @@ $uninstaller = "$app\unins000.exe"
 
 function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true) {
     $log = "$temp\$action.log"
+    if (Test-Path $log) { Move-Item -LiteralPath $log -Destination "$log.$([guid]::NewGuid())" }
     $process = Start-Process -FilePath $file -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$app"" /LOG=""$log""" -WindowStyle Hidden -Wait -PassThru
     try { $code = $process.ExitCode } finally { $process.Dispose() }
     if (($code -eq 0) -ne $success) { throw "$action failed. See $log" }
@@ -39,7 +40,7 @@ function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true
 
 # Release the handle only after the actual installer has detected contention.
 # Keep Start-Process -Wait in the foreground so the uninstaller's child also exits.
-function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$BackgroundReader, [switch]$SelfRemoval) {
+function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$BackgroundReader, [switch]$SelfRemoval, [int]$HoldMs = 500) {
     $lockedFile = if ($SelfRemoval -or $BackgroundReader) { $uninstaller } else { "$app\initd.exe" }
     $marker = if ($SelfRemoval) {
         'initd waiting for uninstaller removal'
@@ -50,8 +51,8 @@ function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$Backgr
     $ready = "$temp\$action.ready"
     if (Test-Path $ready) { Remove-Item -LiteralPath $ready }
     if (Test-Path $log) { Move-Item -LiteralPath $log -Destination "$log.$([guid]::NewGuid())" }
-    $holder = Start-Job -ArgumentList $lockedFile, $log, $ready, $marker, $BackgroundReader.IsPresent -ScriptBlock {
-        param($exe, $log, $ready, $marker, $reader)
+    $holder = Start-Job -ArgumentList $lockedFile, $log, $ready, $marker, $BackgroundReader.IsPresent, $HoldMs -ScriptBlock {
+        param($exe, $log, $ready, $marker, $reader, $holdMs)
         $ErrorActionPreference = 'Stop'
         $share = [IO.FileShare]::Read
         if ($reader) { $share = $share -bor [IO.FileShare]::Delete }
@@ -61,7 +62,7 @@ function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$Backgr
             $timer = [Diagnostics.Stopwatch]::StartNew()
             while ($timer.Elapsed.TotalSeconds -lt 60) {
                 if ((Test-Path $log) -and (Select-String -Quiet -SimpleMatch $marker $log)) {
-                    Start-Sleep -Milliseconds 500
+                    Start-Sleep -Milliseconds $holdMs
                     return
                 }
                 Start-Sleep -Milliseconds 50
@@ -131,6 +132,16 @@ try {
     if ((Test-Path $uninstaller) -or
         !(Select-String -Quiet -SimpleMatch 'initd removed its delayed uninstaller' "$temp\Uninstall.log")) {
         throw 'A temporary reader left the active uninstaller behind.'
+    }
+
+    # Hold beyond the old ten-second retry window, measured from the first
+    # failed self-removal attempt, independent of Inno's own retry timing.
+    Invoke-SetupTest "$temp\0.2.10.exe" Install
+    Invoke-LockRecoveryTest $uninstaller LongReader -SelfRemoval -HoldMs 12000
+    Assert-Uninstalled
+    if ((Test-Path $uninstaller) -or
+        !(Select-String -Quiet -SimpleMatch 'initd removed its delayed uninstaller' "$temp\LongReader.log")) {
+        throw 'A prolonged reader left the active uninstaller behind.'
     }
 
     # Inno reserves occupied slots. Simulate an orphaned executable still

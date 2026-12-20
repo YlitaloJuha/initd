@@ -56,7 +56,7 @@ const
   OpenReparsePoint = $00200000;
   DirectoryOrReparsePoint = $410;
   FileDispositionInfo = 4;
-  SelfRemovalRetries = 40;  { 10 seconds at 250 ms }
+  SelfRemovalRetries = 120;  { 30 seconds at 250 ms after Inno finishes }
   OpenExistingFile = 3;
   FileNotFound = 2;
   PathNotFound = 3;
@@ -267,9 +267,16 @@ var
   Attempt, ErrorCode: Integer;
   Mark: Byte;
 begin
-  if (Step <> usPostUninstall) or (SelfPath = '') then Exit;
+  if Step <> usPostUninstall then Exit;
+  if SelfPath = '' then begin
+    Log('initd skipped self-removal: could not verify the original uninstaller');
+    Exit;
+  end;
   for Attempt := 0 to SelfRemovalRetries do begin
-    if FileExists(ChangeFileExt(SelfPath, '.dat')) then Exit;
+    if FileExists(ChangeFileExt(SelfPath, '.dat')) then begin
+      Log('initd skipped self-removal: uninstall data still present');
+      Exit;
+    end;
     { Open the entry itself, without following a reparse point. Delete by
       this same handle so a replacement at the old name cannot be removed. }
     Handle := OpenExisting(SelfPath, DeleteAccess or ReadAttributes, ShareAll, 0,
@@ -284,7 +291,10 @@ begin
            (Info.IndexLow <> Original.IndexLow) or (Info.IndexHigh <> Original.IndexHigh) or
            (Info.CreatedLow <> Original.CreatedLow) or (Info.CreatedHigh <> Original.CreatedHigh) or
            (Info.WrittenLow <> Original.WrittenLow) or (Info.WrittenHigh <> Original.WrittenHigh) or
-           (Info.SizeLow <> Original.SizeLow) or (Info.SizeHigh <> Original.SizeHigh) then Exit;
+           (Info.SizeLow <> Original.SizeLow) or (Info.SizeHigh <> Original.SizeHigh) then begin
+          Log('initd skipped self-removal: file identity changed or unavailable');
+          Exit;
+        end;
         Mark := 1;
         if SetDisposition(Handle, FileDispositionInfo, Mark, 1) then ErrorCode := 0
         else ErrorCode := DLLGetLastError;
@@ -301,11 +311,16 @@ begin
       end;
     end;
     if (ErrorCode <> SharingViolation) and (ErrorCode <> LockViolation) and
-       (ErrorCode <> UserMappedFile) and (ErrorCode <> AccessDenied) then Exit;
-    if Attempt = 0 then Log('initd waiting for uninstaller removal');
+       (ErrorCode <> UserMappedFile) and (ErrorCode <> AccessDenied) then begin
+      if (ErrorCode <> FileNotFound) and (ErrorCode <> PathNotFound) then
+        Log(Format('initd stopped self-removal (Windows error %d)', [ErrorCode]));
+      Exit;
+    end;
+    if Attempt = 0 then
+      Log(Format('initd waiting for uninstaller removal (Windows error %d)', [ErrorCode]));
     if Attempt < SelfRemovalRetries then Sleep(250);
   end;
-  Log('initd uninstaller still in use after retry');
+  Log(Format('initd uninstaller still in use after retry (Windows error %d): %s', [ErrorCode, SelfPath]));
 end;
 
 function InitializeUninstall(): Boolean;
