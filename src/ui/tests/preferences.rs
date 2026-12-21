@@ -314,3 +314,60 @@ fn about_shows_the_version_owner_and_credits_at_minimum_size() -> Result<()> {
     assert!(app.dialog == Dialog::None);
     Ok(())
 }
+
+#[test]
+fn initd_update_controls_share_one_opt_in() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1100, 720];
+    let toggle = "Check for initd updates";
+    assert!(!app.desk.news.app.daily);
+    app.desk.news.app.checked = Some(jiff::Timestamp::now().as_second());
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    click(&mut app, &ctx, size, label_pos(&out, toggle));
+    assert!(app.desk.news.app.daily);
+    app.dialog = Dialog::About;
+    render(&mut app, &ctx, size, 0.6);
+    let out = render(&mut app, &ctx, size, 0.7);
+    label_pos(&out, "Check for updates now");
+    click(&mut app, &ctx, size, label_pos(&out, toggle));
+    assert!(!app.desk.news.app.daily);
+    assert!(!app.desk.news.watch);
+    app.tx
+        .send(Message::InitdVersion(Some("100.0.0".into())))
+        .unwrap();
+    app.messages(&ctx);
+    let out = render(&mut app, &ctx, size, 1.);
+    label_pos(&out, "initd 100.0.0 is available · View release");
+    app.tx.send(Message::InitdVersion(None)).unwrap();
+    app.messages(&ctx);
+    assert!(app.initd_check_failed && app.desk.news.app.available().is_some());
+    Ok(())
+}
+
+#[test]
+#[ignore = "queries the public initd GitHub release endpoint"]
+fn manual_initd_check_works_with_automatic_checks_disabled() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    app.dialog = Dialog::About;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Check for updates now"),
+    );
+    assert!(app.desk.news.app.checked.is_some());
+    for _ in 0..220 {
+        app.messages(&ctx);
+        if !app.checking_initd {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(app.desk.news.app.latest.is_some() && !app.desk.news.app.daily);
+    println!("Latest initd {:?}", app.desk.news.app.latest);
+    Ok(())
+}

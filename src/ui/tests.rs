@@ -1827,6 +1827,9 @@ fn previews() -> Result<()> {
         return Ok(());
     }
     draw(&mut app, "welcome", [1100, 720])?;
+    app.dialog = Dialog::About;
+    draw(&mut app, "initd-updates", [1100, 720])?;
+    app.dialog = Dialog::None;
     app.dialog = Dialog::Connect(Provider::Claude);
     draw(&mut app, "provider-setup", [790, 570])?;
     app.dialog = Dialog::None;

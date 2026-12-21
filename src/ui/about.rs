@@ -2,7 +2,7 @@ use super::*;
 
 const GITHUB: &str = "https://github.com/YlitaloJuha/initd";
 
-pub(super) fn show(ui: &mut Ui) {
+pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
     ui.add_space(6.);
     ui.horizontal(|ui| {
         mascot::welcome(ui, "about initd");
@@ -17,6 +17,7 @@ pub(super) fn show(ui: &mut Ui) {
                 .on_hover_text("Repository access may be required");
         });
     });
+    app.initd_settings(ui, ctx);
     #[cfg(target_os = "macos")]
     {
         let key = egui::Id::new("web data removal status");
@@ -126,4 +127,70 @@ fn notice_links_use_the_installed_copies() -> Result<()> {
     }
     assert!(notice_url(&exe, "missing.txt").is_none());
     Ok(())
+}
+
+impl App {
+    pub(super) fn check_initd(&mut self, ctx: &Context) {
+        if self.checking_initd {
+            return;
+        }
+        self.checking_initd = true;
+        self.initd_check_failed = false;
+        self.desk.news.app.checked = Some(jiff::Timestamp::now().as_second());
+        self.changed(ctx);
+        self.background(ctx, || {
+            Message::InitdVersion(news::app_update::fetch().ok())
+        });
+    }
+
+    fn initd_settings(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width().min(280.), 26.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    if preferences::setting_switch(
+                        ui,
+                        &mut self.desk.news.app.daily,
+                        "Check for initd updates",
+                    )
+                    .changed()
+                    {
+                        self.changed(ctx);
+                    }
+                },
+            );
+            ui.add_space(8.);
+            if ui
+                .add_enabled(
+                    !self.checking_initd,
+                    egui::Button::new("Check for updates now"),
+                )
+                .clicked()
+            {
+                self.check_initd(ctx);
+            }
+        });
+        ui.label(label(
+            "Automatic checks contact GitHub once a day while initd is open. Downloads are manual.",
+        ));
+        let state = &self.desk.news.app;
+        if self.checking_initd {
+            ui.label("Checking GitHub…");
+        } else if self.initd_check_failed {
+            ui.colored_label(colors().warn, "Couldn’t check GitHub. Try again later.");
+        } else if state.available().is_none() && state.latest.is_some() {
+            ui.label(format!(
+                "No newer version found at the last check. Installed version {}",
+                env!("CARGO_PKG_VERSION")
+            ));
+        }
+        if let Some(v) = state.available() {
+            ui.hyperlink_to(
+                format!("initd {v} is available · View release"),
+                format!("{GITHUB}/releases/tag/v{v}"),
+            );
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! Optional release feeds. Never send a project name, file, chat, subscription
 //! identifier or application preference to the feed hosts.
+pub mod app_update;
 use crate::{
     model::{Model, Provider},
     process,
@@ -89,6 +90,8 @@ struct Catalogue {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct News {
+    #[serde(default)]
+    pub app: app_update::AppUpdates,
     pub watch: bool,
     pub checked: i64,
     pub items: Vec<Item>,
