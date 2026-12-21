@@ -18,10 +18,12 @@
 
 <!-- downloads -->
 <p align="center">
-  <strong>Download initd</strong><br>
-  <a href="https://github.com/YlitaloJuha/initd/archive/refs/heads/main.zip">Download source (ZIP)</a> ·
-  <a href="https://github.com/YlitaloJuha/initd/releases">Check releases</a><br>
-  Mac and Windows installers are in preparation.
+  <strong>Download initd 0.2.14</strong><br>
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.14/initd-0.2.14-macos-universal-setup.zip">Mac (Apple silicon and Intel)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.14/initd-0.2.14-windows-x64-setup.exe">Windows (x64)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.14/initd-0.2.14-windows-arm64-setup.exe">Windows (ARM64)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/tag/v0.2.14">Release notes and checksums</a><br>
+  Windows installers are unsigned.
 </p>
 <!-- /downloads -->
 
