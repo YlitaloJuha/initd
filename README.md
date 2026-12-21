@@ -18,11 +18,11 @@
 
 <!-- downloads -->
 <p align="center">
-  <strong>Download initd 0.2.14</strong><br>
-  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.14/initd-0.2.14-macos-universal-setup.zip">Mac (Apple silicon and Intel)</a> ·
-  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.14/initd-0.2.14-windows-x64-setup.exe">Windows (x64)</a> ·
-  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.14/initd-0.2.14-windows-arm64-setup.exe">Windows (ARM64)</a> ·
-  <a href="https://github.com/YlitaloJuha/initd/releases/tag/v0.2.14">Release notes and checksums</a><br>
+  <strong>Download initd 0.2.15</strong><br>
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.15/initd-0.2.15-macos-universal-setup.zip">Mac (Apple silicon and Intel)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.15/initd-0.2.15-windows-x64-setup.exe">Windows (x64)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.2.15/initd-0.2.15-windows-arm64-setup.exe">Windows (ARM64)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/tag/v0.2.15">Release notes and checksums</a><br>
   Windows installers are unsigned.
 </p>
 <!-- /downloads -->
