@@ -21,6 +21,8 @@ use std::{
 };
 use uuid::Uuid;
 
+const CODE_MODE: &str = "--initd-code-mcp";
+const CODE_CONNECTION: &str = "INITD_CODE_CONNECTION";
 const WORKFLOW_MODE: &str = "--initd-workflow-mcp";
 const WORKFLOW_CONNECTION: &str = "INITD_WORKFLOW_CONNECTION";
 const MODE: &str = "--initd-browser-mcp";
@@ -284,8 +286,9 @@ fn read_line(reader: &mut impl BufRead, limit: u64) -> Result<Vec<u8>> {
 
 pub fn serve_if_requested() -> Option<Result<()>> {
     match std::env::args_os().nth(1)?.to_str()? {
-        MODE => Some(mcp::run(false)),
-        WORKFLOW_MODE => Some(mcp::run(true)),
+        MODE => Some(mcp::run(mcp::Server::Browser)),
+        CODE_MODE => Some(mcp::run(mcp::Server::Code)),
+        WORKFLOW_MODE => Some(mcp::run(mcp::Server::Workflow)),
         _ => None,
     }
 }
@@ -334,15 +337,29 @@ fn authenticate(socket: &mut TcpStream, client_key: &Uuid, server_key: &Uuid) ->
 pub(crate) fn workflow_host(
     send: impl Fn(Value, SyncSender<Answer>) -> bool + Send + 'static,
 ) -> Result<Host> {
-    let (listener, client, server, host) = endpoint(WORKFLOW_MODE, WORKFLOW_CONNECTION)?;
+    request_host(WORKFLOW_MODE, WORKFLOW_CONNECTION, send)
+}
+
+pub(crate) fn code_host(grant: crate::intelligence::Grant) -> Result<Host> {
+    request_host(CODE_MODE, CODE_CONNECTION, move |params, reply| {
+        reply.try_send(grant.answer(params)).is_ok()
+    })
+}
+
+fn request_host(
+    mode: &str,
+    connection: &str,
+    send: impl Fn(Value, SyncSender<Answer>) -> bool + Send + 'static,
+) -> Result<Host> {
+    let (listener, client, server, host) = endpoint(mode, connection)?;
     let live = Arc::downgrade(&host._live);
     thread::Builder::new()
-        .name("workflow requests".into())
+        .name(format!("{mode} requests"))
         .spawn(move || {
             while live.strong_count() > 0 {
                 match listener.accept() {
                     Ok((socket, _)) => {
-                        let _ = workflow_call(socket, &client, &server, &live, &send);
+                        let _ = local_call(socket, &client, &server, &live, &send);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(20));
@@ -354,7 +371,7 @@ pub(crate) fn workflow_host(
     Ok(host)
 }
 
-fn workflow_call(
+fn local_call(
     mut socket: TcpStream,
     client: &Uuid,
     server: &Uuid,

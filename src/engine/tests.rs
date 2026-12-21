@@ -813,3 +813,46 @@ fn late_reply_after_stop_cannot_restart_a_background_turn() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let mut service = crate::intelligence::Service::start(vec![f.root.clone()], ctx.clone())?;
+    for provider in BOTH {
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(provider));
+        let _browser = crate::browser_tools::Bridge::new(&s.id, ctx.clone())?;
+        let mut task = Pending {
+            order: s.order.clone(),
+            draft: Draft {
+                text: "code-and-browser".into(),
+                ..Default::default()
+            },
+        };
+        let plan = |task: &Pending| Prepared::from(task, &s, &f.providers);
+        service.share(false);
+        assert!(plan(&task)?.with_code(Some(&service)).code.is_none());
+        service.share(true);
+        task.order.profiles[provider as usize].freehand = true;
+        let restricted = plan(&task)?.with_code(Some(&service));
+        assert!(restricted.code.is_none() && restricted.browser.is_none());
+        task.order.profiles[provider as usize].freehand = false;
+        let shared = plan(&task)?.with_code(Some(&service));
+        assert!(shared.code.is_some() && shared.browser.is_some());
+        let old = Binding::from(&shared);
+        service.share(false);
+        assert!(old != Binding::from(&plan(&task)?.with_code(Some(&service))));
+        service.share(true);
+        let fresh = plan(&task)?.with_code(Some(&service));
+        assert!(old != Binding::from(&fresh));
+        s.push(task)?;
+        s.take_turn().unwrap();
+        let mut job = Job::start(fresh, ctx.clone());
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        let entry = s.history.last().unwrap();
+        assert!(!entry.failed, "{provider:?}: {}", entry.body);
+        assert_eq!(entry.body, "code-and-browser");
+    }
+    Ok(())
+}

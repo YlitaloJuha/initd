@@ -976,6 +976,7 @@ impl App {
         let mut preview = None;
         let mut attach = false;
         let mut paste = false;
+        let mut explore = false;
         let selected = ctx.memory(|m| m.has_focus(session_id));
         if keys && selected {
             changed |= self.suggestions.complete(
@@ -1163,6 +1164,14 @@ impl App {
                                 ui.close();
                             }
                             ui.separator();
+                            let code = &self.explorer[&idx].code;
+                            if ui.button(code.menu_label())
+                                .on_hover_text("Find definitions, references and callers, or manage agent access")
+                                .clicked()
+                            {
+                                explore = true;
+                                ui.close();
+                            }
                             if ui
                                 .button("Local workflow…")
                                 .on_hover_text(
@@ -1298,6 +1307,9 @@ impl App {
         }
         if paste {
             self.attach(ctx, None);
+        }
+        if explore {
+            self.explore_code(Default::default(), String::new());
         }
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();

@@ -1,0 +1,164 @@
+use super::*;
+use crate::intelligence::Mode;
+
+fn ready(app: &mut App, ctx: &Context) -> egui::FullOutput {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let t = ctx.input(|i| i.time);
+        let out = render(app, ctx, [790, 570], t + 0.07);
+        if app.explorer[&0]
+            .code
+            .service
+            .as_ref()
+            .is_some_and(|s| s.snapshot().0.is_some())
+        {
+            render(app, ctx, [790, 570], t + 0.14);
+            return render(app, ctx, [790, 570], t + 0.21);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no index after {} shapes",
+            out.shapes.len()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn code_panel_indexes_on_request_and_only_appends_to_the_draft() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let root = model::normalise(dir.path())?;
+    std::fs::write(
+        root.join("save.rs"),
+        "fn save_now() {}\nfn save_due() { save_now(); }",
+    )?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    app.desk.session_mut().draft.text = "Review this".into();
+    app.explore_code(Mode::Definitions, "save_now".into());
+    render(&mut app, &ctx, size, 0.1);
+    let out = render(&mut app, &ctx, size, 0.2);
+    assert!(app.explorer[&0].code.service.is_none());
+    click(&mut app, &ctx, size, label_pos(&out, "Index this session"));
+    let out = ready(&mut app, &ctx);
+    label_pos(&out, "save.rs:1");
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_below(&out, "Callers", label_pos(&out, "Add to chat").y),
+    );
+    let out = ready(&mut app, &ctx);
+    label_pos(&out, "save.rs:2");
+    click(&mut app, &ctx, size, label_pos(&out, "Add to chat"));
+    let s = app.desk.session();
+    assert!(
+        s.draft.text.starts_with("Review this\n\nCallers") && s.draft.text.contains("save.rs:2")
+    );
+    assert!(s.queue.is_empty() && app.dialog == Dialog::None && app.jobs.is_empty());
+    app.explore_code(Mode::Impact, "save_now".into());
+    let out = ready(&mut app, &ctx);
+    click(&mut app, &ctx, size, label_pos(&out, "save.rs:2"));
+    assert!(app.dialog == Dialog::None);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while app.explorer[&0].docs.is_empty() {
+        app.messages(&ctx);
+        ensure!(Instant::now() < deadline, "navigation timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let ex = &app.explorer[&0];
+    assert_eq!(ex.docs[0].path, root.join("save.rs"));
+    assert_eq!(ex.jump.as_ref().unwrap().line, 2);
+    app.desk.session_mut().folders.clear();
+    render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    assert!(app.explorer[&0].code.service.is_none());
+    Ok(())
+}
+
+#[test]
+fn code_cursor_recognizes_unicode_and_respects_boundaries() {
+    assert_eq!(super::super::code::identifier("α.καφές()", 3), "καφές");
+    assert_eq!(
+        super::super::code::identifier("a::save_now()", 11),
+        "save_now"
+    );
+    assert_eq!(super::super::code::identifier("a::save_now()", 2), "");
+}
+
+#[test]
+fn code_git_impact_filters_to_changed_declarations_and_finds_indirect_tests() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?.join("checkout");
+    commits::fixture(&root)?;
+    let path = root.join("src/cart.ts");
+    let old = std::fs::read_to_string(&path)?;
+    std::fs::write(
+        &path,
+        old.replace(
+            "item.price * item.quantity",
+            "item.price * item.quantity + 1",
+        ),
+    )?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.workspace = workspace::scan(vec![root.clone()]);
+    ex.code.service = Some(crate::intelligence::Service::start(
+        vec![root],
+        ctx.clone(),
+    )?);
+    app.explore_file(&ctx, path);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let out = ready(&mut app, &ctx);
+        if out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("changed definition"))) {
+            label_pos(&out,"3 matches   ·   2 changed definitions");
+            label_pos(&out,"src/cart.ts:11");
+            label_pos(&out,"tests/cart.test.ts:5");
+            break;
+        }
+        ensure!(Instant::now() < deadline, "no change impact results");
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[test]
+fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1150, 770];
+    let root = model::normalise(dir.path())?;
+    let path = root.join("example.rs");
+    let source = "fn checkout() { calculate(); }";
+    std::fs::write(&path, source)?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs
+        .push(Document::open(path, std::slice::from_ref(&root))?);
+    ex.active = Some(0);
+    app.hide_chat = true;
+    render(&mut app, &ctx, size, 0.1);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let pos = out
+        .shapes
+        .iter()
+        .find_map(|s| {
+            if let egui::Shape::Text(t) = &s.shape
+                && t.galley.text() == source
+            {
+                let at = t
+                    .galley
+                    .pos_from_cursor(egui::text::CCursor::new(19))
+                    .center();
+                return Some(t.pos + at.to_vec2());
+            }
+            None
+        })
+        .context("Editor text")?;
+    click_with(&mut app, &ctx, size, pos, egui::PointerButton::Secondary);
+    render(&mut app, &ctx, size, 0.5);
+    let out = render(&mut app, &ctx, size, 0.6);
+    label_pos(&out, "calculate");
+    click(&mut app, &ctx, size, label_pos(&out, "Show callers"));
+    assert!(app.dialog == Dialog::Code && app.explorer[&0].code.service.is_none());
+    Ok(())
+}

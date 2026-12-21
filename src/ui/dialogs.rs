@@ -12,6 +12,7 @@ impl App {
             Dialog::Stack => return self.stack_dialog(ctx),
             Dialog::PromptPreview => "Prompt preview",
             Dialog::Palette => "Search everywhere",
+            Dialog::Code => "Code intelligence",
             Dialog::Macro(_, _) => "Model macro",
             Dialog::Setup | Dialog::Appearance | Dialog::Learning | Dialog::About => "Settings",
             Dialog::Connect(Provider::Claude) => "Set up Claude Code",
@@ -40,9 +41,11 @@ impl App {
             .show(ctx, |ui| {
                 let wide = matches!(dialog, Dialog::Stats | Dialog::Commit);
                 let usage = dialog == Dialog::Stats;
+                let results = dialog == Dialog::Code && self.explorer.get(&self.desk.active)
+                    .is_some_and(|ex| ex.code.service.is_some());
                 ui.set_width((ctx.content_rect().width() - 80.).min(if dialog == Dialog::Schedule { 474. } else if usage {
                     1080.
-                } else if wide {
+                } else if wide || results {
                     875.
                 } else {
                     590.
@@ -51,7 +54,7 @@ impl App {
                 if dialog == Dialog::SessionTemplates {
                     // Keep the template strip stationary as folder warnings appear.
                     ui.set_height(room.min(450.));
-                } else if wide {
+                } else if wide || results {
                     ui.set_height(room.min(if usage { 780. } else { 580. }));
                 } else {
                     ui.set_max_height(room);
@@ -88,7 +91,7 @@ impl App {
                     });
                 });
                 ui.separator();
-                if wide || dialog == Dialog::SessionTemplates {
+                if wide || results || dialog == Dialog::SessionTemplates {
                     self.dialog_content(ui, ctx, &dialog);
                 } else {
                     ScrollArea::vertical()
@@ -128,6 +131,7 @@ impl App {
             Dialog::Stack => unreachable!(),
             Dialog::PromptPreview => self.prompt_preview(ui),
             Dialog::Palette => self.palette(ui, ctx),
+            Dialog::Code => self.code_panel(ui, ctx),
             Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
             Dialog::Setup => self.providers(ui, ctx),
             Dialog::Connect(p) => self.connect_dialog(ui, ctx, *p),

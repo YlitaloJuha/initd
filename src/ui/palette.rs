@@ -45,6 +45,10 @@ impl App {
             ("New session", Target::New),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
+            (
+                "Code intelligence · Definitions, references, callers and impact",
+                Target::Window(Dialog::Code),
+            ),
             ("Sessions", Target::Panel(Tab::Sessions)),
             ("Working agents and subsessions", Target::Panel(Tab::Agents)),
             (
@@ -194,6 +198,9 @@ impl App {
                 Target::Session(i) => self.activate(ctx, i),
                 Target::Panel(t) => self.show_tab(ctx, t),
                 Target::Stack(kind) => self.show_stack(ctx, kind),
+                Target::Window(Dialog::Code) => {
+                    self.explore_code(Default::default(), String::new())
+                }
                 Target::Window(d) => self.dialog = d,
                 Target::New => self.new_chat(ctx, false),
                 Target::Prompt => {

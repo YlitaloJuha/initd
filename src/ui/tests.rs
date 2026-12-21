@@ -6,6 +6,7 @@ mod accessibility;
 mod background;
 mod chat_stacks;
 mod chat_transcript;
+mod code;
 mod commits;
 mod live_chat;
 mod onboarding;
@@ -1710,6 +1711,32 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
+    if std::env::var("INITD_SHOTS")
+        .as_deref()
+        .is_ok_and(|v| v.starts_with("code-"))
+    {
+        let root = model::normalise(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        app.desk.session_mut().folders = vec![root.clone()];
+        let ex = app.explorer.get_mut(&0).unwrap();
+        ex.docs.push(Document::open(
+            root.join("src/store.rs"),
+            std::slice::from_ref(&root),
+        )?);
+        ex.active = Some(0);
+        app.explore_code(crate::intelligence::Mode::Callers, "start_autosave".into());
+        draw(&mut app, "code-start", [790, 570])?;
+        let service = crate::intelligence::Service::start(vec![root], ctx.clone())?;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while service.snapshot().0.is_none() {
+            ensure!(Instant::now() < deadline, "index timeout");
+            thread::sleep(Duration::from_millis(20));
+        }
+        app.explorer.get_mut(&0).unwrap().code.service = Some(service);
+        draw(&mut app, "code-callers", [1120, 760])?;
+        app.explore_code(crate::intelligence::Mode::Definitions, "autosave".into());
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        return draw(&mut app, "code-symbols", [790, 570]);
+    }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;
         return draw(&mut app, "learning", [790, 570]);

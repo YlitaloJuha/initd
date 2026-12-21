@@ -110,6 +110,8 @@ pub struct Prepared {
     turn: Turn,
     #[cfg(any(windows, target_os = "macos"))]
     browser: Option<crate::browser_tools::Grant>,
+    #[cfg(any(windows, target_os = "macos"))]
+    code: Option<crate::intelligence::Grant>,
     installation: Option<crate::process::Fingerprint>,
 }
 impl Prepared {
@@ -168,8 +170,29 @@ impl Prepared {
             } else {
                 crate::browser_tools::Grant::for_turn(&s.id)
             },
+            #[cfg(any(windows, target_os = "macos"))]
+            code: None,
             installation: installation.fingerprint.clone(),
         })
+    }
+
+    pub(crate) fn with_code(self, service: Option<&crate::intelligence::Service>) -> Self {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let mut plan = self;
+            if !plan.turn.profile.freehand && !plan.turn.compact {
+                plan.code = service
+                    .filter(|s| s.folders == plan.turn.folders)
+                    .and_then(|s| s.sharing.as_ref())
+                    .map(|s| s.grant());
+            }
+            plan
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = service;
+            self
+        }
     }
 
     fn execute(self, bus: &Bus, cancel: &AtomicBool, controls: Receiver<Control>) -> Result<()> {
@@ -199,6 +222,8 @@ impl Prepared {
                 Some(controls),
                 #[cfg(any(windows, target_os = "macos"))]
                 self.browser.as_ref(),
+                #[cfg(any(windows, target_os = "macos"))]
+                self.code,
             )
             .err()
             .map(|e| format!("{e:#}"));

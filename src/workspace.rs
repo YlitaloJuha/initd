@@ -201,6 +201,11 @@ impl LineChanges {
         }
         changes
     }
+    pub(crate) fn intersects(&self, first: usize, last: usize) -> bool {
+        let n = self.bands.partition_point(|(range, _)| range.start <= last);
+        n > 0 && self.bands[n - 1].0.end > first
+    }
+
     pub fn at(&self, line: usize) -> Option<Mark> {
         let n = self.bands.partition_point(|(range, _)| range.start <= line);
         let (range, mark) = self.bands.get(n.checked_sub(1)?)?;

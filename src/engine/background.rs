@@ -17,6 +17,8 @@ pub(super) struct Binding {
     exe: PathBuf,
     #[cfg(any(windows, target_os = "macos"))]
     browser: Option<crate::browser_tools::Grant>,
+    #[cfg(any(windows, target_os = "macos"))]
+    code: Option<crate::intelligence::Grant>,
     stamp: Fingerprint,
     folders: Vec<PathBuf>,
     profile: Profile,
@@ -36,6 +38,8 @@ impl Binding {
             exe: turn.exe.clone(),
             #[cfg(any(windows, target_os = "macos"))]
             browser: plan.browser.clone(),
+            #[cfg(any(windows, target_os = "macos"))]
+            code: plan.code.clone(),
             stamp: plan.installation.clone()?,
             folders: turn.folders.clone(),
             profile,

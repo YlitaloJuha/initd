@@ -47,7 +47,7 @@ pub(super) fn development_server(command: &Value) -> bool {
 
 pub(super) struct Runtime {
     #[cfg(any(windows, target_os = "macos"))]
-    pub browser: Option<crate::browser_tools::Host>,
+    pub servers: Vec<(&'static str, crate::browser_tools::Host)>,
     commands: Option<Receiver<Control>>,
     waiting: Option<(Box<Turn>, process::Fingerprint)>,
     stop: Option<Target>,
@@ -61,7 +61,7 @@ impl Runtime {
     pub fn new(commands: Option<Receiver<Control>>) -> Self {
         Self {
             #[cfg(any(windows, target_os = "macos"))]
-            browser: None,
+            servers: vec![],
             commands,
             waiting: None,
             stop: None,

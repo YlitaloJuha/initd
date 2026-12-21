@@ -301,13 +301,19 @@ impl App {
         let ex = self.explorer.get_mut(&self.desk.active).unwrap();
         let mut close = false;
         let mut ask = false;
+        let mut explore = false;
+        let mut lookup = None;
+        let supported = ex
+            .active
+            .and_then(|i| ex.docs.get(i))
+            .is_some_and(|doc| crate::intelligence::supported(&doc.path));
         ui.spacing_mut().item_spacing.y = 0.;
         chrome::strip(ui, |ui| {
             ui.spacing_mut().interact_size.y = 32.;
             let room = ui.available_width();
             ScrollArea::horizontal()
                 .id_salt("doc tabs")
-                .max_width((room - 120.).max(95.))
+                .max_width((room - if supported { 182. } else { 120. }).max(72.))
                 .auto_shrink([true, true])
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -351,6 +357,18 @@ impl App {
                 )
                 .on_hover_text("Insert this file in the draft")
                 .clicked();
+                if supported {
+                    explore = chrome::control(
+                        ui,
+                        None,
+                        "Explore",
+                        colors().blue,
+                        false,
+                        FontId::proportional(12.),
+                    )
+                    .on_hover_text("Explore the symbol at the cursor")
+                    .clicked();
+                }
             });
         });
         let Some(i) = ex.active else {
@@ -570,6 +588,18 @@ impl App {
                     if focus_edit {
                         output.response.request_focus();
                     }
+                    let cursor = output.cursor_range.map_or(0, |r| r.primary.index);
+                    if crate::intelligence::supported(&doc.path) {
+                        if explore {
+                            lookup = Some((
+                                crate::intelligence::Mode::Definitions,
+                                code::identifier(&body, cursor),
+                            ));
+                        }
+                        if let Some(request) = code::menu(&output, &body) {
+                            lookup = Some(request);
+                        }
+                    }
                     if let Some(offset) = jump {
                         let cursor = egui::text::CCursor::new(offset);
                         output
@@ -584,7 +614,6 @@ impl App {
                         ui.scroll_to_rect(target, Some(egui::Align::Center));
                         output.response.request_focus();
                     }
-                    let cursor = output.cursor_range.map_or(0, |r| r.primary.index);
                     let mut line = pages.line;
                     let mut first = true;
                     let mut offset = 0;
@@ -667,6 +696,9 @@ impl App {
                     .map_err(|e| format!("{e:#}"));
                 Message::Saved(session, path, result)
             });
+        }
+        if let Some((mode, name)) = lookup {
+            self.explore_code(mode, name);
         }
         if let Some((source, target)) = link {
             markdown::follow(self, ui.ctx(), &source, &target);

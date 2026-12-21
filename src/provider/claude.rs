@@ -793,17 +793,23 @@ impl Stream {
     }
 }
 #[cfg(any(windows, target_os = "macos"))]
-fn attach_server(pipe: &mut Pipe, name: &str, config: &Value, events: &Events) -> Result<()> {
+fn attach_servers(pipe: &mut Pipe, servers: &mut Value, events: &Events) -> Result<()> {
     // Send only a dynamic server entry. Nothing is written to the user's
     // Claude settings or passed through process arguments.
     let deadline = Some(Instant::now() + Duration::from_secs(30));
-    let mut server = config.clone();
-    server["type"] = json!("stdio");
+    let mut names = Vec::new();
+    for (name, server) in servers.as_object_mut().unwrap() {
+        names.push(name.clone());
+        server["type"] = json!("stdio");
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
     for (id, request) in [
         ("browser-init", json!({"subtype":"initialize"})),
         (
             "browser-tools",
-            json!({"subtype":"mcp_set_servers","servers":{(name):server}}),
+            json!({"subtype":"mcp_set_servers","servers":servers}),
         ),
     ] {
         pipe.send_owned(json!({"type":"control_request","request_id":id,"request":request}))?;
@@ -816,8 +822,11 @@ fn attach_server(pipe: &mut Pipe, name: &str, config: &Value, events: &Events) -
                         && (id == "browser-init"
                             || reply["response"]["added"]
                                 .as_array()
-                                .is_some_and(|names| names.iter().any(|added| added == name))),
-                    "Claude could not enable {name}. Check MCP support and permissions."
+                                .is_some_and(|added| names
+                                    .iter()
+                                    .all(|name| added.iter().any(|a| a == name)))),
+                    "Claude could not enable {}. Check MCP support and permissions.",
+                    names.join(", ")
                 );
                 break;
             }
@@ -830,12 +839,15 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
     #[cfg(any(windows, target_os = "macos"))]
-    if let Some(host) = &runtime.browser {
-        attach_server(&mut pipe, "initd_browser", &host.config, events)?;
-    }
-    #[cfg(any(windows, target_os = "macos"))]
-    if let Some(server) = t.managed.as_ref().and_then(|h| h.server.as_ref()) {
-        attach_server(&mut pipe, "initd", server, events)?;
+    {
+        let mut servers = json!({});
+        for (name, host) in &runtime.servers {
+            servers[*name] = host.config.clone();
+        }
+        if let Some(server) = t.managed.as_ref().and_then(|h| h.server.as_ref()) {
+            servers["initd"] = server.clone();
+        }
+        attach_servers(&mut pipe, &mut servers, events)?;
     }
     let message = prompt(t)?;
     let mut stream = Stream {

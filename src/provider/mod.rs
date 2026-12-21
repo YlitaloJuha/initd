@@ -218,6 +218,7 @@ impl Turn {
         send: &dyn Fn(Signal),
         control: Option<mpsc::Receiver<runtime::Control>>,
         #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
+        #[cfg(any(windows, target_os = "macos"))] code: Option<crate::intelligence::Grant>,
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         let mut cmd = cli(&self.exe);
@@ -230,7 +231,17 @@ impl Turn {
             if !self.disable_external_tools()
                 && let Some(grant) = browser
             {
-                runtime.browser = Some(crate::browser_tools::Host::start(grant, self.provider)?);
+                runtime.servers.push((
+                    "initd_browser",
+                    crate::browser_tools::Host::start(grant, self.provider)?,
+                ));
+            }
+            if !self.disable_external_tools()
+                && let Some(grant) = code
+            {
+                runtime
+                    .servers
+                    .push(("initd_code", crate::browser_tools::code_host(grant)?));
             }
             runtime
         };

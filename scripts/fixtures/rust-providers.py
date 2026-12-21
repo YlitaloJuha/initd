@@ -15,6 +15,14 @@ def send(**msg):
     print(json.dumps(msg), flush=True)
 
 
+def check_code_servers(servers):
+    assert set(servers) == {"initd_browser", "initd_code"}
+    code = servers["initd_code"]
+    assert code["args"] == ["--initd-code-mcp"]
+    assert set(code["env"]) == {"INITD_CODE_CONNECTION"}
+    assert "INITD_CODE_CONNECTION" not in servers["initd_browser"]["env"]
+
+
 def echo(prompt):
     if prompt == "stop":
         time.sleep(45)
@@ -184,6 +192,7 @@ def claude():
         tools = sys.argv[sys.argv.index("--tools") + 1]
         assert tools == "Bash"
         assert "--no-session-persistence" not in sys.argv
+    servers = {}
     req = read()
     if req.get("type") == "control_request":
         assert req["request"]["subtype"] == "initialize"
@@ -193,8 +202,16 @@ def claude():
         if req["request_id"] == "catalog":
             return
         req = read()
+    if req.get("type") == "control_request" and req["request"]["subtype"] == "mcp_set_servers":
+        servers = req["request"]["servers"]
+        send(type="control_response", response=dict(request_id=req["request_id"],
+             subtype="success", response=dict(added=list(servers))))
+        req = read()
     assert req["message"]["role"] == "user"
     content = req["message"]["content"]
+    if content == "code-and-browser":
+        check_code_servers(servers)
+        assert all(v["type"] == "stdio" for v in servers.values())
     if content == "replay-background":
         return replay_background(req)
     if isinstance(content, list):
@@ -598,6 +615,8 @@ def codex():
         if len(parts) == 2:
             assert parts[0]["type"] == "localImage" and Path(parts[0]["path"]).exists()
         content = parts[-1]["text"]
+    if content == "code-and-browser":
+        check_code_servers(args["config"]["mcp_servers"])
     if content == "replay-codex-children":
         return replay_codex_children(thread_id)
     if content == "resume" or (freehand and content == "/compact"):
