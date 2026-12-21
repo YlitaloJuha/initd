@@ -426,6 +426,18 @@ impl App {
                             {
                                 self.dialog = Dialog::Appearance;
                             }
+                            if let Some(v) = self.desk.news.app.available()
+                                && Icon::Package
+                                    .button(
+                                        ui,
+                                        30.,
+                                        true,
+                                        &format!("initd {v} is available · View update"),
+                                    )
+                                    .clicked()
+                            {
+                                self.dialog = Dialog::About;
+                            }
                             let news = Icon::Globe.button(
                                 ui,
                                 30.,

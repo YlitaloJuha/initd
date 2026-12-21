@@ -757,10 +757,18 @@ impl App {
                 }
             )
         };
+        let was_daily = self.desk.news.app.daily;
+        let mut daily = was_daily;
         let mut example = None;
         let suggest = !empty && s.draft.text.trim().is_empty() && s.draft.images.is_empty();
         let width = ui.available_width().min(360.);
-        let controls = if suggest { 289. } else { 184. };
+        let controls = if suggest {
+            289.
+        } else if empty {
+            250.
+        } else {
+            184.
+        };
         let greet = (empty || (suggest && height >= controls + 104.))
             && self.session_jobs(self.desk.active).next().is_none();
         let content_height = controls + if greet { 104. } else { 0. };
@@ -849,6 +857,13 @@ impl App {
                     };
                 }
             }
+            if empty {
+                ui.add_space(8.);
+                ui.allocate_ui_with_layout(vec2(width, 24.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    preferences::setting_switch(ui, &mut daily, "Check for initd updates")
+                });
+                ui.label(label("Check GitHub daily while open. Downloads are manual.").size(12.));
+            }
             if suggest {
                 ui.add_space(13.);
                 for prompt in [
@@ -890,6 +905,10 @@ impl App {
                 .color(colors().faint),
             );
         });
+        if daily != was_daily {
+            self.desk.news.app.daily = daily;
+            self.changed(ctx);
+        }
         if let Some(prompt) = example {
             self.desk.session_mut().draft.text = prompt.into();
             focus_end(ctx, self.desk.active);

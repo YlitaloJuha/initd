@@ -87,6 +87,8 @@ Open the chart icon, `/usage` or `/stats` for a dashboard inspired by [T3 Code�
 
 **Providers** watches the installed executables for changes once a minute. On Windows, initd also checks `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` when the standalone Codex CLI is missing from PATH. A successful discovery refreshes the menus and records newly available models, efforts and modes.
 
+To check initd itself, open **Settings → About → Check for updates now**. This contacts GitHub once without changing your preference. Turn on **Check for initd updates** on the welcome screen or in **Settings → About** for a daily check while initd is open. Automatic checks are off by default. When a newer stable version is available, the package icon opens the release link in Settings. You choose whether to download and install it.
+
 Open **Providers** to compare each installed CLI with its public `latest` version on npm. The panel reuses successful checks for one hour. **Check again** refreshes both the local installation and the published version. **Up to date** means the versions match. **Ahead of latest** can appear for a preview build. A failed check leaves the update status unknown.
 
 **Update to…** appears only when a newer release is confirmed for a standalone CLI. It asks for confirmation before running the provider’s updater, which follows its own configured release channel. Afterward initd checks both versions again. Update bundled CLIs through their supplying app.

@@ -71,6 +71,7 @@ enum Message {
     Updated(Provider, Reply<String>),
     Imported(Provider, Reply<crate::usage::history::Imported>),
     Quota(Reply<Vec<crate::usage::Window>>),
+    InitdVersion(Option<String>),
     Feed(Provider, Reply<Vec<news::Item>>),
     Versions(Provider, Reply<Option<news::Channels>>),
     Workspace(usize, u64, Workspace),
@@ -262,6 +263,8 @@ pub struct App {
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
+    checking_initd: bool,
+    initd_check_failed: bool,
     expand_settings: bool,
 }
 impl App {
@@ -324,6 +327,8 @@ impl App {
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
+            checking_initd: false,
+            initd_check_failed: false,
             expand_settings: false,
         }
     }
@@ -614,6 +619,23 @@ impl App {
                     }
                     self.inspect(p, true, ctx);
                     self.check_versions(p, ctx);
+                }
+                Message::InitdVersion(version) => {
+                    self.checking_initd = false;
+                    self.initd_check_failed = version.is_none();
+                    if let Some(v) = version {
+                        let state = &mut self.desk.news.app;
+                        let previous = state.available();
+                        state.latest = Some(v);
+                        if let Some(latest) = state.available()
+                            && previous.as_ref() != Some(&latest)
+                            && self.notice.is_empty()
+                        {
+                            self.notice =
+                                format!("initd {latest} is available. See Settings → About.");
+                        }
+                        self.changed(ctx);
+                    }
                 }
                 Message::Versions(p, versions) => {
                     let i = p as usize;
@@ -1214,6 +1236,9 @@ impl App {
         }
         if self.tick != now.timestamp().as_second() / 60 {
             self.tick = now.timestamp().as_second() / 60;
+            if self.desk.news.app.due(now.timestamp().as_second()) {
+                self.check_initd(ctx);
+            }
             if self.desk.news.watch
                 && now.timestamp().as_second() - self.desk.news.checked >= 24 * 3600
             {

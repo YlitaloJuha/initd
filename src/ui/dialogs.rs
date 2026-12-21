@@ -133,7 +133,7 @@ impl App {
             Dialog::Connect(p) => self.connect_dialog(ui, ctx, *p),
             Dialog::Learning => self.learning_settings(ui, ctx),
             Dialog::Appearance => self.appearance(ui, ctx),
-            Dialog::About => about::show(ui),
+            Dialog::About => about::show(self, ui, ctx),
             Dialog::Stats => self.usage(ui, ctx),
             Dialog::Commit => {
                 if let Some(commit) = &mut self.commit {
