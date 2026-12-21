@@ -162,3 +162,27 @@ fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
     assert!(app.dialog == Dialog::Code && app.explorer[&0].code.service.is_none());
     Ok(())
 }
+
+#[test]
+fn code_palette_search_works_at_minimum_window_size() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    app.open_palette();
+    render(&mut app, &ctx, size, 0.1);
+    render(&mut app, &ctx, size, 0.2);
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        0.3,
+        vec![egui::Event::Text("code intelligence".into())],
+    );
+    let out = render(&mut app, &ctx, size, 0.4);
+    let at = label_pos(
+        &out,
+        "Code intelligence · Definitions, references, callers and impact",
+    );
+    click(&mut app, &ctx, size, at);
+    assert!(app.dialog == Dialog::Code && app.explorer[&0].code.service.is_none());
+    Ok(())
+}

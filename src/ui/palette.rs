@@ -45,10 +45,6 @@ impl App {
             ("New session", Target::New),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
-            (
-                "Code intelligence · Definitions, references, callers and impact",
-                Target::Window(Dialog::Code),
-            ),
             ("Sessions", Target::Panel(Tab::Sessions)),
             ("Working agents and subsessions", Target::Panel(Tab::Agents)),
             (
@@ -59,6 +55,10 @@ impl App {
             (
                 "Usage · Tokens, cost and limits",
                 Target::Window(Dialog::Stats),
+            ),
+            (
+                "Code intelligence · Definitions, references, callers and impact",
+                Target::Window(Dialog::Code),
             ),
             ("Automations", Target::Window(Dialog::Schedule)),
             ("Provider updates", Target::Window(Dialog::Updates)),
