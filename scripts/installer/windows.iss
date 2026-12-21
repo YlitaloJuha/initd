@@ -41,8 +41,11 @@ Source: "{#AppExe}"; DestDir: "{app}"; DestName: "initd.exe"; Flags: ignoreversi
 [Icons]
 Name: "{userprograms}\{#Shortcut}"; Filename: "{app}\initd.exe"; WorkingDir: "{app}"
 
-[Run]
-Filename: "{app}\initd.exe"; Description: "Launch initd"; Flags: nowait postinstall skipifsilent unchecked
+[Messages]
+; Inno Setup children inherit RedirectionGuard, which blocks the junctions
+; used by the Codex launcher. Start initd from the per-user shortcut instead.
+FinishedLabel=Setup has finished installing [name]. Open [name] from the Windows Start menu.
+FinishedLabelNoIcons=Setup has finished installing [name]. Open [name] from the Windows Start menu.
 
 [Code]
 const

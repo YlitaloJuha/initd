@@ -5,6 +5,10 @@ param(
     [string]$Architecture = $(if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' })
 )
 $ErrorActionPreference = 'Stop'
+# Silent runs skip postinstall actions. Guard the interactive launch path too.
+if (Select-String -Quiet -Path "$PSScriptRoot\windows.iss" -Pattern '^\s*Filename:\s*"\{app\}\\initd\.exe"') {
+    throw 'Launch initd from Start so it does not inherit installer restrictions on Codex junctions.'
+}
 $target = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $metadata = cargo metadata --format-version 1 --no-deps --locked --manifest-path "$PSScriptRoot\..\..\Cargo.toml" | ConvertFrom-Json
 $rustNotice = Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'
