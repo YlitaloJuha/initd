@@ -43,6 +43,22 @@ fn check(ok: i32) -> io::Result<()> {
     }
 }
 
+// SAFETY: the caller must keep the entire ACL allocation live during the query.
+unsafe fn entry_count(acl: *const ACL) -> Result<u32> {
+    let mut info = ACL_SIZE_INFORMATION::default();
+    // Reject malformed lists before using their counts to index entries.
+    unsafe {
+        ensure!(IsValidAcl(acl) != 0, "Invalid Windows access control list");
+        check(GetAclInformation(
+            acl,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+            AclSizeInformation,
+        ))?;
+    }
+    Ok(info.AceCount)
+}
+
 // DWORD-aligned room for an ACL header and three full-size access-allowed ACEs.
 #[repr(align(4))]
 struct PrivateAcl([u8; 256]);
@@ -130,11 +146,12 @@ impl PrivateAcl {
                 &mut revision,
             ))?;
             let expected = self.0.as_ptr().cast::<ACL>();
+            let expected_count = entry_count(expected)?;
             // An unrecognized owner could change the ACL back. Accept only the
             // three principals in the generated ACL, including admin-owned restores.
             ensure!(
                 !owner.is_null()
-                    && (0..u32::from((*expected).AceCount)).any(|i| {
+                    && (0..expected_count).any(|i| {
                         let mut ace = null_mut();
                         GetAce(expected, i, &mut ace) != 0
                             && !ace.is_null()
@@ -151,9 +168,10 @@ impl PrivateAcl {
             if actual.is_null() {
                 return Ok(false);
             }
-            let mut same = (!root || control & SE_DACL_PROTECTED != 0)
-                && (*actual).AceCount == (*expected).AceCount;
-            for index in 0..u32::from((*actual).AceCount) {
+            let actual_count = entry_count(actual)?;
+            let mut same =
+                (!root || control & SE_DACL_PROTECTED != 0) && actual_count == expected_count;
+            for index in 0..actual_count {
                 let mut a = null_mut();
                 check(GetAce(actual, index, &mut a))?;
                 let a =
@@ -273,6 +291,23 @@ pub(super) fn protect(dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn validates_acl_before_reading_entry_count() -> Result<()> {
+        let mut buffer = PrivateAcl([0; 256]);
+        let populated = PrivateAcl::new(false)?;
+        // SAFETY: both aligned buffers remain in scope throughout these calls.
+        unsafe {
+            let acl = buffer.0.as_mut_ptr().cast::<ACL>();
+            check(InitializeAcl(acl, buffer.0.len() as u32, ACL_REVISION))?;
+            assert_eq!(entry_count(acl)?, 0);
+            assert_eq!(entry_count(populated.0.as_ptr().cast())?, 3);
+            // The ACL revision must be valid even when it contains no entries.
+            (*acl).AclRevision = 0;
+            assert!(entry_count(acl).is_err());
+        }
+        Ok(())
+    }
 
     // Restrict the owner's token to files also readable by BUILTIN\Users.
     // Keep impersonation on this thread and revert before any assertion.
