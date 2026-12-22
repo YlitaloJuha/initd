@@ -61,14 +61,15 @@ fn code_panel_indexes_on_request_and_only_appends_to_the_draft() -> Result<()> {
     click(&mut app, &ctx, size, label_pos(&out, "save.rs:2"));
     assert!(app.dialog == Dialog::None);
     let deadline = Instant::now() + Duration::from_secs(4);
-    while app.explorer[&0].docs.is_empty() {
-        app.messages(&ctx);
+    // The click helper may already have rendered the frame that consumes the
+    // jump. Wait for the editor to report the resulting cursor position.
+    while app.explorer[&0].line != (2, 1) {
+        render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.07);
         ensure!(Instant::now() < deadline, "navigation timed out");
         thread::sleep(Duration::from_millis(10));
     }
     let ex = &app.explorer[&0];
-    assert_eq!(ex.docs[0].path, root.join("save.rs"));
-    assert_eq!(ex.jump.as_ref().unwrap().line, 2);
+    assert_eq!(ex.docs[ex.active.unwrap()].path, root.join("save.rs"));
     app.desk.session_mut().folders.clear();
     render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
     assert!(app.explorer[&0].code.service.is_none());
