@@ -84,8 +84,9 @@ pub fn reference(p: Provider, id: &str) -> Option<Rate> {
         (Provider::Codex, "gpt-5.4") => (2.5, 0.25, 0., 15., 0.),
         (Provider::Codex, "gpt-5.4-mini") => (0.75, 0.075, 0., 4.5, 0.),
         (Provider::Codex, "gpt-5.3-codex") => (1.75, 0.175, 0., 14., 0.),
-        (Provider::Claude, "claude-opus-5-5") => (4., 0.2, 5., 20., 0.),
-        (Provider::Claude, "claude-sonnet-5-5") => (2., 0.1, 2.5, 10., 0.),
+        // 5.6 checked 2026-12-22. Fast availability depends on the platform.
+        (Provider::Claude, "claude-opus-5-6" | "claude-opus-5-5") => (4., 0.2, 5., 20., 0.),
+        (Provider::Claude, "claude-sonnet-5-6" | "claude-sonnet-5-5") => (2., 0.1, 2.5, 10., 0.),
         (Provider::Claude, "claude-haiku-5-5") => (0.1, 0.01, 0.125, 0.5, 0.),
         (
             Provider::Claude,
@@ -215,6 +216,22 @@ mod tests {
     }
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+    #[test]
+    fn claude_56_standard_rates_include_cache_and_exclude_aliases() {
+        for (model, expected) in [("claude-opus-5-6", 29.20), ("claude-sonnet-5-6", 14.60)] {
+            let charge = Charge {
+                model: model.into(),
+                tokens: tokens(1_000_000, 1_000_000, 1_000_000, 1_000_000),
+                usd: None,
+            };
+            let cost = estimate(&Prices::default(), Provider::Claude, false, &charge);
+            assert!(close(cost.total(), expected));
+            assert_eq!(cost.cache_estimates, 1);
+        }
+        for alias in ["opus", "sonnet", "default"] {
+            assert!(reference(Provider::Claude, alias).is_none());
+        }
     }
     #[test]
     fn cache_savings_count_reads_only_at_the_speed_rate() {

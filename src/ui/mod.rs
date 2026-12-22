@@ -3,6 +3,7 @@ mod agents;
 mod art;
 mod chat;
 mod chrome;
+mod code;
 mod palette;
 mod trees;
 mod workflows;
@@ -99,6 +100,7 @@ enum Dialog {
     EditSession(usize),
     SessionTemplates,
     Palette,
+    Code,
     Macro(Provider, String),
     PromptPreview,
     Appearance,
@@ -189,6 +191,7 @@ impl Default for Setup {
 }
 #[derive(Default)]
 struct Explorer {
+    code: code::View,
     #[cfg(any(windows, target_os = "macos"))]
     parked: Option<dock::Dock>,
     workspace: Workspace,
@@ -481,6 +484,7 @@ impl App {
         let i = current;
         let dirs = self.desk.sessions[i].folders.clone();
         let state = self.explorer.entry(i).or_default();
+        state.code.refresh(&dirs);
         state.generation += 1;
         let version = state.generation;
         state.pending.clear();
@@ -1047,6 +1051,13 @@ impl App {
         job.is_some_and(|job| {
             !job.sides[p as usize].requests.is_empty()
                 || Prepared::from(next, s, &self.setup.info)
+                    .map(|p| {
+                        p.with_code(
+                            self.explorer
+                                .get(&i)
+                                .and_then(|ex| ex.code.service.as_ref()),
+                        )
+                    })
                     .is_ok_and(|plan| !job.compatible(&plan))
         })
     }
@@ -1168,7 +1179,11 @@ impl App {
                 continue;
             };
             let prepared = match Prepared::from(&pending, s, &self.setup.info) {
-                Ok(prepared) => prepared,
+                Ok(prepared) => prepared.with_code(
+                    self.explorer
+                        .get(&i)
+                        .and_then(|ex| ex.code.service.as_ref()),
+                ),
                 Err(e) => {
                     s.finish(false);
                     s.queue.push_front(pending);
@@ -1315,6 +1330,14 @@ impl App {
         self.timers(ctx, &Local::now());
         if !self.explorer.contains_key(&self.desk.active) {
             self.refresh(ctx, self.desk.active);
+        }
+        for (&i, ex) in &mut self.explorer {
+            if ex.code.service.is_some()
+                && (!self.desk.open_tabs.contains(&i)
+                    || !ex.code.matches(&self.desk.sessions[i].folders))
+            {
+                ex.code = code::View::default();
+            }
         }
         self.pump_workflows(ctx);
         self.dispatch(ctx);

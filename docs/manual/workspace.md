@@ -71,6 +71,33 @@ Use the same modifier with the keys below.
 | Shift+B | Toggle the side panel |
 | Backtick | Open a terminal. On macOS, Control + backtick also works |
 
+## Code intelligence
+
+Choose **Paperclip → Code intelligence** or search for **Code intelligence** with **⌘K** on Mac or **Ctrl+K** on Windows. Check the folders and choose **Index this session**. You can use the tools locally without an AI account.
+
+- **Definitions** searches by part of a symbol name. Select a row to open the saved location. Use **Callers** or **Impact** on the row to investigate that exact name.
+- **References** shows identifier uses. **Callers** narrows them to calls. **Impact** follows direct callers and one level above them. For types and constants, it starts with uses. Green test labels are hints based on names, files and attributes.
+- In the editor, click **Explore** at the cursor or right-click a symbol. In **Git changes**, right-click a file and choose **Explore change impact**. initd compares the saved file with HEAD and checks declarations overlapping changed lines. Untracked files and unavailable diffs use the whole file. Removed declarations may be missing.
+- **Add to chat** appends up to 32 results to the editable draft. Nothing is sent until you send the message. Multiple folders use the same numbering as chat.
+
+Matches use names and syntax. Different modules, languages or worktrees can use the same name. Imports, aliases, macros, dynamic dispatch and generated code can hide relationships. Check the source before deciding what to change or which tests to run.
+
+### Index scope and sharing
+
+Each tab starts with indexing and sharing off. initd reads saved Rust, JavaScript, TypeScript, TSX, Python and Go files, skips ignored and hidden entries, common build and dependency directories and symlinks, and holds the index in memory. It checks for changes every 30 seconds and on workspace refresh. Choose **Refresh** after an external edit to force a content check. Unsaved edits are excluded. The scan limits include 1 MiB per file, 8,000 files, 64 MiB total, 500,000 entries and one minute. A partial index can omit matches.
+
+Open **Lifetime usage** or **Usage → Code index** for totals across sessions, including closed tabs. **All time** covers activity since tracking started in this profile. Choose a caller and period to compare daily counts and operations. Hover over the chart for exact counts. Index updates include new builds and changed scans, even when no searches were run. Unchanged refreshes add no activity. This report works with indexing off.
+
+Open **Index activity** for this tab's search and tool usage. **Last checked** shows when a scan finished, even if it reused all files. **Last updated** changes when the index is first built or its contents or coverage change. **Last used** identifies the latest lookup. Hover over the times for the local clock time.
+
+- **You** counts a nonempty search after you pause typing for 450 ms or use its results, plus file impact lookups. Refreshing the index and browsing the empty search do not count.
+- **Agents** counts valid `explore_code` requests from Claude and Codex, including those marked **Unavailable** during indexing. Enabling sharing alone adds no calls. Match counts describe what the index found, before the tool shortens its reply.
+- These recent totals cover the current tab since indexing was enabled. Only the last 32 lookups stay in memory, with the caller, mode, symbol, time, duration and outcome. File impact entries omit paths. The activity list stores no source text or prompts. Turning off indexing clears this list. The daily totals in Usage remain available.
+
+**Share with Claude and Codex** lets new regular chat turns query this tab's index with the read-only `explore_code` tool. Tool results contain symbol names and relative locations and can go to the selected provider and into chat history. Sharing adds no source text to prompts automatically. Existing provider tools and their own permissions still apply. FreeHand, managed workflows and Sleep do not receive this tool.
+
+Uncheck sharing to revoke new lookups, including from running turns. **Turn off**, closing the tab, changing its folders or quitting initd clears the index and its grant. Already shared results remain in drafts or conversations.
+
 ## Files and repositories
 
 Install Git for **Git** status. **Files** and **Git** have separate trees for repositories, including nested repositories. The status bar shows changes and upstream counts for the selected repository. Saved, modified text files show changes against HEAD beside the line numbers. The editor wraps narrow panes automatically until you choose **Wrap** yourself.

@@ -1,3 +1,5 @@
+mod code;
+
 use super::art::named;
 use super::chrome::tinted;
 use super::*;
@@ -20,6 +22,7 @@ pub(super) enum Section {
     Tokens,
     Cost,
     Limits,
+    Code,
     History,
 }
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
@@ -47,9 +50,15 @@ pub(super) struct View {
     editing: Option<(Provider, String, Rate)>,
     cached: Option<(i64, usize, Report)>,
     cached_session: usize,
+    code: code::View,
 }
 
 impl View {
+    pub fn show_code_usage(&mut self) {
+        self.section = Section::Code;
+        self.code = code::View::default();
+    }
+
     pub fn finish_import(&mut self, p: Provider, result: Reply<history::Imported>) {
         let s = &mut self.sources[p as usize];
         s.busy = false;
@@ -146,7 +155,11 @@ impl App {
                     (Key::Num4, 90),
                 ] {
                     if input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, key) {
-                        view.filter.days = days;
+                        if view.section == Section::Code {
+                            view.code.days = days;
+                        } else {
+                            view.filter.days = i64::from(days);
+                        }
                     }
                 }
             });
@@ -184,7 +197,7 @@ impl App {
     /// close on the right, so switching views never moves them.
     fn usage_header(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut action = None;
-        let limits = self.stats.section == Section::Limits;
+        let standard = matches!(self.stats.section, Section::Tokens | Section::Cost);
         let (refreshable, hint) = match self.stats.section {
             Section::Limits => (
                 self.codex_ready(),
@@ -197,7 +210,14 @@ impl App {
             Section::History => (false, "Refresh usage"),
             _ => (true, "Refresh usage"),
         };
-        let narrow = ui.available_width() < 900.;
+        let periods = [
+            (1, "Past 24h", shortcut("Shift+1")),
+            (7, "7 days", shortcut("Shift+2")),
+            (30, "30 days", shortcut("Shift+3")),
+            (90, "90 days", shortcut("Shift+4")),
+        ];
+        let narrow = ui.available_width() < 1020.;
+        let compact = ui.available_width() < 845.;
         let view = &mut self.stats;
         ui.horizontal(|ui| {
             ui.set_height(32.);
@@ -207,8 +227,12 @@ impl App {
                     .selectable(false),
             );
             slash(ui);
-            provider_menu(ui, &mut view.filter.provider);
-            if matches!(view.section, Section::Tokens | Section::Cost) {
+            if view.section == Section::Code {
+                view.code.source_menu(ui);
+            } else {
+                provider_menu(ui, &mut view.filter.provider);
+            }
+            if standard && !compact {
                 slash(ui);
                 scope_menu(ui, &mut view.filter);
             }
@@ -231,19 +255,18 @@ impl App {
                         (Section::Tokens, "Tokens", "Tokens (T)".into()),
                         (Section::Limits, "Limits", "Limits (L)".into()),
                         (
+                            Section::Code,
+                            "Code index",
+                            "Lifetime searches and agent tool calls".into(),
+                        ),
+                        (
                             Section::History,
                             "Local history",
                             "Include other CLI sessions on this computer".into(),
                         ),
                     ],
                 );
-                if !limits && view.section != Section::History {
-                    let periods = [
-                        (1, "Past 24h", shortcut("Shift+1")),
-                        (7, "7 days", shortcut("Shift+2")),
-                        (30, "30 days", shortcut("Shift+3")),
-                        (90, "90 days", shortcut("Shift+4")),
-                    ];
+                if matches!(view.section, Section::Tokens | Section::Cost) && !compact {
                     if narrow {
                         let current = periods
                             .iter()
@@ -264,6 +287,14 @@ impl App {
                 }
             });
         });
+        if compact && matches!(view.section, Section::Tokens | Section::Cost) {
+            ui.horizontal(|ui| {
+                scope_menu(ui, &mut view.filter);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    segmented(ui, &mut view.filter.days, &periods);
+                });
+            });
+        }
         action
     }
 
@@ -284,6 +315,12 @@ impl App {
 
     fn usage_report(&mut self, ui: &mut Ui, ctx: &Context) {
         match self.stats.section {
+            Section::Code => {
+                let (data, error) = self.store.code_usage.snapshot();
+                self.stats.code.show(ui, &data, error.as_deref());
+                ctx.request_repaint_after(Duration::from_secs(2));
+                return;
+            }
             Section::Limits => return self.limits(ui, ctx),
             Section::History => return self.import_settings(ui, ctx),
             _ => {}

@@ -1018,18 +1018,24 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
     #[cfg(any(windows, target_os = "macos"))]
-    let browser = runtime.browser.as_ref().map(|host| &host.config).cloned();
+    let servers: Vec<_> = runtime
+        .servers
+        .iter()
+        .map(|(name, host)| (*name, host.config.clone()))
+        .collect();
     let load = |config: Option<&Value>| {
         if config.is_none() && t.disable_external_tools() {
             return request(2, "config/read", json!({"cwd":t.folders[0]}));
         }
         let request = thread(t, config.unwrap_or(&Value::Null));
         #[cfg(any(windows, target_os = "macos"))]
-        if let Some(server) = &browser {
+        let request = {
             let mut request = request;
-            request["params"]["config"]["mcp_servers"]["initd_browser"] = server.clone();
-            return request;
-        }
+            for (name, server) in &servers {
+                request["params"]["config"]["mcp_servers"][*name] = server.clone();
+            }
+            request
+        };
         request
     };
     let mut stream = Stream {

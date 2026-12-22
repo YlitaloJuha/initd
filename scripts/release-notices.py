@@ -12,6 +12,8 @@ TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-pc-windows-ms
            "x86_64-pc-windows-msvc", "aarch64-pc-windows-gnullvm")
 # Some crates publish their terms only at their workspace root.
 FALLBACKS = {
+    "tree-sitter": "tree-sitter",
+    "tree-sitter-typescript": "tree-sitter-typescript",
     "accesskit-MIT accesskit-Apache chromium": "accesskit accesskit_consumer accesskit_macos accesskit_windows accesskit_winit",
     "objc2-MIT objc2-info": "objc2 block2 objc-sys objc2-encode objc2-foundation objc2-app-kit objc2-web-kit objc2-core-graphics objc2-core-foundation dispatch2",
     "objc2-MIT": "dispatch",  # same MIT author, Steven Sheldon
@@ -61,6 +63,9 @@ def notices(p):
     for extra in ("src/unicode_tables/LICENSE-UNICODE", "src/spin/LICENSE"):
         if (directory / extra).is_file():
             files.append(directory / extra)
+    if p["name"] == "tree-sitter":
+        # The lexer compiles ICU's UTF-8/16 headers. Fail if a new crate moves the notice.
+        files.append(directory / "src/unicode/LICENSE")
     if p["name"] == "epaint_default_fonts":
         for name in ("Hack-Regular.txt", "UFL.txt", "OFL.txt", "emoji-icon-font-mit-license.txt"):
             files.append(directory / "fonts" / name)

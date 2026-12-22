@@ -65,6 +65,7 @@ Each reply carries the provider’s icon. **Ask Codex** or **Ask Claude** copies
 | --- | --- |
 | [Native editor](docs/manual/workspace.md#a-fast-text-editor-even-on-its-own) | Edit local files and preview Markdown offline. No AI account required. |
 | [Multi-repo sessions](docs/manual/workspace.md#multi-repo-projects) | Open the frontend, API and docs in one tab. Save the folders, tab name and color as a template. |
+| [Code intelligence](docs/manual/workspace.md#code-intelligence) | Trace callers, references and possible change impact across session folders. Keep the index local or let Claude and Codex query it. |
 | [Git project finder](docs/manual/workspace.md#find-git-projects) | From **+ → Find Git projects**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repo, paste an HTTPS URL or find a local checkout. |
 | [Git worktrees](docs/manual/workspace.md#git-worktrees) | Tabs sharing a folder edit the same files. Turn on **Use worktree** per repository for a separate branch and checkout. Review commits before integrating them. |
 | [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits and changed lines alongside the conversation. |

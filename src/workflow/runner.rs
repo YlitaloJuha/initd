@@ -538,6 +538,8 @@ fn execute(
         Some(commands),
         #[cfg(any(windows, target_os = "macos"))]
         None,
+        #[cfg(any(windows, target_os = "macos"))]
+        None,
     )?;
     ensure!(!stopped(), "Stopped");
     let answer = answer.into_inner();

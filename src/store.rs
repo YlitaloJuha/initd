@@ -279,6 +279,7 @@ pub struct Store {
     writer: IndexWriter,
     #[cfg(target_os = "macos")]
     pending: Option<std::thread::JoinHandle<Result<IndexWriter>>>,
+    pub(crate) code_usage: crate::intelligence::lifetime::Ledger,
     _lock: ProfileLock,
 }
 
@@ -451,6 +452,7 @@ impl Store {
         }
         Ok((
             Self {
+                code_usage: crate::intelligence::lifetime::Ledger::open(&dir),
                 dir,
                 media,
                 history_index,

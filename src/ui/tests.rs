@@ -6,6 +6,7 @@ mod accessibility;
 mod background;
 mod chat_stacks;
 mod chat_transcript;
+mod code;
 mod commits;
 mod live_chat;
 mod onboarding;
@@ -309,6 +310,46 @@ fn the_model_picker_keeps_the_draft_available_for_local_delegation() -> Result<(
     Ok(())
 }
 
+#[test]
+fn a_saved_chat_can_turn_off_fast_when_an_alias_loses_support() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1060, 730];
+    app.setup.info[0].models.push(model::Model {
+        id: "opus".into(),
+        name: "Opus 5.6".into(),
+        efforts: ["low", "medium", "high", "xhigh", "max"]
+            .map(String::from)
+            .to_vec(),
+        ..Default::default()
+    });
+    let profile = &mut app.desk.session_mut().order.profiles[0];
+    profile.model = "opus".into();
+    profile.effort = "high".into();
+    profile.fast = true;
+    let check = |app: &App| {
+        app.desk.session().order.profiles[0].check(
+            Provider::Claude,
+            &app.setup.info[0].models,
+            false,
+        )
+    };
+    assert!(check(&app).is_err());
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let button = label_below(&out, "Opus 5.6 · High · Fast", 360.);
+    let menu = click(&mut app, &ctx, size, button);
+    assert!(menu.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text() == "Max"
+        && s.clip_rect.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size()))
+    )));
+    let menu = click(&mut app, &ctx, size, label_pos(&menu, "Turn off Fast"));
+    label_pos(&menu, "Opus 5.6");
+    let profile = &app.desk.session().order.profiles[0];
+    assert!(!profile.fast);
+    assert_eq!((&*profile.model, &*profile.effort), ("opus", "high"));
+    assert_eq!(check(&app)?, None);
+    Ok(())
+}
 #[test]
 fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
@@ -1630,6 +1671,7 @@ fn previews() -> Result<()> {
         };
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut marker = None;
+        let activity = name.starts_with("code-activity");
         for pass in 0.. {
             time += 0.12;
             let modifiers = if name.starts_with("shortcuts") {
@@ -1641,7 +1683,7 @@ fn previews() -> Result<()> {
                 vec![egui::Event::PointerMoved(egui::pos2(300., 465.))]
             } else if let Some(at) = marker {
                 let mut events = vec![egui::Event::PointerMoved(at)];
-                if name == "automation-picker" && matches!(pass, 3 | 4) {
+                if (activity || name == "automation-picker") && matches!(pass, 3 | 4) {
                     events.push(egui::Event::PointerButton {
                         pos: at,
                         button: egui::PointerButton::Primary,
@@ -1654,6 +1696,9 @@ fn previews() -> Result<()> {
                 vec![]
             };
             let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
+            if activity && pass == 2 {
+                marker = Some(label_pos(&out, "Index activity"));
+            }
             if name == "automation-picker" && pass == 2 {
                 marker = Some(label_pos(&out, "09:00 · Weekdays"));
             }
@@ -1681,7 +1726,7 @@ fn previews() -> Result<()> {
                 continue;
             }
             if pass < 3
-                || (name == "automation-picker" && pass < 8)
+                || ((activity || name == "automation-picker") && pass < 8)
                 || (name == "freehand-tooltip" && pass < 12)
             {
                 continue;
@@ -1710,6 +1755,71 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("code-stats")) {
+        app.dialog = Dialog::Stats;
+        app.stats.show_code_usage();
+        draw(&mut app, "code-stats-empty", [790, 570])?;
+        app.store.code_usage.preview();
+        draw(&mut app, "code-stats", [1220, 870])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut app, "code-stats-light", [1220, 870])?;
+        return draw(&mut app, "code-stats-small", [790, 570]);
+    }
+    if std::env::var("INITD_SHOTS")
+        .as_deref()
+        .is_ok_and(|v| v.starts_with("code-"))
+    {
+        let root = model::normalise(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        app.desk.session_mut().folders = vec![root.clone()];
+        let ex = app.explorer.get_mut(&0).unwrap();
+        ex.docs.push(Document::open(
+            root.join("src/store.rs"),
+            std::slice::from_ref(&root),
+        )?);
+        ex.active = Some(0);
+        app.explore_code(crate::intelligence::Mode::Callers, "start_autosave".into());
+        draw(&mut app, "code-start", [790, 570])?;
+        let service = crate::intelligence::Service::start(vec![root], ctx.clone())?;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while service.snapshot().0.is_none() {
+            ensure!(Instant::now() < deadline, "index timeout");
+            thread::sleep(Duration::from_millis(20));
+        }
+        app.explorer.get_mut(&0).unwrap().code.service = Some(service);
+        draw(&mut app, "code-callers", [1120, 760])?;
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            // Exercise the real read-only handler with local test requests.
+            let service = app
+                .explorer
+                .get_mut(&0)
+                .unwrap()
+                .code
+                .service
+                .as_mut()
+                .unwrap();
+            service.share(true);
+            for (provider, mode, symbol) in [
+                (Provider::Claude, "definitions", "start_autosave"),
+                (Provider::Codex, "callers", "open_palette"),
+                (Provider::Claude, "impact", "save_due"),
+                (Provider::Codex, "callers", "start_autosave"),
+            ] {
+                service.sharing.as_ref().unwrap().grant(provider)
+                    .answer(serde_json::json!({"name":"explore_code", "arguments":{"mode":mode, "symbol":symbol}}))
+                    .map_err(anyhow::Error::msg)?;
+            }
+            service.share(false);
+            let size = [1120, 760];
+            draw(&mut app, "code-activity", size)?;
+        }
+        app.explore_code(crate::intelligence::Mode::Definitions, "autosave".into());
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut app, "code-symbols", [790, 570])?;
+        let size = [790, 570];
+        draw(&mut app, "code-activity-light", size)?;
+        return Ok(());
+    }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;
         return draw(&mut app, "learning", [790, 570]);

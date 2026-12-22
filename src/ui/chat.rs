@@ -185,16 +185,23 @@ pub(super) fn model_modes(
     models: &[model::Model],
     freehand_models: &mut std::collections::BTreeSet<String>,
 ) -> bool {
-    let fast_clicked = models
+    let supports_fast = models
         .iter()
-        .any(|m| m.id == profile.model && m.fast.is_some())
-        && mode_button(
+        .any(|m| m.id == profile.model && m.fast.is_some());
+    // A saved alias can lose Fast when the provider changes its version.
+    let fast_clicked = if supports_fast {
+        mode_button(
             ui,
             Icon::Speed,
             "Fast",
             profile.fast,
             "Fast mode · Additional usage or charges may apply",
-        );
+        )
+    } else {
+        profile.fast && ui.button("Turn off Fast").on_hover_text(
+            "Fast is unavailable for this model. Turn it off to continue with the same model."
+        ).clicked()
+    };
     if fast_clicked {
         profile.fast = !profile.fast;
     }
@@ -976,6 +983,7 @@ impl App {
         let mut preview = None;
         let mut attach = false;
         let mut paste = false;
+        let mut explore = false;
         let selected = ctx.memory(|m| m.has_focus(session_id));
         if keys && selected {
             changed |= self.suggestions.complete(
@@ -1163,6 +1171,14 @@ impl App {
                                 ui.close();
                             }
                             ui.separator();
+                            let code = &self.explorer[&idx].code;
+                            if ui.button(code.menu_label())
+                                .on_hover_text("Find definitions, references and callers, or manage agent access")
+                                .clicked()
+                            {
+                                explore = true;
+                                ui.close();
+                            }
                             if ui
                                 .button("Local workflow…")
                                 .on_hover_text(
@@ -1298,6 +1314,9 @@ impl App {
         }
         if paste {
             self.attach(ctx, None);
+        }
+        if explore {
+            self.explore_code(Default::default(), String::new());
         }
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();

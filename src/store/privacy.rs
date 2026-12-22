@@ -278,7 +278,7 @@ pub(super) fn protect(dir: &Path) -> Result<()> {
         } else if name.to_str().is_some_and(|s| {
             matches!(
                 s,
-                "sessions.json" | "sessions.previous.json" | "session.lock"
+                "sessions.json" | "sessions.previous.json" | "code-usage.json" | "session.lock"
             ) || (s.starts_with("recovered-") && s.ends_with(".json"))
         }) {
             files.apply(&open(&path)?, false)?;
@@ -372,6 +372,7 @@ mod tests {
             root.join("sessions.json"),
             root.join("sessions.previous.json"),
             super::super::log_path(&root, &desk.session().id)?,
+            root.join("code-usage.json"),
             root.join("media/restored.png"),
             root.join("history/restored.tool.txt"),
             root.join("recovered-test.json"),

@@ -351,6 +351,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = if project_view { 0. } else { 4. };
         let mut open = None;
+        let mut impact = None;
         let mut new_in = None;
         let mut switch = None;
         let mut list = vec![];
@@ -514,6 +515,7 @@ impl App {
                         selected,
                         new_in: (self.tab == Tab::Files).then_some(&mut new_in),
                         open: &mut open,
+                        impact: &mut impact,
                         list: &mut list,
                     };
                     if self.tab == Tab::Files {
@@ -545,6 +547,9 @@ impl App {
             if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("same"))) == Some(true) {
                 self.new_chat(ctx, true);
             }
+        }
+        if let Some(path) = impact {
+            self.explore_file(ctx, path);
         }
         if let Some(p) = open {
             self.open_file(ctx, p);
@@ -838,6 +843,7 @@ struct Tree<'a> {
     ws: &'a Workspace,
     selected: Option<&'a Path>,
     open: &'a mut Option<PathBuf>,
+    impact: &'a mut Option<PathBuf>,
     new_in: Option<&'a mut Option<PathBuf>>,
     list: &'a mut Vec<PathBuf>,
 }
@@ -1035,6 +1041,19 @@ impl Tree<'_> {
         } else {
             path.display().to_string()
         };
+        if !folder && !deleted && crate::intelligence::supported(path) {
+            resp.context_menu(|ui| {
+                let text = if state.is_some() {
+                    "Explore change impact"
+                } else {
+                    "Explore file impact"
+                };
+                if ui.button(text).clicked() {
+                    *self.impact = Some(path.to_owned());
+                    ui.close();
+                }
+            });
+        }
         if art::named(resp, &hint).clicked() {
             if folder {
                 expanded = !expanded;

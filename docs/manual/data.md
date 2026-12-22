@@ -10,6 +10,8 @@ The Rust app allows one instance per data directory. Its default locations are `
 
 `sessions.json` stores drafts, folders, macros, model preferences, queues, schedules, price overrides, release notes and the indexes for the session logs. Completed transcript entries and usage records go into separate JSONL files under `history`. Keep the accompanying `*.tool.txt` files in backups. These contain larger step results that initd loads on demand. Images are stored under `media`. Close initd before backing up the whole directory. These files are unencrypted. Login stays with the CLIs, which can retain their own history. There is no automatic migration from the Swift app.
 
+When you use code intelligence, `code-usage.json` keeps daily counts by caller and operation, timing totals, last-use and update times, and match and availability counts for the local profile. No code, prompts, project paths, session identifiers or symbol names are included in this file. To reset these totals, quit initd and remove only `code-usage.json` from this profile.
+
 ### Windows profile permissions
 
 When you open initd on Windows, it restricts the profile folder to your Windows account, SYSTEM and local Administrators. New files inherit these permissions. At startup initd also checks the session indexes, lock, recovery exports, history, media and workflow records, including files moved back from a backup. Older files in third-party browser caches and reader installations can have separate permissions. The app does not change the permissions on LocalAppData or your project folders.

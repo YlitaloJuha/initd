@@ -312,8 +312,15 @@ impl Picker<'_> {
                 );
                 ui.add_space(4.);
                 let query = filter.query.to_lowercase();
-                // Leave room for the reasoning header, Default and four levels.
-                let rows = (info.models.len() + 1).clamp(6, 8);
+                // Include the reasoning header and Default. Keep the menu stable
+                // when switching between models with different effort levels.
+                let levels = info
+                    .models
+                    .iter()
+                    .map(|m| m.efforts.len())
+                    .max()
+                    .unwrap_or(0);
+                let rows = (info.models.len() + 1).max(levels + 2).clamp(6, 8);
                 let height =
                     (ui.ctx().content_rect().height() - 310.).clamp(96., rows as f32 * 31.);
                 ui.horizontal_top(|ui| {

@@ -56,6 +56,10 @@ impl App {
                 "Usage · Tokens, cost and limits",
                 Target::Window(Dialog::Stats),
             ),
+            (
+                "Code intelligence · Definitions, references, callers and impact",
+                Target::Window(Dialog::Code),
+            ),
             ("Automations", Target::Window(Dialog::Schedule)),
             ("Provider updates", Target::Window(Dialog::Updates)),
             ("Providers", Target::Window(Dialog::Setup)),
@@ -194,6 +198,9 @@ impl App {
                 Target::Session(i) => self.activate(ctx, i),
                 Target::Panel(t) => self.show_tab(ctx, t),
                 Target::Stack(kind) => self.show_stack(ctx, kind),
+                Target::Window(Dialog::Code) => {
+                    self.explore_code(Default::default(), String::new())
+                }
                 Target::Window(d) => self.dialog = d,
                 Target::New => self.new_chat(ctx, false),
                 Target::Prompt => {

@@ -1,6 +1,7 @@
 #[cfg(any(windows, target_os = "macos"))]
 pub mod browser_tools;
 mod engine;
+mod intelligence;
 mod locations;
 mod markitdown;
 mod media;
