@@ -311,6 +311,46 @@ fn the_model_picker_keeps_the_draft_available_for_local_delegation() -> Result<(
 }
 
 #[test]
+fn a_saved_chat_can_turn_off_fast_when_an_alias_loses_support() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1060, 730];
+    app.setup.info[0].models.push(model::Model {
+        id: "opus".into(),
+        name: "Opus 5.6".into(),
+        efforts: ["low", "medium", "high", "xhigh", "max"]
+            .map(String::from)
+            .to_vec(),
+        ..Default::default()
+    });
+    let profile = &mut app.desk.session_mut().order.profiles[0];
+    profile.model = "opus".into();
+    profile.effort = "high".into();
+    profile.fast = true;
+    let check = |app: &App| {
+        app.desk.session().order.profiles[0].check(
+            Provider::Claude,
+            &app.setup.info[0].models,
+            false,
+        )
+    };
+    assert!(check(&app).is_err());
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let button = label_below(&out, "Opus 5.6 · High · Fast", 360.);
+    let menu = click(&mut app, &ctx, size, button);
+    assert!(menu.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text() == "Max"
+        && s.clip_rect.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size()))
+    )));
+    let menu = click(&mut app, &ctx, size, label_pos(&menu, "Turn off Fast"));
+    label_pos(&menu, "Opus 5.6");
+    let profile = &app.desk.session().order.profiles[0];
+    assert!(!profile.fast);
+    assert_eq!((&*profile.model, &*profile.effort), ("opus", "high"));
+    assert_eq!(check(&app)?, None);
+    Ok(())
+}
+#[test]
 fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [1100, 720];

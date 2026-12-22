@@ -185,16 +185,23 @@ pub(super) fn model_modes(
     models: &[model::Model],
     freehand_models: &mut std::collections::BTreeSet<String>,
 ) -> bool {
-    let fast_clicked = models
+    let supports_fast = models
         .iter()
-        .any(|m| m.id == profile.model && m.fast.is_some())
-        && mode_button(
+        .any(|m| m.id == profile.model && m.fast.is_some());
+    // A saved alias can lose Fast when the provider changes its version.
+    let fast_clicked = if supports_fast {
+        mode_button(
             ui,
             Icon::Speed,
             "Fast",
             profile.fast,
             "Fast mode · Additional usage or charges may apply",
-        );
+        )
+    } else {
+        profile.fast && ui.button("Turn off Fast").on_hover_text(
+            "Fast is unavailable for this model. Turn it off to continue with the same model."
+        ).clicked()
+    };
     if fast_clicked {
         profile.fast = !profile.fast;
     }

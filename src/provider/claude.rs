@@ -15,6 +15,28 @@ pub(super) const STREAM: &[&str] = &[
     "stdio",
 ];
 
+// Claude Code keeps the alias stable and may put its version only in the
+// description. Keep the CLI value for selection, favorites and saved chats.
+fn model_label(m: &Value, id: &str) -> String {
+    let name = m["displayName"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(id);
+    if let Some(description) = m["description"].as_str()
+        && let Some(suffix) = description
+            .strip_prefix(name)
+            .and_then(|s| s.strip_prefix(' '))
+        && let Some(version) = suffix.split_whitespace().next()
+        && let Some((major, minor)) = version.split_once('.')
+        && [major, minor]
+            .iter()
+            .all(|n| (1..=3).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return format!("{name} {version}");
+    }
+    name.into()
+}
+
 pub(super) fn models(v: &Value) -> Vec<Model> {
     v["models"]
         .as_array()
@@ -24,11 +46,7 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
             let id = m["value"].as_str().filter(|id| !id.trim().is_empty())?;
             Some(Model {
                 id: id.into(),
-                name: m["displayName"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(id)
-                    .into(),
+                name: model_label(m, id),
                 efforts: m["supportedEffortLevels"]
                     .as_array()
                     .into_iter()
@@ -1228,6 +1246,24 @@ mod tests {
         assert_eq!(options.len(), 1);
         assert_eq!(options[0].id, "ok");
         assert_eq!(options[0].name, "ok");
+    }
+    #[test]
+    fn alias_versions_are_display_only_and_require_a_matching_description() {
+        let m = models(&json!({"models":[
+            {"value":"opus","displayName":"Opus","description":"Opus 5.6 · For complex work","supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsAutoMode":true},
+            {"value":"sonnet","displayName":"Sonnet","description":"Sonnet 5.6 · Simple tasks"},
+            {"value":"default","displayName":"Default","description":"Use the default model (currently Opus 5.6)"},
+            {"value":"custom","displayName":"Custom","description":"Custom 5.6-preview"},
+            {"value":"future","displayName":"Future 6.0","description":"Future 6.0 · Other"}
+        ]}));
+        assert_eq!(
+            m.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["Opus 5.6", "Sonnet 5.6", "Default", "Custom", "Future 6.0"]
+        );
+        assert_eq!(m[0].id, "opus");
+        assert_eq!(m[1].id, "sonnet");
+        assert!(m[0].auto && m[0].fast.is_none());
+        assert_eq!(m[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
     }
     #[test]
     fn catalogue_is_per_model() {

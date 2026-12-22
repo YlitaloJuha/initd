@@ -139,6 +139,9 @@ impl News {
             }
             for m in models {
                 if let Some(old) = last.models.iter().find(|old| old.id == m.id) {
+                    if provider == Provider::Claude && old.name != m.name {
+                        notes.push(format!("{} → {}", old.name, m.name));
+                    }
                     let mut extra = m
                         .efforts
                         .iter()
@@ -397,6 +400,19 @@ mod tests {
         assert!(!news.record(Provider::Codex, "v2", &[model]));
         assert_eq!(news.changes.len(), 1);
         assert!(news.changes[0].contains("Extra high, Persistent, Fast"));
+    }
+    #[test]
+    fn claude_alias_version_change_is_visible_even_with_the_same_cli() {
+        let mut news = News::default();
+        let mut model = Model {
+            id: "opus".into(),
+            name: "Opus 5.5".into(),
+            ..Default::default()
+        };
+        assert!(news.record(Provider::Claude, "v1", &[model.clone()]));
+        model.name = "Opus 5.6".into();
+        assert!(news.record(Provider::Claude, "v1", &[model]));
+        assert!(news.changes[0].contains("Opus 5.5 → Opus 5.6"));
     }
     #[test]
     fn desktop_filter_includes_mentions_past_the_excerpt() -> Result<()> {
