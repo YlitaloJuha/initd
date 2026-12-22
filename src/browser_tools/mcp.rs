@@ -344,13 +344,26 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         service.share(true);
-        let host = code_host(service.sharing.as_ref().unwrap().grant())?;
+        let host = code_host(service.sharing.as_ref().unwrap().grant(Provider::Codex))?;
         let address = host.config["env"][CODE_CONNECTION].as_str().unwrap();
         let query = json!({"name":"explore_code","arguments":{"mode":"callers","symbol":"ship"}});
         assert!(answer(call(address, &query)?).unwrap().contains("app.py:2"));
         assert!(answer(call(address, &json!({"name":"inspect"}))?).is_err());
+        let claude = code_host(service.sharing.as_ref().unwrap().grant(Provider::Claude))?;
+        let other = claude.config["env"][CODE_CONNECTION].as_str().unwrap();
+        let second =
+            json!({"name":"explore_code","arguments":{"mode":"definitions","symbol":"process"}});
+        assert!(answer(call(other, &second)?).unwrap().contains("app.py:1"));
+        let usage = service.activity();
+        assert_eq!(usage.searches, 0);
+        assert_eq!(usage.calls, [1, 1]);
+        assert_eq!(usage.recent[0].agent, Some(Provider::Claude));
+        assert_eq!(usage.recent[0].symbol, "process");
+        assert_eq!(usage.recent[1].agent, Some(Provider::Codex));
+        assert_eq!(usage.recent[1].outcome, "1 match");
         service.share(false);
         assert!(answer(call(address, &query)?).is_err());
+        assert_eq!(service.activity().calls, [1, 1]);
         Ok(())
     }
 

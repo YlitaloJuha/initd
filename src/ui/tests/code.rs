@@ -186,3 +186,53 @@ fn code_palette_search_works_at_minimum_window_size() -> Result<()> {
     assert!(app.dialog == Dialog::Code && app.explorer[&0].code.service.is_none());
     Ok(())
 }
+
+#[test]
+fn code_activity_counts_a_settled_search_once_across_refreshes() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let root = model::normalise(dir.path())?;
+    std::fs::write(root.join("save.rs"), "fn save() {}")?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let service = crate::intelligence::Service::start(vec![root], ctx.clone())?;
+    app.explorer.get_mut(&0).unwrap().code.service = Some(service);
+    let usage = |app: &App| app.explorer[&0].code.service.as_ref().unwrap().activity();
+    app.explore_code(Mode::Definitions, String::new());
+    ready(&mut app, &ctx);
+    let t = ctx.input(|i| i.time);
+    render(&mut app, &ctx, size, t + 1.);
+    assert_eq!(usage(&app).searches, 0);
+    for (i, key) in ["s", "a", "v", "e"].into_iter().enumerate() {
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            t + 1.1 + (i as f64 * 0.1),
+            vec![egui::Event::Text(key.into())],
+        );
+    }
+    assert_eq!(usage(&app).searches, 0);
+    render(&mut app, &ctx, size, t + 2.);
+    assert_eq!(usage(&app).searches, 1);
+    assert_eq!(usage(&app).recent[0].symbol, "save");
+    let service = app.explorer[&0].code.service.as_ref().unwrap();
+    let before = service.snapshot().0.unwrap();
+    service.refresh();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while std::sync::Arc::ptr_eq(&before, &service.snapshot().0.unwrap()) {
+        ensure!(Instant::now() < deadline, "no refreshed index");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let out = render(&mut app, &ctx, size, t + 3.);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Index activity"));
+    label_pos(&out, "Last checked");
+    label_pos(&out, "Last used");
+    label_pos(&out, "Last updated");
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Agents · 0"));
+    label_pos(&out, "No recent explore_code calls from Claude or Codex.");
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Back to search"));
+    label_pos(&out, "save.rs:1");
+    assert_eq!(usage(&app).searches, 1);
+    assert_eq!(usage(&app).reused, 1);
+    Ok(())
+}

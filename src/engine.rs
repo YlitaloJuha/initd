@@ -184,7 +184,7 @@ impl Prepared {
                 plan.code = service
                     .filter(|s| s.folders == plan.turn.folders)
                     .and_then(|s| s.sharing.as_ref())
-                    .map(|s| s.grant());
+                    .map(|s| s.grant(plan.turn.provider));
             }
             plan
         }

@@ -1631,6 +1631,7 @@ fn previews() -> Result<()> {
         };
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut marker = None;
+        let activity = name.starts_with("code-activity");
         for pass in 0.. {
             time += 0.12;
             let modifiers = if name.starts_with("shortcuts") {
@@ -1642,7 +1643,7 @@ fn previews() -> Result<()> {
                 vec![egui::Event::PointerMoved(egui::pos2(300., 465.))]
             } else if let Some(at) = marker {
                 let mut events = vec![egui::Event::PointerMoved(at)];
-                if name == "automation-picker" && matches!(pass, 3 | 4) {
+                if (activity || name == "automation-picker") && matches!(pass, 3 | 4) {
                     events.push(egui::Event::PointerButton {
                         pos: at,
                         button: egui::PointerButton::Primary,
@@ -1655,6 +1656,9 @@ fn previews() -> Result<()> {
                 vec![]
             };
             let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
+            if activity && pass == 2 {
+                marker = Some(label_pos(&out, "Index activity"));
+            }
             if name == "automation-picker" && pass == 2 {
                 marker = Some(label_pos(&out, "09:00 · Weekdays"));
             }
@@ -1682,7 +1686,7 @@ fn previews() -> Result<()> {
                 continue;
             }
             if pass < 3
-                || (name == "automation-picker" && pass < 8)
+                || ((activity || name == "automation-picker") && pass < 8)
                 || (name == "freehand-tooltip" && pass < 12)
             {
                 continue;
@@ -1733,9 +1737,38 @@ fn previews() -> Result<()> {
         }
         app.explorer.get_mut(&0).unwrap().code.service = Some(service);
         draw(&mut app, "code-callers", [1120, 760])?;
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            // Exercise the real read-only handler with local test requests.
+            let service = app
+                .explorer
+                .get_mut(&0)
+                .unwrap()
+                .code
+                .service
+                .as_mut()
+                .unwrap();
+            service.share(true);
+            for (provider, mode, symbol) in [
+                (Provider::Claude, "definitions", "start_autosave"),
+                (Provider::Codex, "callers", "open_palette"),
+                (Provider::Claude, "impact", "save_due"),
+                (Provider::Codex, "callers", "start_autosave"),
+            ] {
+                service.sharing.as_ref().unwrap().grant(provider)
+                    .answer(serde_json::json!({"name":"explore_code", "arguments":{"mode":mode, "symbol":symbol}}))
+                    .map_err(anyhow::Error::msg)?;
+            }
+            service.share(false);
+            let size = [1120, 760];
+            draw(&mut app, "code-activity", size)?;
+        }
         app.explore_code(crate::intelligence::Mode::Definitions, "autosave".into());
         app.desk.appearance.scheme = crate::store::Scheme::Light;
-        return draw(&mut app, "code-symbols", [790, 570]);
+        draw(&mut app, "code-symbols", [790, 570])?;
+        let size = [790, 570];
+        draw(&mut app, "code-activity-light", size)?;
+        return Ok(());
     }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;

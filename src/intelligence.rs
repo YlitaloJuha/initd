@@ -1,5 +1,6 @@
 //! Saved-file code intelligence. The UI owns each session's index. All consumers
 //! query the same immutable snapshot, with no repository writes or source cache.
+mod activity;
 mod parse;
 mod query;
 #[cfg(test)]
@@ -7,6 +8,7 @@ mod tests;
 #[cfg(any(windows, target_os = "macos"))]
 mod tool;
 
+pub(crate) use activity::{Activity, HISTORY, Lookup};
 pub(crate) use query::{Mode, Results};
 use sha2::{Digest, Sha256};
 use std::{
@@ -252,6 +254,7 @@ impl Index {
 
 #[derive(Default)]
 struct State {
+    activity: Arc<Activity>,
     index: Option<Arc<Index>>,
     busy: bool,
 }
@@ -304,6 +307,7 @@ impl Service {
                     });
                     {
                         let mut state = state.lock().unwrap();
+                        Arc::make_mut(&mut state.activity).scanned(&index, changed);
                         if changed || !quick {
                             state.index = Some(Arc::new(index));
                         }

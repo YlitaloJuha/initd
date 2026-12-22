@@ -124,9 +124,10 @@ fn grants_are_revocable_bounded_and_do_not_return_source_or_absolute_paths() -> 
     let state: Shared = Arc::new(Mutex::new(State {
         index: Some(Arc::new(index)),
         busy: false,
+        ..Default::default()
     }));
     let sharing = Sharing::new(state.clone());
-    let grant = sharing.grant();
+    let grant = sharing.grant(crate::model::Provider::Claude);
     let request = json!({"name":"explore_code","arguments":{"mode":"callers","symbol":"save"}});
     let answer = grant.answer(request.clone()).unwrap();
     assert!(answer.contains("lib.rs:3") && answer.contains("omitted"));
@@ -150,7 +151,13 @@ fn grants_are_revocable_bounded_and_do_not_return_source_or_absolute_paths() -> 
     drop(sharing);
     let next = Sharing::new(state);
     assert!(grant.answer(request.clone()).is_err());
-    assert!(grant != next.grant() && next.grant().answer(request).is_ok());
+    assert!(
+        grant != next.grant(crate::model::Provider::Claude)
+            && next
+                .grant(crate::model::Provider::Claude)
+                .answer(request)
+                .is_ok()
+    );
     Ok(())
 }
 
@@ -254,9 +261,110 @@ fn explicit_refresh_publishes_changes_and_revokes_on_drop() -> Result<()> {
     {
         let mut service = service;
         service.share(true);
-        let grant = service.sharing.as_ref().unwrap().grant();
+        let grant = service
+            .sharing
+            .as_ref()
+            .unwrap()
+            .grant(crate::model::Provider::Claude);
         drop(service);
         assert!(grant.answer(serde_json::json!({"name":"explore_code","arguments":{"mode":"definitions","symbol":"two"}})).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn activity_separates_scan_freshness_from_lookups_and_bounds_history() {
+    let mut usage = Activity::default();
+    let index = Index::default();
+    usage.scanned(&index, true);
+    assert_eq!(usage.checked, usage.updated);
+    usage.updated = Some(42);
+    usage.scanned(&index, false);
+    assert_eq!(usage.updated, Some(42));
+    assert_ne!(usage.checked, usage.updated);
+    assert!(usage.recent.is_empty());
+    let results = Results::default();
+    for i in 0..HISTORY + 5 {
+        let q = format!("symbol_{i}");
+        usage.record(Lookup::new(
+            None,
+            Mode::Definitions,
+            &q,
+            Duration::ZERO,
+            Some(&results),
+        ));
+    }
+    assert_eq!(usage.searches, HISTORY + 5);
+    assert_eq!(usage.recent.len(), HISTORY);
+    assert_eq!(usage.recent.back().unwrap().symbol, "symbol_5");
+    assert_eq!(usage.recent[0].outcome, "0 matches");
+    usage.record(Lookup::new(
+        None,
+        Mode::Callers,
+        "/private/path",
+        Duration::ZERO,
+        Some(&results),
+    ));
+    assert_eq!(usage.recent[0].symbol, "Search");
+    assert_eq!(usage.calls, [0, 0]);
+    usage.scanned(&index, true);
+    assert_eq!(usage.updated, usage.checked);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn activity_counts_only_valid_requests_during_an_active_grant() {
+    use crate::model::Provider;
+    use serde_json::json;
+    let state: Shared = Default::default();
+    let sharing = Sharing::new(state.clone());
+    let grant = sharing.grant(Provider::Codex);
+    let params = json!({"name":"explore_code","arguments":{"mode":"callers","symbol":"run"}});
+    assert!(grant.answer(params.clone()).is_err());
+    let first = state.lock().unwrap().activity.clone();
+    assert_eq!(first.recent[0].outcome, "Unavailable");
+    assert_eq!(first.calls, [0, 1]);
+    {
+        let mut s = state.lock().unwrap();
+        s.busy = true;
+        s.index = Some(Arc::default());
+    }
+    assert!(grant.answer(params.clone()).is_err());
+    state.lock().unwrap().busy = false;
+    assert!(grant.answer(params.clone()).is_ok());
+    assert!(
+        grant
+            .answer(
+                json!({"name":"explore_code","arguments":{"mode":"callers","symbol":"../secret"}})
+            )
+            .is_err()
+    );
+    drop(sharing);
+    assert!(grant.answer(params).is_err());
+    let usage = state.lock().unwrap().activity.clone();
+    assert_eq!(first.calls, [0, 1]);
+    assert_eq!(usage.calls, [0, 3]);
+    assert_eq!(usage.recent[0].outcome, "0 matches");
+    assert_eq!(usage.recent[1].outcome, "Unavailable");
+    assert_eq!(usage.recent.len(), 3);
+}
+
+#[test]
+fn delayed_local_search_does_not_replace_a_newer_agent_call() -> Result<()> {
+    let mut usage = Activity::default();
+    let mut search = Lookup::new(None, Mode::Definitions, "save", Duration::ZERO, None);
+    search.at = jiff::Timestamp::from_second(10)?;
+    let mut call = Lookup::new(
+        Some(crate::model::Provider::Claude),
+        Mode::Callers,
+        "save",
+        Duration::ZERO,
+        None,
+    );
+    call.at = jiff::Timestamp::from_second(11)?;
+    usage.record(call);
+    usage.record(search);
+    assert_eq!(usage.recent[0].agent, Some(crate::model::Provider::Claude));
+    assert!(usage.recent[1].agent.is_none());
     Ok(())
 }

@@ -86,6 +86,12 @@ Matches use names and syntax. Different modules, languages or worktrees can use 
 
 Each tab starts with indexing and sharing off. initd reads saved Rust, JavaScript, TypeScript, TSX, Python and Go files, skips ignored and hidden entries, common build and dependency directories and symlinks, and holds the index in memory. It checks for changes every 30 seconds and on workspace refresh. Choose **Refresh** after an external edit to force a content check. Unsaved edits are excluded. The scan limits include 1 MiB per file, 8,000 files, 64 MiB total, 500,000 entries and one minute. A partial index can omit matches.
 
+Open **Index activity** for this tab's search and tool usage. **Last checked** shows when a scan finished, even if it reused all files. **Last updated** changes when the index is first built or its contents or coverage change. **Last used** identifies the latest lookup. Hover over the times for the local clock time.
+
+- **You** counts a nonempty search after you pause typing for 450 ms or use its results, plus file impact lookups. Refreshing the index and browsing the empty search do not count.
+- **Agents** counts valid `explore_code` requests from Claude and Codex, including those marked **Unavailable** during indexing. Enabling sharing alone adds no calls. Match counts describe what the index found, before the tool shortens its reply.
+- Totals cover the current index lifetime. Only the last 32 lookups stay in memory, with the caller, mode, symbol, time, duration and outcome. File impact entries omit paths. The activity list stores no source text or prompts. Turning off indexing clears it.
+
 **Share with Claude and Codex** lets new regular chat turns query this tab's index with the read-only `explore_code` tool. Tool results contain symbol names and relative locations and can go to the selected provider and into chat history. Sharing adds no source text to prompts automatically. Existing provider tools and their own permissions still apply. FreeHand, managed workflows and Sleep do not receive this tool.
 
 Uncheck sharing to revoke new lookups, including from running turns. **Turn off**, closing the tab, changing its folders or quitting initd clears the index and its grant. Already shared results remain in drafts or conversations.

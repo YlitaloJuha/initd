@@ -1,5 +1,7 @@
+mod activity;
+
 use super::*;
-use crate::intelligence::{Index, Mode, Results, Service};
+use crate::intelligence::{Index, Lookup, Mode, Results, Service};
 use std::sync::{Arc, Weak};
 
 pub(super) fn identifier(text: &str, cursor: usize) -> String {
@@ -56,6 +58,9 @@ pub(super) struct View {
     lines: Option<workspace::LineChanges>,
     cached: Weak<Index>,
     results: Results,
+    activity: activity::Panel,
+    requested: bool,
+    pending: Option<(f64, Lookup)>,
     error: String,
 }
 
@@ -85,6 +90,9 @@ impl View {
     }
 
     fn search(&mut self, mode: Mode, name: String) {
+        self.activity = activity::Panel::default();
+        self.pending = None;
+        self.requested = true;
         self.mode = mode;
         self.query = name;
         self.file = None;
@@ -107,11 +115,33 @@ impl View {
             return None;
         }
         let index = self.controls(ui, ctx, folders)?;
+        if self.activity.show(ui, &self.service.as_ref()?.activity()) {
+            self.finish_search();
+            return None;
+        }
+        ui.add_space(4.);
         if !self.update_query(ui, ctx, ws, &index) {
             return None;
         }
         let draft = self.summary(ui, &index, dirty);
-        self.rows(ui).or(draft)
+        let action = self.rows(ui).or(draft);
+        if let Some((due, _)) = self.pending.as_ref() {
+            let delay = due - ctx.input(|i| i.time);
+            if action.is_some() || delay <= 0. {
+                self.finish_search();
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(delay));
+            }
+        }
+        action
+    }
+
+    fn finish_search(&mut self) {
+        if let Some((_, lookup)) = self.pending.take()
+            && let Some(service) = &self.service
+        {
+            service.record_search(lookup);
+        }
     }
 
     fn welcome(&mut self, ui: &mut Ui, ctx: &Context, folders: &[PathBuf]) {
@@ -158,15 +188,10 @@ impl View {
         ui.horizontal(|ui| {
             if let Some(idx) = &snapshot {
                 ui.label(label(format!(
-                    "{} files   ·   {} definitions   ·   {} ms",
+                    "{} files   ·   {} definitions",
                     idx.file_count(),
                     idx.definitions,
-                    idx.elapsed.as_millis()
-                )))
-                .on_hover_text(format!(
-                    "{} files parsed on the last scan. Unchanged files are reused.",
-                    idx.parsed
-                ));
+                )));
             } else {
                 ui.label("Indexing saved files…");
             }
@@ -268,7 +293,7 @@ impl View {
                     Mode::Callers,
                     Mode::Impact,
                 ] {
-                    update |= ui
+                    self.requested |= ui
                         .selectable_value(&mut self.mode, mode, mode.label())
                         .changed();
                 }
@@ -288,7 +313,8 @@ impl View {
             if std::mem::take(&mut self.focus) {
                 edit.request_focus();
             }
-            update |= edit.changed();
+            self.requested |= edit.changed();
+            update |= self.requested;
         }
         self.cached = Arc::downgrade(index);
         if let Some(rx) = &self.diff {
@@ -305,12 +331,23 @@ impl View {
             }
         }
         if update {
+            let start = Instant::now();
             self.results = index.query(
                 self.mode,
                 &self.query,
                 self.file.as_deref(),
                 self.lines.as_ref(),
             );
+            // Ignore cache invalidations and empty browsing. Live search can
+            // run once per key, so only retain a settled or acted-on query.
+            if std::mem::take(&mut self.requested) {
+                let name = self.query.trim();
+                self.pending = (self.file.is_some() || !name.is_empty()).then(|| {
+                    let lookup =
+                        Lookup::new(None, self.mode, name, start.elapsed(), Some(&self.results));
+                    (ctx.input(|i| i.time) + 0.45, lookup)
+                });
+            }
         }
         true
     }
@@ -470,6 +507,7 @@ impl View {
                 }
             });
         if let Some((mode, name)) = drill {
+            self.finish_search();
             self.search(mode, name);
         }
         action
