@@ -19,6 +19,8 @@ The OpenAI mark is based on the [Simple Icons](https://simpleicons.org/) asset. 
 
 ## References
 
+[CodeGraph](https://github.com/colbymchenry/codegraph) informed the design of the local code index and was used for a separate comparison. initd implements its own index in Rust and ships no CodeGraph code or binaries.
+
 [T3 Code](https://github.com/pingdotgg/t3code) informed the usage view and [provider compatibility review](docs/provider-compatibility.md). The optional replay tests read fixtures from a separate checkout. The marketing site takes design inspiration from [JetBrains](https://www.jetbrains.com/idea/) and [T3 Code](https://t3.codes/). The editor screenshots use a synthetic project and example messages.
 
 ## Desktop dependencies
@@ -36,6 +38,7 @@ The [installer text](licenses/THIRD-PARTY.txt) covers the union of normal, build
 
 ### Supplemental sources
 
+- [Tree-sitter](https://github.com/tree-sitter/tree-sitter/blob/v0.25.10/LICENSE) and the [TypeScript and TSX grammar](https://github.com/tree-sitter/tree-sitter-typescript/blob/v0.23.2/LICENSE) supply the two MIT texts absent from the crate roots. The runtime also includes [ICU headers and their notice](https://github.com/tree-sitter/tree-sitter/tree/v0.25.10/lib/src/unicode). The Go, JavaScript, Python and Rust grammars and the language bindings supply their own MIT texts.
 - [Microsoft.Web.WebView2 1.0.3800.47](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47) supplies LICENSE.txt and NOTICE.txt. The ARM64 DLL and ARM64 and x64 static loaders matched the binaries in webview2-com-sys 0.39.1. The separately installed browser runtime has its own terms.
 - [Inno Setup](https://jrsoftware.org/files/is/license.txt) supplies the Windows setup license. Preserve its built-in credits.
 - [AccessKit](https://github.com/AccessKit/accesskit/tree/0b6901a8c8e6fb1cb5a2dc7c19dc7bee1cc5ad09) supplies MIT, Apache and Chromium notices. [egui](https://github.com/emilk/egui/blob/44cdd653e2317d300fb8a6c9c36b03f23991e803/LICENSE-MIT) supplies its workspace MIT license. Font texts come from the locked epaint_default_fonts package and the JetBrains Mono asset directory.

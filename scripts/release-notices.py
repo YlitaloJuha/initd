@@ -63,6 +63,9 @@ def notices(p):
     for extra in ("src/unicode_tables/LICENSE-UNICODE", "src/spin/LICENSE"):
         if (directory / extra).is_file():
             files.append(directory / extra)
+    if p["name"] == "tree-sitter":
+        # The lexer compiles ICU's UTF-8/16 headers. Fail if a new crate moves the notice.
+        files.append(directory / "src/unicode/LICENSE")
     if p["name"] == "epaint_default_fonts":
         for name in ("Hack-Regular.txt", "UFL.txt", "OFL.txt", "emoji-icon-font-mit-license.txt"):
             files.append(directory / "fonts" / name)
