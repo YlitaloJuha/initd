@@ -90,6 +90,35 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
         self.parts[i].done = true;
     }
 
+    // Silent retries can abandon a partial final answer without a retry event.
+    pub fn reconcile(
+        &mut self,
+        candidates: &std::collections::HashSet<String>,
+        reported: &std::collections::HashSet<&str>,
+        events: &Events,
+    ) {
+        let latest = candidates
+            .iter()
+            .filter_map(|id| self.index.get(id))
+            .copied()
+            .filter(|&i| !self.parts[i].text.trim().is_empty())
+            .max();
+        let mut changed = false;
+        for id in candidates {
+            if let Some(&i) = self.index.get(id)
+                && !self.parts[i].done
+                && Some(i) != latest
+                && !reported.contains(id.as_str())
+            {
+                changed |= !self.parts[i].text.is_empty();
+                self.parts[i].text.clear();
+            }
+        }
+        if changed {
+            self.publish(events);
+        }
+    }
+
     pub fn retry(&mut self, events: &Events) {
         // A retry can reuse a previous item id or allocate a new one.
         // Retain completed commentary in either case.

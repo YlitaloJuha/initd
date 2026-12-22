@@ -362,6 +362,8 @@ struct Agent {
 pub(super) struct Stream {
     pub(super) root: String,
     transcript: Transcript,
+    drafts: HashSet<String>,
+    hooks: HashSet<String>,
     summaries: Transcript<true>,
     children: HashMap<String, Agent>,
     managed: bool,
@@ -404,6 +406,8 @@ impl Stream {
         self.listening = true;
         self.started = false;
         self.transcript = Transcript::default();
+        self.drafts.clear();
+        self.hooks.clear();
         self.summaries = Transcript::default();
         self.failure = None;
         self.done.retain(|(owner, _)| owner != &self.root);
@@ -569,6 +573,24 @@ impl Stream {
             "turn/completed" if turn_id.is_some() => {
                 events.flush();
                 let t = &p["turn"];
+                let items = t["items"].as_array().into_iter().flatten();
+                let reported = items
+                    .clone()
+                    .filter_map(|item| item["id"].as_str())
+                    .collect();
+                for item in items {
+                    if item["type"] == "agentMessage"
+                        && item["phase"] != "commentary"
+                        && item["delivery"] != "async"
+                        && let (Some(key), Some(text)) =
+                            (item["id"].as_str(), item["text"].as_str())
+                        && !text.trim().is_empty()
+                    {
+                        self.drafts.insert(key.into());
+                        self.transcript.complete(key, text, events);
+                    }
+                }
+                self.transcript.reconcile(&self.drafts, &reported, events);
                 ensure!(
                     t["status"] == "completed",
                     "{}",
@@ -604,6 +626,50 @@ impl Stream {
                     self.failure = None;
                 } else {
                     self.failure = error_detail(&p["error"]);
+                }
+            }
+            "hook/completed" if root && turn_id == active => {
+                let run = &p["run"];
+                if let Some(key) = run["id"].as_str().filter(|k| !k.is_empty())
+                    && self.hooks.insert(key.into())
+                {
+                    let mut warning = String::new();
+                    for entry in run["entries"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e["kind"] == "warning")
+                    {
+                        if warning.len() >= 1024 {
+                            break;
+                        }
+                        let mut chars = entry["text"].as_str().unwrap_or("").chars();
+                        while let Some(c) = chars.next() {
+                            if c == '\u{1b}' {
+                                match chars.next() {
+                                    Some('[') => {
+                                        chars.find(|ch| ('@'..='~').contains(ch));
+                                    }
+                                    Some(']') => {
+                                        chars.find(|ch| matches!(ch, '\u{7}' | '\u{1b}'));
+                                    }
+                                    _ => {}
+                                }
+                            } else if !c.is_control() {
+                                warning.push(c);
+                            }
+                            if warning.len() >= 1024 {
+                                break;
+                            }
+                        }
+                        warning.push(' ');
+                    }
+                    if !warning.trim().is_empty() {
+                        events.emit(Signal::Notice(format!(
+                            "Codex hook warning · {}",
+                            warning.trim()
+                        )));
+                    }
                 }
             }
             "model/rerouted" if root => {
@@ -665,6 +731,23 @@ impl Stream {
                 }
             }
             "item/started" | "item/completed" => {
+                if root
+                    && item["type"] == "userMessage"
+                    && turn_id == active
+                    && let Some(id) = item["clientId"].as_str()
+                {
+                    events.emit(Signal::SteerReceipt {
+                        id: id.into(),
+                        read: true,
+                    });
+                }
+                if root && item["type"] == "agentMessage" && !id.is_empty() {
+                    if item["delivery"] == "async" || item["phase"] == "commentary" {
+                        self.drafts.remove(id);
+                    } else if item["phase"] == "final_answer" || item["phase"].is_null() {
+                        self.drafts.insert(id.into());
+                    }
+                }
                 let key = (thread.to_owned(), id.to_owned());
                 if self.done.contains(&key) {
                     return Ok(false);
@@ -1050,6 +1133,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     let mut start_id = 4;
     let mut sequence = 5u64;
     let mut interrupts = HashMap::new();
+    let mut steers = HashMap::new();
     let mut early_completion = None;
     pipe.send(&init())?;
     loop {
@@ -1083,6 +1167,22 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             Ok(Input::Frame(v)) => v,
             Ok(Input::Tick) => continue,
             Ok(Input::End) => break,
+            Ok(Input::Steer(steer)) => {
+                if !acknowledged || compact || stream.turn.as_ref() != Some(&steer.turn) {
+                    events.emit(Signal::SteerReceipt {
+                        id: steer.id,
+                        read: false,
+                    });
+                    continue;
+                }
+                sequence += 1;
+                pipe.send_owned(json!({"id":sequence,"method":"turn/steer","params":{
+                    "threadId":stream.root,"expectedTurnId":steer.turn,"clientUserMessageId":steer.id,
+                    "input":[{"type":"text","text":steer.text}]
+                }}))?;
+                steers.insert(sequence, steer.id);
+                continue;
+            }
             Ok(Input::Stop(target)) => {
                 if let Some(agent) = stream.children.get_mut(&target.id)
                     && agent.turn.as_ref() == Some(&target.run)
@@ -1170,6 +1270,13 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 &v["params"],
             )? {
                 break;
+            }
+            continue;
+        }
+        // RPC success only means queued. The userMessage item proves delivery.
+        if let Some(id) = v["id"].as_u64().and_then(|id| steers.remove(&id)) {
+            if !v["error"].is_null() {
+                events.emit(Signal::SteerReceipt { id, read: false });
             }
             continue;
         }
@@ -1287,6 +1394,12 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                     ensure!(compact, "Codex did not confirm the turn");
                 }
                 events.emit(Signal::Thread(stream.root.clone()));
+                if !compact
+                    && !stream.managed
+                    && let Some(turn) = &stream.turn
+                {
+                    events.emit(Signal::SteerReady(turn.clone()));
+                }
                 queue.waiting_for_model(stream.running.is_empty());
                 if let Some(early) = early_completion.take()
                     && receive_frame(
@@ -1303,6 +1416,13 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             }
             _ => {}
         }
+    }
+    if t.suggest
+        && !runtime.reused
+        && runtime.foreground
+        && let Some(turn) = &stream.turn
+    {
+        super::suggestion::codex(&mut pipe, events, &stream.root, turn, sequence + 1);
     }
     pipe.close();
     Ok(())
@@ -1341,6 +1461,7 @@ mod tests {
             .map(|d| crate::model::normalise(d.path()))
             .collect::<Result<Vec<_>>>()?;
         let t = Turn {
+            suggest: false,
             managed: Some(crate::provider::tests::managed_copy()),
             provider: Provider::Codex,
             exe: process::locate("codex").context("Codex missing")?,

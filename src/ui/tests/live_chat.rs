@@ -374,3 +374,275 @@ fn signed_in_codex_parallel_children_and_resume() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "Uses a real signed-in Codex session"]
+fn signed_in_codex_steering() -> Result<()> {
+    steering(Provider::Codex)
+}
+
+#[test]
+#[ignore = "Uses a real signed-in Claude session"]
+fn signed_in_claude_steering() -> Result<()> {
+    steering(Provider::Claude)
+}
+
+fn steering(p: Provider) -> Result<()> {
+    ensure!(
+        std::env::var("INITD_LIVE_CHAT").as_deref() == Ok(p.cli()),
+        "Opt in to this live test"
+    );
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?.join("steering");
+    fs::create_dir(&root)?;
+    setup(&mut app, p)?;
+    // A follow-up queued after dispatch must suppress the pending reply hint.
+    app.desk.appearance.reply_suggestions = true;
+    let i = p as usize;
+    let s = app.desk.session_mut();
+    s.folders = vec![root.clone()];
+    s.order.route = Route::Single(p);
+    let code = format!("MINT{}", 1000 + uuid::Uuid::new_v4().as_u128() % 9000);
+    let wait = |app: &mut App, stage: &str, done: fn(&App) -> bool| -> Result<()> {
+        let start = Instant::now();
+        loop {
+            app.messages(&ctx);
+            app.dispatch(&ctx);
+            if done(app) {
+                println!("{stage} {:.2}s", start.elapsed().as_secs_f32());
+                return Ok(());
+            }
+            if start.elapsed() > Duration::from_secs(90)
+                || (app.jobs.is_empty() && app.desk.session().queue.is_empty())
+                || app.desk.session().paused && app.jobs.is_empty()
+            {
+                for e in &app.desk.session().history {
+                    println!(
+                        "{} failed={} {}",
+                        e.author,
+                        e.failed,
+                        chrome::short(&e.body, 110)
+                    );
+                }
+                bail!("Failed waiting for {stage}");
+            }
+            thread::sleep(Duration::from_millis(12));
+        }
+    };
+    let idle = |a: &App| {
+        a.jobs.is_empty() && a.background_jobs.is_empty() && a.desk.session().queue.is_empty()
+    };
+    let start = |app: &mut App, queued: &str| -> Result<()> {
+        app.desk.session_mut().draft.text="Without any tools, list 100 different trees, numbered, one per line. If a correction arrives, follow the correction immediately.".into();
+        app.submit(&ctx, false)?;
+        app.dispatch(&ctx);
+        app.desk.session_mut().draft.text = queued.into();
+        app.submit(&ctx, true)?;
+        app.desk.session_mut().draft.text = format!(
+            "Correction: stop listing. Reply only with the token {code}. Remember it for later. No tools."
+        );
+        wait(app, "ready", |a| {
+            a.jobs
+                .get(&0)
+                .is_some_and(|j| j.steer_target(a.desk.session()).is_some())
+        })?;
+        ensure!(app.desk.session().queue.len() == 1);
+        app.steer_now()?;
+        app.desk.session_mut().draft.text = "Private unsent draft".into();
+        Ok(())
+    };
+    start(
+        &mut app,
+        "Reply only with QUEUED followed by the correction token from my last message. No tools.",
+    )?;
+    wait(&mut app, "steer and queue complete", idle)?;
+    let s = app.desk.session();
+    let native = s.threads[i].id.clone().context("missing thread")?;
+    let answers: Vec<_> = s.history.iter().filter(|e| e.author == p.name()).collect();
+    for e in &s.history {
+        println!(
+            "{} failed={} {}",
+            e.author,
+            e.failed,
+            chrome::short(&e.body, 90)
+        );
+    }
+    ensure!(
+        !s.paused
+            && s.steering.is_none()
+            && s.history.iter().filter(|e| e.input).count() == 3
+            && answers.len() == 2
+            && s.suggestion.is_none()
+            && answers[0].body.contains(&code)
+            && answers[1].body.contains("QUEUED")
+            && answers[1].body.contains(&code)
+            && s.draft.text == "Private unsent draft",
+        "Steer or queue mismatch"
+    );
+    start(&mut app, "Reply only with RESUMED. No tools.")?;
+    thread::sleep(Duration::from_millis(150));
+    app.jobs[&0].stop();
+    wait(&mut app, "stopped", |a| {
+        a.jobs.is_empty() && a.background_jobs.is_empty()
+    })?;
+    for _ in 0..25 {
+        app.dispatch(&ctx);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let s = app.desk.session_mut();
+    ensure!(
+        s.paused
+            && s.queue.len() == 1
+            && s.suggestion.is_none()
+            && s.steering.is_none()
+            && s.draft.text == "Private unsent draft"
+            && s.history.last().is_some_and(|e| e.failed),
+        "Stop failed to hold queue"
+    );
+    s.paused = false;
+    wait(&mut app, "resumed", idle)?;
+    drop(app);
+    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let s = desk.session();
+    ensure!(
+        !s.paused
+            && s.threads[i].id.as_ref() == Some(&native)
+            && s.history
+                .last()
+                .is_some_and(|e| !e.failed && e.body.trim() == "RESUMED")
+            && s.history
+                .iter()
+                .filter(|e| e.input && e.body.contains("RESUMED"))
+                .count()
+                == 1
+            && s.draft.text == "Private unsent draft",
+        "Resume mismatch"
+    );
+    ensure!(fs::read_dir(root)?.next().is_none(), "unexpected files");
+    Ok(())
+}
+
+fn accept_hint(app: &mut App, ctx: &Context, text: &str) {
+    let size = [900, 680];
+    app.focus_prompt = true;
+    render(app, ctx, size, 0.);
+    let out = render(app, ctx, size, 0.1);
+    assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(text) && t.galley.text().contains("Tab"))));
+    assert!(app.desk.session().draft.text.is_empty());
+    let before = app.desk.session().history.len();
+    frame(
+        app,
+        ctx,
+        size,
+        0.2,
+        vec![egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert_eq!(app.desk.session().draft.text, text);
+    assert_eq!(app.desk.session().history.len(), before);
+    assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
+}
+
+#[test]
+fn typing_or_escape_dismisses_a_reply_hint() -> Result<()> {
+    for (event, expected) in [
+        (egui::Event::Text("My reply".into()), "My reply"),
+        (
+            egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            },
+            "",
+        ),
+    ] {
+        let (dir, mut app, ctx) = app()?;
+        app.desk.appearance.reply_suggestions = true;
+        app.focus_prompt = true;
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().to_owned()];
+        s.suggestion = Some((
+            s.order.route.provider(),
+            std::sync::Arc::new(std::sync::OnceLock::from("Suggested reply".to_owned())),
+        ));
+        assert!(!serde_json::to_string(s)?.contains("Suggested reply"));
+        render(&mut app, &ctx, [900, 680], 0.);
+        frame(&mut app, &ctx, [900, 680], 0.1, vec![event]);
+        assert!(
+            app.desk.session().suggestion.is_none(),
+            "expected {expected:?}"
+        );
+        assert_eq!(app.desk.session().draft.text, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn tab_accepts_suggested_text_without_sending() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    app.desk.appearance.reply_suggestions = true;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    let text = "Show me the changes";
+    s.suggestion = Some((
+        s.order.route.provider(),
+        std::sync::Arc::new(std::sync::OnceLock::from(text.to_owned())),
+    ));
+    accept_hint(&mut app, &ctx, text);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses a real signed-in turn and provider suggestion tokens"]
+fn signed_in_reply_hint() -> Result<()> {
+    let p = match std::env::var("INITD_LIVE_CHAT").as_deref() {
+        Ok("codex") => Provider::Codex,
+        Ok("claude") => Provider::Claude,
+        _ => bail!("Opt in to a provider"),
+    };
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?.join("suggestion");
+    fs::create_dir(&root)?;
+    setup(&mut app, p)?;
+    app.desk.appearance.reply_suggestions = true;
+    let s = app.desk.session_mut();
+    s.folders = vec![root];
+    s.order.route = Route::Single(p);
+    s.draft.text="Plan a tiny Python calculator CLI in two sentences, then ask if I want you to implement it. No tools.".into();
+    app.submit(&ctx, false)?;
+    app.dispatch(&ctx);
+    let at = Instant::now();
+    loop {
+        app.messages(&ctx);
+        app.dispatch(&ctx);
+        let s = app.desk.session();
+        ensure!(!s.paused, "Provider failed");
+        if let Some(text) = s
+            .suggestion
+            .as_ref()
+            .and_then(|(_, slot)| slot.get())
+            .cloned()
+        {
+            println!("Suggested {text:?}");
+            accept_hint(&mut app, &ctx, &text);
+            break;
+        }
+        ensure!(
+            at.elapsed() < Duration::from_secs(60)
+                && (!app.jobs.is_empty()
+                    || s.suggestion
+                        .as_ref()
+                        .is_some_and(|(_, slot)| std::sync::Arc::weak_count(slot) > 0)),
+            "No suggestion offered"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+    Ok(())
+}

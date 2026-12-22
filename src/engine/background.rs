@@ -253,6 +253,8 @@ impl Job {
         error: Option<String>,
         keep: bool,
     ) {
+        self.steer_target = None;
+        s.unconfirmed_steer();
         let failed = error.is_some() || self.stopping();
         let worked = self.started.elapsed();
         let live = &mut self.sides[p as usize];

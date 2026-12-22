@@ -46,6 +46,7 @@ pub struct Appearance {
     pub thumbnails: bool,
     pub agents: bool,
     pub keep_details: bool,
+    pub reply_suggestions: bool,
     /// The whole interface, in percent, on top of the display's own scale.
     pub scale: u8,
     /// Wheel and trackpad scrolling, in percent of the system's own speed.
@@ -64,6 +65,7 @@ impl Default for Appearance {
             thumbnails: true,
             agents: true,
             keep_details: true,
+            reply_suggestions: false,
             scale: 100,
             scroll: 100,
         }
@@ -409,6 +411,7 @@ impl Store {
                     *cursor,
                 )?;
             }
+            s.unconfirmed_steer();
             if s.interrupted {
                 s.note(
                     "Interrupted before completion. Check the files before continuing.",

@@ -241,6 +241,25 @@ def claude():
     send(type="system", subtype="init", session_id=thread_id, claude_code_version="2.1.332")
     if content.startswith("bg-"):
         return claude_background(content, req, thread_id)
+    if content.startswith("steer-"):
+        msg = read()
+        assert msg["priority"] == "next" and msg["message"] == dict(role="user",content="Use dry run")
+        uid = msg["uuid"]
+        assert uid != req["uuid"]
+        send(type="command_lifecycle",command_uuid=uid,state="queued")
+        if content == "steer-stop":
+            Path("ack").touch()
+            assert read()["request"]["subtype"] == "interrupt"
+            send(type="control_response",response=dict(request_id="stop",subtype="success"))
+            return
+        if content == "steer-reject":
+            send(type="command_lifecycle",command_uuid=uid,state="refused")
+            uid = req["uuid"]
+        else:
+            send(type="result",subtype="success",user_message_uuid=req["uuid"],result="Original")
+            send(type="command_lifecycle",command_uuid=uid,state="started")
+        send(type="result",subtype="success",user_message_uuid=uid,result="Done")
+        return
     if content == "native-stop":
         stop = read()
         assert stop["request"]["subtype"] == "interrupt"
@@ -636,6 +655,25 @@ def codex():
     info = dict(threadId=thread_id, turnId="turn")
     if content.startswith("bg-"):
         return codex_background(content, info)
+    if content.startswith("steer-"):
+        msg = read()
+        assert msg["method"] == "turn/steer"
+        params = msg["params"]
+        assert params["threadId"] == thread_id and params["expectedTurnId"] == "turn"
+        assert params["input"] == [dict(type="text",text="Use dry run")]
+        if content == "steer-reject":
+            send(id=msg["id"],error=dict(message="Already finished",code=-1))
+        else:
+            send(id=msg["id"],result=dict(turnId="turn"))
+            if content == "steer-stop":
+                Path("ack").touch()
+                assert read()["method"] == "turn/interrupt"
+            else:
+                send(method="item/started",params=dict(**info,item=dict(type="userMessage",
+                     id="steer",clientId=params["clientUserMessageId"])))
+        send(method="turn/completed",params=dict(**info,turn=dict(id="turn",status="completed",
+             items=[dict(id="final", type="agentMessage", text="Done")])))
+        return
     if content == "native-stop":
         # A queued acknowledgement isn't a native start. Interrupting too
         # early can be ignored by the actual server.

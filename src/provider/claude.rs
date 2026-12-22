@@ -64,12 +64,20 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
 
 fn configure(t: &Turn, cmd: &mut Command) {
     cmd.args(STREAM).arg("--include-partial-messages");
+    if t.suggest {
+        cmd.args(["--prompt-suggestions", "true"]);
+    }
     if t.freehand() {
         cmd.args(["--strict-mcp-config", "--tools", "Bash"]);
     }
     #[cfg(test)]
     if std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("claude") {
-        cmd.args(["--restricted", "--strict-mcp-config", "--tools", ""]);
+        if t.suggest {
+            cmd.args(["--settings", r#"{"disableAllHooks":true}"#]);
+        } else {
+            cmd.arg("--restricted");
+        }
+        cmd.args(["--strict-mcp-config", "--tools", ""]);
     }
     cmd.args(["--permission-mode", &t.profile.mode]);
     if let Some(id) = &t.resume {
@@ -297,6 +305,11 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
     }
 }
 
+fn expired_login(events: &Events) -> Result<()> {
+    events.emit(Signal::SignInRequired);
+    bail!("Claude sign-in expired. Run claude auth login, then select Check again in Providers.")
+}
+
 fn check_result(v: &Value, events: &Events) -> Result<()> {
     let reason = v["terminal_reason"].as_str().unwrap_or_default();
     let status = match &v["api_error_status"] {
@@ -311,10 +324,7 @@ fn check_result(v: &Value, events: &Events) -> Result<()> {
     match (reason, status) {
         ("aborted_tools" | "aborted_streaming", _) => bail!("Claude interrupted the turn"),
         (_, Some(401)) => {
-            events.emit(Signal::SignInRequired);
-            bail!(
-                "Claude sign-in expired. Run claude auth login, then select Check again in Providers."
-            );
+            return expired_login(events);
         }
         (_, Some(403)) => bail!("Claude denied access. Check the account and model in Providers."),
         (_, Some(429)) => bail!("Claude reached a usage limit. Check Usage before retrying."),
@@ -337,6 +347,10 @@ fn check_result(v: &Value, events: &Events) -> Result<()> {
         ) => bail!("Claude stopped · {}", reason.replace('_', " ")),
         ("api_error", _) | (_, Some(400..=599)) => {
             let hint = v["result"].as_str().unwrap_or("").to_ascii_lowercase();
+            if hint.contains("oauth session expired") || hint.starts_with("failed to authenticate:")
+            {
+                return expired_login(events);
+            }
             if hint.contains("prompt is too long") || hint.contains("prompt too long") {
                 bail!("Claude ran out of context. Try /compact or a new session.")
             }
@@ -364,7 +378,9 @@ fn check_result(v: &Value, events: &Events) -> Result<()> {
 #[derive(Default)]
 pub(super) struct Stream {
     pub(super) prompt: String,
+    accepted_prompts: HashSet<String>,
     pub(super) requested_auto: bool,
+    auth_failed: bool,
     started: bool,
     queued: bool,
     current: String,
@@ -391,7 +407,9 @@ impl Stream {
     fn reset_turn(&mut self, prompt: Option<String>) {
         self.listening = prompt.is_none();
         self.prompt = prompt.unwrap_or_default();
+        self.accepted_prompts.clear();
         self.same_process = true;
+        self.auth_failed = false;
         self.started = false;
         self.queued = false;
         self.current.clear();
@@ -419,10 +437,13 @@ impl Stream {
                         .is_none_or(|ids| ids.is_empty()));
         }
         if let Some(ids) = v["user_message_uuids"].as_array().filter(|a| !a.is_empty()) {
-            return ids.iter().any(|id| id == &self.prompt);
+            return ids
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|id| id == self.prompt || self.accepted_prompts.contains(id));
         }
         if let Some(id) = v["user_message_uuid"].as_str() {
-            return id == self.prompt;
+            return id == self.prompt || self.accepted_prompts.contains(id);
         }
         !matches!(
             v["origin"]["kind"].as_str(),
@@ -513,6 +534,37 @@ impl Stream {
                         }
                     }
                 }
+                "model_refusal_fallback" | "informational" if top => {
+                    let restriction = &v["model_restriction"];
+                    let (from, to) = if sub == "model_refusal_fallback" && v["scope"] == "session" {
+                        (&v["original_model"], &v["fallback_model"])
+                    } else {
+                        (
+                            &restriction["requested_model"],
+                            &restriction["effective_model"],
+                        )
+                    };
+                    if let (Some(old), Some(new)) = (from.as_str(), to.as_str())
+                        && !old.is_empty()
+                        && old.len() <= 128
+                        && !old.chars().any(char::is_control)
+                        && v["session_id"]
+                            .as_str()
+                            .zip(self.session.as_deref())
+                            .is_none_or(|(a, b)| a == b)
+                        && old != new
+                        && (self.model.is_empty() || self.model == old)
+                        && !new.trim().is_empty()
+                        && new.len() <= 128
+                        && !new.chars().any(char::is_control)
+                    {
+                        self.model = new.into();
+                        events.emit(Signal::Model(new.into()));
+                        events.emit(Signal::Notice(format!(
+                            "Claude switched from {old} to {new} for this session."
+                        )));
+                    }
+                }
                 "compact_boundary" if top => {
                     self.usage.used = v["compact_metadata"]["post_tokens"].as_u64();
                     events.emit(Signal::Usage(self.usage.clone()));
@@ -526,6 +578,7 @@ impl Stream {
                     self.notice(v["content"].as_str().unwrap_or(""), events)
                 }
                 "api_retry" if top => {
+                    self.auth_failed = false;
                     self.transcript.retry(events);
                     self.summaries.retry(events);
                     self.parts.clear();
@@ -636,6 +689,9 @@ impl Stream {
                     && !self.frames.insert(uuid.to_owned())
                 {
                     return Ok(false);
+                }
+                if top {
+                    self.auth_failed = v["error"] == "authentication_failed";
                 }
                 if v["error"].is_string() {
                     // The matching result carries the terminal status. Do not
@@ -799,6 +855,12 @@ impl Stream {
                     usd: v["total_cost_usd"].as_f64().filter(|n| *n >= 0.),
                 }));
                 events.emit(Signal::Usage(self.usage.clone()));
+                if self.auth_failed
+                    && v["api_error_status"].is_null()
+                    && (v["terminal_reason"] == "api_error" || v["is_error"] == true)
+                {
+                    expired_login(events)?;
+                }
                 check_result(v, events)?;
                 if self.transcript.is_empty() {
                     self.notice(v["result"].as_str().unwrap_or(""), events);
@@ -880,50 +942,144 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     let mut requests = Requests::default();
     let mut waking = false;
     let mut stopping = HashMap::new();
+    let mut compact = t.compact;
+    let mut pending: Option<String> = None;
+    let mut held: Option<(Instant, Value)> = None;
     loop {
-        let v = match runtime.next(
-            &mut pipe,
-            &mut requests,
-            events,
-            stream.tasks.live(),
-            waking,
-        ) {
-            Err(_) if events.stopped() => {
-                pipe.interrupt(
-                    json!({"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}}),
-                    |v| v["type"] == "result" || v["response"]["request_id"] == "stop",
-                );
-                bail!("Stopped");
-            }
-            Err(error) => return Err(error),
-            Ok(Input::Frame(v)) => v,
-            Ok(Input::Tick) => continue,
-            Ok(Input::End) => break,
-            Ok(Input::Stop(target)) => {
-                if stream.tasks.current(&target) && !stopping.values().any(|t| t == &target) {
-                    let id = uuid::Uuid::new_v4().to_string();
-                    pipe.send_owned(json!({"type":"control_request", "request_id":id,
-                        "request":{"subtype":"stop_task","task_id":target.id}}))?;
-                    stopping.insert(id, target);
+        // A result for the original prompt may arrive before Claude starts
+        // the correction. Keep the queue closed during this handoff.
+        let v = if held
+            .as_ref()
+            .is_some_and(|(at, _)| pending.is_none() || at.elapsed() >= Duration::from_secs(3))
+            && !events.stopped()
+        {
+            pending = None;
+            held.take().unwrap().1
+        } else {
+            match runtime.next(
+                &mut pipe,
+                &mut requests,
+                events,
+                stream.tasks.live(),
+                waking,
+            ) {
+                Err(_) if events.stopped() => {
+                    pipe.interrupt(
+                        json!({"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}}),
+                        |v| v["type"] == "result" || v["response"]["request_id"] == "stop",
+                    );
+                    bail!("Stopped");
                 }
-                continue;
-            }
-            Ok(Input::Submit(next)) => {
-                let message = prompt(&next)?;
-                stream.reset_turn(Some(
-                    message["uuid"]
-                        .as_str()
-                        .context("Missing prompt ID")?
-                        .into(),
-                ));
-                stream.resume = next.resume;
-                stream.requested_auto = next.profile.mode == "auto";
-                ensure!(!events.stopped(), "Stopped");
-                pipe.send_owned(message)?;
-                events.emit(Signal::Foreground);
-                continue;
+                Err(error) if error.is::<process::Closed>() && held.is_some() => {
+                    pending = None;
+                    held.take().unwrap().1
+                }
+                Err(error) => return Err(error),
+                Ok(Input::Frame(v)) => v,
+                Ok(Input::Tick) => continue,
+                Ok(Input::End) => break,
+                Ok(Input::Steer(steer)) => {
+                    if compact
+                        || !stream.started
+                        || stream.prompt != steer.turn
+                        || pending.is_some()
+                    {
+                        events.emit(Signal::SteerReceipt {
+                            id: steer.id,
+                            read: false,
+                        });
+                        continue;
+                    }
+                    pipe.send_owned(json!({"type":"user","uuid":steer.id,"priority":"next",
+                    "message":{"role":"user","content":steer.text}}))?;
+                    pending = Some(steer.id);
+                    continue;
+                }
+                Ok(Input::Stop(target)) => {
+                    if stream.tasks.current(&target) && !stopping.values().any(|t| t == &target) {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        pipe.send_owned(json!({"type":"control_request", "request_id":id,
+                        "request":{"subtype":"stop_task","task_id":target.id}}))?;
+                        stopping.insert(id, target);
+                    }
+                    continue;
+                }
+                Ok(Input::Submit(next)) => {
+                    compact = next.compact;
+                    let message = prompt(&next)?;
+                    stream.reset_turn(Some(
+                        message["uuid"]
+                            .as_str()
+                            .context("Missing prompt ID")?
+                            .into(),
+                    ));
+                    stream.resume = next.resume;
+                    stream.requested_auto = next.profile.mode == "auto";
+                    ensure!(!events.stopped(), "Stopped");
+                    pipe.send_owned(message)?;
+                    events.emit(Signal::Foreground);
+                    continue;
+                }
             }
         };
+        if runtime.foreground && v["parent_tool_use_id"].is_null() {
+            let lifecycle = v["type"] == "command_lifecycle";
+            let echoed = |key: &str| {
+                v["user_message_uuid"] == key
+                    || v["user_message_uuids"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id == key))
+            };
+            let started =
+                lifecycle && v["command_uuid"] == stream.prompt && v["state"] == "started";
+            if (started || (!stream.started && v["type"] == "assistant" && echoed(&stream.prompt)))
+                && !compact
+                && !stream.tasks.managed
+            {
+                stream.started = true;
+                events.emit(Signal::SteerReady(stream.prompt.clone()));
+            }
+            if let Some(id) = pending.as_ref() {
+                let own = lifecycle && v["command_uuid"] == *id;
+                let read = own && v["state"] == "started"
+                    || (v["type"] == "result" || v["type"] == "assistant" || v["type"] == "user")
+                        && echoed(id);
+                if read {
+                    let id = pending.take().unwrap();
+                    // A merged result can identify either prompt. A held result
+                    // already closed the previous native turn.
+                    if held.take().is_some() {
+                        stream.accepted_prompts.clear();
+                    } else {
+                        stream.accepted_prompts.insert(stream.prompt.clone());
+                    }
+                    stream.prompt = id.clone();
+                    events.emit(Signal::SteerReceipt {
+                        id: id.clone(),
+                        read: true,
+                    });
+                    events.emit(Signal::SteerReady(id));
+                } else if own
+                    && matches!(
+                        v["state"].as_str(),
+                        Some("cancelled" | "canceled" | "discarded" | "refused" | "dropped")
+                    )
+                {
+                    events.emit(Signal::SteerReceipt {
+                        id: pending.take().unwrap(),
+                        read: false,
+                    });
+                } else if v["type"] == "result"
+                    && stream.matches_result(&v)
+                    && v["subtype"] == "success"
+                    && v["is_error"] != true
+                    && (v["user_message_uuid"].is_string() || v["user_message_uuids"].is_array())
+                {
+                    held = Some((Instant::now(), v));
+                    continue;
+                }
+            }
+        }
         match v["type"].as_str() {
             Some("control_response") => {
                 let r = &v["response"];
@@ -976,6 +1132,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             if !runtime.detach(events, &mut requests, keep, outcome.map(|_| ()))? {
                 break;
             }
+            pending = None;
             stream.tasks.detach();
             if std::mem::take(&mut stream.tasks.wake_due) {
                 runtime.notification();
@@ -1044,6 +1201,9 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         }
     }
     stream.tasks.flush_reports(events);
+    if t.suggest && !runtime.reused && runtime.foreground {
+        super::suggestion::claude(&mut pipe, events, t, stream.session.as_deref());
+    }
     pipe.close();
     Ok(())
 }
@@ -1051,6 +1211,37 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_login_failure_waits_for_matching_result() {
+        let cancel = AtomicBool::new(false);
+        let invalid = std::cell::Cell::new(false);
+        let send = |event| {
+            if matches!(event, Signal::SignInRequired) {
+                invalid.set(true)
+            }
+        };
+        let events = Events::new(&send, &cancel);
+        let mut stream = Stream {
+            prompt: "active".into(),
+            started: true,
+            ..Default::default()
+        };
+        let error = json!({"type":"assistant","error":"authentication_failed"});
+        let result = json!({"type":"result","user_message_uuid":"active","is_error":true,"terminal_reason":"api_error"});
+        assert!(!stream.receive(&error, &events).unwrap());
+        assert!(!invalid.get());
+        assert!(
+            stream
+                .receive(&result, &events)
+                .unwrap_err()
+                .to_string()
+                .contains("claude auth login")
+        );
+        assert!(invalid.replace(false));
+        stream.reset_turn(Some("active".into()));
+        assert!(stream.receive(&result, &events).is_err());
+        assert!(!invalid.get());
+    }
     #[test]
     fn malformed_success_cannot_hide_a_limit_or_error() {
         let cancel = AtomicBool::new(false);
@@ -1187,6 +1378,7 @@ mod tests {
             .map(|d| crate::model::normalise(d.path()))
             .collect::<Result<Vec<_>>>()?;
         let t = Turn {
+            suggest: false,
             managed: Some(crate::provider::tests::managed_copy()),
             provider: Provider::Claude,
             exe: process::locate("claude").context("Claude missing")?,

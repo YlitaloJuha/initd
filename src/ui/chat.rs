@@ -960,6 +960,27 @@ impl App {
         let queue = queue::show(ui, self.desk.session_mut(), session_id, chat_size, keys);
         changed |= queue.changed;
         let must_wait = self.prompt_must_wait() || queue.editing;
+        let mut steer = false;
+        if let Some((_, p, text)) = &self.desk.session().steering {
+            ui.label(label(format!(
+                "Waiting for {} to read correction…",
+                p.name()
+            )))
+            .on_hover_text(text);
+        } else if keys
+            && !queue.editing
+            && !self.documents.pending(self.desk.session())
+            && !self.paint.saving(idx)
+            && let Some(job) = self.jobs.get(&idx)
+            && let Some(target) = job.steer_target(self.desk.session())
+        {
+            let provider = job.route.provider().name();
+            ui.push_id(("steer", idx, target), |ui| {
+                steer = ui.small_button("Steer now")
+                    .on_hover_text(format!("Send this text to the active {provider} turn with its current settings. No extra macro."))
+                    .clicked();
+            });
+        }
         let s = &mut self.desk.sessions[idx];
         turn_status(
             ui,
@@ -985,7 +1006,43 @@ impl App {
         let mut paste = false;
         let mut explore = false;
         let selected = ctx.memory(|m| m.has_focus(session_id));
+        if !self.desk.appearance.reply_suggestions
+            || must_wait
+            || s.paused
+            || s.staged
+            || s.order.freehand()
+            || !s.draft.text.is_empty()
+            || !s.draft.images.is_empty()
+            || s.suggestion
+                .as_ref()
+                .is_some_and(|(p, _)| *p != s.order.route.provider())
+        {
+            s.suggestion = None;
+        }
+        let ghost = s
+            .suggestion
+            .as_ref()
+            .and_then(|(_, slot)| slot.get())
+            .cloned();
+        // Escape can surrender focus before the composer is drawn.
+        if keys
+            && ghost.is_some()
+            && (selected || ctx.memory(|m| m.had_focus_last_frame(session_id)))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            s.suggestion = None;
+            ctx.memory_mut(|m| m.request_focus(session_id));
+        }
         if keys && selected {
+            if let Some(text) = &ghost
+                && s.suggestion.is_some()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab))
+            {
+                s.draft.text.clone_from(text);
+                s.suggestion = None;
+                focus_end(ctx, idx);
+                changed = true;
+            }
             changed |= self.suggestions.complete(
                 ui,
                 session_id,
@@ -1094,7 +1151,13 @@ impl App {
                     Provider::Claude => "Ask anything. @ files, / skills and commands",
                     Provider::Codex => "Ask anything. @ files, $ skills, / commands",
                 };
+                let suggestion_hint;
+                let hint = if let Some(text) = &ghost && s.suggestion.is_some() {
+                    suggestion_hint = format!("{text}   ⇥ Tab");
+                    suggestion_hint.as_str()
+                } else { hint };
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
+                if edit.changed() { s.suggestion = None; }
                 art::field_name(&edit, "Message");
                 if self.focus_prompt {
                     edit.request_focus();
@@ -1321,7 +1384,11 @@ impl App {
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();
         }
-        if submit && queue.editing {
+        if steer && !stop {
+            if let Err(e) = self.steer_now() {
+                self.notice = e.to_string();
+            }
+        } else if submit && queue.editing {
             self.notice = "Finish editing the queued prompt first.".into();
         } else if submit || enqueue {
             if self.paint.saving(idx) {

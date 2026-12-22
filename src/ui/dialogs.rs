@@ -429,6 +429,8 @@ impl App {
         ui.label(RichText::new("In chat").family(bold()));
         preferences::setting_switch(ui, &mut prefs.thumbnails, "Show thumbnail stack");
         preferences::setting_switch(ui, &mut prefs.agents, "Show agent list");
+        preferences::setting_switch(ui, &mut prefs.reply_suggestions, "Suggest next reply · uses provider tokens")
+            .on_hover_text("After a reply, ask the provider for a short draft. Both providers may use an extra request. Press Tab to edit it before sending.");
         preferences::setting_switch(ui, &mut prefs.keep_details, "Save tool output and reasoning summaries")
             .on_hover_text("New replies only. Tool output can contain sensitive data. Saved locally without encryption.");
         ui.separator();

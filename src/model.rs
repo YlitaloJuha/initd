@@ -620,6 +620,8 @@ pub struct Session {
     #[serde(default)]
     pub label_color: Option<[u8; 3]>,
     pub draft: Draft,
+    #[serde(skip)]
+    pub(crate) suggestion: Option<(Provider, std::sync::Arc<std::sync::OnceLock<String>>)>,
     pub order: Order,
     pub threads: [Thread; 2],
     // Provider sessions may retain the original system instructions on resume.
@@ -630,6 +632,9 @@ pub struct Session {
     #[serde(default, skip_serializing)]
     pub history: Vec<Entry>,
     pub queue: VecDeque<Pending>,
+    // Recovery only. A steer must never become an automatic follow-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) steering: Option<(String, Provider, String)>,
     // An idle Ctrl+Enter holds prompts for a deliberate start. Legacy
     // "together" flags are ignored so every prompt retains its own turn.
     #[serde(default)]
@@ -653,11 +658,13 @@ impl Session {
             custom_title: false,
             label_color: None,
             draft: Draft::default(),
+            suggestion: None,
             order: Order::new(route),
             threads: Default::default(),
             freehand_threads: Default::default(),
             history: vec![],
             queue: VecDeque::new(),
+            steering: None,
             staged: false,
             paused: false,
             interrupted: false,
@@ -692,6 +699,7 @@ impl Session {
                 .take(42)
                 .collect();
         }
+        self.suggestion = None;
         self.queue.push_back(p);
         Ok(())
     }
@@ -713,6 +721,13 @@ impl Session {
         // Only a paused queue with nothing left in it gets here.
         self.paused = false;
         Ok(())
+    }
+
+    pub(crate) fn unconfirmed_steer(&mut self) {
+        if let Some((_, provider, text)) = self.steering.take() {
+            self.paused = true;
+            self.note(format!("{} steering delivery unconfirmed. Check the conversation before retrying.\n\n{text}",provider.name()),true);
+        }
     }
 
     pub fn take_turn(&mut self) -> Option<Pending> {

@@ -857,6 +857,43 @@ impl App {
             }
         }
     }
+    fn steer_now(&mut self) -> Result<()> {
+        let i = self.desk.active;
+        let s = &mut self.desk.sessions[i];
+        ensure!(
+            !self.documents.pending(s) && !self.paint.saving(i),
+            "Wait for attachments"
+        );
+        let target = self
+            .jobs
+            .get(&i)
+            .and_then(|job| job.steer_target(s))
+            .context("Turn unavailable for steering")?
+            .to_owned();
+        let id = uuid::Uuid::new_v4().to_string();
+        let draft = std::mem::take(&mut s.draft);
+        s.steering = Some((id.clone(), s.order.route.provider(), draft.text.clone()));
+        // Persist before handing off to the worker. A crash leaves a reviewable note.
+        let saved = self.save_now();
+        let result = if saved {
+            self.jobs[&i].steer(target, id, draft.text.clone())
+        } else {
+            Err(anyhow::anyhow!("{}", self.notice))
+        };
+        if result.is_err() {
+            let s = &mut self.desk.sessions[i];
+            s.draft = draft;
+            s.steering = None;
+            if saved {
+                self.save_now();
+            }
+        } else {
+            self.notice.clear();
+            self.focus_prompt = true;
+        }
+        result
+    }
+
     fn submit(&mut self, ctx: &Context, enqueue: bool) -> Result<()> {
         let s = self.desk.session();
         ensure!(
@@ -1103,6 +1140,10 @@ impl App {
                     self.save_now();
                     self.refresh(ctx, i);
                     ctx.request_repaint();
+                } else if std::mem::take(&mut j.checkpoint_due) {
+                    if !self.save_now() {
+                        self.changed(ctx);
+                    }
                 } else if before != (s.history.len(), s.ledger.records.len()) {
                     self.changed(ctx);
                 }
@@ -1178,7 +1219,7 @@ impl App {
             let Some(pending) = s.take_turn() else {
                 continue;
             };
-            let prepared = match Prepared::from(&pending, s, &self.setup.info) {
+            let mut prepared = match Prepared::from(&pending, s, &self.setup.info) {
                 Ok(prepared) => prepared.with_code(
                     self.explorer
                         .get(&i)
@@ -1192,6 +1233,16 @@ impl App {
                     continue;
                 }
             };
+            if self.desk.appearance.reply_suggestions
+                && s.queue.is_empty()
+                && !self.desk.schedules.iter().any(|a| a.session == s.id)
+                && !self
+                    .background_jobs
+                    .contains_key(&(i, pending.order.primary()))
+            {
+                prepared.enable_suggestions();
+            }
+            s.suggestion = None;
             let text = if pending.order.compact {
                 "/compact".into()
             } else {
@@ -1233,7 +1284,7 @@ impl App {
                 }
                 job
             } else {
-                Job::start(prepared, ctx.clone())
+                Job::launch(prepared, ctx.clone(), Some(Box::new(pending)))
             };
             self.jobs.insert(i, job);
             ctx.request_repaint();
