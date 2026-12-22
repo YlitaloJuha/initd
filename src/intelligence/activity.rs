@@ -25,6 +25,7 @@ pub(crate) struct Lookup {
     pub symbol: String,
     pub elapsed: Duration,
     pub outcome: String,
+    pub matches: Option<usize>,
 }
 
 impl Lookup {
@@ -50,6 +51,7 @@ impl Lookup {
             mode,
             elapsed,
             outcome,
+            matches: results.map(|r| r.hits.len()),
             symbol: if valid_name(symbol) {
                 symbol.to_owned()
             } else if symbol.is_empty() {
@@ -84,12 +86,19 @@ impl Activity {
     }
 }
 
+impl super::State {
+    pub(super) fn record(&mut self, event: Lookup) {
+        self.lifetime.lookup(&event);
+        Arc::make_mut(&mut self.activity).record(event);
+    }
+}
+
 impl Service {
     pub fn activity(&self) -> Arc<Activity> {
         self.state.lock().unwrap().activity.clone()
     }
 
     pub fn record_search(&self, event: Lookup) {
-        Arc::make_mut(&mut self.state.lock().unwrap().activity).record(event);
+        self.state.lock().unwrap().record(event);
     }
 }

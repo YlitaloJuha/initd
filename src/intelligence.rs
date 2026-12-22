@@ -1,6 +1,7 @@
 //! Saved-file code intelligence. The UI owns each session's index. All consumers
 //! query the same immutable snapshot, with no repository writes or source cache.
 mod activity;
+pub(crate) mod lifetime;
 mod parse;
 mod query;
 #[cfg(test)]
@@ -255,6 +256,7 @@ impl Index {
 #[derive(Default)]
 struct State {
     activity: Arc<Activity>,
+    lifetime: lifetime::Recorder,
     index: Option<Arc<Index>>,
     busy: bool,
 }
@@ -272,11 +274,23 @@ pub(crate) struct Service {
 }
 
 impl Service {
+    #[cfg(test)]
     pub fn start(folders: Vec<PathBuf>, ctx: eframe::egui::Context) -> std::io::Result<Self> {
+        Self::tracked(folders, ctx, Default::default())
+    }
+
+    pub fn tracked(
+        folders: Vec<PathBuf>,
+        ctx: eframe::egui::Context,
+        lifetime: lifetime::Recorder,
+    ) -> std::io::Result<Self> {
         let (refresh, rx) = mpsc::sync_channel(1);
         let service = Self {
             folders,
-            state: Shared::default(),
+            state: Arc::new(Mutex::new(State {
+                lifetime,
+                ..Default::default()
+            })),
             refresh,
             stop: Arc::default(),
             #[cfg(any(windows, target_os = "macos"))]
@@ -308,6 +322,9 @@ impl Service {
                     {
                         let mut state = state.lock().unwrap();
                         Arc::make_mut(&mut state.activity).scanned(&index, changed);
+                        if changed {
+                            state.lifetime.updated(state.activity.updated.unwrap());
+                        }
                         if changed || !quick {
                             state.index = Some(Arc::new(index));
                         }

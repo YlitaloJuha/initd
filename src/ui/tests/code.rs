@@ -236,3 +236,69 @@ fn code_activity_counts_a_settled_search_once_across_refreshes() -> Result<()> {
     assert_eq!(usage(&app).reused, 1);
     Ok(())
 }
+
+#[test]
+fn lifetime_code_usage_is_reachable_without_a_live_index_and_survives_reopen() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let root = model::normalise(dir.path())?;
+    std::fs::write(
+        root.join("save.rs"),
+        "fn hidden_name() {}\nfn run(){hidden_name();}",
+    )?;
+    app.desk.session_mut().folders = vec![root];
+    app.explore_code(Mode::Callers, "hidden_name".into());
+    render(&mut app, &ctx, size, 0.1);
+    let out = render(&mut app, &ctx, size, 0.2);
+    click(&mut app, &ctx, size, label_pos(&out, "Index this session"));
+    ready(&mut app, &ctx);
+    let t = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, size, t + 1.);
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let service = app
+            .explorer
+            .get_mut(&0)
+            .unwrap()
+            .code
+            .service
+            .as_mut()
+            .unwrap();
+        service.share(true);
+        for provider in BOTH {
+            service.sharing.as_ref().unwrap().grant(provider)
+                .answer(serde_json::json!({"name":"explore_code","arguments":{"mode":"callers","symbol":"hidden_name"}}))
+                .map_err(anyhow::Error::msg)?;
+        }
+        service.share(false);
+    }
+    click(&mut app, &ctx, size, label_pos(&out, "Turn off"));
+    assert!(app.explorer[&0].code.service.is_none());
+    let out = render(&mut app, &ctx, size, t + 1.6);
+    click(&mut app, &ctx, size, label_pos(&out, "Lifetime usage"));
+    assert!(app.dialog == Dialog::Stats && app.stats.section == stats::Section::Code);
+    let path = app.store.dir.clone();
+    drop(app);
+    let (store, desk) = Store::open(path.clone())?;
+    let counts = store.code_usage.snapshot().0;
+    let day = &counts.days.last_key_value().unwrap().1;
+    assert_eq!(day.sources[0].total(), 1);
+    assert_eq!(day.sources[0].matches, 1);
+    #[cfg(any(windows, target_os = "macos"))]
+    assert_eq!(day.sources.map(|c| c.total()), [1, 1, 1]);
+    let raw = std::fs::read_to_string(path.join("code-usage.json"))?;
+    assert!(
+        !raw.contains("hidden_name") && !raw.contains("save.rs") && !raw.contains("explore_code")
+    );
+    let mut app = App::new(store, desk);
+    app.dialog = Dialog::Stats;
+    render(&mut app, &ctx, size, t + 2.);
+    let out = render(&mut app, &ctx, size, t + 2.2);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Code index"));
+    label_pos(&out, "Code index usage");
+    label_pos(&out, "All time");
+    label_pos(&out, "Agent calls");
+    let out = click(&mut app, &ctx, size, label_pos(&out, "7 days"));
+    label_pos(&out, "Daily lookups");
+    Ok(())
+}

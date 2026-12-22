@@ -81,7 +81,7 @@ impl Grant {
         if self.0.strong_count() == 0 {
             return Err(revoked.into());
         }
-        Arc::make_mut(&mut state.activity).record(lookup);
+        state.record(lookup);
         report.map_err(|s| (*s).into())
     }
 }

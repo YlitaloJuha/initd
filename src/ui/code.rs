@@ -112,9 +112,21 @@ impl View {
     ) -> Option<Action> {
         if folders.is_empty() {
             ui.label("Open a project folder to explore its code.");
-            return None;
+            return ui
+                .button("Lifetime usage")
+                .clicked()
+                .then_some(Action::Usage);
         }
-        let index = self.controls(ui, ctx, folders)?;
+        if self.service.is_none() {
+            return self.welcome(ui, folders);
+        }
+        let mut usage = false;
+        let index = self.controls(ui, folders, &mut usage);
+        if usage {
+            self.finish_search();
+            return Some(Action::Usage);
+        }
+        let index = index?;
         if self.activity.show(ui, &self.service.as_ref()?.activity()) {
             self.finish_search();
             return None;
@@ -144,7 +156,7 @@ impl View {
         }
     }
 
-    fn welcome(&mut self, ui: &mut Ui, ctx: &Context, folders: &[PathBuf]) {
+    fn welcome(&mut self, ui: &mut Ui, folders: &[PathBuf]) -> Option<Action> {
         ui.add_space(6.);
         ui.label(title("Find definitions and trace calls across files"));
         ui.add_space(6.);
@@ -166,23 +178,28 @@ impl View {
             ui.colored_label(colors().red, &self.error);
         }
         ui.add_space(8.);
-        if ui.add(primary("Index this session")).clicked() {
-            match Service::start(folders.to_vec(), ctx.clone()) {
-                Ok(service) => {
-                    self.service = Some(service);
-                    self.error.clear();
-                }
-                Err(e) => self.error = e.to_string(),
+        ui.label(label(
+            "Usage keeps daily totals on this device. Symbol names stay in memory.",
+        ));
+        ui.horizontal(|ui| {
+            if ui.add(primary("Index this session")).clicked() {
+                Some(Action::Start)
+            } else {
+                ui.button("Lifetime usage")
+                    .clicked()
+                    .then_some(Action::Usage)
             }
-            ctx.request_repaint();
-        }
+        })
+        .inner
     }
 
-    fn controls(&mut self, ui: &mut Ui, ctx: &Context, folders: &[PathBuf]) -> Option<Arc<Index>> {
-        let Some(service) = self.service.as_mut() else {
-            self.welcome(ui, ctx, folders);
-            return None;
-        };
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        folders: &[PathBuf],
+        usage: &mut bool,
+    ) -> Option<Arc<Index>> {
+        let service = self.service.as_mut()?;
         let (snapshot, busy) = service.snapshot();
         let mut stop = false;
         ui.horizontal(|ui| {
@@ -206,6 +223,7 @@ impl View {
                 if ui.add_enabled(!busy, Button::new("Refresh")).clicked() {
                     service.refresh();
                 }
+                *usage = ui.button("Lifetime usage").clicked();
             });
         });
         if stop {
@@ -515,6 +533,8 @@ impl View {
 }
 
 enum Action {
+    Start,
+    Usage,
     Open(crate::locations::Location),
     Draft(String),
 }
@@ -546,13 +566,32 @@ impl App {
             ex.docs.iter().any(Document::dirty),
         );
         let Some(action) = action else { return };
-        self.dialog = Dialog::None;
         match action {
+            Action::Start => {
+                match Service::tracked(
+                    self.desk.session().folders.clone(),
+                    ctx.clone(),
+                    self.store.code_usage.recorder(),
+                ) {
+                    Ok(service) => {
+                        ex.code.service = Some(service);
+                        ex.code.error.clear();
+                    }
+                    Err(e) => ex.code.error = e.to_string(),
+                }
+                ctx.request_repaint();
+            }
+            Action::Usage => {
+                self.stats.show_code_usage();
+                self.dialog = Dialog::Stats;
+            }
             Action::Open(location) => {
+                self.dialog = Dialog::None;
                 self.hide_editor = false;
                 self.open_at(ctx, location.path.clone(), Some(location));
             }
             Action::Draft(report) => {
+                self.dialog = Dialog::None;
                 let text = &mut self.desk.session_mut().draft.text;
                 if !text.is_empty() {
                     text.push_str("\n\n");

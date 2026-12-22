@@ -1715,6 +1715,16 @@ fn previews() -> Result<()> {
         }
         Ok(())
     };
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("code-stats")) {
+        app.dialog = Dialog::Stats;
+        app.stats.show_code_usage();
+        draw(&mut app, "code-stats-empty", [790, 570])?;
+        app.store.code_usage.preview();
+        draw(&mut app, "code-stats", [1220, 870])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut app, "code-stats-light", [1220, 870])?;
+        return draw(&mut app, "code-stats-small", [790, 570]);
+    }
     if std::env::var("INITD_SHOTS")
         .as_deref()
         .is_ok_and(|v| v.starts_with("code-"))
