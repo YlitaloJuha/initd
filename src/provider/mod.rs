@@ -7,6 +7,7 @@ pub mod interaction;
 mod recordings;
 pub(crate) mod runtime;
 pub(crate) mod setup;
+mod suggestion;
 mod transcript;
 use crate::{
     model::{Draft, Model, Profile, Provider, Usage},
@@ -193,6 +194,7 @@ fn run_update(installation: &Installation, located: Option<&Path>) -> Result<Str
 }
 
 pub struct Turn {
+    pub(crate) suggest: bool,
     pub managed: Option<crate::workflow::harness::Harness>,
     pub provider: Provider,
     pub exe: PathBuf,
@@ -299,6 +301,14 @@ pub(crate) fn brief(text: &str) -> String {
 
 #[derive(Debug)]
 pub enum Signal {
+    // Offer only after successful final output. The UI releases the job before
+    // the provider samples, and drops the weak target when the draft changes.
+    OfferSuggestion(mpsc::SyncSender<std::sync::Weak<std::sync::OnceLock<String>>>),
+    SteerReady(String),
+    SteerReceipt {
+        id: String,
+        read: bool,
+    },
     SignInRequired,
     Step(StepUpdate),
     Thread(String),
@@ -398,6 +408,7 @@ mod tests {
 
     pub(super) fn sample_turn(provider: Provider) -> Turn {
         Turn {
+            suggest: false,
             managed: None,
             provider,
             exe: provider.cli().into(),

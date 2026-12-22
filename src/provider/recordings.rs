@@ -387,6 +387,7 @@ fn codex_children_with_an_earlier_parent_completion() -> Result<()> {
 #[ignore = "Reads public T3 Code recordings from INITD_T3_SOURCE"]
 fn codex_recordings() -> Result<()> {
     let task = Turn {
+        suggest: false,
         managed: None,
         provider: Provider::Codex,
         exe: PathBuf::new(),
@@ -491,4 +492,132 @@ fn codex_recordings() -> Result<()> {
         );
     }
     Ok(())
+}
+
+// Additional offline tests for recovery and provider event handling.
+mod harness_probe {
+    use super::*;
+    use serde_json::json;
+
+    fn codex_case(status: &str, notice: bool) -> Result<Observed> {
+        let observed = RefCell::new(Observed::default());
+        let cancel = AtomicBool::new(false);
+        let record = |event| observed.borrow_mut().record(event);
+        let events = Events::new(&record, &cancel);
+        let mut stream = codex::Stream::default();
+        stream.root = "thread".into();
+        let mut queue = Requests::default();
+        let mut send = |method: &str, mut p: Value| {
+            p["threadId"] = json!("thread");
+            p["turnId"] = json!("t");
+            stream.receive(method, &p, &events, &mut queue)
+        };
+        send("turn/started", json!({"turn":{"id":"t"}}))?;
+        for _ in 0..2 {
+            send(
+                "hook/completed",
+                json!({"run":{"id":"hook","eventName":"userPromptSubmit",
+                "status":"completed","entries":[{"kind":"warning","text":"\u{1b}[33mCheck configuration\u{1b}[0m"}]}}),
+            )?;
+        }
+        send(
+            "item/completed",
+            json!({"item":{"type":"agentMessage","id":"c",
+            "phase":"commentary","text":"Checking"}}),
+        )?;
+        for (id, delta) in [("a", "Draft A"), ("b", "Draft B")] {
+            send(
+                "item/started",
+                json!({"item":{"id":id,"type":"agentMessage",
+                "phase":"final_answer","text":""}}),
+            )?;
+            send(
+                "item/agentMessage/delta",
+                json!({"itemId":id,"delta":delta}),
+            )?;
+            if notice {
+                send(
+                    "error",
+                    json!({"willRetry":true,"error":{"message":"Reconnecting"}}),
+                )?;
+            }
+        }
+        let mut items = vec![];
+        if status == "completed" {
+            let item =
+                json!({"id":"f","type":"agentMessage","phase":"final_answer","text":"Final"});
+            send("item/completed", json!({"item":item}))?;
+            items.push(item);
+        }
+        let result = send(
+            "turn/completed",
+            json!({"turn":{"id":"t","status":status,"items":items}}),
+        );
+        if status == "completed" {
+            assert!(result?);
+        } else {
+            assert!(result.is_err());
+        }
+        events.flush();
+        Ok(observed.take())
+    }
+
+    #[test]
+    fn explicit_retry_control() -> Result<()> {
+        assert_eq!(codex_case("completed", true)?.body, "Checking\n\nFinal");
+        Ok(())
+    }
+
+    #[test]
+    fn silent_retry_success() -> Result<()> {
+        assert_eq!(codex_case("completed", false)?.body, "Checking\n\nFinal");
+        Ok(())
+    }
+
+    #[test]
+    fn silent_retry_failure() -> Result<()> {
+        assert_eq!(codex_case("failed", false)?.body, "Checking\n\nDraft B");
+        Ok(())
+    }
+
+    #[test]
+    fn hook_warning_is_visible() -> Result<()> {
+        let notices = codex_case("completed", true)?.notices;
+        assert_eq!(notices, ["Codex hook warning · Check configuration"]);
+        Ok(())
+    }
+
+    #[test]
+    fn session_model_fallback_is_visible() -> Result<()> {
+        let observed = RefCell::new(Observed::default());
+        let cancel = AtomicBool::new(false);
+        let record = |event| observed.borrow_mut().record(event);
+        let events = Events::new(&record, &cancel);
+        let mut stream = claude::Stream::default();
+        stream.receive(
+            &json!({"type":"system","subtype":"init","session_id":"s","model":"original"}),
+            &events,
+        )?;
+        for (scope, session) in [("local", "s"), ("session", "other")] {
+            stream.receive(&json!({"type":"system","subtype":"model_refusal_fallback",
+                "scope":scope,"session_id":session,"original_model":"original","fallback_model":"unrelated"}),&events)?;
+        }
+        assert_eq!(observed.borrow().models, ["original"]);
+        assert!(observed.borrow().notices.is_empty());
+        stream.receive(&json!({"type":"system","subtype":"model_refusal_fallback",
+            "scope":"session","direction":"retry","trigger":"refusal","session_id":"s",
+            "original_model":"original","fallback_model":"replacement","content":"Switched to replacement"}), &events)?;
+        events.flush();
+        let o = observed.take();
+        assert!(
+            o.models
+                .iter()
+                .chain(&o.notices)
+                .any(|s| s.contains("replacement")),
+            "models={:?}, notices={:?}",
+            o.models,
+            o.notices
+        );
+        Ok(())
+    }
 }

@@ -298,3 +298,179 @@ fn incompatible_permissions_and_timers_wait_for_live_agents() -> Result<()> {
     }
     Ok(())
 }
+
+// Additional offline tests for recovery and provider event handling.
+fn recovery_probe_restart(p: Provider, extra_save: bool) -> Result<()> {
+    let f = Fixture::new()?;
+    let (dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    send(&mut app, &ctx, p, "native-stop")?;
+    until(&mut app, &ctx, |a| {
+        a.desk.session().thread(p, false).id.is_some()
+    });
+    let expected = app.desk.session().thread(p, false).id.clone();
+    for _ in 0..90 {
+        app.dispatch(&ctx);
+        app.save_due(&ctx, false);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.desk.session().interrupted);
+    if extra_save {
+        assert!(app.save_now());
+    }
+    // Suppress the graceful Drop save so we read the last on-disk checkpoint.
+    // The test still drops the provider job, cancelling the fixture process.
+    app.ready_to_close = true;
+    drop(app);
+    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let s = desk.session();
+    assert!(s.paused && !s.interrupted && s.queue.is_empty());
+    assert_eq!(s.history[0].body, "native-stop");
+    assert_eq!(
+        s.thread(p, false).id,
+        expected,
+        "{p:?} native identity after restart"
+    );
+    Ok(())
+}
+
+#[test]
+fn recovery_probe_claude() -> Result<()> {
+    recovery_probe_restart(Provider::Claude, false)
+}
+
+#[test]
+fn recovery_probe_codex() -> Result<()> {
+    recovery_probe_restart(Provider::Codex, false)
+}
+
+#[test]
+fn recovery_probe_explicit_save_control() -> Result<()> {
+    for p in BOTH {
+        recovery_probe_restart(p, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_probe_failed_before_launch() -> Result<()> {
+    let f = Fixture::new()?;
+    let (dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    app.setup.info[1].fingerprint.as_mut().unwrap().len += 1;
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    send(&mut app, &ctx, Provider::Codex, "Draft a review")?;
+    until(&mut app, &ctx, |a| {
+        a.jobs.is_empty() && a.desk.session().paused
+    });
+    drop(app);
+    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let s = desk.session();
+    assert!(s.history.last().unwrap().body.contains("CLI changed"));
+    assert!(s.ledger.records.is_empty() && s.paused);
+    assert_eq!(
+        s.queue.front().map(|q| q.draft.text.as_str()),
+        Some("Draft a review"),
+        "History still contains the input = {}",
+        s.history.iter().any(|e| e.body == "Draft a review")
+    );
+    Ok(())
+}
+
+#[test]
+fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
+    for p in BOTH {
+        for case in ["steer-read", "steer-reject", "steer-stop"] {
+            let f = Fixture::new()?;
+            let (dir, mut app, ctx) = app()?;
+            app.setup.info = f.providers.clone();
+            app.desk.session_mut().folders = vec![f.root.clone()];
+            send(&mut app, &ctx, p, case)?;
+            app.desk.session_mut().draft.text = "Use dry run".into();
+            until(&mut app, &ctx, |a| {
+                a.jobs
+                    .get(&0)
+                    .is_some_and(|j| j.steer_target(a.desk.session()).is_some())
+            });
+            app.desk.session_mut().draft.text = "/clear".into();
+            assert!(app.steer_now().is_err());
+            app.desk.session_mut().draft.text = "Use dry run".into();
+            if case == "steer-read" {
+                ctx.enable_accesskit();
+                let size = [790, 570];
+                render(&mut app, &ctx, size, 0.);
+                let out = render(&mut app, &ctx, size, 0.1);
+                let pos = label_pos(&out, "Steer now");
+                click(&mut app, &ctx, size, pos);
+            } else {
+                app.steer_now()?;
+            }
+            assert!(app.desk.session().draft.text.is_empty());
+            app.desk.session_mut().draft.text = "Next draft".into();
+            assert!(app.steer_now().is_err());
+            if case == "steer-stop" {
+                until(&mut app, &ctx, |_| f.root.join("ack").exists());
+                assert!(app.desk.session().steering.is_some());
+                app.jobs[&0].stop();
+            }
+            until(&mut app, &ctx, idle);
+            drop(app);
+            let (_, desk) = Store::open(dir.path().join("store"))?;
+            let s = desk.session();
+            assert_eq!(s.draft.text, "Next draft");
+            assert!(s.steering.is_none() && s.queue.is_empty());
+            assert_eq!(
+                s.paused,
+                case != "steer-read",
+                "{p:?} {case} {:?}",
+                s.history
+            );
+            let rows: Vec<_> = s
+                .history
+                .iter()
+                .filter(|e| e.body.contains("Use dry run"))
+                .collect();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].input, case == "steer-read");
+            if case != "steer-stop" {
+                assert!(
+                    s.history.iter().any(|e| e.body == "Done" && !e.failed),
+                    "{p:?} {case} {:?}",
+                    s.history
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn steering_restart_keeps_an_unconfirmed_correction_without_resending() -> Result<()> {
+    let f = Fixture::new()?;
+    let (dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    send(&mut app, &ctx, Provider::Codex, "steer-stop")?;
+    app.desk.session_mut().draft.text = "Use dry run".into();
+    until(&mut app, &ctx, |a| {
+        a.jobs
+            .get(&0)
+            .is_some_and(|j| j.steer_target(a.desk.session()).is_some())
+    });
+    app.steer_now()?;
+    until(&mut app, &ctx, |_| f.root.join("ack").exists());
+    app.ready_to_close = true;
+    drop(app);
+    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let s = desk.session();
+    assert!(s.steering.is_none() && s.paused && s.queue.is_empty() && s.draft.text.is_empty());
+    assert_eq!(
+        s.history
+            .iter()
+            .filter(|e| e.failed && e.body.contains("Use dry run"))
+            .count(),
+        1
+    );
+    Ok(())
+}

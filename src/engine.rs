@@ -78,6 +78,8 @@ impl Live {
     }
 }
 pub struct Job {
+    steer_target: Option<String>,
+    pub(crate) checkpoint_due: bool,
     started: Instant,
     pub route: Route,
     pub sides: [Live; 2],
@@ -90,6 +92,7 @@ pub struct Job {
     tx: SyncSender<Event>,
 }
 enum Event {
+    Unsent(Box<Pending>, String),
     Stream(Provider, Signal),
     Finished(Provider, Option<String>),
     Failed(String),
@@ -115,6 +118,12 @@ pub struct Prepared {
     installation: Option<crate::process::Fingerprint>,
 }
 impl Prepared {
+    pub(crate) fn enable_suggestions(&mut self) {
+        let t = &mut self.turn;
+        t.suggest =
+            !t.compact && !t.profile.freehand && !t.draft.text.trim_start().starts_with('/');
+    }
+
     pub fn from(pending: &Pending, s: &Session, providers: &[Installation; 2]) -> Result<Self> {
         let route = pending.order.route;
         let p = route.provider();
@@ -154,6 +163,7 @@ impl Prepared {
         }
         Ok(Self {
             turn: Turn {
+                suggest: false,
                 managed: None,
                 provider: p,
                 exe: installation.exe.clone(),
@@ -195,7 +205,13 @@ impl Prepared {
         }
     }
 
-    fn execute(self, bus: &Bus, cancel: &AtomicBool, controls: Receiver<Control>) -> Result<()> {
+    fn execute(
+        self,
+        bus: &Bus,
+        cancel: &AtomicBool,
+        controls: Receiver<Control>,
+        pending: &mut Option<Box<Pending>>,
+    ) -> Result<()> {
         let turn = self.turn;
         let folders = &turn.folders;
         ensure!(
@@ -213,6 +229,8 @@ impl Prepared {
             "{} CLI changed. Check again in Providers before retrying.",
             p.name()
         );
+        // After preflight delivery may be ambiguous. Never automatically replay.
+        *pending = None;
         let emit = |signal| bus.send(Event::Stream(p, signal));
         emit(Signal::Activity("Connecting".into()));
         let error = turn
@@ -233,7 +251,15 @@ impl Prepared {
 }
 
 impl Job {
+    #[cfg(all(test, unix))]
     pub fn start(prepared: Prepared, ctx: egui::Context) -> Self {
+        Self::launch(prepared, ctx, None)
+    }
+    pub fn launch(
+        prepared: Prepared,
+        ctx: egui::Context,
+        mut pending: Option<Box<Pending>>,
+    ) -> Self {
         let (tx, rx) = mpsc::sync_channel(256);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -252,16 +278,21 @@ impl Job {
         m.resumed = t.resume.is_some();
         thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                prepared.execute(&bus, &stop, commands)
+                prepared.execute(&bus, &stop, commands, &mut pending)
             }));
             match result {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => bus.send(Event::Failed(format!("{e:#}"))),
+                Ok(Err(e)) => bus.send(match pending {
+                    Some(row) => Event::Unsent(row, format!("{e:#}")),
+                    None => Event::Failed(format!("{e:#}")),
+                }),
                 Err(_) => bus.send(Event::Failed("Provider worker stopped unexpectedly".into())),
             }
         });
         Self {
             route,
+            steer_target: None,
+            checkpoint_due: false,
             phase: Phase::Active,
             binding,
             controls,
@@ -273,6 +304,36 @@ impl Job {
             tx: replay,
         }
     }
+    pub(crate) fn steer_target(&self, s: &Session) -> Option<&str> {
+        let p = self.route.provider();
+        (self.phase == Phase::Active
+            && !self.stopping()
+            && s.order.route == self.route
+            && s.order.freehand() == self.sides[p as usize].freehand()
+            && self.sides[p as usize].requests.is_empty()
+            && s.steering.is_none()
+            && s.draft.images.is_empty()
+            && s.draft.markdown.is_empty()
+            && !s.draft.text.trim().is_empty()
+            && !s.draft.text.trim_start().starts_with('/'))
+        .then_some(self.steer_target.as_deref())
+        .flatten()
+    }
+
+    pub(crate) fn steer(&self, turn: String, id: String, text: String) -> Result<()> {
+        ensure!(
+            !self.stopping() && self.steer_target.as_ref() == Some(&turn),
+            "Turn ended"
+        );
+        self.controls
+            .try_send(Control::Steer(crate::provider::runtime::Steer {
+                turn,
+                id,
+                text,
+            }))
+            .map_err(|_| anyhow::anyhow!("Provider unavailable. Steering was not sent."))
+    }
+
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Release)
     }
@@ -291,6 +352,44 @@ impl Job {
                     let live = &mut self.sides[i];
                     live.heard = Some(Instant::now());
                     match signal {
+                        Signal::OfferSuggestion(reply) => {
+                            self.finish_turn(s, p, None, false);
+                            if !s.paused
+                                && s.queue.is_empty()
+                                && s.order.route == self.route
+                                && !s.order.freehand()
+                                && s.draft == Default::default()
+                                && !s.background.contains(&true)
+                                && s.history
+                                    .last()
+                                    .is_some_and(|e| !e.failed && e.questions.is_empty())
+                            {
+                                let slot = Arc::new(std::sync::OnceLock::new());
+                                if reply.send(Arc::downgrade(&slot)).is_ok() {
+                                    s.suggestion = Some((p, slot));
+                                }
+                            }
+                            return true;
+                        }
+                        Signal::SteerReady(target) => self.steer_target = Some(target),
+                        Signal::SteerReceipt { id, read } => {
+                            if s.steering
+                                .as_ref()
+                                .is_some_and(|(key, provider, _)| key == &id && *provider == p)
+                            {
+                                if read {
+                                    let (_, _, text) = s.steering.take().unwrap();
+                                    let mut entry =
+                                        Entry::output(format!("You · Steered {}", p.name()), text);
+                                    entry.input = true;
+                                    entry.freehand = live.freehand();
+                                    s.history.push(entry);
+                                } else {
+                                    s.unconfirmed_steer();
+                                }
+                                self.checkpoint_due = true;
+                            }
+                        }
                         Signal::SignInRequired => live.sign_in_required = true,
                         Signal::Step(update) => live.step(update),
                         Signal::SummaryDelta(text) => live.summary.push_str(&text),
@@ -324,7 +423,11 @@ impl Job {
                             if let Some(binding) = &mut self.binding {
                                 binding.thread = Some(id.clone());
                             }
-                            s.thread_mut(p, live.meter.freehand).id = Some(id);
+                            let thread = s.thread_mut(p, live.meter.freehand);
+                            if thread.id.as_ref() != Some(&id) {
+                                thread.id = Some(id);
+                                self.checkpoint_due = true;
+                            }
                         }
                         Signal::Usage(u) => {
                             s.thread_mut(p, live.meter.freehand).usage = u;
@@ -404,7 +507,19 @@ impl Job {
                     }
                     return true;
                 }
+                Event::Unsent(row, msg) => {
+                    s.queue.push_front(*row);
+                    s.finish(false);
+                    s.note(
+                        format!("{msg} Not sent. Prompt kept in the paused queue."),
+                        true,
+                    );
+                    return true;
+                }
                 Event::Failed(msg) => {
+                    if self.phase == Phase::Active {
+                        s.unconfirmed_steer();
+                    }
                     if self.phase != Phase::Active {
                         self.finish_background(s, self.route.provider(), Some(msg));
                         return true;
@@ -440,6 +555,8 @@ impl Job {
             route,
             phase: Phase::Active,
             binding: None,
+            steer_target: None,
+            checkpoint_due: false,
             controls,
             sides: Default::default(),
             started: now.checked_sub(age).unwrap_or(now),

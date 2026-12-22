@@ -86,7 +86,7 @@ With a local T3 Code checkout, run `INITD_T3_SOURCE=/path/to/t3code sh scripts/c
 
 ### Signed-in chat tests
 
-The [live chat tests](../../src/ui/tests/live_chat.rs) use temporary projects and **consume real model usage**. Each test sends a generated image, queues a question about the previous message, changes tabs and verifies the saved conversation.
+The [live chat tests](../../src/ui/tests/live_chat.rs) use temporary projects and **consume real model usage**. Each basic chat test sends a generated image, queues a question about the previous message, changes tabs and verifies the saved conversation.
 
 Run one test at a time in PowerShell. Choose `claude` or `codex` for `$probe`. Normal test runs skip these checks.
 
@@ -99,6 +99,8 @@ try {
     Remove-Item Env:INITD_LIVE_CHAT
 }
 ```
+
+For a live steering check, use the same environment variable and replace the test filter with `signed_in_codex_steering` or `signed_in_claude_steering`. These tests check a correction, a queued follow-up, Stop, queue hold and resume in the same conversation. The `signed_in_reply_hint` filter checks that a real suggestion appears and Tab inserts it without sending. These tests use provider tokens and depend on model responses.
 
 ### Signed-in background agent tests
 

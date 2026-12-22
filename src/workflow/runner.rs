@@ -506,6 +506,7 @@ fn execute(
         None
     };
     let turn = Turn {
+        suggest: false,
         managed: Some(flow.harness(i, packet.as_ref(), server)),
         provider: p,
         exe: install.exe.clone(),

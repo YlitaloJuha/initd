@@ -21,12 +21,20 @@ pub(crate) struct Report {
     pub locations: Vec<crate::locations::Location>,
 }
 
+pub(crate) struct Steer {
+    pub turn: String,
+    pub id: String,
+    pub text: String,
+}
+
 pub(crate) enum Control {
+    Steer(Steer),
     Submit(Box<Turn>, process::Fingerprint),
     Stop(Target),
 }
 
 pub(super) enum Input {
+    Steer(Steer),
     Frame(Value),
     Tick,
     Submit(Box<Turn>),
@@ -115,6 +123,15 @@ impl Runtime {
                 && let Ok(command) = rx.try_recv()
             {
                 match command {
+                    Control::Steer(steer) => {
+                        if self.foreground && !requests.pending() {
+                            return Ok(Input::Steer(steer));
+                        }
+                        events.emit(Signal::SteerReceipt {
+                            id: steer.id,
+                            read: false,
+                        });
+                    }
                     Control::Stop(target) => self.stop = Some(target),
                     Control::Submit(turn, stamp) => {
                         ensure!(
