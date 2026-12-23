@@ -1,28 +1,12 @@
-# initd · Group chat with Claude and Codex
-
-Bring Claude Code and Codex into one conversation about your project. Ask one to investigate, invite the other to check the answer, and follow up with either one beside your code.
-
-```text
-@Claude trace why the cart offers free shipping after a coupon.
-Then let @Codex check your explanation against the checkout tests.
-```
-
-Claude and Codex reply under their own names. Codex can wait for Claude’s answer and review it directly. For independent opinions, ask both to take a look in parallel.
-
-**Try it in the [development build](docs/manual/building.md#installers).** Connect both accounts in **Settings → Providers**, open a project and paste the example into regular chat. The 0.3.0 installers below predate coordinated mentions.
-
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/assets/group-dark.png">
-    <img src="website/assets/group-light.png" width="100%" alt="An initd checkout diff beside a chat where Claude explains a shipping bug and Codex checks the discounted total.">
-  </picture><br>
-  <sub>Concept preview. Claude and Codex are supported. Antigravity and Pi are illustrative guests.</sub>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/initd-dark.png">
+    <img src="docs/images/initd-light.png" width="100%" alt="initd — A (text)editor with a little more intelligence. The editor shows the code beside the agents’ conversation.">
+  </picture>
 </p>
 
-<p align="center">
-  <strong>Free and <a href="LICENSE">MIT licensed</a>. Zero initd telemetry. initd has no accounts or subscriptions.</strong><br>
-  AI is optional. Third-party AI subscriptions and usage fees are separate.
-</p>
+<p align="center"><strong>initd · A native text editor for Mac and Windows</strong><br>
+Edit files, preview Markdown and review Git changes across repositories.</p>
 
 <!-- downloads -->
 <p align="center">
@@ -35,41 +19,25 @@ Claude and Codex reply under their own names. Codex can wait for Claude’s answ
 </p>
 <!-- /downloads -->
 
-<p align="center">AI can make mistakes. Review commands and file changes, and keep backups of your work.</p>
+## Group chat with Claude and Codex
 
+Ask `@Claude` to make a change and `@Codex` to review it in the same conversation.
 
 <p align="center">
-  <a href="#feature-overview">Feature overview</a> ·
-  <a href="#claude-and-codex-in-the-same-chat">Try group chat</a> ·
-  <a href="docs/manual/getting-started.md">Get started</a> ·
-  <a href="docs/manual/building.md#installers">Build from source</a> ·
-  <a href="docs/manual/README.md">Explore the manual</a> ·
-  <a href="SECURITY.md">Security</a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="website/assets/group-dark.png">
+    <img src="website/assets/group-light.png" width="100%" alt="An initd checkout diff beside a chat where Claude explains a shipping bug and Codex checks the discounted total.">
+  </picture>
 </p>
 
-## Claude and Codex in the same chat
-
-| What you want | What to type |
-| --- | --- |
-| Ask one provider directly | `@Codex Which test covers discounted orders?` |
-| Have one check the other’s work | `@Codex propose a fix, then let @Claude review it for edge cases.` |
-| Get two independent answers | `@Claude check the API. @Codex check the UI independently.` |
-
-**Check what you share.** Open **Preview prompt** to see each participant’s initial message. Each gets a short excerpt of recent chat and can look up earlier messages in this session since the last `/clear`. Only the first provider receives new attachments. Both can work in the same folders.
-
-**Follow the review.** Each reply shows who wrote it. If one provider called the other through a CLI, expand the exchange to inspect the captured request and output. Choose **Ask Claude directly** or **Ask Codex directly** to continue in the chat.
-
-[How mentions and waiting work](docs/manual/workflows.md#group-chat) · [Set up your providers](docs/manual/getting-started.md#setting-up-a-provider)
-
-## Why was initd built?
-
-Tired of editors and IDEs that feel sluggish even on cutting-edge hardware? Ever watched an AI desktop app work on your code and wondered which files it was changing, or why?
-
-I wanted to see the whole project, from the frontend and API to the changes in each repository. I wanted to ask two models to compare plans before either one started writing code. And I wanted to do all that without having to be a command-line wizard.
-
-Sometimes I just want to fix a typo and get on with my day. That’s why I built initd.
+[Try coordinated mentions in the development build](docs/manual/building.md#installers) · [How group chat works](docs/manual/workflows.md#group-chat)
 
 ## Feature overview
+
+[Editing and Git](docs/manual/workspace.md) · [Chat and automations](docs/manual/chat.md) · [Get started](docs/manual/getting-started.md) · [Manual](docs/manual/README.md)
+
+<details>
+<summary>Explore all features</summary>
 
 ### Editing and Git
 
@@ -111,35 +79,31 @@ Sometimes I just want to fix a typo and get on with my day. That’s why I built
 | [Microsoft MarkItDown](docs/manual/chat.md#sending-and-reviewing) | Choose **Paperclip → Attach documents…**, then **MarkItDown** to convert Word, Excel, PowerPoint, PDF, CSV or HTML files to Markdown locally. |
 | [Usage](docs/manual/chat.md#usage) | Open the **chart on the left** to review token usage and estimated costs. |
 
-Try a weekday automation at 09:00 with the prompt “Review yesterday’s commits in the web and API repositories. Flag any changes that disagree.” The schedule keeps the prompt, model, macro and permissions you chose. Leave initd open. Busy or paused sessions and missed times are skipped.
+</details>
 
-FreeHand and SkillOpt adapt ideas from Microsoft. [See the credits and upstream projects](docs/manual/credits.md).
+<details>
+<summary>Why I built initd</summary>
 
-## Privacy first. Zero initd telemetry.
+I wanted to see the whole project, compare two models’ advice and review changes without leaving the editor. Sometimes I just want to fix a typo and get on with my day.
 
-initd collects no usage analytics. You can edit files offline without an account or an AI provider. Drafts, chat history and attachments are stored locally without encryption.
+</details>
 
-Optional initd update checks contact GitHub. Automatic checks are off by default. Local Git operations work offline. Remote Git operations, repository listings from hosting services, browsing and provider update checks use the network. initd also checks installed AI tools for sign-in status and available models. Those tools can contact their providers.
-
-When you use AI, your installed tools may send prompts, code and attachments to their providers. Mentioned participants receive recent messages and can search earlier chat text in the session. Review permissions and attachments before sending.
-
-[Data storage and removal](docs/manual/data.md)
-
-## Bring your own AI
-
-Use your existing supported Claude Code or Codex account, connect both, or use the native Rust editor on its own. Provider pricing and usage limits apply. initd adds no markup.
-
-## Roadmap
+<details>
+<summary>Roadmap</summary>
 
 - **More providers.** Bring Google Gemini and other models into the same workspace.
 - **Unified AI billing.** Offer optional paid access to all supported models through initd, with one bill and no separate provider subscriptions or API keys to manage. The editor would remain free and open source.
 - **Debugging tools.** Set breakpoints, inspect variables and step through code.
 - **Development guided by feedback.** Prioritize the problems you encounter in real projects.
 
-[Credits](docs/manual/credits.md)
+</details>
 
-## Early access · Feedback wanted
+## Privacy and pricing
 
-initd is still in development. This is an early-access build, and I’d love to hear how it works on your project. Where did the agents save you time? When did you have to step in?
+Free and [MIT licensed](LICENSE). No initd account or telemetry. The editor works offline. Chat history and attachments are stored locally without encryption.
 
-[Share feedback or report a bug](https://github.com/YlitaloJuha/initd/issues/new). For bugs, please include your operating system, initd version, what you expected and what happened. Remove private code and account details before posting. [Report security issues privately](SECURITY.md).
+AI is optional. Your providers may receive prompts, code, attachments and earlier chat messages. Their usage fees apply. [Privacy and storage](docs/manual/data.md) · [Security](SECURITY.md) · [Credits](docs/manual/credits.md)
+
+## Early access
+
+initd is still in development. I’d love to hear what works and what gets in your way. [Share feedback or report a bug](https://github.com/YlitaloJuha/initd/issues/new).
