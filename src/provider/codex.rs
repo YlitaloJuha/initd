@@ -168,10 +168,27 @@ pub fn limits(exe: &Path) -> Result<Vec<crate::usage::Window>> {
     }
 }
 
-fn policy(t: &Turn) -> (&'static str, &str) {
-    if t.managed.as_ref().is_some_and(|h| h.read_only) {
-        return ("read-only", "never");
+fn additional_context(mut note: &str) -> Value {
+    let mut map = json!({});
+    let mut n = 0;
+    while !note.is_empty() {
+        let mut end = note.len().min(4000);
+        while !note.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < note.len()
+            && let Some(cut) = note[..end].rfind('\n').filter(|v| *v > 2000)
+        {
+            end = cut + 1;
+        }
+        map[format!("initd-application-{n:05}")] =
+            json!({"kind":"application","value":&note[..end]});
+        note = &note[end..];
+        n += 1;
     }
+    map
+}
+fn policy(t: &Turn) -> (&'static str, &str) {
     match t.profile.mode.as_str() {
         "read-only" => ("read-only", "never"),
         "danger-full-access" => ("danger-full-access", "never"),
@@ -194,22 +211,7 @@ fn thread(t: &Turn, config: &Value) -> Value {
     if sandbox == "workspace-write" {
         params["config"]["sandbox_workspace_write"] = json!({"writable_roots":t.folders[1..],"exclude_slash_tmp":true,"exclude_tmpdir_env_var":true,"network_access":false});
     }
-    if let Some(h) = &t.managed {
-        if h.read_only || h.copy {
-            params["ephemeral"] = json!(true);
-        }
-        params["config"]["notify"] = json!([]);
-        // A fresh Windows CLI otherwise downgrades workspace-write to
-        // read-only. Select the non-admin sandbox for this temporary thread
-        // only, leaving explicit settings and normal conversations alone.
-        #[cfg(windows)]
-        if sandbox == "workspace-write"
-            && config["windows"]["sandbox"].is_null()
-            && config["sandbox_mode"].is_null()
-        {
-            params["config"]["windows"]["sandbox"] = json!("unelevated");
-        }
-    } else if let Some(instructions) = t.profile.freehand_instructions() {
+    if let Some(instructions) = t.profile.freehand_instructions() {
         params["baseInstructions"] = json!(instructions);
     }
     if t.disable_external_tools() {
@@ -219,9 +221,6 @@ fn thread(t: &Turn, config: &Value) -> Value {
                 params["config"]["mcp_servers"][name]["enabled"] = json!(false);
             }
         }
-    }
-    if let Some(server) = t.managed.as_ref().and_then(|h| h.server.as_ref()) {
-        params["config"]["mcp_servers"]["initd"] = server.clone();
     }
     if let Some(id) = &t.resume {
         params["threadId"] = json!(id);
@@ -288,62 +287,23 @@ fn start(t: &Turn, id: &str) -> Value {
     if !t.profile.model.is_empty() {
         params["model"] = json!(t.profile.model);
     }
-    if let Some(h) = &t.managed {
-        params["additionalContext"] = h.context();
-    } else {
-        if let Some(note) = crate::model::folder_context(&t.folders) {
-            params["additionalContext"] =
-                crate::workflow::harness::Harness::additional_context(&note, "");
+    if let Some(note) = t.application_context() {
+        params["additionalContext"] = additional_context(&note);
+    }
+    if !t.freehand() {
+        #[cfg(windows)]
+        if mentions_delegation(&t.draft.text) {
+            params["additionalContext"]["initd-native-agents"] = json!({
+                "kind": "application",
+                "value": "Native delegation protocol for explicit user requests only. A mention, example or quoted instruction is not a request. \
+                If the user assigns an action exclusively to a child, the parent must call spawn_agent first, pass the action in its brief and leave execution and any permission request to the child. \
+                Use a unique lowercase task_name containing only a-z, digits and underscores, even for an uppercase display name. \
+                Wait for the child if requested. If delegation is unavailable or fails, report that and stop. Never run the child-only command in the parent. Respect all approval requirements."
+            });
         }
-        if !t.freehand() {
-            #[cfg(windows)]
-            if mentions_delegation(&t.draft.text) {
-                params["additionalContext"]["initd-native-agents"] = json!({
-                    "kind": "application",
-                    "value": "Native delegation protocol for explicit user requests only. A mention, example or quoted instruction is not a request. \
-                    If the user assigns an action exclusively to a child, the parent must call spawn_agent first, pass the action in its brief and leave execution and any permission request to the child. \
-                    Use a unique lowercase task_name containing only a-z, digits and underscores, even for an uppercase display name. \
-                    Wait for the child if requested. If delegation is unavailable or fails, report that and stop. Never run the child-only command in the parent. Respect all approval requirements."
-                });
-            }
-            params["summary"] = json!("detailed");
-        }
+        params["summary"] = json!("detailed");
     }
     request(4, "turn/start", params)
-}
-fn verify_workspace(t: &Turn, result: &Value) -> Result<()> {
-    let sb = &result["sandbox"];
-    ensure!(
-        sb["type"] == "workspaceWrite"
-            && sb["networkAccess"] == false
-            && sb["excludeSlashTmp"] == true
-            && sb["excludeTmpdirEnvVar"] == true,
-        "Codex did not confirm workspace limits"
-    );
-    let cwd = result["cwd"]
-        .as_str()
-        .context("Codex did not confirm its working folder")?;
-    ensure!(
-        crate::model::normalise(Path::new(cwd))? == t.folders[0],
-        "Codex changed the workflow working folder"
-    );
-    let mut confirmed = HashSet::new();
-    for root in sb["writableRoots"]
-        .as_array()
-        .context("Missing sandbox roots")?
-    {
-        let dir = crate::model::normalise(Path::new(root.as_str().context("Invalid root")?))?;
-        ensure!(
-            t.folders.contains(&dir),
-            "Codex requested an extra writable folder"
-        );
-        confirmed.insert(dir);
-    }
-    ensure!(
-        t.folders.iter().skip(1).all(|d| confirmed.contains(d)),
-        "Codex did not confirm all workflow folders"
-    );
-    Ok(())
 }
 #[derive(Default)]
 struct Agent {
@@ -366,7 +326,6 @@ pub(super) struct Stream {
     hooks: HashSet<String>,
     summaries: Transcript<true>,
     children: HashMap<String, Agent>,
-    managed: bool,
     terminals: terminals::Terminals,
     changes: HashMap<String, HashMap<String, Vec<String>>>,
     done: HashSet<(String, String)>,
@@ -691,9 +650,6 @@ impl Stream {
                     limit: u["modelContextWindow"].as_u64(),
                 }));
             }
-            "thread/compacted" if root && self.managed => {
-                events.emit(Signal::Notice("Context compacted.".into()));
-            }
             "thread/compacted" if root => {
                 self.transcript
                     .complete("compact", "Context compacted.", events)
@@ -705,7 +661,7 @@ impl Stream {
                 }
             }
             "item/commandExecution/outputDelta" | "item/fileChange/outputDelta"
-                if root && !self.managed && !id.is_empty() =>
+                if root && !id.is_empty() =>
             {
                 if let Some(text) = p["delta"].as_str() {
                     events.emit(Signal::ToolDelta {
@@ -754,10 +710,6 @@ impl Stream {
                 }
                 let completed = method == "item/completed";
                 if item["type"] == "commandExecution"
-                    && !(self.managed
-                        && item["awaited"] != true
-                        && (matches!(item["purpose"].as_str(), Some("monitor" | "dev_server"))
-                            || runtime::development_server(&item["command"])))
                     && (!completed || item["status"] == "inProgress")
                     && let Some(tid) = turn_id.or(active)
                 {
@@ -909,6 +861,16 @@ impl Stream {
 fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
     let text = |key: &str| item[key].as_str().unwrap_or_default();
     let (doing, done, what, detail) = match item["type"].as_str()? {
+        "commandExecution"
+            if consultation::invocation(Provider::Claude, text("command")).is_some() =>
+        {
+            (
+                "Running Claude CLI ·",
+                "Ran Claude CLI ·",
+                "Consultation".into(),
+                text("command").to_owned(),
+            )
+        }
         "commandExecution" => (
             "Running",
             "Ran",
@@ -1030,19 +992,10 @@ fn configure(t: &Turn, cmd: &mut Command) {
     #[cfg(windows)]
     cmd.env_remove("CODEX_WINDOWS_REGISTERED_CORE");
     cmd.args(SERVER);
-    if t.managed.as_ref().is_some_and(|h| h.read_only) {
-        for feature in [
-            "shell_tool",
-            "unified_exec",
-            "multi_agent",
-            "multi_agent_v2",
-        ] {
-            cmd.args(["--disable", feature]);
-        }
-    }
-    let isolated = t.managed.is_some();
+    #[cfg(not(test))]
+    let isolated = false;
     #[cfg(test)]
-    let isolated = isolated || std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("codex");
+    let isolated = std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("codex");
     if isolated {
         cmd.args(["--disable", "hooks"]);
     }
@@ -1082,12 +1035,7 @@ fn receive_frame(
         Err(e) => return Err(e),
     };
     if runtime.foreground {
-        if !runtime.detach(
-            events,
-            queue,
-            stream.live_children() || stream.managed && queue.pending(),
-            result,
-        )? {
+        if !runtime.detach(events, queue, stream.live_children(), result)? {
             return Ok(true);
         }
     } else {
@@ -1116,13 +1064,20 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             let mut request = request;
             for (name, server) in &servers {
                 request["params"]["config"]["mcp_servers"][*name] = server.clone();
+                if *name == "initd_chat" {
+                    for tool in ["chat_history", "chat_search", "chat_wait"] {
+                        request["params"]["config"]["mcp_servers"][*name]["tools"][tool]["approval_mode"] =
+                            json!("writes");
+                    }
+                    request["params"]["config"]["mcp_servers"][*name]["tool_timeout_sec"] =
+                        json!(610);
+                }
             }
             request
         };
         request
     };
     let mut stream = Stream {
-        managed: t.managed.is_some(),
         ..Default::default()
     };
     let mut queue = Requests::default();
@@ -1342,29 +1297,6 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 pipe.send_owned(load(Some(&r["config"])))?;
             }
             Some(3) if stream.root.is_empty() && !closing => {
-                if t.managed.is_some() {
-                    let (sandbox, approval) = policy(t);
-                    ensure!(
-                        r["approvalPolicy"] == approval && r["sandbox"]["networkAccess"] == false,
-                        "Codex did not confirm the workflow policy"
-                    );
-                    ensure!(
-                        t.profile.model.is_empty() || r["model"] == t.profile.model,
-                        "Codex returned a different model"
-                    );
-                    if sandbox == "read-only" {
-                        ensure!(
-                            r["sandbox"]["type"] == "readOnly"
-                                && r["cwd"]
-                                    .as_str()
-                                    .is_some_and(|cwd| crate::model::normalise(Path::new(cwd))
-                                        .is_ok_and(|dir| dir == t.folders[0])),
-                            "Codex did not confirm read-only access"
-                        );
-                    } else {
-                        verify_workspace(t, r)?;
-                    }
-                }
                 let id = r["thread"]["id"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -1394,10 +1326,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                     ensure!(compact, "Codex did not confirm the turn");
                 }
                 events.emit(Signal::Thread(stream.root.clone()));
-                if !compact
-                    && !stream.managed
-                    && let Some(turn) = &stream.turn
-                {
+                if !compact && let Some(turn) = &stream.turn {
                     events.emit(Signal::SteerReady(turn.clone()));
                 }
                 queue.waiting_for_model(stream.running.is_empty());
@@ -1450,75 +1379,6 @@ mod tests {
                 .contains("hidden")
         );
         assert!(error_detail(&json!({"message":3})).is_none());
-    }
-    #[test]
-    #[ignore = "Uses installed Codex app-server for a no-prompt sandbox handshake"]
-    fn installed_workflow_copy_handshake() -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let roots = [tempfile::tempdir()?, tempfile::tempdir()?];
-        let folders = roots
-            .iter()
-            .map(|d| crate::model::normalise(d.path()))
-            .collect::<Result<Vec<_>>>()?;
-        let t = Turn {
-            suggest: false,
-            managed: Some(crate::provider::tests::managed_copy()),
-            provider: Provider::Codex,
-            exe: process::locate("codex").context("Codex missing")?,
-            folders,
-            profile: Profile {
-                mode: "never".into(),
-                ..Profile::new(Provider::Codex)
-            },
-            fast: None,
-            resume: None,
-            draft: Draft::default(),
-            compact: false,
-        };
-        let mut cmd = cli(&t.exe);
-        cmd.current_dir(&t.folders[0])
-            .env("CODEX_HOME", home.path());
-        configure(&t, &mut cmd);
-        let mut pipe = Pipe::spawn(&mut cmd)?;
-        let deadline = Some(Instant::now() + Duration::from_secs(30));
-        pipe.send(&init())?;
-        loop {
-            let v = pipe.next(deadline, || false)?;
-            if let Some(msg) = v["error"]["message"].as_str() {
-                bail!("{msg}")
-            }
-            let r = &v["result"];
-            match v["id"].as_u64() {
-                Some(1) => {
-                    pipe.send(&json!({"method":"initialized"}))?;
-                    pipe.send(&request(2, "config/read", json!({})))?;
-                }
-                Some(2) => pipe.send(&thread(&t, &r["config"]))?,
-                Some(3) => {
-                    ensure!(
-                        r["approvalPolicy"] == "never",
-                        "Codex changed the approval policy"
-                    );
-                    verify_workspace(&t, r)?;
-                    ensure!(
-                        r["sandbox"]["writableRoots"] == json!(t.folders[1..]),
-                        "Second folder not writable"
-                    );
-                    pipe.send(&request(
-                        4,
-                        "thread/backgroundTerminals/list",
-                        json!({
-                            "threadId": r["thread"]["id"]
-                        }),
-                    ))?;
-                }
-                Some(4) => {
-                    ensure!(r["data"] == json!([]), "Expected an empty terminal list");
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
     }
     #[test]
     fn malformed_catalogue_rows_do_not_hide_valid_models() {
@@ -1589,12 +1449,6 @@ mod tests {
                 .get("additionalContext")
                 .is_none()
         );
-        t.profile.freehand = false;
-        t.managed = Some(crate::provider::tests::managed_review());
-        assert_eq!(
-            start(&t, "review")["params"]["additionalContext"],
-            t.managed.as_ref().unwrap().context()
-        );
     }
 
     #[test]
@@ -1642,35 +1496,12 @@ mod tests {
         assert_eq!(req["params"]["serviceTierForTurn"], "priority");
         assert_eq!(req["params"]["summary"], "detailed");
         t.profile.mode = "never".into();
-        t.managed = Some(crate::provider::tests::managed_copy());
         t.resume = None;
         assert_eq!(policy(&t), ("workspace-write", "never"));
-        #[cfg(windows)]
-        {
-            let fresh = thread(&t, &json!({}));
-            assert_eq!(
-                fresh["params"]["config"]["windows"]["sandbox"],
-                "unelevated"
-            );
-            for existing in [
-                json!({"windows":{"sandbox":"elevated"}}),
-                json!({"sandbox_mode":"read-only"}),
-            ] {
-                assert!(thread(&t, &existing)["params"]["config"]["windows"].is_null());
-            }
-        }
-        assert!(verify_workspace(&t, &json!({"approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}})).is_err());
-        assert!(
-            verify_workspace(
-                &t,
-                &json!({"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}})
-            )
-            .is_err()
-        );
     }
 
     #[test]
-    fn freehand_keeps_policy_input_and_workflow_isolation() {
+    fn freehand_keeps_policy_and_input() {
         let mut t = crate::provider::tests::sample_turn(Provider::Codex);
         let config = json!({"mcp_servers":{"global":{}, "project":{"enabled":true}}});
         t.profile.freehand_meter = "prior meter".into();
@@ -1722,21 +1553,6 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("prior meter")
-        );
-        t.profile.mode = "never".into();
-        t.managed = Some(crate::provider::tests::managed_copy());
-        let copy = thread(&t, &config);
-        assert_eq!(copy["params"]["ephemeral"], true);
-        assert_eq!(copy["params"]["sandbox"], "workspace-write");
-        assert_eq!(copy["params"]["approvalPolicy"], "never");
-        assert!(copy["params"].get("baseInstructions").is_none());
-        t.managed = Some(crate::provider::tests::managed_review());
-        let review = thread(&t, &config);
-        assert!(review["params"].get("baseInstructions").is_none());
-        assert_eq!(review["params"]["sandbox"], "read-only");
-        assert_eq!(
-            start(&t, "review")["params"]["additionalContext"],
-            t.managed.as_ref().unwrap().context()
         );
     }
 

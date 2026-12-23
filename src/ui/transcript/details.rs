@@ -32,12 +32,7 @@ pub(super) fn summary(ui: &mut Ui, text: &str, action: &mut Option<Action>) {
                 .inner_margin(8)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ScrollArea::vertical()
-                        .id_salt("summary text")
-                        .max_height(240.)
-                        .show(ui, |ui| {
-                            markdown::answer(ui, text, action, false, true);
-                        });
+                    markdown::answer(ui, text, action, false, true);
                 });
         });
     }
@@ -71,6 +66,20 @@ pub(super) fn saved(ui: &mut Ui, mark: Mark, name: &str, detail: &model::StepDet
     if !open {
         return;
     }
+    with_output(ui, detail, dir, |ui, text| {
+        result(ui, &detail.input, text, mark == Mark::Failed, false)
+    });
+    if detail.secs.is_none() {
+        ui.label(label("Stopped before the result arrived."));
+    }
+}
+
+pub(super) fn with_output(
+    ui: &mut Ui,
+    detail: &model::StepDetail,
+    dir: &Path,
+    show: impl FnOnce(&mut Ui, &str),
+) {
     let loaded = detail.output_file.as_deref().map(|key| {
         ui.memory_mut(|m| {
             m.caches
@@ -92,10 +101,7 @@ pub(super) fn saved(ui: &mut Ui, mark: Mark, name: &str, detail: &model::StepDet
         }
         None => &detail.output,
     };
-    result(ui, &detail.input, text, mark == Mark::Failed, false);
-    if detail.secs.is_none() {
-        ui.label(label("Stopped before the result arrived."));
-    }
+    show(ui, text);
 }
 
 // Bound the amount of text laid out at once, even for one huge line. Adjacent
@@ -159,32 +165,28 @@ pub(super) fn result(ui: &mut Ui, input: &str, output: &str, failed: bool, runni
                     }
                 });
             }
-            ScrollArea::vertical()
-                .id_salt(("result", page))
-                .min_scrolled_height(190.)
-                .max_height(190.)
-                .show(ui, |ui| {
-                    let mono = |text: &str, ink| RichText::new(text).monospace().color(ink);
-                    if !inline && !input.is_empty() {
-                        ui.add(
-                            egui::Label::new(mono(input, colors().fg))
-                                .wrap()
-                                .selectable(true),
-                        );
-                    }
-                    if !output.is_empty() {
-                        let ink = if failed {
-                            colors().warn
-                        } else {
-                            colors().muted
-                        };
-                        let text = &output
-                            [boundary(output, page * PAGE)..boundary(output, (page + 1) * PAGE)];
-                        ui.add(egui::Label::new(mono(text, ink)).wrap().selectable(true));
-                    } else if !running {
-                        ui.label(label("No output."));
-                    }
-                });
+            ui.push_id(("result", page), |ui| {
+                let mono = |text: &str, ink| RichText::new(text).monospace().color(ink);
+                if !inline && !input.is_empty() {
+                    ui.add(
+                        egui::Label::new(mono(input, colors().fg))
+                            .wrap()
+                            .selectable(true),
+                    );
+                }
+                if !output.is_empty() {
+                    let ink = if failed {
+                        colors().warn
+                    } else {
+                        colors().muted
+                    };
+                    let text =
+                        &output[boundary(output, page * PAGE)..boundary(output, (page + 1) * PAGE)];
+                    ui.add(egui::Label::new(mono(text, ink)).wrap().selectable(true));
+                } else if !running {
+                    ui.label(label("No output."));
+                }
+            });
         });
 }
 

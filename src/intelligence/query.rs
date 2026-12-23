@@ -24,6 +24,7 @@ impl Mode {
 }
 
 pub(crate) struct Hit {
+    pub folder: usize,
     pub path: PathBuf,
     pub location: String,
     pub line: usize,
@@ -82,7 +83,11 @@ impl Results {
 const LIMIT: usize = 160;
 
 impl Index {
-    fn locations(&self, name: &str) -> impl Iterator<Item = (&Source, &Item)> {
+    fn locations(
+        &self,
+        name: &str,
+        folder: Option<usize>,
+    ) -> impl Iterator<Item = (&Source, &Item)> {
         self.by_name
             .get(name)
             .into_iter()
@@ -91,10 +96,11 @@ impl Index {
                 let f = &self.files[file];
                 (f, &f.parsed.items[n])
             })
+            .filter(move |(src, _)| folder.is_none_or(|n| n == src.folder))
     }
 
-    fn ambiguous(&self, name: &str) -> bool {
-        self.locations(name)
+    fn ambiguous(&self, name: &str, folder: Option<usize>) -> bool {
+        self.locations(name, folder)
             .filter(|(_, i)| matches!(i.role, Role::Definition(_)))
             .nth(1)
             .is_some()
@@ -125,6 +131,7 @@ impl Index {
             Role::Call => format!("{owner}  →  {}", item.name),
         };
         Hit {
+            folder: file.folder,
             path: file.path.clone(),
             location,
             line: item.line,
@@ -141,6 +148,17 @@ impl Index {
         name: &str,
         file: Option<&Path>,
         changes: Option<&crate::workspace::LineChanges>,
+    ) -> Results {
+        self.query_in(mode, name, file, changes, None)
+    }
+
+    pub fn query_in(
+        &self,
+        mode: Mode,
+        name: &str,
+        file: Option<&Path>,
+        changes: Option<&crate::workspace::LineChanges>,
+        folder: Option<usize>,
     ) -> Results {
         let mut out = Results {
             partial: self.partial != 0 || self.limited,
@@ -171,6 +189,9 @@ impl Index {
             let needle = name.to_lowercase();
             let mut matches = Vec::new();
             for (file, src) in self.files.iter().enumerate() {
+                if folder.is_some_and(|n| n != src.folder) {
+                    continue;
+                }
                 for (i, item) in src.parsed.items.iter().enumerate() {
                     if !matches!(item.role, Role::Definition(_)) {
                         continue;
@@ -188,7 +209,7 @@ impl Index {
                 let src = &self.files[f];
                 out.hits.push(self.hit(src, &src.parsed.items[i], false));
             }
-            out.ambiguous = self.ambiguous(name);
+            out.ambiguous = self.ambiguous(name, folder);
             return out;
         } else if valid_name(name) {
             seeds.insert(name);
@@ -203,16 +224,16 @@ impl Index {
                 seeds.clone()
             };
             for target in names {
-                out.ambiguous |= self.ambiguous(target);
+                out.ambiguous |= self.ambiguous(target, folder);
                 // A type, constant or module can affect code without ever
                 // being called. Follow its uses, then the enclosing callers.
                 let uses = mode == Mode::References
                     || (mode == Mode::Impact
                         && !indirect
-                        && self.locations(target).any(
+                        && self.locations(target, folder).any(
                             |(_, item)| matches!(item.role, Role::Definition(k) if k != "function"),
                         ));
-                for (src, item) in self.locations(target) {
+                for (src, item) in self.locations(target, folder) {
                     if matches!(item.role, Role::Definition(_))
                         || (item.role != Role::Call && !uses)
                     {
@@ -232,7 +253,7 @@ impl Index {
                         && let Some(owner) = item.owner.as_deref()
                         && !seeds.contains(owner)
                     {
-                        if self.ambiguous(owner) {
+                        if self.ambiguous(owner, folder) {
                             out.ambiguous = true;
                         } else {
                             next.insert(owner);

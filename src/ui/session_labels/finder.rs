@@ -105,12 +105,9 @@ impl Finder {
     }
 
     fn contents(&mut self, ui: &mut Ui, ctx: &Context) {
+        section(ui, "Repository host");
         let mut host = self.account.host;
-        ui.horizontal_wrapped(|ui| {
-            for (provider, label) in Host::CHOICES {
-                ui.selectable_value(&mut host, provider, label);
-            }
-        });
+        chrome::segments(ui, &mut host, &Host::CHOICES);
         if host != self.account.host {
             *self = Self::default();
             self.account.host = host;
@@ -247,18 +244,12 @@ impl Editor {
                 return;
             }
         }
-        if finder.pending.is_some() {
-            ui.spinner();
-            ui.label("Waiting for repositories or Git clone…");
-            return;
-        }
-        if ui.button("← Back to session").clicked() {
-            self.finder = None;
-            ctx.request_repaint();
-            return;
-        }
+        // A request leaves the form and current scroll offset in place.
+        // Navigation and account changes stay disabled until it completes.
         ScrollArea::vertical()
             .id_salt("repository discovery")
-            .show(ui, |ui| finder.contents(ui, ctx));
+            .show(ui, |ui| {
+                ui.add_enabled_ui(finder.pending.is_none(), |ui| finder.contents(ui, ctx));
+            });
     }
 }

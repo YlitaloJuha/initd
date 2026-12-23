@@ -163,17 +163,25 @@ fn individual_stop_button_targets_the_selected_agent_from_another_session() -> R
         let size = [790, 570];
         render(&mut app, &ctx, size, 0.);
         let out = render(&mut app, &ctx, size, 0.2);
+        let count = label_pos(&out, "2 active");
+        let toggle = count + egui::vec2(34., 0.);
+        let folded = click(&mut app, &ctx, size, toggle);
+        assert!(!folded.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Review the discount rules")));
+        assert_eq!(app.desk.active, 1);
+        let out = click(&mut app, &ctx, size, toggle);
         let selected = label_pos(&out, "Review the discount rules");
         let other = label_pos(&out, "Check the cart totals");
         let stop = out
             .shapes
             .iter()
             .find_map(|s| {
-                if let egui::Shape::Text(t) = &s.shape
-                    && t.galley.text() == "Stop"
-                    && (selected.y..other.y).contains(&t.pos.y)
+                if let egui::Shape::Circle(circle) = &s.shape
+                    && circle.radius == 6.5
+                    && (circle.center.y - selected.y).abs() < 5.
+                    && circle.center.y < other.y
+                    && circle.center.x > selected.x
                 {
-                    return Some(t.pos + t.galley.size() * 0.5);
+                    return Some(circle.center);
                 }
                 None
             })
@@ -211,8 +219,13 @@ fn simultaneous_background_providers_only_stop_the_selected_session() -> Result<
     app.sidebar = true;
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.2);
-    label_pos(&out, "Stop Codex");
-    click(&mut app, &ctx, size, label_pos(&out, "Stop Claude"));
+    label_pos(&out, "Stop all Codex work in this session");
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Stop all Claude work in this session"),
+    );
     until(&mut app, &ctx, |a| !a.provider_busy(Provider::Claude));
     assert!(app.provider_busy(Provider::Codex));
     assert_eq!(app.desk.session().background, [false, true]);
@@ -375,6 +388,47 @@ fn recovery_probe_failed_before_launch() -> Result<()> {
         "History still contains the input = {}",
         s.history.iter().any(|e| e.body == "Draft a review")
     );
+    Ok(())
+}
+
+#[test]
+fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let (dir, mut app, ctx) = app()?;
+        app.setup.info = f.providers.clone();
+        app.desk.session_mut().folders = vec![f.root.clone()];
+        send(&mut app, &ctx, p, "steer-read")?;
+        app.desk.session_mut().draft.text = "Use dry run".into();
+        app.submit(&ctx, true)?;
+        until(&mut app, &ctx, |a| {
+            a.jobs
+                .get(&0)
+                .is_some_and(|j| j.steer_input(a.desk.session(), Some(0)).is_ok())
+        });
+        ctx.enable_accesskit();
+        let size = [1100, 720];
+        render(&mut app, &ctx, size, 0.);
+        let out = render(&mut app, &ctx, size, 0.1);
+        let at = label_pos(&out, "Steer now");
+        app.desk.session_mut().draft.text = "Next draft".into();
+        click(&mut app, &ctx, size, at);
+        assert!(app.desk.session().queue.is_empty());
+        assert_eq!(app.desk.session().draft.text, "Next draft");
+        until(&mut app, &ctx, idle);
+        drop(app);
+        let (_, desk) = Store::open(dir.path().join("store"))?;
+        let s = desk.session();
+        assert!(s.steering.is_none() && s.queue.is_empty() && !s.paused);
+        assert_eq!(s.draft.text, "Next draft");
+        assert_eq!(
+            s.history
+                .iter()
+                .filter(|e| e.input && e.body == "Use dry run")
+                .count(),
+            1
+        );
+    }
     Ok(())
 }
 

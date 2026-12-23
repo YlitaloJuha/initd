@@ -179,7 +179,13 @@ def check_folders(note, extras):
 def claude():
     freehand = "--system-prompt" in sys.argv
     extras = [v for k, v in zip(sys.argv, sys.argv[1:]) if k == "--add-dir"]
-    assert sys.argv.count("--append-system-prompt") == int(bool(extras) and not freehand)
+    appended = sys.argv.count("--append-system-prompt")
+    if appended and not extras:
+        assert not freehand and appended == 1
+        note = sys.argv[sys.argv.index("--append-system-prompt") + 1]
+        assert "Use the built-in Browser first" in note and "Codex CLI consultation" in note
+    else:
+        assert appended == int(bool(extras) and not freehand)
     if extras:
         flag = "--system-prompt" if freehand else "--append-system-prompt"
         check_folders(sys.argv[sys.argv.index(flag) + 1], extras)
@@ -628,8 +634,10 @@ def codex():
                 note = message["params"]["additionalContext"]["initd-application-00000"]
                 assert note["kind"] == "application"
                 check_folders(note["value"], policy["writableRoots"])
-            else:
-                assert "additionalContext" not in message["params"]
+            elif "additionalContext" in message["params"]:
+                note = message["params"]["additionalContext"]["initd-application-00000"]
+                assert note["kind"] == "application"
+                assert "Use the built-in Browser first" in note["value"] or "Only perform read-only actions" in note["value"]
         parts = message["params"]["input"]
         if len(parts) == 2:
             assert parts[0]["type"] == "localImage" and Path(parts[0]["path"]).exists()

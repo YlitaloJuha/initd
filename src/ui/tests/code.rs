@@ -165,6 +165,26 @@ fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
 }
 
 #[test]
+fn composer_index_button_opens_controls_without_starting_an_index() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.desk.session_mut().folders = vec![model::normalise(dir.path())?];
+    app.desk.session_mut().draft.text = "Keep this draft".into();
+    let size = [790, 570];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let clip = button_pos(&out, "Attach files and commands");
+    let index = button_pos(&out, "Code index · Indexing off");
+    assert!(index.x >= clip.x + 30. && (index.y - clip.y).abs() < 1.);
+    click(&mut app, &ctx, size, index);
+    let out = render(&mut app, &ctx, size, 0.6);
+    label_pos(&out, "Index this session");
+    assert!(app.explorer[&0].code.service.is_none());
+    assert_eq!(app.desk.session().draft.text, "Keep this draft");
+    Ok(())
+}
+
+#[test]
 fn code_palette_search_works_at_minimum_window_size() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
@@ -181,10 +201,62 @@ fn code_palette_search_works_at_minimum_window_size() -> Result<()> {
     let out = render(&mut app, &ctx, size, 0.4);
     let at = label_pos(
         &out,
-        "Code intelligence · Definitions, references, callers and impact",
+        "Code index · Code intelligence, definitions, references, callers and impact",
     );
     click(&mut app, &ctx, size, at);
     assert!(app.dialog == Dialog::Code && app.explorer[&0].code.service.is_none());
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn code_sharing_switch_works_in_search_and_activity() -> Result<()> {
+    for scheme in [crate::store::Scheme::Light, crate::store::Scheme::Dark] {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?;
+        let size = [790, 570];
+        app.desk.appearance.scheme = scheme;
+        app.desk.session_mut().folders = vec![root.clone()];
+        app.explorer.get_mut(&0).unwrap().code.service = Some(crate::intelligence::Service::start(
+            vec![root],
+            ctx.clone(),
+        )?);
+        app.explore_code(Mode::Definitions, String::new());
+        let search = ready(&mut app, &ctx);
+        let shared = |app: &App| {
+            app.explorer[&0]
+                .code
+                .service
+                .as_ref()
+                .unwrap()
+                .sharing
+                .is_some()
+        };
+        let name = "Share with Claude and Codex";
+        let label = label_pos(&search, name);
+        let rail = search
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.size() == egui::vec2(30., 18.)
+                        && (r.rect.center().y - label.y).abs() < 1.
+                        && s.clip_rect.contains_rect(r.rect) =>
+                {
+                    Some(r.rect.center())
+                }
+                _ => None,
+            })
+            .context("missing index sharing switch")?;
+        assert!(rail.x > label.x + 200.);
+        assert!(!shared(&app));
+        let out = click(&mut app, &ctx, size, rail);
+        assert!(shared(&app));
+        let activity = click(&mut app, &ctx, size, label_pos(&out, "Index activity"));
+        label_pos(&activity, "Back to search");
+        click(&mut app, &ctx, size, label_pos(&activity, name));
+        assert!(!shared(&app));
+    }
     Ok(())
 }
 
@@ -301,5 +373,81 @@ fn lifetime_code_usage_is_reachable_without_a_live_index_and_survives_reopen() -
     label_pos(&out, "Agent calls");
     let out = click(&mut app, &ctx, size, label_pos(&out, "7 days"));
     label_pos(&out, "Daily lookups");
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn index_setup_requires_explicit_sharing_on_each_open() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    app.desk.session_mut().folders = vec![model::normalise(dir.path())?];
+    let size = [790, 570];
+    let name = "Share with Claude and Codex";
+    for attempt in 0..2 {
+        app.explore_code(Mode::Definitions, String::new());
+        let t = ctx.input(|i| i.time);
+        render(&mut app, &ctx, size, t + 0.1);
+        let out = render(&mut app, &ctx, size, t + 0.2);
+        label_pos(&out, "Index this session");
+        let switch = label_pos(&out, name);
+        let usage = label_pos(&out, "Lifetime usage");
+        let out = click(&mut app, &ctx, size, switch);
+        assert_eq!(switch, label_pos(&out, name));
+        assert_eq!(usage, label_pos(&out, "Lifetime usage"));
+        let confirm = label_pos(&out, "Index and share");
+        assert!(app.explorer[&0].code.service.is_none());
+        if attempt == 0 {
+            app.dialog = Dialog::None;
+        } else {
+            click(&mut app, &ctx, size, confirm);
+            ready(&mut app, &ctx);
+            assert!(
+                app.explorer[&0]
+                    .code
+                    .service
+                    .as_ref()
+                    .unwrap()
+                    .sharing
+                    .is_some()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn folder_filter_works_before_the_limit_on_both_layouts() -> Result<()> {
+    for size in [[1230, 850], [790, 570]] {
+        let (dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let base = model::normalise(dir.path())?;
+        let roots = vec![base.join("one/src"), base.join("two/src")];
+        for (i, root) in roots.iter().enumerate() {
+            std::fs::create_dir_all(root)?;
+            let n = if i == 0 { 180 } else { 1 };
+            let text = (0..n)
+                .map(|k| format!("fn save_{k}() {{}}\n"))
+                .collect::<String>();
+            std::fs::write(root.join("file.rs"), text)?;
+        }
+        app.desk.session_mut().folders = roots.clone();
+        app.explorer.get_mut(&0).unwrap().code.service =
+            Some(crate::intelligence::Service::start(roots, ctx.clone())?);
+        app.explore_code(Mode::Definitions, String::new());
+        ready(&mut app, &ctx);
+        render(&mut app, &ctx, size, 1.);
+        let mut out = render(&mut app, &ctx, size, 1.1);
+        if size[0] < 900 {
+            out = click(&mut app, &ctx, size, label_pos(&out, "All folders (2)"));
+        }
+        let name = PathBuf::from("two").join("src");
+        let at = button_pos(&out, &name.display().to_string());
+        click(&mut app, &ctx, size, at);
+        let out = render(&mut app, &ctx, size, 2.);
+        label_pos(&out, "file.rs:1");
+        click(&mut app, &ctx, size, label_pos(&out, "Add to chat"));
+        let draft = &app.desk.session().draft.text;
+        assert!(draft.contains("2/file.rs:1") && !draft.contains("1/file.rs:"));
+    }
     Ok(())
 }

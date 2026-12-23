@@ -115,8 +115,9 @@ impl Tracker {
 // Both hooks use BEL as the OSC terminator. Process each boundary separately
 // even if a single PTY read contains several complete commands.
 pub(super) fn feed(parser: &mut vt100::Parser<Replies>, bytes: &[u8]) {
+    parser.callbacks_mut().generation += 1;
     for chunk in bytes.split_inclusive(|&b| b == 7) {
-        parser.callbacks_mut().1.extend(chunk);
+        parser.callbacks_mut().tracker.extend(chunk);
         parser.process(chunk);
     }
 }
@@ -152,20 +153,20 @@ mod tests {
     use super::*;
     fn parser() -> vt100::Parser<Replies> {
         let (tx, _) = mpsc::sync_channel(4);
-        vt100::Parser::new_with_callbacks(24, 80, 0, Replies(tx, Tracker::new()))
+        vt100::Parser::new_with_callbacks(24, 80, 0, Replies::new(tx))
     }
 
     #[test]
     fn only_a_failed_command_from_this_shell_is_offered() {
         let mut p = parser();
-        let marker = format!("\x1b]1337;initd;{}", p.callbacks().1.tag);
+        let marker = format!("\x1b]1337;initd;{}", p.callbacks().tracker.tag);
         let bytes = format!(
             "previous\r\n{marker};begin;echo %25%3B false\x07\x1b[31mvirhe ä\x1b[0m\r\n{marker};end;2\x07next prompt"
         );
         for byte in bytes.as_bytes() {
             feed(&mut p, &[*byte]);
         }
-        let failure = p.callbacks().1.failure.as_ref().unwrap();
+        let failure = p.callbacks().tracker.failure.as_ref().unwrap();
         assert_eq!(
             failure.report,
             "Terminal · Exit 2\n    $ echo %; false\n    virhe ä"
@@ -177,24 +178,24 @@ mod tests {
             format!("{marker};begin;\x07secret\r\n{marker};end;1\x07"),
         ] {
             feed(&mut p, event.as_bytes());
-            assert!(p.callbacks().1.failure.is_none());
+            assert!(p.callbacks().tracker.failure.is_none());
         }
     }
 
     #[test]
     fn long_output_is_bounded_and_marked() {
         let mut p = parser();
-        let marker = format!("\x1b]1337;initd;{}", p.callbacks().1.tag);
+        let marker = format!("\x1b]1337;initd;{}", p.callbacks().tracker.tag);
         feed(&mut p, format!("{marker};begin;build\x07").as_bytes());
         for _ in 0..10 {
             feed(&mut p, &[b'x'; 8192]);
         }
-        assert!(p.callbacks().1.current.as_ref().unwrap().bytes.len() <= LIMIT);
+        assert!(p.callbacks().tracker.current.as_ref().unwrap().bytes.len() <= LIMIT);
         feed(
             &mut p,
             format!("last line\r\n{marker};end;10\x07").as_bytes(),
         );
-        let report = &p.callbacks().1.failure.as_ref().unwrap().report;
+        let report = &p.callbacks().tracker.failure.as_ref().unwrap().report;
         assert!(report.contains("last part") && report.ends_with("last line"));
         assert!(report.len() <= MAX_CHARS + 250);
     }
@@ -217,7 +218,7 @@ mod tests {
         cmd.env("HOME", home.path());
         cmd.env("ZDOTDIR", home.path());
         cmd.cwd(home.path());
-        let _dir = configure(&mut cmd, &p.callbacks().1.tag)?.unwrap();
+        let _dir = configure(&mut cmd, &p.callbacks().tracker.tag)?.unwrap();
         let pair = portable_pty::native_pty_system().openpty(PtySize {
             rows: 24,
             cols: 80,
@@ -239,7 +240,7 @@ mod tests {
         let result = (|| -> Result<()> {
             let mut sent = false;
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
-            while p.callbacks().1.failure.is_none() {
+            while p.callbacks().tracker.failure.is_none() {
                 let chunk = rx
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                     .with_context(|| format!("No result from zsh: {}", p.screen().contents()))?;
@@ -255,7 +256,7 @@ mod tests {
         let _ = child.wait();
         result?;
         assert_eq!(
-            p.callbacks().1.failure.as_ref().unwrap().report,
+            p.callbacks().tracker.failure.as_ref().unwrap().report,
             "Terminal · Exit 17\n    $ echo $INITD_TEST; (exit 17)\n    profile-loaded"
         );
         Ok(())

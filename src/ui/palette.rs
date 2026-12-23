@@ -9,8 +9,39 @@ enum Target {
     Panel(Tab),
     Stack(stacks::Kind),
     Window(Dialog),
+    ProviderUpdates,
     New,
     Prompt,
+}
+
+impl Target {
+    fn presentation(&self) -> (Icon, Option<&'static str>) {
+        match self {
+            Self::Prompt => (Icon::Chat, Some("L")),
+            Self::New => (Icon::Add, Some("N")),
+            Self::Panel(Tab::Files) => (Icon::Folder, Some("1")),
+            Self::Panel(Tab::Changes) => (Icon::Branch, Some("2")),
+            Self::Panel(Tab::Sessions) => (Icon::Sessions, Some("3")),
+            Self::Panel(Tab::Agents) | Self::Stack(stacks::Kind::Agents) => (Icon::Sparkle, None),
+            Self::Stack(stacks::Kind::Files) => (Icon::Media, None),
+            Self::Window(Dialog::Code) => (Icon::CodeIndex, None),
+            Self::Window(Dialog::Stats) => (Icon::Chart, Some("U")),
+            Self::Window(Dialog::Schedule) => (Icon::Automation, None),
+            Self::ProviderUpdates => (Icon::Refresh, None),
+            Self::Window(Dialog::Setup) => (Icon::Package, None),
+            Self::Window(Dialog::Help | Dialog::About) => (Icon::Info, None),
+            Self::Window(_) => (Icon::Settings, None),
+            Self::File(_) => (Icon::File, None),
+            Self::Session(_) => (Icon::Sessions, None),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Side(kind) => match kind {
+                dock::Launch::New => (Icon::Add, Some("T")),
+                dock::Launch::Browser => (Icon::Globe, Some("6")),
+                dock::Launch::Terminal => (Icon::Terminal, Some("5")),
+                dock::Launch::Notes => (Icon::Notes, Some("7")),
+            },
+        }
+    }
 }
 
 #[derive(Default)]
@@ -57,11 +88,11 @@ impl App {
                 Target::Window(Dialog::Stats),
             ),
             (
-                "Code intelligence · Definitions, references, callers and impact",
+                "Code index · Code intelligence, definitions, references, callers and impact",
                 Target::Window(Dialog::Code),
             ),
             ("Automations", Target::Window(Dialog::Schedule)),
-            ("Provider updates", Target::Window(Dialog::Updates)),
+            ("Provider updates", Target::ProviderUpdates),
             ("Providers", Target::Window(Dialog::Setup)),
             (
                 "Settings · Learning, SkillOpt and Sleep",
@@ -82,8 +113,6 @@ impl App {
             ("Open browser", Target::Side(dock::Launch::Browser)),
             #[cfg(any(windows, target_os = "macos"))]
             ("Open terminal", Target::Side(dock::Launch::Terminal)),
-            #[cfg(any(windows, target_os = "macos"))]
-            ("Start side chat", Target::Side(dock::Launch::Chat)),
             #[cfg(any(windows, target_os = "macos"))]
             ("Open notes", Target::Side(dock::Launch::Notes)),
         ] {
@@ -121,6 +150,20 @@ impl App {
         results
     }
     pub(super) fn palette(&mut self, ui: &mut Ui, ctx: &Context) {
+        Frame::new()
+            .inner_margin(egui::Margin {
+                left: 8,
+                right: 8,
+                top: 0,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.palette_contents(ui, ctx);
+            });
+    }
+
+    fn palette_contents(&mut self, ui: &mut Ui, ctx: &Context) {
         // Bridge the scroll area's drag target so Tab moves between actual controls.
         let query = ui.make_persistent_id("palette query");
         let mut focus_first = false;
@@ -138,14 +181,33 @@ impl App {
                 }
             });
         }
-        let edit = ui.add(
-            TextEdit::singleline(&mut self.palette.query)
-                .id(query)
-                .desired_width(f32::INFINITY)
-                .hint_text("Files, sessions and actions"),
+        let c = colors();
+        let field = Frame::new()
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (_, r) = ui.allocate_space(egui::vec2(17., 18.));
+                    Icon::Search.draw(ui.painter(), r.center(), 15., c.muted);
+                    ui.add(
+                        TextEdit::singleline(&mut self.palette.query)
+                            .id(query)
+                            .frame(false)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Search files, sessions and actions"),
+                    )
+                })
+                .inner
+            });
+        let edit = field.inner;
+        ui.painter().hline(
+            field.response.rect.x_range(),
+            field.response.rect.bottom(),
+            Stroke::new(1_f32, c.edge),
         );
+        ui.add_space(2.);
         art::field_name(&edit, "Search files, sessions and actions");
-        if self.palette.focus || edit.changed() {
+        let reset = self.palette.focus || edit.changed();
+        if reset {
             edit.request_focus();
             self.palette.focus = false;
             self.palette.select = 0;
@@ -170,25 +232,43 @@ impl App {
             p.select = (p.select + p.matches.len() - 1) % p.matches.len();
         }
         let mut chosen = enter.then_some(p.select);
-        ScrollArea::vertical().max_height(310.).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.;
-            for (i, (caption, _)) in p.matches.iter().enumerate() {
-                let item = ui.selectable_label(p.select == i, caption);
-                if i == 0 {
-                    p.first_result = Some(item.id);
-                    if focus_first {
-                        item.request_focus();
+        // Fit whole rows, including at the smallest window and largest UI scale.
+        let stride = chrome::MENU_ROW_HEIGHT + 1.;
+        let rows = ((ctx.content_rect().height() - 145.) / stride)
+            .floor()
+            .clamp(1., 9.);
+        let height = rows * stride - 1.;
+        let mut results = ScrollArea::vertical();
+        if reset {
+            results = results.vertical_scroll_offset(0.);
+        }
+        results
+            .min_scrolled_height(height)
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.;
+                for (i, (caption, target)) in p.matches.iter().enumerate() {
+                    let (icon, key) = target.presentation();
+                    let item = chrome::menu_row(ui, icon, caption, key, p.select == i);
+                    if item.gained_focus() {
+                        p.select = i;
+                    }
+                    if i == 0 {
+                        p.first_result = Some(item.id);
+                        if focus_first {
+                            item.request_focus();
+                            item.scroll_to_me(None);
+                        }
+                    }
+                    if item.clicked() {
+                        chosen = Some(i);
+                    }
+                    if (up || down) && p.select == i {
                         item.scroll_to_me(None);
                     }
                 }
-                if item.clicked() {
-                    chosen = Some(i);
-                }
-                if (up || down) && p.select == i {
-                    item.scroll_to_me(None);
-                }
-            }
-        });
+            });
         if let Some(i) = chosen {
             self.dialog = Dialog::None;
             match p.matches[i].1.clone() {
@@ -202,7 +282,11 @@ impl App {
                     self.explore_code(Default::default(), String::new())
                 }
                 Target::Window(d) => self.dialog = d,
-                Target::New => self.new_chat(ctx, false),
+                Target::ProviderUpdates => {
+                    self.setup.jump_to_updates = true;
+                    self.dialog = Dialog::Setup;
+                }
+                Target::New => self.open_session_setup(),
                 Target::Prompt => {
                     self.hide_chat = false;
                     self.focus_prompt = true;

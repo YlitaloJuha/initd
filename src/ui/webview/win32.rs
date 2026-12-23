@@ -80,6 +80,7 @@ impl WebView {
         hwnd: isize,
         profile: &Path,
         ctx: egui::Context,
+        session_only: bool,
     ) -> anyhow::Result<Self> {
         let parent = HWND(hwnd as _);
         ensure!(
@@ -107,7 +108,7 @@ impl WebView {
                     let result = (|| -> anyhow::Result<()> {
                         status?;
                         let env = env.context("Missing WebView2 environment")?;
-                        state.create_controller(env)
+                        state.create_controller(env, session_only)
                     })();
                     state.report(result);
                 }
@@ -293,7 +294,11 @@ impl State {
         }
     }
 
-    fn create_controller(self: &Rc<Self>, env: ICoreWebView2Environment) -> anyhow::Result<()> {
+    fn create_controller(
+        self: &Rc<Self>,
+        env: ICoreWebView2Environment,
+        session_only: bool,
+    ) -> anyhow::Result<()> {
         let weak = Rc::downgrade(self);
         let created = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |status, controller| {
@@ -308,7 +313,18 @@ impl State {
                 Ok(())
             },
         ));
-        unsafe { env.CreateCoreWebView2Controller(self.parent, &created)? };
+        unsafe {
+            if session_only {
+                let env = env
+                    .cast::<ICoreWebView2Environment10>()
+                    .context("Session-only cookies require a newer WebView2 runtime")?;
+                let options = env.CreateCoreWebView2ControllerOptions()?;
+                options.SetIsInPrivateModeEnabled(true)?;
+                env.CreateCoreWebView2ControllerWithOptions(self.parent, &options, &created)?;
+            } else {
+                env.CreateCoreWebView2Controller(self.parent, &created)?;
+            }
+        }
         Ok(())
     }
 

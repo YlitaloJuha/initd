@@ -10,7 +10,7 @@ fn preview_matches_the_selected_cli_and_the_queue_keeps_its_snapshot() -> Result
         let (_dir, mut app, ctx) = app()?;
         app.setup.info = f.providers.clone();
         let i = p as usize;
-        let other = crate::workflow::other(p);
+        let other = crate::model::other(p);
         app.desk.freehand_models[i].insert("sample".into());
         app.setup.info[i].models.push(model::Model {
             id: "sample".into(),
@@ -176,5 +176,36 @@ fn preview_shows_the_ordered_folder_note_separately() -> Result<()> {
         label_pos(&out, "Review checkout");
         assert!(app.jobs.is_empty());
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn group_chat_chip_routes_a_frozen_excerpt_only_to_the_recipient() -> Result<()> {
+    let f = crate::engine::tests::Fixture::new()?;
+    let (_dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    let s = app.desk.session_mut();
+    s.folders = vec![f.root.clone()];
+    s.order.route = Route::Single(Provider::Claude);
+    s.history.push(Entry::output("Claude", "Threshold is €50."));
+    s.history
+        .push(Entry::output("System", "Private local notice"));
+    s.draft.text = "Verify that claim".into();
+    let size = [1100, 820];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "@Codex"));
+    assert_eq!(app.desk.session().draft.text, "@Codex Verify that claim");
+    label_pos(&out, "Recent chat text");
+    app.submit(&ctx, true)?;
+    let s = app.desk.session_mut();
+    s.history.push(Entry::output("Claude", "Later response"));
+    let queued = &s.queue[0];
+    assert_eq!(queued.order.route, Route::Single(Provider::Codex));
+    let text = queued.for_provider(Provider::Codex).text;
+    assert!(text.contains("Threshold is €50.") && text.contains("Verify that claim"));
+    assert!(!text.contains("Private local notice") && !text.contains("Later response"));
+    assert!(model::addressed("@Claude.md").is_none());
     Ok(())
 }

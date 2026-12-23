@@ -7,7 +7,7 @@
 ## Start
 
 1. **Install initd.** On Windows, run the setup EXE for ARM64 or x64 and open **initd** from Start. On macOS 12 or later, unzip the setup ZIP and open **initd Setup.app**. Windows installers for this release are unsigned. Windows may show an unknown publisher warning. Check the source and published SHA-256 digest before running setup. Local macOS builds use ad hoc signing by default. If you have the source code, you can [build the installer](building.md#installers).
-2. **Connect a coding agent when you need one.** Choose **Claude Code** or **Codex** on the welcome screen or in **Settings → Providers**. Select **Install & sign in**, or **Sign in** if the CLI is already installed. Install the CLI on the same OS as initd. Follow the browser prompts, then select **Use Claude** or **Use Codex**. [Set up both providers](#setting-up-a-provider) for local workflows.
+2. **Connect a coding agent when you need one.** Choose **Claude Code** or **Codex** on the welcome screen or in **Settings → Providers**. Select **Install & sign in**, or **Sign in** if the CLI is already installed. Install the CLI on the same OS as initd. Follow the browser prompts, then select **Use Claude** or **Use Codex**. [Set up both providers](#setting-up-a-provider) for group chat.
 3. **Open a project.** Select **+** in the top tab bar. In **Files**, choose one or more project folders or clone a repository. The first folder is the working directory.
 4. **Try a first prompt.** Choose a provider in the model menu. You can switch providers between turns. Press Enter to send or Shift+Enter for a new line.
 
@@ -52,7 +52,7 @@ initd is a standalone desktop app. You can open a folder of scripts or notes, ed
 
 ### Can I use Claude Code and Codex together?
 
-Yes. Each provider keeps its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft so you decide what to share. For a second opinion on code, choose **Request review** in [Local workflows](workflows.md#local-workflows). Both providers can also [work in the background](chat.md#background-agents). Coordinate edits when they share files.
+Yes. Each provider keeps its own conversation in a session. **Ask Claude** and **Ask Codex** copy a reply into an editable draft so you decide what to share. To ask either provider directly with recent messages, use **@Claude** or **@Codex** in [Group chat](workflows.md#group-chat). Both providers can also [work in the background](chat.md#background-agents). Coordinate edits when they share files.
 
 ---
 

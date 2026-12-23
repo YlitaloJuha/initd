@@ -25,7 +25,7 @@ impl Default for Selection {
 }
 
 impl Selection {
-    fn caption(&self) -> String {
+    pub(super) fn caption(&self) -> String {
         let days = match Repeat::from_days(self.days) {
             Repeat::WeekdaysOnly(false) => "Daily".into(),
             Repeat::WeekdaysOnly(true) => "Weekdays".into(),
@@ -48,7 +48,7 @@ impl Selection {
         let mut applied = false;
         egui::Popup::from_toggle_button_response(&button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(Frame::popup(ui.style()).inner_margin(14))
+            .frame(chrome::compact_frame(ui.ctx()).inner_margin(12))
             .show(|ui| {
                 ui.set_width(344.);
                 let mut draft = if button.clicked() {
@@ -57,18 +57,26 @@ impl Selection {
                     ui.data(|d| d.get_temp::<Self>(id))
                         .unwrap_or_else(|| self.clone())
                 };
-                draft.time_and_days(ui);
-                draft.folder_picker(ui, current, locked);
-                if self.worktrees.iter().any(|p| draft.folders.contains(p) && !draft.worktrees.contains(p)) {
-                    ui.colored_label(
-                        colors().warn,
-                        "Turning off isolation sends future edits to the original folder. Existing checkouts are kept.",
-                    );
-                }
-                let valid = draft.days.contains(&true) && !draft.folders.is_empty();
-                if !valid {
-                    ui.colored_label(colors().warn, "Choose at least one day and folder.");
-                }
+                // Keep both actions in view with long paths, validation and the
+                // isolation notice at the smallest supported window and UI zoom.
+                let mut valid = false;
+                ScrollArea::vertical()
+                    .id_salt("automation selection body")
+                    .max_height((ui.ctx().content_rect().height() - 112.).max(96.))
+                    .show(ui, |ui| {
+                        draft.time_and_days(ui);
+                        draft.folder_picker(ui, current, locked);
+                        if self.worktrees.iter().any(|p| draft.folders.contains(p) && !draft.worktrees.contains(p)) {
+                            ui.colored_label(
+                                colors().warn,
+                                "Turning off isolation sends future edits to the original folder. Existing checkouts are kept.",
+                            );
+                        }
+                        valid = draft.days.contains(&true) && !draft.folders.is_empty();
+                        if !valid {
+                            ui.colored_label(colors().warn, "Choose at least one day and folder.");
+                        }
+                    });
                 ui.separator();
                 let error_id = id.with("error");
                 let mut error = ui
@@ -103,7 +111,8 @@ impl Selection {
                     }
                 });
                 if !error.is_empty() {
-                    ui.colored_label(colors().warn, &error);
+                    ui.add(egui::Label::new(RichText::new(&error).color(colors().warn)).truncate())
+                        .on_hover_text(&error);
                 }
                 ui.data_mut(|d| {
                     d.insert_temp(id, draft);
@@ -140,24 +149,17 @@ impl Selection {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(title("Repeat"));
-            if ui
-                .selectable_label(self.days == [true; 7], "Daily")
-                .clicked()
-            {
-                self.days = [true; 7];
-            }
-            if ui
-                .selectable_label(self.days == Repeat::WEEKDAYS, "Weekdays")
-                .clicked()
-            {
-                self.days = Repeat::WEEKDAYS;
-            }
+            chrome::segments(
+                ui,
+                &mut self.days,
+                &[([true; 7], "Daily"), (Repeat::WEEKDAYS, "Weekdays")],
+            );
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             for (name, on) in DAYS.into_iter().zip(&mut self.days) {
                 if ui
-                    .add_sized([45., 28.], Button::new(name).selected(*on))
+                    .add_sized([45., 28.], theme::choice_button(*on, name))
                     .clicked()
                 {
                     *on = !*on;

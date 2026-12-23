@@ -388,7 +388,7 @@ fn codex_children_with_an_earlier_parent_completion() -> Result<()> {
 fn codex_recordings() -> Result<()> {
     let task = Turn {
         suggest: false,
-        managed: None,
+        guidance: String::new(),
         provider: Provider::Codex,
         exe: PathBuf::new(),
         folders: vec![],

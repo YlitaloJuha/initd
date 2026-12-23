@@ -15,6 +15,7 @@ pub(super) enum Phase {
 #[derive(PartialEq, Eq)]
 pub(super) struct Binding {
     exe: PathBuf,
+    guidance: String,
     #[cfg(any(windows, target_os = "macos"))]
     browser: Option<crate::browser_tools::Grant>,
     #[cfg(any(windows, target_os = "macos"))]
@@ -36,6 +37,7 @@ impl Binding {
         profile.project_rules.clear();
         Some(Self {
             exe: turn.exe.clone(),
+            guidance: turn.guidance.clone(),
             #[cfg(any(windows, target_os = "macos"))]
             browser: plan.browser.clone(),
             #[cfg(any(windows, target_os = "macos"))]

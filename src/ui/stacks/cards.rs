@@ -160,19 +160,17 @@ impl App {
             let p = ui.painter();
             p.rect_filled(
                 r.expand(1.5).translate(vec2(0., 1.5)),
-                9.,
-                Color32::from_black_alpha(42),
+                7.,
+                Color32::from_black_alpha(32),
             );
-            p.rect_filled(r, 8., colors().surface);
+            p.rect_filled(r, 6., colors().surface);
             self.file_card(ui, r, slot.index, wide);
             p.rect_stroke(
                 r,
-                8.,
+                6.,
                 Stroke::new(
                     if raised || active { 1.5_f32 } else { 1. },
-                    if raised {
-                        colors().blue
-                    } else if active {
+                    if raised || active {
                         colors().accent
                     } else {
                         colors().border
@@ -182,7 +180,7 @@ impl App {
             );
             if hidden > 0 && i + 1 == cards.len() {
                 let badge = Rect::from_min_size(r.right_bottom() - vec2(35., 19.), vec2(33., 17.));
-                p.rect_filled(badge, 6., colors().select);
+                p.rect_filled(badge, 4., colors().select);
                 p.text(
                     badge.center(),
                     Align2::CENTER_CENTER,
@@ -211,7 +209,7 @@ impl App {
         let p = ui.painter();
         match self.paint.thumbnail(path, ui.ctx(), &self.tx) {
             Ok(Some(tex)) => {
-                let mut image = egui::Image::new(tex).corner_radius(6.);
+                let mut image = egui::Image::new(tex).corner_radius(4.);
                 let size = tex.size_vec2();
                 let crop = (size.x / size.y) / (r.width() / r.height());
                 let extent = vec2((1. / crop).min(1.), crop.min(1.));

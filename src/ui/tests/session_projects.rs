@@ -1,6 +1,20 @@
 use super::*;
 use std::fs;
 
+fn pink_swatch(out: &egui::FullOutput) -> egui::Pos2 {
+    out.shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Circle(c)
+                if c.fill == Color32::from_rgb(227, 101, 173) && c.radius > 7. =>
+            {
+                Some(c.center)
+            }
+            _ => None,
+        })
+        .expect("pink color label")
+}
+
 fn project(dir: &Path, name: &str) -> Result<PathBuf> {
     let root = dir.join(name);
     fs::create_dir(&root)?;
@@ -65,7 +79,7 @@ fn reply_locations_prefer_the_root_then_a_unique_indexed_match() -> Result<()> {
         assert_eq!(jump.path, ex.docs[ex.active.unwrap()].path);
         assert_eq!(
             jump.path,
-            if name == "cart.rs" {
+            if matches!(name, "cart.rs" | "shop/src/cart.rs") {
                 nested.clone()
             } else {
                 root.join(name)
@@ -85,6 +99,13 @@ fn reply_locations_prefer_the_root_then_a_unique_indexed_match() -> Result<()> {
             .contains("Several files")
     );
     follow("src/cart.rs")?;
+    follow("shop/src/cart.rs")?;
+    assert!(
+        follow("missing/cart.rs")
+            .unwrap_err()
+            .to_string()
+            .contains("Could not find")
+    );
     Ok(())
 }
 
@@ -99,12 +120,11 @@ fn empty_session_folder_actions_only_appear_in_the_workspace_sidebar() -> Result
                 .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == caption))
                 .count()
         };
-        for caption in ["Choose folders…", "Clone from GitHub…"] {
-            assert_eq!(count(caption), usize::from(visible), "{caption}");
-            if visible {
-                assert!(label_pos(&out, caption).x < 350.);
-            }
+        assert_eq!(count("Choose folders…"), usize::from(visible));
+        if visible {
+            assert!(label_pos(&out, "Choose folders…").x < 350.);
         }
+        assert_eq!(count("Clone from GitHub…"), 0);
         for caption in ["Session folders", "All sessions", "Choose session folders…"] {
             assert_eq!(count(caption), 0, "{caption}");
         }
@@ -190,7 +210,7 @@ fn switching_projects_isolates_inflight_opens_and_unsaved_edits() -> Result<()> 
 
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
-fn late_clone_and_parked_notes_belong_to_the_original_session() -> Result<()> {
+fn late_clone_leaves_sessions_and_parked_notes_untouched() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let cloned = project(dir.path(), "cloned")?;
     let current = project(dir.path(), "current")?;
@@ -202,8 +222,9 @@ fn late_clone_and_parked_notes_belong_to_the_original_session() -> Result<()> {
     app.add_folders(vec![current.clone()], &ctx);
     app.desk.session_mut().draft.text = "Keep this draft".into();
     app.dialog = Dialog::Stats;
-    app.tx.send(Message::Cloned(0, Ok(cloned.clone())))?;
+    app.tx.send(Message::Cloned(Ok(cloned.clone())))?;
     app.messages(&ctx);
+    assert!(app.notice.contains("cloned"));
     assert_eq!(app.desk.active, 1);
     assert_eq!(app.desk.open_tabs, [0, 1]);
     assert_eq!(app.desk.session().folders, [current]);
@@ -212,7 +233,7 @@ fn late_clone_and_parked_notes_belong_to_the_original_session() -> Result<()> {
     app.dialog = Dialog::None;
 
     app.activate(&ctx, 0);
-    assert_eq!(app.desk.session().folders, [cloned]);
+    assert!(app.desk.session().folders.is_empty());
     assert!(app.dock.open);
     label_pos(&render(&mut app, &ctx, size, 0.1), "Temporary note");
     app.activate(&ctx, 1);
@@ -297,14 +318,19 @@ fn chat_activity_controls_follow_active_session() -> Result<()> {
     let a = label_pos(&out, "2 finished");
     let out = click(&mut app, &ctx, size, a);
     label_pos(&out, "Review");
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Files and media   3"));
+    let out = click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Files and media   3   ·   main.rs, a.md"),
+    );
     label_pos(&out, "a.md");
     label_pos(&out, "b.md");
     assert!(app.tab == Tab::Files);
     app.new_chat(&ctx, false);
     let out = render(&mut app, &ctx, size, 1.);
     assert_eq!(app.stack_counts(), (0, 0));
-    assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "2 finished" | "Files and media   3" | "Review"))));
+    assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "2 finished" | "Files and media   3   ·   main.rs, a.md" | "Review"))));
     Ok(())
 }
 
@@ -359,6 +385,7 @@ fn distinct_project_queues_and_file_references_survive_restart() -> Result<()> {
 #[test]
 fn add_file_targets_the_selected_tree_or_a_folder_and_opens_the_editor() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
     let first = project(dir.path(), "first")?;
     let second = project(dir.path(), "second")?;
     let nested = project(&second, "src")?;
@@ -369,8 +396,10 @@ fn add_file_targets_the_selected_tree_or_a_folder_and_opens_the_editor() -> Resu
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     let out = click(&mut app, &ctx, size, label_pos(&out, "second"));
-    let header = label_pos(&out, "FILES");
-    let out = click(&mut app, &ctx, size, egui::pos2(236., header.y));
+    let header = label_pos(&out, "Files");
+    let add = button_pos(&out, "Add file");
+    assert!((header.y - add.y).abs() < 2.);
+    let out = click(&mut app, &ctx, size, add);
     assert!(matches!(&app.dialog, Dialog::NewFile {folder,..} if folder == &second));
     let out = click(&mut app, &ctx, size, label_pos(&out, "Close"));
     let folder = label_pos(&out, "src");
@@ -473,23 +502,23 @@ fn tab_label_and_template_survive_restart() -> Result<()> {
         1.,
         vec![egui::Event::Text("Release".into())],
     );
-    let out = click(&mut app, &ctx, size, label_pos(&out, "●"));
+    let out = click(&mut app, &ctx, size, pink_swatch(&out));
     click(&mut app, &ctx, size, label_pos(&out, "Save changes"));
     assert_eq!(app.desk.session().name(), "Release");
     let color = app.desk.session().label_color;
     assert!(color.is_some());
-    let more = egui::pos2(6. + 218. + 48., pos.y);
-    click(&mut app, &ctx, size, more);
-    let out = render(&mut app, &ctx, size, 2.);
-    click(
+    app.open_session_setup();
+    render(&mut app, &ctx, size, 2.);
+    let out = frame(
         &mut app,
         &ctx,
         size,
-        label_pos(&out, "Start session with label template…"),
+        2.1,
+        vec![egui::Event::Text("Release".into())],
     );
-    let out = render(&mut app, &ctx, size, 2.4);
-    click(&mut app, &ctx, size, label_pos(&out, "−"));
-    let out = render(&mut app, &ctx, size, 2.8);
+    let out = click(&mut app, &ctx, size, pink_swatch(&out));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "−"));
     click(&mut app, &ctx, size, label_pos(&out, "Save template"));
     assert_eq!(app.desk.session_templates.len(), 1);
     assert!(app.save_now());
@@ -522,14 +551,10 @@ fn previous_folders_start_a_clean_session_and_stale_templates_stay_open() -> Res
     app.desk.session_mut().draft.text = "Private".into();
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.1);
-    click(&mut app, &ctx, size, egui::pos2(6. + 218. + 48., 18.));
+    click(&mut app, &ctx, size, egui::pos2(6. + 218. + 21., 18.));
     let out = render(&mut app, &ctx, size, 0.5);
-    click(
-        &mut app,
-        &ctx,
-        size,
-        label_pos(&out, "Start session with previous folders"),
-    );
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
+    click(&mut app, &ctx, size, label_pos(&out, "Start session"));
     assert_eq!(app.desk.open_tabs, [0, 1]);
     assert_eq!(app.desk.session().folders, [root]);
     assert!(app.desk.session().draft.text.is_empty());
@@ -543,8 +568,8 @@ fn previous_folders_start_a_clean_session_and_stale_templates_stay_open() -> Res
             ..Default::default()
         });
     app.open_templates();
-    render(&mut app, &ctx, size, 1.);
-    let out = render(&mut app, &ctx, size, 1.2);
+    render(&mut app, &ctx, size, 1.2);
+    let out = render(&mut app, &ctx, size, 1.4);
     click(&mut app, &ctx, size, label_pos(&out, "Start session"));
     assert!(app.dialog == Dialog::SessionTemplates);
     assert_eq!(app.desk.sessions.len(), 2);
@@ -568,7 +593,9 @@ fn template_strip_scrolls_and_reveals_saved_selection() -> Result<()> {
     let out = render(&mut app, &ctx, size, 0.3);
     let pinned = label_pos(&out, "+ New template");
     let at = label_pos(&out, "Project number 1");
-    assert_eq!(at.y, pinned.y);
+    // Windows font metrics can differ by a fraction of a pixel between captions.
+    // The pinned control itself must remain exactly stationary while scrolling.
+    assert!((at.y - pinned.y).abs() * ctx.pixels_per_point() < 0.5);
     for (n, delta) in [egui::vec2(0., -50.), egui::vec2(-50., 0.)]
         .into_iter()
         .enumerate()
@@ -613,7 +640,7 @@ fn template_strip_scrolls_and_reveals_saved_selection() -> Result<()> {
         };
         let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
         t.galley.text() == "Last project"
-            && rect.center().y == pinned.y
+            && (rect.center().y - pinned.y).abs() * ctx.pixels_per_point() < 0.5
             && s.clip_rect.contains_rect(rect)
     }));
     assert_eq!(label_pos(&out, "+ New template"), pinned);
@@ -634,7 +661,7 @@ fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() 
     app.desk.session_mut().draft.text = "Private draft".into();
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
-    click(&mut app, &ctx, size, label_pos(&out, "Shared · Worktrees…"));
+    click(&mut app, &ctx, size, label_pos(&out, "New chat…"));
     render(&mut app, &ctx, size, 0.5);
     let out = render(&mut app, &ctx, size, 0.6);
     // The non-Git row also has a disabled isolation button.
@@ -698,7 +725,7 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
         0.6,
         vec![egui::Event::Text("Fix sidebar".into())],
     );
-    click(&mut app, &ctx, size, label_pos(&out, "●"));
+    click(&mut app, &ctx, size, pink_swatch(&out));
     let out = render(&mut app, &ctx, size, 1.);
     click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
     let out = render(&mut app, &ctx, size, 1.5);
@@ -713,9 +740,29 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     click(&mut app, &ctx, size, label_pos(&out, "Use worktree"));
     let out = render(&mut app, &ctx, size, 2.);
     assert_eq!(count(&out, "Shared with “Original”"), 1);
-    click(&mut app, &ctx, size, label_pos(&out, "(?)"));
-    let out = render(&mut app, &ctx, size, 2.4);
-    assert!(count(&out, "A worktree gives") > 0);
+    let help = label_pos(&out, "Git worktrees");
+    let switch = label_pos(&out, "Use worktree");
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        2.1,
+        vec![egui::Event::PointerMoved(help)],
+    );
+    render(&mut app, &ctx, size, 3.);
+    let hovered = render(&mut app, &ctx, size, 3.1);
+    assert!(count(&hovered, "A worktree gives") > 0);
+    click(&mut app, &ctx, size, help);
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        3.5,
+        vec![egui::Event::PointerMoved(egui::Pos2::ZERO)],
+    );
+    let out = render(&mut app, &ctx, size, 3.6);
+    assert_eq!(count(&out, "A worktree gives"), 0);
+    assert_eq!(label_pos(&out, "Use worktree"), switch);
     click(&mut app, &ctx, size, label_pos(&out, "Save template"));
     assert_eq!(app.desk.session_templates.len(), 1);
     assert!(workspace::trees::list(&profile)?.is_empty());
@@ -881,5 +928,252 @@ fn automation_worktree_is_reused_and_never_falls_back_to_source() -> Result<()> 
     fs::rename(linked.join("saved-git"), linked.join(".git"))?;
     assert_eq!(fs::read(source.join("file"))?, b"source draft");
     assert_eq!(fs::read(linked.join("file"))?, b"automation draft");
+    Ok(())
+}
+
+#[test]
+fn compact_session_menu_closes_only_the_target_tab() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    app.desk.session_mut().title = "First project".into();
+    app.desk.session_mut().custom_title = true;
+    app.desk.session_mut().draft.text = "keep this draft".into();
+    app.new_chat(&ctx, false);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let at = label_pos(&out, "First project");
+    click_with(&mut app, &ctx, size, at, egui::PointerButton::Secondary);
+    let menu = render(&mut app, &ctx, size, 0.5);
+    click(&mut app, &ctx, size, label_pos(&menu, "Close tab"));
+    assert_eq!(app.desk.open_tabs, [1]);
+    assert_eq!(app.desk.active, 1);
+    assert_eq!(app.desk.sessions[0].draft.text, "keep this draft");
+    Ok(())
+}
+
+#[test]
+fn editor_keeps_active_tab_and_actions_visible_through_overflow() -> Result<()> {
+    for scheme in [crate::store::Scheme::Light, crate::store::Scheme::Dark] {
+        let (dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        app.desk.appearance.scheme = scheme;
+        let root = project(dir.path(), "storefront")?;
+        app.desk.session_mut().folders = vec![root.clone()];
+        let ex = app.explorer.get_mut(&0).unwrap();
+        let long = format!("{}.rs", "W".repeat(65));
+        for name in [
+            &long[..],
+            "notes.md",
+            "about.txt",
+            "compose.caddy.yaml",
+            "CLAUDE.md",
+            "rust-toolchain.toml",
+        ] {
+            let file = root.join(name);
+            fs::write(&file, "first\nsecond\nthird")?;
+            ex.docs
+                .push(Document::open(file, std::slice::from_ref(&root))?);
+        }
+        ex.docs[0].edit(|text| text.push_str(" edited"));
+        ex.active = Some(ex.docs.len() - 1);
+        let size = [1127, 727];
+        render(&mut app, &ctx, size, 0.);
+        let out = render(&mut app, &ctx, size, 0.2);
+        let close = button_pos(&out, "Close file");
+        let more = button_pos(&out, "All open files");
+        let ask = button_pos(&out, "Ask in Chat");
+        assert!(close.x + 19. < more.x && more.x + 38. < ask.x);
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t)
+            if t.galley.text()=="rust-toolchain.toml" && !t.galley.elided
+                && (t.pos.y-close.y).abs() < 12. && s.clip_rect.contains_rect(t.galley.rect.translate(t.pos.to_vec2())))));
+        let wrap = label_pos(&out, "Wrap");
+        click(&mut app, &ctx, size, wrap);
+        assert!(app.explorer[&0].wrap.is_some());
+        let out = click(&mut app, &ctx, size, more);
+        let item = button_pos(&out, &format!("• {long}"));
+        click(&mut app, &ctx, size, item);
+        assert_eq!(app.explorer[&0].active, Some(0));
+        let size = [790, 570];
+        render(&mut app, &ctx, size, 2.);
+        let out = render(&mut app, &ctx, size, 2.2);
+        let close = button_pos(&out, "Close file");
+        let more = button_pos(&out, "All open files");
+        let explore = button_pos(&out, "Explore");
+        let ask = button_pos(&out, "Ask in Chat");
+        assert!(close.x < more.x && more.x < explore.x && explore.x < ask.x);
+        let wrap = label_pos(&out, "Wrap");
+        let save = label_pos(&out, "Save");
+        assert!(save.x > wrap.x + 30. && (save.y - wrap.y).abs() < 2.);
+        let out = click(&mut app, &ctx, size, close);
+        label_pos(&out, "Keep editing");
+        assert!(app.explorer[&0].docs[0].dirty());
+    }
+    Ok(())
+}
+
+#[test]
+fn existing_tab_switches_checkout_with_history_and_draft_intact() -> Result<()> {
+    let (_dir, profile, source) = workspace::trees::tests::fixture()?;
+    let (store, desk) = Store::open(profile.clone())?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let ctx = Context::default();
+    configure(&ctx);
+    let size = [1100, 800];
+    app.add_folders(vec![source.clone()], &ctx);
+    let s = app.desk.session_mut();
+    let id = s.id.clone();
+    s.history.push(Entry::output("Claude", "Original chat"));
+    s.threads[0].id = Some("previous".into());
+    s.draft.text = "Draft text".into();
+    s.draft.mention(&source.join("file"), &s.folders)?;
+    fs::write(source.join("file"), "Uncommitted")?;
+    app.desk.sessions.push(model::Session::new(
+        vec![source.clone()],
+        Route::Single(Provider::Claude),
+    ));
+    app.desk.open_tabs.push(1);
+    assert_eq!(app.shared_roots(0).collect::<Vec<_>>(), [1]);
+    render(&mut app, &ctx, size, 0.);
+    render(&mut app, &ctx, size, 0.1);
+    let out = click_with(
+        &mut app,
+        &ctx,
+        size,
+        egui::pos2(100., 19.),
+        egui::PointerButton::Secondary,
+    );
+    click(&mut app, &ctx, size, label_pos(&out, "Switch to worktree…"));
+    let out = render(&mut app, &ctx, size, 1.);
+    click(&mut app, &ctx, size, label_pos(&out, "Switch to worktree"));
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while app.trees.busy {
+        ensure!(Instant::now() < deadline, "Git operation timed out");
+        thread::sleep(Duration::from_millis(20));
+        app.messages(&ctx);
+    }
+    assert!(app.dialog == Dialog::None);
+    let tree = workspace::trees::list(&profile)?.remove(0);
+    assert!(!app.concurrent_folders());
+    drop(app);
+    let (_store, desk) = Store::open(profile)?;
+    let s = desk.session();
+    assert_eq!(s.id, id);
+    assert_eq!(s.history[0].body, "Original chat");
+    assert!(s.draft.text.starts_with("Draft text") && s.threads[0].id.is_none());
+    assert_eq!(s.draft.references[0].1, tree.path.join("file"));
+    assert_eq!(s.folders, std::slice::from_ref(&tree.path));
+    assert_eq!(fs::read(tree.path.join("file"))?, b"base\n");
+    assert_eq!(fs::read(source.join("file"))?, b"Uncommitted");
+    Ok(())
+}
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn html_editor_preview_keeps_unsaved_source() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let root = project(dir.path(), "pages")?;
+    let path = root.join("sample.HTML");
+    fs::write(&path, "<h1>Title</h1>")?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let ex = app.explorer.get_mut(&0).unwrap();
+    let mut doc = Document::open(path.clone(), &[root])?;
+    doc.edit(|s| s.push_str("<p>Draft</p>"));
+    ex.docs.push(doc);
+    ex.active = Some(0);
+    app.hide_chat = true;
+    app.sidebar = false;
+    let size = [1130, 890];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    click(&mut app, &ctx, size, button_pos(&out, "Show as web page"));
+    assert!(app.dock.browser_selected());
+    assert!(app.explorer[&0].docs[0].dirty());
+    assert_eq!(fs::read_to_string(path)?, "<h1>Title</h1>");
+    Ok(())
+}
+
+#[test]
+fn tab_menu_is_anchored_below_the_tab_and_reserves_whole_action_rows() -> Result<()> {
+    for scheme in [crate::store::Scheme::Dark, crate::store::Scheme::Light] {
+        let (dir, mut app, ctx) = app()?;
+        app.desk.appearance.scheme = scheme;
+        let s = app.desk.session_mut();
+        s.folders = vec![model::normalise(dir.path())?];
+        s.title = "Checkout redesign".into();
+        s.custom_title = true;
+        let size = [790, 570];
+        render(&mut app, &ctx, size, 0.);
+        let out = render(&mut app, &ctx, size, 0.1);
+        let at = label_pos(&out, "Checkout redesign");
+        click_with(&mut app, &ctx, size, at, egui::PointerButton::Secondary);
+        let menu = render(&mut app, &ctx, size, 0.5);
+        let captions = [
+            "Rename and color…",
+            "Switch to worktree…",
+            "New session with same folders",
+            "Close tab",
+        ];
+        let rows = captions.map(|caption| label_pos(&menu, caption));
+        assert!(rows[0].y > session_tabs::HEIGHT + 8.);
+        let h = chrome::MENU_ROW_HEIGHT;
+        for (i, pair) in rows.windows(2).enumerate() {
+            let gap = if i == 2 { 9. } else { 0. };
+            assert!((pair[1].y - pair[0].y - h - gap).abs() < 1.1, "{rows:?}");
+        }
+        let mut titles = 0;
+        for s in &menu.shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                if t.galley.text() == "Checkout redesign" {
+                    titles += 1;
+                }
+                if captions.contains(&t.galley.text()) {
+                    assert!(!t.galley.elided);
+                    assert!(s.clip_rect.contains_rect(t.visual_bounding_rect()));
+                }
+            }
+        }
+        assert_eq!(titles, 1, "The session title belongs only on its tab");
+    }
+    Ok(())
+}
+
+#[test]
+fn github_clone_returns_to_new_session_without_editing_current_folders() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "current")?;
+    let cloned = project(dir.path(), "checkout")?;
+    app.add_folders(vec![root.clone()], &ctx);
+    let size = [790, 570];
+    app.open_session_setup();
+    render(&mut app, &ctx, size, 0.);
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        0.1,
+        vec![egui::Event::Text("Prototype".into())],
+    );
+    for t in [1., 3.] {
+        let out = render(&mut app, &ctx, size, t);
+        click(&mut app, &ctx, size, label_pos(&out, "Clone from GitHub…"));
+        render(&mut app, &ctx, size, t + 0.4);
+        let out = render(&mut app, &ctx, size, t + 0.5);
+        label_pos(&out, "Allow scan");
+        assert!(!app.github.busy);
+        if t < 2. {
+            click(&mut app, &ctx, size, label_pos(&out, "← Back to session"));
+        } else {
+            app.tx.send(Message::Cloned(Ok(cloned.clone())))?;
+            app.messages(&ctx);
+        }
+        assert!(app.dialog == Dialog::SessionTemplates);
+        assert_eq!(app.desk.session().folders, std::slice::from_ref(&root));
+        render(&mut app, &ctx, size, t + 0.9);
+    }
+    let out = render(&mut app, &ctx, size, 5.);
+    click(&mut app, &ctx, size, label_pos(&out, "Start session"));
+    assert_eq!(app.desk.session().title, "Prototype");
+    assert_eq!(app.desk.session().folders, [cloned]);
     Ok(())
 }

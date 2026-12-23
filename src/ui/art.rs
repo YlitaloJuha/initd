@@ -1,7 +1,8 @@
-//! The 16 point toolbar artwork, drawn in the current
-//! ink. Native strokes keep these readable with fractional Windows scaling.
+//! Lucide controls, provider marks and native pixel artwork for Flick.
+//! The icon font lives in its own family, so private-use glyphs in user
+//! documents never resolve to toolbar symbols.
 use super::*;
-use egui::{Align2, FontId, Painter, Pos2, Rect, Response, Sense, Shape, StrokeKind, vec2};
+use egui::{Align2, FontId, Painter, Pos2, Rect, Response, Sense, vec2};
 
 // Native 16 × 16 Flick artwork for the compact controls.
 const TAIL: &[u8; 256] = b".W.......W......\
@@ -21,23 +22,24 @@ const TAIL: &[u8; 256] = b".W.......W......\
     .WWSWWSSSSSSS...\
     ................";
 
-#[cfg(any(windows, target_os = "macos"))]
-const SHELL: &[u8; 256] = b"W..............W\
-    WW............WW\
-    WWW..........WWW\
-    WBCW........WCBW\
-    WBBWWWWWWWWWWBBW\
-    WWWWWWWWWWWWWWWW\
-    .WWNNNNNNNNNNWW.\
-    .WNNBBNNNNNNNNW.\
-    .WNNNBBNNNNNNNW.\
-    .SNNNNBBNNNNNNS.\
-    .SNNNBBNNNNNNNS.\
-    ..SNBBNNNCCCCS..\
-    ...SSNNNNNNSS...\
-    .....WWWWWW.....\
-    .......SS.......\
-    ................";
+// The light toolbar sprite carries its own outline so the frame shows
+// through the ears and around the silhouette at 16 points.
+const TAIL_LIGHT: &[u8; 256] = b".O.......O......\
+    .OO.....OO......\
+    .OTO...OTO...O..\
+    .OTSOOOSTO..OBO.\
+    .OWWWWWWWO.OBBBO\
+    OWWNWWWNWWOOBBBO\
+    .OWWWWWWWO.OTWBO\
+    ..OSWNWSO..OWWWO\
+    ...OOWOO...OSWWO\
+    ...OWWSO..OTBBSO\
+    ..OSWWWSO.OBBBO.\
+    ..OWSWWSOOBBBO..\
+    .OWSOWWWSOBBO...\
+    .OWSOWSWSSOO....\
+    .OOOWOSSOO......\
+    ....OOOO........";
 
 const PEEK: &[u8; 256] = b"...W........W...\
     ...WW......WW...\
@@ -62,8 +64,6 @@ pub(super) enum Flick {
     Working,
     Waiting,
     Failed,
-    #[cfg(any(windows, target_os = "macos"))]
-    Shell,
 }
 impl Flick {
     pub fn busy(ui: &mut Ui) {
@@ -72,16 +72,20 @@ impl Flick {
     }
 
     pub fn draw(self, p: &Painter, center: Pos2, size: f32) {
+        self.draw_on(p, center, size, colors().light);
+    }
+
+    pub fn draw_on(self, p: &Painter, center: Pos2, size: f32, light: bool) {
         let pixels = match self {
+            Self::Tail if light => TAIL_LIGHT,
             Self::Working => PEEK,
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::Shell => SHELL,
             _ => TAIL,
         };
         let accent = match self {
             Self::Waiting => colors().warn,
             Self::Failed => colors().red,
-            _ => Color32::from_rgb(67, 134, 255),
+            Self::Tail => colors().detail,
+            Self::Working => Color32::from_gray(162),
         };
         let blink = self == Self::Working && p.ctx().style().animation_time > 0.;
         let dim = if blink {
@@ -99,15 +103,16 @@ impl Flick {
                 snap(center.y + (y as f32 - 8.) * unit),
             )
         };
-        // Keep Flick's white ears and tail visible on a light frame.
-        if colors().light && size <= 22. {
+        if light && size <= 22. && matches!(self, Self::Working | Self::Waiting | Self::Failed) {
             p.rect_filled(
                 Rect::from_center_size(center, egui::Vec2::splat(size + 2.)),
                 4.,
-                Color32::from_rgb(25, 34, 51),
+                Color32::from_gray(32),
             );
         }
-        // One rectangle per run of ink prevents seams on HiDPI screens.
+        // Snap solid quads directly to device pixels. Antialiased rectangles
+        // can lose isolated one-pixel details at 1x.
+        let mut sprite = egui::Mesh::default();
         for (y, row) in pixels.as_chunks::<16>().0.iter().enumerate() {
             let mut x = 0;
             while x < 16 {
@@ -118,23 +123,28 @@ impl Flick {
                     x += 1;
                 }
                 let color = match ink {
-                    b'W' => Color32::from_rgb(239, 244, 255),
-                    b'S' => Color32::from_rgb(157, 175, 204),
+                    b'O' => Color32::from_gray(55),
+                    b'T' => Color32::from_gray(78),
+                    b'W' => Color32::from_gray(245),
+                    b'S' => Color32::from_gray(174),
                     b'B' => accent,
-                    b'C' if dim && y == 14 => Color32::from_rgb(11, 15, 22),
-                    b'C' => Color32::from_rgb(132, 208, 255),
-                    b'N' => Color32::from_rgb(11, 15, 22),
+                    b'C' if dim && y == 14 => Color32::from_gray(15),
+                    b'C' => Color32::from_gray(220),
+                    b'N' => Color32::from_gray(15),
                     _ => continue,
                 };
-                p.rect_filled(Rect::from_min_max(pos(start, y), pos(x, y + 1)), 0, color);
+                sprite.add_colored_rect(Rect::from_min_max(pos(start, y), pos(x, y + 1)), color);
             }
         }
+        p.add(sprite);
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Icon {
     Tail,
+    Claude,
+    Codex,
     #[cfg(any(windows, target_os = "macos"))]
     Split,
     #[cfg(any(windows, target_os = "macos"))]
@@ -142,21 +152,33 @@ pub(super) enum Icon {
     #[cfg(any(windows, target_os = "macos"))]
     Terminal,
     #[cfg(any(windows, target_os = "macos"))]
+    Notes,
+    #[cfg(any(windows, target_os = "macos"))]
+    Enter,
+    #[cfg(any(windows, target_os = "macos"))]
     Pen,
     #[cfg(any(windows, target_os = "macos"))]
     Back,
     Folder,
+    FolderPlus,
     Home,
     File,
+    FileText,
     NewFile,
     Branch,
     Chat,
     Sessions,
     Search,
     Paperclip,
+    CodeIndex,
+    Adjustments,
     Copy,
+    #[cfg(any(windows, target_os = "macos"))]
+    Link,
     Reply,
-    Shield,
+    ShieldX,
+    ShieldCheck,
+    ShieldOff,
     Unlocked,
     Pencil,
     Star,
@@ -167,12 +189,12 @@ pub(super) enum Icon {
     Close,
     Refresh,
     Clock,
+    Automation,
     Globe,
     Settings,
     Chart,
     Send,
     Media,
-    Rules,
     Speed,
     Paintbrush,
     Check,
@@ -180,8 +202,10 @@ pub(super) enum Icon {
     Lock,
     Package,
     Sparkle,
-    Claude,
-    Codex,
+    TextQuote,
+    Sun,
+    Moon,
+    Monitor,
     Highlighter,
     Eraser,
     Undo,
@@ -236,6 +260,10 @@ fn provider_mark(p: &Painter, center: Pos2, size: f32, ink: Color32, provider: P
     );
 }
 
+pub(super) fn icon_family() -> egui::FontFamily {
+    egui::FontFamily::Name("Lucide".into())
+}
+
 impl Icon {
     /// The provider mark and its tint, so a route reads the same in every chooser.
     pub fn route(route: Route) -> (Self, Color32) {
@@ -246,457 +274,123 @@ impl Icon {
     }
 
     pub fn draw(self, p: &Painter, center: Pos2, size: f32, color: Color32) {
-        let s = size / 16.;
-        let point = |x: f32, y: f32| center + vec2((x - 8.) * s, (y - 8.) * s);
-        let pen = Stroke::new((1.28 * s).max(1.), color);
-        let path = |points: &[(f32, f32)]| {
-            p.add(Shape::line(
-                points.iter().map(|&(x, y)| point(x, y)).collect(),
-                pen,
-            ));
-        };
-        let circle = |x, y, r: f32| {
-            p.circle_stroke(point(x, y), r * s, pen);
-        };
-        let dot = |x, y, r: f32| {
-            p.circle_filled(point(x, y), r * s, color);
-        };
-        let rect = |x, y, w: f32, h: f32| {
-            p.rect_stroke(
-                Rect::from_min_size(point(x, y), vec2(w * s, h * s)),
-                2.,
-                pen,
-                StrokeKind::Middle,
-            );
-        };
-        match self {
+        if !p.is_visible()
+            || !p
+                .clip_rect()
+                .intersects(Rect::from_center_size(center, vec2(size, size)))
+        {
+            return;
+        }
+        let glyph = match self {
+            Self::Tail => return Flick::Tail.draw(p, center, size),
+            Self::Claude => return provider_mark(p, center, size, color, Provider::Claude),
+            Self::Codex => return provider_mark(p, center, size, color, Provider::Codex),
             #[cfg(any(windows, target_os = "macos"))]
-            Self::Split => {
-                rect(1.5, 2., 13., 12.);
-                path(&[(9., 2.), (9., 14.)]);
-            }
+            Self::Split => '\u{e431}', // panel-right
             #[cfg(any(windows, target_os = "macos"))]
-            Self::SplitDown => {
-                rect(1.5, 2., 13., 12.);
-                path(&[(1.5, 8.), (14.5, 8.)]);
-            }
+            Self::SplitDown => '\u{e42c}', // panel-bottom
             #[cfg(any(windows, target_os = "macos"))]
-            Self::Terminal => Flick::Shell.draw(p, center, size),
-            Self::Tail => Flick::Tail.draw(p, center, size),
+            Self::Terminal => '\u{e20a}', // square-terminal
             #[cfg(any(windows, target_os = "macos"))]
-            Self::Pen => {
-                path(&[
-                    (2., 14.),
-                    (3., 10.),
-                    (11.5, 1.5),
-                    (14.5, 4.5),
-                    (6., 13.),
-                    (2., 14.),
-                ]);
-                path(&[(9., 4.), (12., 7.)]);
-            }
+            Self::Notes => '\u{e599}', // notepad-text
             #[cfg(any(windows, target_os = "macos"))]
-            Self::Back => path(&[(10., 3.), (5., 8.), (10., 13.)]),
-            Self::Folder => path(&[
-                (1.5, 12.5),
-                (1.5, 3.5),
-                (2.5, 2.5),
-                (5.8, 2.5),
-                (7.3, 4.),
-                (13.5, 4.),
-                (14.5, 5.),
-                (14.5, 12.5),
-                (13.5, 13.5),
-                (2.5, 13.5),
-                (1.5, 12.5),
-            ]),
-            Self::File | Self::NewFile => {
-                path(&[
-                    (3.5, 1.5),
-                    (9.5, 1.5),
-                    (12.5, 4.5),
-                    (12.5, 14.5),
-                    (3.5, 14.5),
-                    (3.5, 1.5),
-                ]);
-                path(&[(9.5, 1.5), (9.5, 4.5), (12.5, 4.5)]);
-                if matches!(self, Self::NewFile) {
-                    path(&[(5.5, 9.), (10.5, 9.)]);
-                    path(&[(8., 6.5), (8., 11.5)]);
-                }
-            }
-            Self::Copy => {
-                path(&[(3.5, 10.5), (2., 10.5), (2., 2.), (10., 2.), (10., 3.5)]);
-                rect(5.5, 5.5, 8.5, 8.5);
-            }
-            Self::Reply => {
-                path(&[(6., 3.), (2., 7.), (6., 11.)]);
-                path(&[
-                    (2., 7.),
-                    (10., 7.),
-                    (12., 7.5),
-                    (13.5, 9.),
-                    (14., 11.),
-                    (14., 13.),
-                ]);
-            }
-            Self::Branch => {
-                circle(4.5, 3.5, 1.5);
-                circle(4.5, 12.5, 1.5);
-                circle(11.5, 3.5, 1.5);
-                path(&[(4.5, 5.), (4.5, 11.)]);
-                path(&[
-                    (11.5, 5.),
-                    (11.5, 6.5),
-                    (11., 8.),
-                    (9.8, 9.2),
-                    (6.5, 9.5),
-                    (4.5, 11.),
-                ]);
-            }
-            Self::Chat => path(&[
-                (2., 2.8),
-                (14., 2.8),
-                (14., 11.),
-                (8., 11.),
-                (5., 13.5),
-                (5., 11.),
-                (2., 11.),
-                (2., 2.8),
-            ]),
-            Self::Home => {
-                path(&[(1.5, 7.), (8., 1.5), (14.5, 7.)]);
-                path(&[
-                    (3., 6.),
-                    (3., 14.),
-                    (6.25, 14.),
-                    (6.25, 9.5),
-                    (9.75, 9.5),
-                    (9.75, 14.),
-                    (13., 14.),
-                    (13., 6.),
-                ]);
-            }
-            Self::Sessions => {
-                // A history arrow distinguishes saved sessions from the chat toggle.
-                let arc: Vec<_> = (0..=24)
+            Self::Enter => '\u{e0a1}', // corner-down-left
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Pen => '\u{e12f}', // pen
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Back => '\u{e06e}', // chevron-left
+            Self::Folder => '\u{e0d7}',      // folder
+            Self::FolderPlus => '\u{e0d9}',  // folder-plus
+            Self::Home => '\u{e0f5}',        // house
+            Self::File => '\u{e0c0}',        // file
+            Self::FileText => '\u{e0cc}',    // file-text
+            Self::NewFile => '\u{e0c9}',     // file-plus
+            Self::Branch => '\u{e0e2}',      // git-branch
+            Self::Chat => '\u{e117}',        // message-square
+            Self::Sessions => '\u{e1f5}',    // history
+            Self::Search => '\u{e151}',      // search
+            Self::Paperclip => '\u{e12d}',   // paperclip
+            Self::CodeIndex => '\u{e0ad}',   // database
+            Self::Adjustments => '\u{e29a}', // sliders-horizontal
+            Self::Copy => '\u{e09e}',        // copy
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Link => '\u{e102}', // link
+            Self::Reply => '\u{e22a}',       // reply
+            Self::ShieldX => '\u{e200}',     // shield-x
+            Self::ShieldCheck => '\u{e1ff}', // shield-check
+            Self::ShieldOff => '\u{e15a}',   // shield-off
+            Self::Unlocked => '\u{e10c}',    // lock-open
+            Self::Pencil => '\u{e1f9}',      // pencil
+            Self::Star => '\u{e176}',        // star
+            Self::Add => '\u{e13d}',         // plus
+            Self::More => '\u{e0b6}',        // ellipsis
+            Self::Down => '\u{e06d}',        // chevron-down
+            Self::Right => '\u{e06f}',       // chevron-right
+            Self::Close => '\u{e1b2}',       // x
+            Self::Refresh => '\u{e145}',     // refresh-cw
+            Self::Automation => {
+                // A recurring run, drawn on the same 24-unit grid as Lucide.
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                let mut arc: Vec<_> = (0..=32)
                     .map(|i| {
-                        let a = 3.48 + 5.55 * i as f32 / 24.;
-                        point(8.2 + 6. * a.cos(), 8. + 6. * a.sin())
+                        let angle = (-40. + 310. * i as f32 / 32.).to_radians();
+                        at(9.5 * angle.cos(), 9.5 * angle.sin())
                     })
                     .collect();
-                p.add(Shape::line(arc, pen));
-                path(&[(1.8, 2.4), (2., 6.5), (6., 6.1)]);
-                path(&[(8., 4.7), (8., 8.), (10.4, 9.5)]);
-            }
-            Self::Search => {
-                circle(7., 7., 4.7);
-                path(&[(10.5, 10.5), (14., 14.)]);
-            }
-            Self::Shield | Self::Unlocked => {
-                path(&[
-                    (8., 1.),
-                    (14., 3.7),
-                    (13.6, 9.),
-                    (12., 12.),
-                    (8., 14.8),
-                    (4., 12.),
-                    (2.4, 9.),
-                    (2., 3.7),
-                    (8., 1.),
-                ]);
-                if self == Self::Shield {
-                    path(&[(5.3, 7.7), (7.2, 9.5), (10.7, 5.9)]);
-                } else {
-                    path(&[(1., 1.), (15., 15.)]);
-                }
-            }
-            Self::Pencil => {
-                path(&[
-                    (2., 14.),
-                    (3., 10.),
-                    (11.5, 1.5),
-                    (14.5, 4.5),
-                    (6., 13.),
-                    (2., 14.),
-                ]);
-                path(&[(9., 14.), (15., 14.)]);
-            }
-            Self::Star => path(&[
-                (8., 1.),
-                (10., 5.6),
-                (15., 6.),
-                (11.3, 9.4),
-                (12.3, 14.4),
-                (8., 11.8),
-                (3.7, 14.4),
-                (4.7, 9.4),
-                (1., 6.),
-                (6., 5.6),
-                (8., 1.),
-            ]),
-            Self::Paperclip => {
-                path(&[
-                    (13., 7.),
-                    (6.2, 13.8),
-                    (4.6, 14.5),
-                    (3., 14.3),
-                    (1.7, 13.2),
-                    (1.3, 11.6),
-                    (1.9, 10.),
-                    (9.5, 2.4),
-                    (11., 1.6),
-                    (12.6, 1.9),
-                    (13.5, 3.2),
-                    (13.2, 4.7),
-                    (6.1, 11.8),
-                    (5., 12.1),
-                    (4.1, 11.2),
-                    (4.5, 10.),
-                    (10.4, 4.1),
-                ]);
-            }
-            Self::Add => {
-                path(&[(8., 3.), (8., 13.)]);
-                path(&[(3., 8.), (13., 8.)]);
-            }
-            Self::More => {
-                for x in [3.5, 8., 12.5] {
-                    dot(x, 8., 1.);
-                }
-            }
-            Self::Down => path(&[(3.5, 6.), (8., 10.5), (12.5, 6.)]),
-            Self::Right => path(&[(6., 3.5), (10.5, 8.), (6., 12.5)]),
-            Self::Close => {
-                path(&[(4., 4.), (12., 12.)]);
-                path(&[(12., 4.), (4., 12.)]);
-            }
-            Self::Refresh => {
-                p.add(Shape::line(
-                    (0..=23)
-                        .map(|i| {
-                            let a = (i as f32) * 0.24;
-                            point(8. + 5.5 * a.cos(), 8. + 5.5 * a.sin())
-                        })
-                        .collect(),
-                    pen,
+                arc.extend([at(-3., -6.5)]);
+                p.add(egui::Shape::line(arc, stroke));
+                p.line_segment([at(-3., -11.5), at(0., -9.5)], stroke);
+                p.add(egui::Shape::convex_polygon(
+                    vec![at(-2.5, -4.), at(4., 0.), at(-2.5, 4.)],
+                    color,
+                    Stroke::NONE,
                 ));
-                path(&[(12.8, 1.8), (12.8, 5.2), (9.4, 5.2)]);
+                return;
             }
-            Self::Clock => {
-                circle(8., 8., 6.5);
-                path(&[(8., 4.5), (8., 8.), (10.5, 10.)]);
-            }
-            Self::Globe => {
-                circle(8., 8., 6.5);
-                path(&[(1.5, 8.), (14.5, 8.)]);
-                p.add(Shape::ellipse_stroke(center, vec2(2.6, 6.5) * s, pen));
-            }
-            Self::Settings => {
-                circle(8., 8., 2.);
-                p.add(Shape::closed_line(
-                    (0..8)
-                        .flat_map(|i| {
-                            [(-0.32, 5.), (-0.2, 6.5), (0.2, 6.5), (0.32, 5.)].map(|(offset, r)| {
-                                let a = (i as f32 + offset) * std::f32::consts::FRAC_PI_4;
-                                point(8. + a.cos() * r, 8. + a.sin() * r)
-                            })
-                        })
-                        .collect(),
-                    pen,
-                ));
-            }
-            Self::Chart => {
-                for (x, y) in [(3., 9.), (8., 3.), (13., 6.)] {
-                    p.line_segment([point(x, y), point(x, 13.)], Stroke::new(s * 2.2, color));
-                }
-            }
-            Self::Send => {
-                path(&[(8., 13.5), (8., 3.)]);
-                path(&[(4., 7.), (8., 3.), (12., 7.)]);
-            }
-            Self::Media => {
-                rect(1.5, 2.5, 13., 11.);
-                dot(5., 6., 1.1);
-                path(&[(2., 12.), (6., 9.), (8., 10.5), (11., 7.), (14., 10.)]);
-            }
-            Self::Rules => {
-                circle(4., 4., 2.);
-                path(&[(8., 4.), (14., 4.)]);
-                for y in [8.5, 12.5] {
-                    path(&[(2., y), (14., y)]);
-                }
-            }
-            Self::Paintbrush => {
-                path(&[
-                    (5.7, 8.6),
-                    (7., 6.4),
-                    (12.6, 1.6),
-                    (13.7, 1.4),
-                    (14.6, 2.3),
-                    (14.4, 3.4),
-                    (9.6, 9.),
-                    (7.4, 10.3),
-                ]);
-                path(&[
-                    (1.3, 14.3),
-                    (2.5, 12.7),
-                    (3., 10.1),
-                    (4.1, 8.9),
-                    (5.7, 8.6),
-                    (7.4, 10.3),
-                    (7.1, 12.1),
-                    (6., 13.5),
-                    (4., 14.2),
-                    (1.3, 14.3),
-                ]);
-            }
-            Self::Speed => path(&[
-                (9., 1.5),
-                (3., 9.),
-                (7., 9.),
-                (6., 14.5),
-                (13., 6.),
-                (8., 6.),
-                (9., 1.5),
-            ]),
-            Self::Check => path(&[(3., 8.5), (6.5, 12.), (13., 4.5)]),
-            Self::Info => {
-                circle(8., 8., 6.5);
-                dot(8., 5., 0.9);
-                path(&[(7., 7.5), (8., 7.5), (8., 11.5)]);
-            }
-            Self::Lock => {
-                path(&[
-                    (5., 6.5),
-                    (5., 4.),
-                    (6., 2.5),
-                    (8., 2.),
-                    (10., 2.5),
-                    (11., 4.),
-                    (11., 6.5),
-                ]);
-                rect(3., 6.5, 10., 8.);
-                path(&[(8., 9.5), (8., 11.5)]);
-            }
-            Self::Package => {
-                path(&[
-                    (1.8, 4.6),
-                    (8., 1.2),
-                    (14.2, 4.6),
-                    (14.2, 11.4),
-                    (8., 14.8),
-                    (1.8, 11.4),
-                    (1.8, 4.6),
-                    (8., 8.),
-                    (14.2, 4.6),
-                ]);
-                path(&[(8., 8.), (8., 14.8)]);
-                path(&[(5., 3.), (11., 6.3)]);
-            }
-            Self::Sparkle => {
-                for (dx, dy) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
-                    p.add(Shape::convex_polygon(
-                        vec![
-                            center,
-                            point(8. + 7. * dx, 8.),
-                            point(8. + dx * 1.6, 8. + dy * 1.6),
-                            point(8., 8. + 7. * dy),
-                        ],
-                        color,
-                        Stroke::NONE,
-                    ));
-                }
-            }
-            Self::Claude => provider_mark(p, center, size, color, Provider::Claude),
-            Self::Codex => provider_mark(p, center, size, color, Provider::Codex),
-            Self::Highlighter => {
-                path(&[
-                    (3.5, 10.5),
-                    (10., 4.),
-                    (13., 7.),
-                    (6.5, 13.5),
-                    (3.5, 13.5),
-                    (3.5, 10.5),
-                ]);
-                path(&[(10., 4.), (11.5, 2.5), (14.5, 5.5), (13., 7.)]);
-                // The broad stripe tells it apart from the marker's pencil.
-                p.line_segment(
-                    [point(8.5, 14.6), point(15., 14.6)],
-                    Stroke::new(2.4 * s, color),
-                );
-            }
-            Self::Eraser => {
-                path(&[
-                    (2.5, 10.5),
-                    (9., 4.),
-                    (14., 9.),
-                    (9.5, 13.5),
-                    (5.5, 13.5),
-                    (2.5, 10.5),
-                ]);
-                path(&[(5.8, 7.2), (11.3, 12.7)]);
-                path(&[(9.5, 13.5), (14.5, 13.5)]);
-            }
-            Self::Undo => {
-                path(&[(5., 2.5), (2., 5.5), (5., 8.5)]);
-                path(&[
-                    (2.2, 5.5),
-                    (10., 5.5),
-                    (12., 6.1),
-                    (13.3, 7.6),
-                    (13.6, 9.5),
-                    (13.1, 11.3),
-                    (11.7, 12.7),
-                    (10., 13.3),
-                    (5., 13.3),
-                ]);
-            }
-            // Pace marks: a zigzag rising or falling, and a dial when even.
-            Self::TrendUp => {
-                path(&[(1.5, 12.), (6., 7.5), (9., 10.5), (14.5, 5.)]);
-                path(&[(10.5, 5.), (14.5, 5.), (14.5, 9.)]);
-            }
-            Self::TrendDown => {
-                path(&[(1.5, 4.), (6., 8.5), (9., 5.5), (14.5, 11.)]);
-                path(&[(10.5, 11.), (14.5, 11.), (14.5, 7.)]);
-            }
-            Self::Gauge => {
-                path(&[
-                    (2.5, 12.),
-                    (2.1, 9.6),
-                    (2.9, 7.),
-                    (4.6, 4.9),
-                    (7., 3.7),
-                    (9., 3.7),
-                    (11.4, 4.9),
-                    (13.1, 7.),
-                    (13.9, 9.6),
-                    (13.5, 12.),
-                ]);
-                path(&[(8., 10.5), (11., 6.5)]);
-            }
-        }
+            Self::Clock => '\u{e087}',       // clock
+            Self::Globe => '\u{e0e8}',       // globe
+            Self::Settings => '\u{e154}',    // settings
+            Self::Chart => '\u{e068}',       // chart-no-axes-column
+            Self::Send => '\u{e04a}',        // arrow-up
+            Self::Media => '\u{e0f6}',       // image
+            Self::Speed => '\u{e1b4}',       // zap
+            Self::Paintbrush => '\u{e1d3}',  // brush
+            Self::Check => '\u{e06c}',       // check
+            Self::Info => '\u{e0f9}',        // info
+            Self::Lock => '\u{e10b}',        // lock
+            Self::Package => '\u{e129}',     // package
+            Self::Sparkle => '\u{e412}',     // sparkles
+            Self::TextQuote => '\u{e49e}',   // text-quote
+            Self::Sun => '\u{e178}',         // sun
+            Self::Moon => '\u{e11e}',        // moon
+            Self::Monitor => '\u{e11d}',     // monitor
+            Self::Highlighter => '\u{e0f4}', // highlighter
+            Self::Eraser => '\u{e28f}',      // eraser
+            Self::Undo => '\u{e2a1}',        // undo-2
+            Self::TrendUp => '\u{e191}',     // trending-up
+            Self::TrendDown => '\u{e190}',   // trending-down
+            Self::Gauge => '\u{e1bf}',       // gauge
+        };
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::new(size, icon_family()),
+            color,
+        );
     }
     pub fn button(self, ui: &mut Ui, size: f32, active: bool, hint: &str) -> Response {
         let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         let hot = resp.hovered() || resp.has_focus();
-        if active || hot {
-            ui.painter().rect_filled(
-                r,
-                6.,
-                if active {
-                    colors().surface
-                } else {
-                    colors().hover
-                },
-            );
-        }
+        choice_background(ui, r, &resp, active, Color32::TRANSPARENT);
         self.draw(
             ui.painter(),
             r.center(),
             if size >= 28. { 16. } else { 14. },
-            if hot || active {
+            if active {
+                colors().accent
+            } else if hot {
                 colors().fg
             } else {
                 colors().muted
@@ -734,11 +428,11 @@ pub(super) fn file_icon(p: &Painter, center: Pos2, path: &Path) {
     let symbol = |icon: Icon, ink| icon.draw(p, center, 15., ink);
     match name.as_str() {
         "claude.md" | "agents.md" | "skill.md" => return symbol(Icon::Sparkle, colors().accent),
-        "readme" | "readme.md" | "readme.txt" => return symbol(Icon::Info, colors().icon_blue),
+        "readme" | "readme.md" | "readme.txt" => return symbol(Icon::Info, colors().icon_primary),
         "cargo.toml" | "package.swift" => return symbol(Icon::Package, colors().icon_amber),
         "package.json" => return symbol(Icon::Package, colors().icon_yellow),
         "go.mod" | "pyproject.toml" | "setup.py" => {
-            return symbol(Icon::Package, colors().icon_blue);
+            return symbol(Icon::Package, colors().icon_primary);
         }
         "package-lock.json" | "pnpm-lock.yaml" | "go.sum" => {
             return symbol(Icon::Lock, colors().icon_neutral);
@@ -750,10 +444,10 @@ pub(super) fn file_icon(p: &Painter, center: Pos2, path: &Path) {
     let (text, color) = match ext {
         "lock" => return symbol(Icon::Lock, colors().icon_neutral),
         "toml" | "ini" | "cfg" => return symbol(Icon::Settings, colors().icon_slate),
-        "tsx" => ("TS", colors().icon_blue),
+        "tsx" => ("TS", colors().icon_primary),
         "jsx" => ("JS", colors().icon_yellow),
         "swift" => ("S", colors().icon_amber),
-        "css" => ("#", colors().icon_blue),
+        "css" => ("#", colors().icon_primary),
         "scss" | "sass" | "less" => ("#", colors().icon_pink),
         "yaml" | "yml" => ("Y", colors().icon_purple),
         "json" | "jsonc" | "json5" | "jsonl" => ("{ }", colors().icon_yellow),

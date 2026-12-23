@@ -1,5 +1,6 @@
 #[cfg(any(windows, target_os = "macos"))]
 pub mod browser_tools;
+mod coordination;
 mod engine;
 mod intelligence;
 mod locations;
@@ -15,7 +16,6 @@ mod ui;
 mod usage;
 #[cfg(windows)]
 mod windows_renderer;
-mod workflow;
 mod workspace;
 
 pub fn run() -> eframe::Result {

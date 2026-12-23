@@ -21,10 +21,10 @@ use std::{
 };
 use uuid::Uuid;
 
+const CHAT_MODE: &str = "--initd-chat-mcp";
+const CHAT_CONNECTION: &str = "INITD_CHAT_CONNECTION";
 const CODE_MODE: &str = "--initd-code-mcp";
 const CODE_CONNECTION: &str = "INITD_CODE_CONNECTION";
-const WORKFLOW_MODE: &str = "--initd-workflow-mcp";
-const WORKFLOW_CONNECTION: &str = "INITD_WORKFLOW_CONNECTION";
 const MODE: &str = "--initd-browser-mcp";
 const CONNECTION: &str = "INITD_BROWSER_CONNECTION";
 const MAX_REPLY: usize = 12 * 1024 * 1024;
@@ -287,8 +287,8 @@ fn read_line(reader: &mut impl BufRead, limit: u64) -> Result<Vec<u8>> {
 pub fn serve_if_requested() -> Option<Result<()>> {
     match std::env::args_os().nth(1)?.to_str()? {
         MODE => Some(mcp::run(mcp::Server::Browser)),
+        CHAT_MODE => Some(mcp::run(mcp::Server::Chat)),
         CODE_MODE => Some(mcp::run(mcp::Server::Code)),
-        WORKFLOW_MODE => Some(mcp::run(mcp::Server::Workflow)),
         _ => None,
     }
 }
@@ -300,8 +300,17 @@ fn endpoint(mode: &str, connection: &str) -> Result<(TcpListener, Uuid, Uuid, Ho
     let client_key = Uuid::new_v4();
     let server_key = Uuid::new_v4();
     let credential = format!("{port}:{client_key}:{server_key}");
+    let executable = std::env::current_exe()?;
+    #[cfg(test)]
+    let executable = if mode == CHAT_MODE && std::env::var("INITD_LIVE_CHAT").is_ok() {
+        std::env::var_os("INITD_TEST_MCP_EXE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(executable)
+    } else {
+        executable
+    };
     let config = json!({
-        "command": std::env::current_exe()?.to_str().context("Invalid executable path")?,
+        "command": executable.to_str().context("Invalid executable path")?,
         "args":[mode],
         "env":{(connection): credential}
     });
@@ -332,17 +341,17 @@ fn authenticate(socket: &mut TcpStream, client_key: &Uuid, server_key: &Uuid) ->
     Ok(())
 }
 
-// The callback captures a single dispatch ticket. Neither the request body
-// nor the stdio peer selects the workflow, owner or attempt.
-pub(crate) fn workflow_host(
-    send: impl Fn(Value, SyncSender<Answer>) -> bool + Send + 'static,
-) -> Result<Host> {
-    request_host(WORKFLOW_MODE, WORKFLOW_CONNECTION, send)
-}
-
 pub(crate) fn code_host(grant: crate::intelligence::Grant) -> Result<Host> {
     request_host(CODE_MODE, CODE_CONNECTION, move |params, reply| {
         reply.try_send(grant.answer(params)).is_ok()
+    })
+}
+
+pub(crate) fn chat_host(grant: crate::coordination::Grant) -> Result<Host> {
+    request_host(CHAT_MODE, CHAT_CONNECTION, move |params, reply| {
+        let sent = grant.0.try_send((params, reply)).is_ok();
+        grant.1.request_repaint();
+        sent
     })
 }
 
@@ -379,14 +388,19 @@ fn local_call(
     send: &impl Fn(Value, SyncSender<Answer>) -> bool,
 ) -> Result<()> {
     authenticate(&mut socket, client, server)?;
-    let params = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
+    let params: Value = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
+    let timeout = if params["name"] == "chat_wait" {
+        600
+    } else {
+        12
+    };
     let (tx, rx) = mpsc::sync_channel(1);
     if live.strong_count() == 0 || !send(params, tx) {
         return Ok(());
     }
     socket.set_nonblocking(true)?;
     let start = Instant::now();
-    while live.strong_count() > 0 && start.elapsed() < Duration::from_secs(12) {
+    while live.strong_count() > 0 && start.elapsed() < Duration::from_secs(timeout) {
         match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(answer) => {
                 socket.set_nonblocking(false)?;

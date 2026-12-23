@@ -18,7 +18,7 @@ Attach context, queue prompts, run background agents and check usage.
 
 ### [Reviews and automation](workflows.md)
 
-Set up a second opinion, delegate work and review suggested skills.
+Ask for a second opinion in group chat and review suggested skills.
 
 ### [Privacy and recovery](data.md)
 

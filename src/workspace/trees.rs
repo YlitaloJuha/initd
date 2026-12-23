@@ -19,8 +19,8 @@ pub(crate) struct Tree {
 }
 #[derive(Clone)]
 pub(crate) struct Review {
-    base: String,
-    tip: String,
+    pub base: String,
+    pub tip: String,
     pub summary: String,
     pub merged: bool,
     pub blocked: Option<&'static str>,
@@ -141,13 +141,23 @@ fn slug(s: &str) -> String {
         words.chars().take(36).collect()
     }
 }
-fn checkout_name(source: &Path, id: &str) -> String {
+fn checkout_name(source: &Path, suffix: &str) -> String {
     format!(
-        "{}-initd-{}",
+        "{}-initd-{suffix}",
         slug(&source.file_name().unwrap_or_default().to_string_lossy()),
-        &id[..12]
     )
 }
+
+fn branch_name(source: &Path, label: &str, suffix: &str) -> String {
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    format!("initd/{}-{}-{suffix}", slug(&name), slug(label))
+}
+
+// No ID is allocated until the user actually starts the new session.
+pub(crate) fn preview_destination(source: &Path, label: &str) -> (String, String) {
+    (checkout_name(source, "…"), branch_name(source, label, "…"))
+}
+
 pub(crate) fn list(profile: &Path) -> Result<Vec<Tree>> {
     let dir = profile.join("linked");
     if !dir.try_exists()? {
@@ -161,7 +171,9 @@ pub(crate) fn list(profile: &Path) -> Result<Vec<Tree>> {
             ensure!(
                 uuid::Uuid::parse_str(&t.id)?.simple().to_string() == t.id
                     && file == t.record(profile)
-                    && t.path == t.source.with_file_name(checkout_name(&t.source, &t.id))
+                    && t.path
+                        == t.source
+                            .with_file_name(checkout_name(&t.source, &t.id[..12]))
                     && t.branch.starts_with("initd/")
                     && t.branch.ends_with(&t.id[..12]),
                 "Invalid worktree journal"
@@ -187,11 +199,10 @@ impl Tree {
             "Keep the profile outside the repository"
         );
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let name = source.file_name().unwrap_or_default().to_string_lossy();
         let t = Self {
             source: source.into(),
-            path: source.with_file_name(checkout_name(source, &id)),
-            branch: format!("initd/{}-{}-{}", slug(&name), slug(label), &id[..12]),
+            path: source.with_file_name(checkout_name(source, &id[..12])),
+            branch: branch_name(source, label, &id[..12]),
             target,
             id,
         };
@@ -259,7 +270,7 @@ impl Tree {
         ensure!(
             dir == common
                 .join("worktrees")
-                .join(checkout_name(&self.source, &self.id))
+                .join(checkout_name(&self.source, &self.id[..12]))
                 && fs::read_to_string(dir.join("initd-owner"))? == self.id
                 && normalise(Path::new(
                     fs::read_to_string(dir.join("gitdir"))?.trim_end()
@@ -400,6 +411,9 @@ pub(crate) mod tests {
         fs::write(s.join("file"), "private")?;
         let t = Tree::create(&p, &s, "fix #34")?;
         assert!(t.branch.starts_with("initd/demo-project-fix-34-"));
+        let (folder, branch) = preview_destination(&s, "fix #34");
+        assert_eq!(s.with_file_name(folder.replace('…', &t.id[..12])), t.path);
+        assert_eq!(branch.replace('…', &t.id[..12]), t.branch);
         assert_eq!(list(&p)?[0].path, t.path);
         assert_eq!(fs::read(t.path.join("file"))?, b"base\n");
         fs::write(t.path.join("file"), "update\n")?;

@@ -82,7 +82,6 @@ impl App {
     fn idle_ready(&self) -> bool {
         self.jobs.is_empty()
             && self.background_jobs.is_empty()
-            && !self.workflows.values().any(|b| b.busy() || b.active())
             && self.explorer.values().all(|e| e.saving.is_empty())
             && !self.paint.busy()
             && !self.trees.busy

@@ -55,28 +55,6 @@ impl Annotation {
     }
     pub(super) fn show(&mut self, ui: &mut Ui, id: u64) -> Edit {
         let mut next = Edit::Continue;
-        ui.horizontal(|ui| {
-            ui.add_space(3.);
-            let selected = self.selection.is_some();
-            if ui.button("Cancel").clicked() {
-                next = Edit::Cancel;
-            }
-            let edit = ui.add_sized(
-                [(ui.available_width() - 100.).max(60.), 25.],
-                TextEdit::singleline(&mut self.note)
-                    .id(edit_id(id).with("comment"))
-                    .hint_text("Add a comment…"),
-            );
-            if self.focus {
-                edit.request_focus();
-                self.focus = false;
-            }
-            if ui.add_enabled(selected, primary("Add to chat")).clicked()
-                || (selected && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-            {
-                next = Edit::Add;
-            }
-        });
         let caption = if self.selector.is_empty() {
             "Click an element or drag around an area"
         } else {
@@ -84,9 +62,11 @@ impl Annotation {
         };
         ui.add(egui::Label::new(label(caption)).truncate())
             .on_hover_text(caption);
-        let area = ui.available_rect_before_wrap().shrink(4.);
+        let bounds = ui.available_rect_before_wrap().shrink(4.);
+        let mut area = bounds;
+        area.min.y += 41.;
         if area.width() < 8. || area.height() < 8. {
-            return next;
+            return self.comment(ui, id);
         }
         let size = self.texture.size_vec2();
         let r = Rect::from_center_size(
@@ -127,14 +107,71 @@ impl Annotation {
         }
         if let Some(selected) = self.selection {
             let rect = to_img.inverse().transform_rect(selected);
-            painter.rect_filled(rect, 1., Color32::from_rgba_unmultiplied(35, 119, 255, 36));
+            // The captured page may be any colour. Pair the white mark with
+            // a dark keyline so it remains visible regardless of app theme.
+            painter.rect_filled(rect, 2., Color32::from_white_alpha(25));
             painter.rect_stroke(
                 rect,
                 2.,
-                Stroke::new(2_f32, Color32::from_rgb(35, 119, 255)),
+                Stroke::new(3_f32, Color32::from_gray(28)),
+                StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                rect,
+                2.,
+                Stroke::new(1.5_f32, Color32::WHITE),
                 StrokeKind::Inside,
             );
         }
+        // Keep the captured page fixed while dragging. Fall back to the
+        // reserved strip when there isn't space above the selection.
+        let mut bar = bounds;
+        bar.max.y = bar.min.y + 37.;
+        if self.origin.is_none()
+            && let Some(selected) = self.selection
+        {
+            let top = to_img.inverse().transform_rect(selected).top();
+            bar = bar.translate(vec2(0., (top - bar.bottom() - 5.).max(0.)));
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+        let action = Frame::new()
+            .fill(colors().bar)
+            .corner_radius(8)
+            .stroke(Stroke::new(1_f32, colors().border))
+            .inner_margin(5)
+            .show(&mut child, |ui| self.comment(ui, id))
+            .inner;
+        if matches!(action, Edit::Continue) {
+            next
+        } else {
+            action
+        }
+    }
+
+    fn comment(&mut self, ui: &mut Ui, id: u64) -> Edit {
+        let mut next = Edit::Continue;
+        ui.horizontal(|ui| {
+            ui.add_space(3.);
+            let selected = self.selection.is_some();
+            if ui.button("Cancel").clicked() {
+                next = Edit::Cancel;
+            }
+            let edit = ui.add_sized(
+                [(ui.available_width() - 100.).max(60.), 25.],
+                TextEdit::singleline(&mut self.note)
+                    .id(edit_id(id).with("comment"))
+                    .hint_text("Add a comment…"),
+            );
+            if self.focus {
+                edit.request_focus();
+                self.focus = false;
+            }
+            if ui.add_enabled(selected, primary("Add to chat")).clicked()
+                || (selected && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+            {
+                next = Edit::Add;
+            }
+        });
         next
     }
     pub(super) fn attach(&self, app: &mut App, ctx: &Context, source: &str) -> Result<()> {
@@ -160,7 +197,8 @@ impl Annotation {
             for x in l..=r {
                 let edge = (x - l).min(r - x).min(y - t).min(b - y);
                 if edge < stroke {
-                    image.put_pixel(x, y, image::Rgba([35, 119, 255, 255]));
+                    let gray = if edge < stroke.div_ceil(2) { 255 } else { 28 };
+                    image.put_pixel(x, y, image::Rgba([gray, gray, gray, 255]));
                 }
             }
         }
@@ -224,7 +262,8 @@ fn selected_element_is_attached_to_the_editable_draft() -> Result<()> {
     assert!(draft.text.contains("Move this button"));
     assert!(!draft.text.contains("private") && !draft.text.contains("extra"));
     let image = media::load(&draft.images[0])?;
-    assert_eq!(image.get_pixel(25, 10).0, [35, 119, 255, 255]);
+    assert_eq!(image.get_pixel(25, 10).0, [255, 255, 255, 255]);
+    assert_eq!(image.get_pixel(26, 11).0, [28, 28, 28, 255]);
     assert!(app.desk.session().queue.is_empty());
     Ok(())
 }

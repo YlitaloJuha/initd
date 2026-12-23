@@ -53,6 +53,14 @@ impl Edit {
         if self.text.trim().is_empty() && self.original.draft.images.is_empty() {
             return Err("Enter a prompt or remove it from the queue.");
         }
+        if crate::coordination::invited(&self.text, self.original.order.primary())
+            != self.original.draft.peer.as_ref().map(|(p, _)| *p)
+            || model::addressed(&self.text).map(|(p, _)| p)
+                != model::addressed(&self.original.draft.text).map(|(p, _)| p)
+            || model::addressed(&self.text).is_some_and(|(_, question)| question.is_empty())
+        {
+            return Err("Choose a different recipient in the main composer.");
+        }
         if model::command(&self.text, self.original.order.route) != Command::Prompt
             || (!self.original.draft.markdown.is_empty() && self.text.trim_start().starts_with('/'))
         {
@@ -76,9 +84,10 @@ pub(crate) fn editing_queue(ctx: &Context, s: &mut Session) -> bool {
 enum Action {
     Edit(usize),
     Remove(usize),
+    Steer(usize),
 }
 
-fn rows(ui: &mut Ui, s: &Session, size: f32) -> Option<Action> {
+fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action> {
     let mut action = None;
     let height = (size * 2.4).max(36.);
     ScrollArea::vertical()
@@ -95,6 +104,14 @@ fn rows(ui: &mut Ui, s: &Session, size: f32) -> Option<Action> {
                 let editable = editable(p);
                 let mut target = r;
                 target.max.x = x.left() - 3.;
+                let steer = job.filter(|_| editable).map(|job| {
+                    let ready = job.steer_input(s, Some(i));
+                    let width = if r.width() < 370. { 53. } else { 82. };
+                    let button = egui::Rect::from_center_size(
+                        target.right_center() - vec2(width / 2. + 2., 0.), vec2(width, 26.));
+                    target.max.x = button.left() - 3.;
+                    (button, ready, width)
+                });
                 let sense = if editable {
                     egui::Sense::click()
                 } else {
@@ -113,16 +130,13 @@ fn rows(ui: &mut Ui, s: &Session, size: f32) -> Option<Action> {
                 if ui.is_rect_visible(r) {
                     let paint = ui.painter();
                     let hot = editable && (row.hovered() || row.has_focus());
-                    paint.rect_filled(
-                        r,
-                        8.,
-                        if hot {
-                            colors().select
-                        } else {
-                            colors().surface
-                        },
-                    );
+                    if editable {
+                        choice_background(ui, r, &row, false, colors().surface);
+                    } else {
+                        paint.rect_filled(r, 4., colors().surface);
+                    }
                     let mut to = p.order.route.name().to_owned();
+                    if let Some((q,_))=&p.draft.peer {to.push_str(&format!(" + {}",q.name()));}
                     if !p.draft.images.is_empty() {
                         to.push_str(&format!(
                             " · {}",
@@ -152,7 +166,22 @@ fn rows(ui: &mut Ui, s: &Session, size: f32) -> Option<Action> {
                     chrome::line(paint, line, &text, FontId::proportional(size), colors().fg);
                     chrome::close_mark(paint, &dismiss, colors().muted);
                 }
-                let details = format!("{}\n\n{}", p.order.describe(), chrome::short(&text, 600));
+                if let Some((button, ready, width)) = steer {
+                    let caption = if width < 60. { "Steer" } else { "Steer now" };
+                    let mut controls = ui.new_child(egui::UiBuilder::new()
+                        .id_salt(key.with(("steer", ready.ok())))
+                        .max_rect(button).layout(egui::Layout::top_down(egui::Align::Center)));
+                    let action_button = primary(caption).min_size(button.size());
+                    if controls.add_enabled(ready.is_ok(), action_button)
+                        .on_disabled_hover_text(ready.err().unwrap_or_default())
+                        .on_hover_text("Send this text to the running turn with its current settings and remove it from the queue. No extra macro.")
+                        .clicked() {
+                        action = Some(Action::Steer(i));
+                    }
+                }
+                let details = format!("{}
+
+{}", p.order.describe(), chrome::short(&text, 600));
                 if editable {
                     let hint = if i + 1 == s.queue.len() {
                         if cfg!(target_os = "macos") {
@@ -209,7 +238,7 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
     Frame::new()
         .fill(colors().bar)
         .stroke(Stroke::new(1_f32, colors().border))
-        .corner_radius(12)
+        .corner_radius(8)
         .inner_margin(10)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -263,6 +292,7 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
 pub(super) struct Outcome {
     pub changed: bool,
     pub editing: bool,
+    pub steer: Option<usize>,
 }
 
 pub(super) fn show(
@@ -271,7 +301,9 @@ pub(super) fn show(
     prompt: egui::Id,
     size: f32,
     keys: bool,
+    job: Option<&Job>,
 ) -> Outcome {
+    let mut steer = None;
     let key = id(s);
     let mut editing = ui
         .data_mut(|d| d.remove_temp::<Option<Edit>>(key))
@@ -316,7 +348,13 @@ pub(super) fn show(
             None
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(label(format!("{} waiting", s.queue.len())));
+            ui.label(
+                label(format!("{} waiting", s.queue.len())).color(if s.paused {
+                    colors().warn
+                } else {
+                    colors().accent
+                }),
+            );
             if let Some((caption, hint)) = start
                 && ui.button(caption).on_hover_text(hint).clicked()
             {
@@ -325,7 +363,13 @@ pub(super) fn show(
                 changed = true;
             }
         });
-        match rows(ui, s, size) {
+        if s.paused && !s.queue.is_empty() {
+            ui.label(label(
+                "Queue paused. Resume starts a new turn with the next message.",
+            ));
+        }
+        match rows(ui, s, size, job) {
+            Some(Action::Steer(index)) => steer = Some(index),
             Some(Action::Remove(index)) => {
                 s.queue.remove(index);
                 if s.queue.is_empty() {
@@ -347,6 +391,7 @@ pub(super) fn show(
     Outcome {
         changed,
         editing: active,
+        steer,
     }
 }
 
@@ -399,6 +444,7 @@ mod tests {
     #[test]
     fn edit_shortcut_preserves_settings_attachments_draft_and_queue_hold() {
         let ctx = Context::default();
+        configure(&ctx);
         let prompt = egui::Id::new("prompt");
         let key = |key, modifiers| Event::Key {
             key,
@@ -419,7 +465,7 @@ mod tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show(ui, s, prompt, 15., true);
+                    show(ui, s, prompt, 15., true, None);
                     draft_field(ui, &mut s.draft.text, prompt, 15., "", 5);
                     assert!(ui.min_rect().right() <= ui.clip_rect().right() + 1.);
                 });

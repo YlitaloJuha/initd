@@ -840,6 +840,15 @@ fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<(
         task.order.profiles[provider as usize].freehand = false;
         let shared = plan(&task)?.with_code(Some(&service));
         assert!(shared.code.is_some() && shared.browser.is_some());
+        assert!(shared.turn.guidance.contains("initd_browser"));
+        let protected = plan(&task)?.with_shared_folders(&[1]);
+        assert!(
+            protected.turn.guidance.contains("read-only")
+                && protected.turn.guidance.contains("Switch to worktree")
+        );
+        assert!(!shared.turn.guidance.contains("Switch to worktree"));
+        assert_ne!(protected.turn.guidance, shared.turn.guidance);
+        assert_eq!(protected.turn.draft.text, task.draft.text);
         let old = Binding::from(&shared);
         service.share(false);
         assert!(old != Binding::from(&plan(&task)?.with_code(Some(&service))));

@@ -8,7 +8,7 @@
 <p align="center">
   <strong>Work with Claude Code and Codex in the same chat.</strong><br>
   Keep your code and the conversation side by side.<br>
-  Let the agents split tasks, delegate work and review each other’s changes.
+  Ask @Claude to make a change, then ping @Codex to check it.
 </p>
 
 <p align="center">
@@ -63,13 +63,13 @@ Each reply carries the provider’s icon. **Ask Codex** or **Ask Claude** copies
 
 | Feature | What you can do |
 | --- | --- |
-| [Native editor](docs/manual/workspace.md#a-fast-text-editor-even-on-its-own) | Edit local files and preview Markdown offline. No AI account required. |
+| [Native editor](docs/manual/workspace.md#a-fast-text-editor-even-on-its-own) | Edit local files, write formatted Markdown and preview it offline. No AI account required. |
 | [Multi-repo sessions](docs/manual/workspace.md#multi-repo-projects) | Open the frontend, API and docs in one tab. Save the folders, tab name and color as a template. |
 | [Code intelligence](docs/manual/workspace.md#code-intelligence) | Trace callers, references and possible change impact across session folders. Keep the index local or let Claude and Codex query it. |
 | [Git project finder](docs/manual/workspace.md#find-git-projects) | From **+ → Find Git projects**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repo, paste an HTTPS URL or find a local checkout. |
 | [Git worktrees](docs/manual/workspace.md#git-worktrees) | Tabs sharing a folder edit the same files. Turn on **Use worktree** per repository for a separate branch and checkout. Review commits before integrating them. |
 | [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits and changed lines alongside the conversation. |
-| [Side chat and notes](docs/manual/workspace.md#side-panel) | Start a separate conversation in the same folders or sketch an idea in a temporary scratchpad. |
+| [Notes](docs/manual/workspace.md#side-panel) | Jot down an idea in a temporary scratchpad and add it to your draft when ready. |
 
 ### Show the agent what you mean
 
@@ -86,7 +86,7 @@ Each reply carries the provider’s icon. **Ask Codex** or **Ask Claude** copies
 
 | Feature | Where to start |
 | --- | --- |
-| [Delegation and review](docs/manual/workflows.md#local-workflows) | Open **Paperclip → Local workflow**. Ask Claude and Codex to compare plans, split tasks or review each other’s changes. |
+| [Group chat](docs/manual/workflows.md#group-chat) | Start with **@Claude** or **@Codex** to get a direct reply in the same chat. Mention the other provider in your question to invite both. Check **Preview prompt** before sending. |
 | [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Choose a specific model, then **Macro**. Save reusable instructions and enable them for the current session. |
 | [Prompt preview](docs/manual/workflows.md#skillopt-and-sleep) | Open **Preview prompt** and select **Your macro**, **Learned rules** or **Shared skill** to see what each adds to your message. |
 | [Automations](docs/manual/chat.md#automations) | Write a draft, then open the **clock → New**. Choose a local time, days, folders and optional worktrees. Pause or resume runs under **Saved**. |
@@ -107,7 +107,7 @@ initd collects no usage analytics. You can edit files offline without an account
 
 Optional initd update checks contact GitHub. Automatic checks are off by default. Local Git operations work offline. Remote Git operations, repository listings from hosting services, browsing and provider update checks use the network. initd also checks installed AI tools for sign-in status and available models. Those tools can contact their providers.
 
-When you use AI, your installed tools may send prompts, code and attachments to their providers. Joint workflows can share content with both providers. Review permissions and attachments before sending.
+When you use AI, your installed tools may send prompts, code and attachments to their providers. Mentioned participants receive recent messages and can search earlier chat text in the session. Review permissions and attachments before sending.
 
 [Data storage and removal](docs/manual/data.md)
 

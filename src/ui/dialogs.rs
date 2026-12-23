@@ -3,16 +3,19 @@ use super::*;
 impl App {
     pub(super) fn dialogs(&mut self, ctx: &Context) {
         let dialog = self.dialog.clone();
+        if dialog != Dialog::Setup {
+            self.setup.confirm_update = None;
+        }
         let name = match &dialog {
-            Dialog::Worktrees => "Git worktrees",
+            Dialog::Worktrees => self.trees.heading().0,
             Dialog::None => return,
-            Dialog::EditSession(_) => "Rename and color session",
+            Dialog::EditSession(_) => "Rename session",
             Dialog::SessionTemplates if self.session_editor.finding() => "Find Git projects",
             Dialog::SessionTemplates => "New session",
             Dialog::Stack => return self.stack_dialog(ctx),
             Dialog::PromptPreview => "Prompt preview",
             Dialog::Palette => "Search everywhere",
-            Dialog::Code => "Code intelligence",
+            Dialog::Code => "Code index",
             Dialog::Macro(_, _) => "Model macro",
             Dialog::Setup | Dialog::Appearance | Dialog::Learning | Dialog::About => "Settings",
             Dialog::Connect(Provider::Claude) => "Set up Claude Code",
@@ -20,15 +23,15 @@ impl App {
             Dialog::Stats => "Usage",
             Dialog::Commit => "Commit details",
             Dialog::Schedule => "Automations",
-            Dialog::Updates => "Provider updates",
             Dialog::GitHub => "Clone from GitHub",
             Dialog::NewFile { .. } => "Add file",
             Dialog::Help => "Commands",
             Dialog::Terminal(_) => "Open in your terminal",
-            Dialog::Update(_) => "Update CLI?",
             Dialog::Unsafe(_, _) => "Allow unrestricted access?",
             Dialog::Closing => "Close initd?",
             Dialog::Remove(_) => "Remove automation?",
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::DiscardNote(_) => "Discard this note?",
         };
         let mut close = false;
         let id = egui::Id::new(("dialog", name));
@@ -36,26 +39,98 @@ impl App {
         if matches!(dialog, Dialog::Schedule | Dialog::Remove(_)) {
             area = area.anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(46., -36.));
         }
+        let settings = matches!(
+            dialog,
+            Dialog::Appearance | Dialog::Setup | Dialog::Learning | Dialog::About
+        );
+        // The native macOS window controls sit over the tab strip and don't
+        // scale with the app. Keep the whole settings frame below them.
+        let mut settings_bounds = ctx.content_rect().shrink(12.);
+        if settings {
+            let top = if cfg!(target_os = "macos") {
+                session_tabs::HEIGHT.max(32. / ctx.zoom_factor())
+            } else {
+                12.
+            };
+            settings_bounds.min.y = ctx.content_rect().top() + top;
+            // The frame already fits this viewport. Constraining the previous
+            // size can push the title under the tab strip while zoom changes.
+            area = area
+                .anchor(egui::Align2::LEFT_TOP, egui::vec2(12., top))
+                .constrain(false);
+        }
+        let prompt: Option<(Icon, f32)> = match &dialog {
+            Dialog::SessionTemplates if !self.session_editor.finding() => {
+                Some((Icon::Folder, 510.))
+            }
+            Dialog::Worktrees => Some((self.trees.heading().1, 620.)),
+            Dialog::Unsafe(_, _) => Some((Icon::Unlocked, 482.)),
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::DiscardNote(_) => Some((Icon::File, 408.)),
+            _ => None,
+        };
+        let compact = matches!(dialog, Dialog::EditSession(_) | Dialog::Palette);
+        let mut frame = chrome::compact_frame(ctx);
+        if settings {
+            frame = frame.fill(colors().canvas);
+        } else if !compact && prompt.is_none() {
+            frame = frame.inner_margin(16);
+        }
         let modal = egui::Modal::new(id).area(area)
-            .frame(Frame::popup(ctx.style().as_ref()).inner_margin(16))
+            .frame(frame)
             .show(ctx, |ui| {
+                if settings {
+                    close = self.settings_page(ui, ctx, settings_bounds.size() - egui::Vec2::splat(2.));
+                    return;
+                }
+                if compact {
+                    let width: f32 = if dialog == Dialog::Palette { 490. } else { 434. };
+                    ui.set_width(width.min(ctx.content_rect().width() - 42.));
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    close = chrome::compact_header(ui, name);
+                    self.dialog_content(ui, ctx, &dialog);
+                    return;
+                }
+                if let Some((icon, width)) = prompt {
+                    ui.set_width(width.min(ctx.content_rect().width() - 42.));
+                    if dialog == Dialog::SessionTemplates {
+                        // Keep the header and footer anchored when the first folder is added.
+                        ui.set_height((ctx.content_rect().height() - 42.).min(488.));
+                    }
+                    close = prompt_header(ui, icon, name);
+                    Frame::new()
+                        .inner_margin(egui::Margin::symmetric(20, 15))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if dialog == Dialog::Worktrees {
+                                ui.set_max_height((ctx.content_rect().height()-136.).max(140.));
+                                ScrollArea::vertical().id_salt(name)
+                                    .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
+                            } else {
+                                self.dialog_content(ui, ctx, &dialog);
+                            }
+                        });
+                    return;
+                }
                 let wide = matches!(dialog, Dialog::Stats | Dialog::Commit);
                 let usage = dialog == Dialog::Stats;
                 let results = dialog == Dialog::Code && self.explorer.get(&self.desk.active)
                     .is_some_and(|ex| ex.code.service.is_some());
-                ui.set_width((ctx.content_rect().width() - 80.).min(if dialog == Dialog::Schedule { 474. } else if usage {
-                    1080.
-                } else if wide || results {
-                    875.
-                } else {
-                    590.
-                }));
+                let multi = results && self.desk.session().folders.len() > 1;
+                let width = match dialog {
+                    Dialog::Schedule => 474.,
+                    Dialog::Stats => 1080.,
+                    _ if multi => 1000.,
+                    _ if wide || results => 875.,
+                    _ => 590.,
+                };
+                ui.set_width((ctx.content_rect().width() - 80.).min(width));
                 let room = ctx.content_rect().height() - 110.;
                 if dialog == Dialog::SessionTemplates {
-                    // Keep the template strip stationary as folder warnings appear.
+                    // The project finder needs room for its results.
                     ui.set_height(room.min(450.));
                 } else if wide || results {
-                    ui.set_height(room.min(if usage { 780. } else { 580. }));
+                    ui.set_height(room.min(if usage { 780. } else if multi { 710. } else { 580. }));
                 } else {
                     ui.set_max_height(room);
                 }
@@ -71,23 +146,27 @@ impl App {
                         icon.draw(ui.painter(), rect.center(), 20., ink);
                     }
                     ui.label(title(name));
-                    if matches!(dialog, Dialog::Appearance | Dialog::Setup | Dialog::Learning | Dialog::About) {
-                        ui.add_space(12.);
-                        ui.selectable_value(&mut self.dialog, Dialog::Appearance, "Appearance");
-                        ui.selectable_value(&mut self.dialog, Dialog::Setup, "Providers");
-                        ui.selectable_value(&mut self.dialog, Dialog::Learning, "Learning");
-                        ui.selectable_value(&mut self.dialog, Dialog::About, "About");
-                    }
                     if dialog == Dialog::Schedule {
                         ui.add_space(12.);
-                        ui.selectable_value(&mut self.schedule.saved, false, "New");
-                        ui.selectable_value(&mut self.schedule.saved, true, format!("Saved ({})", self.desk.schedules.len()));
+                        let saved = format!("Saved ({})", self.desk.schedules.len());
+                        chrome::segments(ui, &mut self.schedule.saved, &[(false, "New"), (true, &saved)]);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let running = matches!(dialog, Dialog::Connect(p) if self.setup.connections[p as usize].running());
                         let finding = dialog == Dialog::SessionTemplates && self.session_editor.finding();
-                        let label = if running { "Hide" } else if finding { "Back" } else { "Close" };
-                        close = ui.add_enabled(!(finding && self.session_editor.finding_busy()), Button::new(label)).clicked();
+                        let busy = (finding && self.session_editor.finding_busy()) || (dialog == Dialog::GitHub && self.github.busy);
+                        let label = match &dialog {
+                            Dialog::Closing => "Keep open",
+                            Dialog::Remove(_) => "Cancel",
+                            _ if running => "Hide",
+                            _ if finding || dialog == Dialog::GitHub => "← Back to session",
+                            _ => "Close",
+                        };
+                        close = ui.add_enabled(!busy, Button::new(label)).clicked();
+                        if busy {
+                            ui.spinner();
+                            ui.label("Waiting for repositories or Git clone…");
+                        }
                     });
                 });
                 ui.separator();
@@ -107,19 +186,171 @@ impl App {
                 Dialog::Worktrees | Dialog::SessionTemplates | Dialog::Schedule
             ) && self.trees.busy)
         {
-            if dialog == Dialog::SessionTemplates && self.session_editor.finding() {
+            if dialog == Dialog::GitHub {
+                if !self.github.busy {
+                    self.dialog = Dialog::SessionTemplates;
+                }
+            } else if dialog == Dialog::SessionTemplates && self.session_editor.finding() {
                 if !self.session_editor.finding_busy() {
                     self.session_editor.dismiss_finder();
                 }
+            } else if matches!(dialog, Dialog::Remove(_)) {
+                self.dialog = Dialog::Schedule;
             } else {
                 self.dialog = Dialog::None;
                 self.commit = None;
             }
             ctx.request_repaint();
         } else if self.dialog == Dialog::None {
+            #[cfg(any(windows, target_os = "macos"))]
+            if matches!(dialog, Dialog::DiscardNote(_)) {
+                ctx.request_repaint();
+                return;
+            }
             // An action (e.g. opening a file) owns its new focus target.
             self.dialog_return_focus = None;
         }
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui, ctx: &Context, size: egui::Vec2) -> bool {
+        use egui::{Align2, FontId, Rect, UiBuilder, vec2};
+
+        // Use the window bounds for every section. Only the body scrolls.
+        const HEADER: f32 = 46.;
+        let (_, bounds) = ui.allocate_space(size);
+        let sidebar = (size.x * 0.21).clamp(144., 232.);
+        let rail = Rect::from_min_size(bounds.min, vec2(sidebar, size.y));
+        let c = colors();
+        ui.painter().rect_filled(
+            rail,
+            egui::CornerRadius {
+                nw: 8,
+                sw: 8,
+                ..Default::default()
+            },
+            c.surface,
+        );
+        ui.painter()
+            .vline(rail.right(), rail.y_range(), Stroke::new(1_f32, c.edge));
+        ui.painter().text(
+            rail.left_top() + vec2(18., HEADER / 2.),
+            Align2::LEFT_CENTER,
+            "Settings",
+            FontId::new(16., bold()),
+            c.fg,
+        );
+        let items = [
+            (Dialog::Appearance, Icon::Paintbrush, "Appearance"),
+            (Dialog::Setup, Icon::Package, "Providers"),
+            (Dialog::Learning, Icon::Sparkle, "Learning"),
+            (Dialog::About, Icon::Info, "About"),
+        ];
+        let mut section = "";
+        let mut nav = ui.new_child(UiBuilder::new().max_rect(rail.shrink(8.)));
+        nav.add_space(HEADER - 4.);
+        nav.spacing_mut().item_spacing.y = 2.;
+        for (page, icon, name) in items {
+            let (r, response) =
+                nav.allocate_exact_size(vec2(nav.available_width(), 32.), egui::Sense::click());
+            if response.clicked() {
+                self.dialog = page.clone();
+            }
+            let active = self.dialog == page;
+            if active {
+                section = name;
+            }
+            choice_background(&nav, r, &response, active, Color32::TRANSPARENT);
+            let ink = if active || response.hovered() || response.has_focus() {
+                c.fg
+            } else {
+                c.muted
+            };
+            icon.draw(nav.painter(), r.left_center() + vec2(17., 0.), 16., ink);
+            nav.painter().text(
+                r.left_center() + vec2(34., 0.),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::proportional(14.),
+                ink,
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, name)
+            });
+            response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        let mut main = bounds;
+        main.min.x = rail.right() + 1.;
+        let inset = ((main.width() - 780.) / 2.).max(16.);
+        let header = Rect::from_min_size(main.min, vec2(main.width(), HEADER));
+        ui.painter().text(
+            header.left_center() + vec2(inset, 0.),
+            Align2::LEFT_CENTER,
+            section,
+            FontId::new(16., bold()),
+            c.fg,
+        );
+        ui.painter().hline(
+            header.x_range(),
+            header.bottom(),
+            Stroke::new(1_f32, c.edge),
+        );
+        let mut controls = ui.new_child(
+            UiBuilder::new()
+                .max_rect(header.shrink2(vec2(10., 0.)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let close = Icon::Close
+            .button(&mut controls, 30., false, "Close settings")
+            .clicked();
+        main.min.y = header.bottom() + 1.;
+        let appearance = self.dialog == Dialog::Appearance;
+        let bottom = main.bottom();
+        if appearance {
+            main.max.y -= 46.;
+        }
+        let mut body = ui.new_child(UiBuilder::new().max_rect(main));
+        body.set_clip_rect(main.intersect(ui.clip_rect()));
+        let page = self.dialog.clone();
+        ScrollArea::vertical()
+            .id_salt(("settings body", std::mem::discriminant(&page)))
+            .auto_shrink([false, false])
+            .show(&mut body, |ui| {
+                let content = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.));
+                ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                    let pad = 12.;
+                    if appearance {
+                        ui.spacing_mut().item_spacing.y = if main.height() < 620. {
+                            2.
+                        } else if main.height() < 660. {
+                            3.
+                        } else {
+                            4.
+                        };
+                    } else {
+                        ui.spacing_mut().item_spacing.x = 10.;
+                    }
+                    ui.add_space(pad);
+                    ui.set_width(content.width());
+                    self.dialog_content(ui, ctx, &page);
+                    ui.add_space(pad);
+                });
+            });
+        if appearance {
+            let footer = Rect::from_min_max(main.left_bottom(), egui::pos2(main.right(), bottom))
+                .shrink2(vec2(inset, 0.));
+            ui.painter()
+                .hline(footer.x_range(), footer.top(), Stroke::new(1_f32, c.edge));
+            let mut actions = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(footer)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            if actions.button("Restore defaults").clicked() {
+                self.desk.appearance = Default::default();
+                self.changed(ctx);
+            }
+        }
+        close
     }
 
     fn dialog_content(&mut self, ui: &mut Ui, ctx: &Context, dialog: &Dialog) {
@@ -145,45 +376,108 @@ impl App {
                 }
             }
             Dialog::Schedule => self.schedules(ui, ctx),
-            Dialog::Updates => self.updates(ui, ctx),
             Dialog::GitHub => self.github(ui, ctx),
             Dialog::NewFile { .. } => self.new_file_dialog(ui, ctx),
             Dialog::Help => {
-                ui.label("Type @ for workspace files. Use $ for Codex skills or / for Claude skills. Tab completes a suggestion. Escape dismisses it.");
-                for (cmd, action) in [
-                    ("/model", "Search models and adjust reasoning"),
-                    ("/permissions", "Choose a provider permission mode"),
-                    ("/skills", "Browse skills for the selected provider"),
-                    ("/new", "Open a blank session"),
-                    ("/same", "New session with the same folders"),
-                    ("/sessions", "Browse your sessions"),
-                    (
-                        "/clear, /clean, /reset",
-                        "Reset context and mark the break in chat",
-                    ),
-                    ("/compact", "Compact the selected provider’s context"),
-                    ("/context", "Show context use and compaction"),
-                    ("/model name", "Choose a model, or default"),
-                    ("/effort level", "Choose a reasoning effort, or default"),
-                    ("/fast", "Turn Fast on or off"),
-                    ("/exit", "Close this tab; the session stays under Sessions"),
-                    ("/settings", "Appearance, providers and About"),
-                    ("/usage", "Show token and cost statistics"),
-                    ("/usage-limits", "Show subscription limits"),
-                    ("/plugins", "Show the provider’s terminal instructions"),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.monospace(cmd);
-                        ui.label(action);
+                // Keep the tab strip and Close in place when switching to shorter lists.
+                let height = (ctx.content_rect().height() - 230.).clamp(100., 395.);
+                let id = ui.id().with("command category");
+                let mut category = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or_default();
+                chrome::segments(
+                    ui,
+                    &mut category,
+                    &[(0, "Chat"), (1, "Sessions"), (2, "Tools")],
+                );
+                ui.data_mut(|d| d.insert_temp(id, category));
+                ScrollArea::vertical()
+                    .id_salt(("command rows", category))
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.;
+                        ui.label(label("Type @ for workspace files. Use $ for Codex skills or / for Claude skills. Tab completes a suggestion. Escape dismisses it."));
+                        for (tab, heading, commands) in [
+                            (
+                                1,
+                                "Sessions",
+                                &[
+                                    ("/new", "Open a blank session"),
+                                    ("/same", "New session with the same folders"),
+                                    ("/sessions", "Browse your sessions"),
+                                    ("/exit", "Close the tab and keep the session"),
+                                ][..],
+                            ),
+                            (
+                                0,
+                                "Models and access",
+                                &[
+                                    ("/model", "Search models and adjust reasoning"),
+                                    ("/model name", "Choose a model, or default"),
+                                    ("/effort level", "Choose a reasoning effort, or default"),
+                                    ("/fast", "Turn Fast on or off"),
+                                    ("/permissions", "Choose a provider permission mode"),
+                                ],
+                            ),
+                            (
+                                0,
+                                "Conversation",
+                                &[
+                                    ("/context", "Show context use and compaction"),
+                                    ("/compact", "Compact the selected provider’s context"),
+                                    (
+                                        "/clear, /clean, /reset",
+                                        "Reset context and keep paused prompts on hold",
+                                    ),
+                                ],
+                            ),
+                            (
+                                2,
+                                "Tools and settings",
+                                &[
+                                    ("/skills", "Browse skills for the selected provider"),
+                                    ("/plugins", "Show the provider’s terminal instructions"),
+                                    ("/settings", "Open settings"),
+                                    ("/usage", "Show token and cost statistics"),
+                                    ("/usage-limits", "Show subscription limits"),
+                                ],
+                            ),
+                        ] {
+                            if tab != category {
+                                continue;
+                            }
+                            section(ui, heading);
+                            for &(cmd, action) in commands {
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(182., 20.),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_width(182.);
+                                            ui.label(RichText::new(cmd).monospace().size(12.5));
+                                        },
+                                    );
+                                    ui.add(egui::Label::new(RichText::new(action).size(13.5)).wrap());
+                                });
+                            }
+                        }
+                        ui.label(label("Other Claude skill commands pass through unchanged. Unrecognised Codex commands stay in the draft."));
                     });
-                }
-                ui.label(label("Other Claude skill commands pass through unchanged. Unrecognised Codex commands stay in the draft."));
             }
             Dialog::Terminal(command) => {
-                ui.label(format!("{command} uses the provider’s interactive interface. Your draft is unchanged and no turn was sent."));
+                ui.label(format!(
+                    "{command} opens the provider’s interactive menu in a terminal."
+                ));
+                inset().show(ui, |ui| {
+                    ui.label("Your draft is unchanged. No message was sent.");
+                });
                 for &p in self.desk.session().order.route.providers() {
                     ui.add_space(6.);
-                    ui.label(title(p.name()));
+                    ui.horizontal(|ui| {
+                        let (icon, ink) = Icon::route(Route::Single(p));
+                        let (_, rect) = ui.allocate_space(egui::vec2(20., 20.));
+                        icon.draw(ui.painter(), rect.center(), 18., ink);
+                        ui.label(title(p.name()));
+                    });
                     if matches!(command.as_str(), "/plugin" | "/plugins") {
                         let slash = if p == Provider::Claude {
                             "/plugin"
@@ -198,70 +492,94 @@ impl App {
                     }
                 }
             }
-            Dialog::Update(p) => {
-                let p = *p;
-                let i = p as usize;
-                let info = &self.setup.info[i];
-                if !self.update_available(p) || info.bundled() {
-                    ui.label(
-                        "The update is no longer confirmed. Check the installed version again.",
-                    );
-                    if ui.button("Back to providers").clicked() {
-                        self.dialog = Dialog::Setup;
-                    }
-                    return;
-                }
-                ui.label(title(format!(
-                    "{}   ·   {} → {}",
-                    p.name(),
-                    info.version,
-                    self.desk.news.channels[i].latest
-                )));
-                ui.label("This runs the installed CLI’s updater. It may download and replace the CLI. The provider controls which release channel it uses.");
-                ui.label(label(self.setup.info[i].exe.display().to_string()));
-                copy(ui, ctx, &format!("{} update", p.cli()));
-                let ready =
-                    !self.setup.checking[i] && !self.setup.updating[i] && !self.provider_busy(p);
-                if ui.add_enabled(ready, primary("Run updater")).clicked() {
-                    let info = self.setup.info[i].clone();
-                    self.setup.updating[i] = true;
-                    self.background(ctx, move || {
-                        Message::Updated(
-                            p,
-                            provider::update(p, &info).map_err(|e| format!("{e:#}")),
-                        )
-                    });
-                    self.dialog = Dialog::Setup;
-                }
-            }
             Dialog::Unsafe(p, mode) => {
-                ui.colored_label(colors().warn,format!("{} can change files outside your working folders and run commands without asking. Only use this in a trusted, isolated environment.",p.name()));
-                ui.label("Scheduled prompts cannot use this permission.");
-                if ui.button("Allow in this session").clicked() {
-                    self.desk.session_mut().order.profiles[*p as usize].mode = mode.clone();
-                    self.changed(ctx);
-                    self.dialog = Dialog::None;
-                }
+                let session = session_tabs::tab_name(self.desk.session());
+                ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 180.).max(60.))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon, ink) = Icon::route(Route::Single(*p));
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
+                            icon.draw(ui.painter(), r.center(), 16., ink);
+                            ui.strong(p.name());
+                            ui.separator();
+                            ui.add(egui::Label::new(label(&session)).truncate()).on_hover_text(&session);
+                        });
+                        ui.add_space(5.);
+                        inset().stroke(Stroke::new(1_f32, colors().warn)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.strong(format!("{} can run commands without asking.", p.name()));
+                            ui.label("It can also change files outside your working folders. Only allow this in a trusted, isolated environment.");
+                        });
+                        ui.add_space(4.);
+                        ui.label("This permission applies only to this session. Scheduled prompts cannot use it.");
+                    });
+                ui.add_space(10.);
+                // Bound the action row to its controls, even in a tall viewport.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(danger("Allow in this session").min_size(egui::vec2(148., 32.)))
+                            .clicked()
+                        {
+                            self.desk.session_mut().order.profiles[*p as usize].mode = mode.clone();
+                            self.changed(ctx);
+                            self.dialog = Dialog::None;
+                        }
+                        if ui
+                            .add(Button::new("Cancel").min_size(egui::vec2(76., 32.)))
+                            .clicked()
+                        {
+                            self.dialog = Dialog::None;
+                        }
+                    });
+                });
             }
             Dialog::Closing => {
                 self.learning.stop_button(ui);
-                if self.workflows.values().any(workflows::Board::busy)
-                    && ui.button("Stop active workflows").clicked()
-                {
-                    for board in self.workflows.values_mut() {
-                        if let Some(c) = &mut board.controller
-                            && c.busy()
-                        {
-                            let _ = c.stop(0);
-                        }
+                if !self.jobs.is_empty() {
+                    section(ui, "Stop running sessions before closing.");
+                    let mut running = self.jobs.keys().copied().collect::<Vec<_>>();
+                    running.sort_unstable();
+                    for i in running {
+                        let job = &self.jobs[&i];
+                        ui.horizontal(|ui| {
+                            let session = &self.desk.sessions[i];
+                            let name = format!("{} · {}", job.route.name(), session.name());
+                            ui.allocate_ui(
+                                egui::vec2((ui.available_width() - 80.).max(40.), 24.),
+                                |ui| {
+                                    ui.add(egui::Label::new(&name).truncate())
+                                        .on_hover_text(name);
+                                },
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add_enabled(!job.stopping(), Button::new("Stop"))
+                                        .clicked()
+                                    {
+                                        job.stop();
+                                    }
+                                },
+                            );
+                        });
                     }
                 }
-                if !self.jobs.is_empty() {
-                    ui.label("Stop running sessions before closing.");
-                }
                 if !self.background_jobs.is_empty() {
-                    ui.label("Background agents need initd to stay open.");
-                    if ui.button("Stop background work").clicked() {
+                    section(ui, "Background agents need initd to stay open.");
+                    for &(i, provider) in self.background_jobs.keys() {
+                        ui.label(format!(
+                            "{} · {}",
+                            self.desk.sessions[i].name(),
+                            provider.name()
+                        ));
+                    }
+                    ui.label(label(
+                        "Stopping background work pauses waiting queues in those sessions.",
+                    ));
+                    if ui.add(danger("Stop background work")).clicked() {
                         for ((index, _), job) in &self.background_jobs {
                             job.stop();
                             let s = &mut self.desk.sessions[*index];
@@ -273,7 +591,51 @@ impl App {
                     }
                 }
                 if self.dirty() {
-                    ui.label("There are unsaved file edits.");
+                    section(ui, "Unsaved file edits");
+                    let mut review = None;
+                    for (i, session) in self.desk.sessions.iter().enumerate() {
+                        let Some(ex) = self.explorer.get(&i) else {
+                            continue;
+                        };
+                        for (n, doc) in ex.docs.iter().enumerate().filter(|(_, d)| d.dirty()) {
+                            ui.horizontal(|ui| {
+                                let name = format!("{} · {}", file_name(&doc.path), session.name());
+                                ui.allocate_ui(
+                                    egui::vec2((ui.available_width() - 80.).max(40.), 24.),
+                                    |ui| {
+                                        ui.add(egui::Label::new(name).truncate())
+                                            .on_hover_text(doc.path.display().to_string());
+                                    },
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Review").clicked() {
+                                            review = Some((i, n));
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    }
+                    if let Some((i, n)) = review {
+                        self.dialog = Dialog::None;
+                        if self.desk.active != i {
+                            self.activate(ctx, i);
+                        }
+                        // Select the unsaved buffer directly, including files moved on disk.
+                        let ex = self.explorer.get_mut(&i).unwrap();
+                        ex.active = Some(n);
+                        ex.close_dirty = None;
+                        self.hide_editor = false;
+                        self.focus_prompt = false;
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if !self.hide_chat && !self.dock.fits(655.) {
+                            self.dock.toggle();
+                        }
+                        ctx.request_repaint();
+                        return;
+                    }
                 }
                 if self.explorer.values().any(|ex| !ex.saving.is_empty()) {
                     ui.label("Waiting for files to finish saving.");
@@ -303,17 +665,93 @@ impl App {
                 } else {
                     "Close initd"
                 };
-                if self.ready_to_exit() && ui.button(close_label).clicked() && self.save_now() {
+                ui.separator();
+                let exit = if self.dirty() || self.paint.editor.is_some() {
+                    danger(close_label)
+                } else {
+                    primary(close_label)
+                };
+                if ui.add_enabled(self.ready_to_exit(), exit).clicked() && self.save_now() {
                     self.ready_to_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::DiscardNote(id) => {
+                if let Some(text) = self.dock.note(*id) {
+                    inset().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let name = text
+                            .lines()
+                            .map(str::trim)
+                            .find(|line| !line.is_empty())
+                            .unwrap_or("Untitled note");
+                        ui.add(egui::Label::new(title(chrome::short(name, 60))).truncate());
+                        ui.label(label(format!(
+                            "{} · {}",
+                            model::count(text.lines().count(), "line"),
+                            model::count(text.chars().count(), "character")
+                        )));
+                    });
+                }
+                ui.label("Closing this tab permanently discards the temporary note.");
+                ui.add_space(10.);
+                ui.separator();
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(danger("Discard note").min_size(egui::vec2(105., 32.)))
+                            .clicked()
+                        {
+                            self.dock.discard_note(*id);
+                            self.dialog_return_focus = None;
+                            self.dialog = Dialog::None;
+                        }
+                        if ui
+                            .add(
+                                Button::new("Keep editing")
+                                    .min_size(egui::vec2(103., 32.))
+                                    .corner_radius(5),
+                            )
+                            .clicked()
+                        {
+                            self.dialog = Dialog::None;
+                        }
+                    })
+                });
+            }
             Dialog::Remove(i) => {
-                if !self.desk.schedules[*i].worktrees.is_empty() {
+                let a = &self.desk.schedules[*i];
+                inset().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(title(format!(
+                        "{}   ·   {}",
+                        a.task.order.route.name(),
+                        automation::Selection {
+                            hour: a.hour,
+                            minute: a.minute,
+                            days: a.repeat.days(),
+                            ..Default::default()
+                        }
+                        .caption()
+                    )));
+                    ui.label(&a.task.draft.text);
+                });
+                ui.label("Future runs will stop. Session history and files will stay on disk.");
+                if !a.worktrees.is_empty() {
+                    section(ui, "Kept on disk");
+                    for (_, checkout) in &a.worktrees {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(checkout.display().to_string()).monospace(),
+                            )
+                            .wrap(),
+                        );
+                    }
                     ui.label("Worktrees, branches and changes will remain on disk.");
                 }
-                ui.label(&self.desk.schedules[*i].task.draft.text);
-                if ui.button("Remove automation").clicked() {
+                if ui.add(danger("Remove automation")).clicked() {
                     self.desk.schedules.remove(*i);
                     self.save_now();
                     self.dialog = Dialog::Schedule;
@@ -332,7 +770,12 @@ impl App {
         else {
             return;
         };
-        ui.label(label(folder.display().to_string()));
+        inset().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(label("Parent folder"));
+            ui.add(egui::Label::new(folder.display().to_string()).wrap());
+        });
+        section(ui, "File name");
         let edit = ui.add(
             TextEdit::singleline(name)
                 .hint_text("File name")
@@ -386,8 +829,14 @@ impl App {
                 ComboBox::from_id_salt("interface scale")
                     .selected_text(format!("{}%", prefs.scale))
                     .show_ui(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
                         for scale in SCALES {
-                            ui.selectable_value(&mut prefs.scale, scale, format!("{scale}%"));
+                            if chrome::menu_choice(ui, &format!("{scale}%"), prefs.scale == scale)
+                                .clicked()
+                            {
+                                prefs.scale = scale;
+                                ui.close();
+                            }
                         }
                     })
                     .response
@@ -400,29 +849,23 @@ impl App {
                     ));
             });
         });
-        preferences::setting_slider(
-            ui,
-            "Chat text",
-            egui::Slider::new(&mut prefs.chat_size, 11..=24).suffix(" px"),
-        );
+        preferences::setting_slider(ui, "Chat text", &mut prefs.chat_size, 11..=24, 1., " px");
         preferences::setting_slider(
             ui,
             "Code and editor",
-            egui::Slider::new(&mut prefs.code_size, 10..=22).suffix(" px"),
+            &mut prefs.code_size,
+            10..=22,
+            1.,
+            " px",
         );
-        preferences::setting_slider(
-            ui,
-            "Chat width",
-            egui::Slider::new(&mut prefs.width, 640..=1160)
-                .step_by(20.)
-                .suffix(" px"),
-        );
+        preferences::setting_slider(ui, "Chat width", &mut prefs.width, 640..=1160, 20., " px");
         preferences::setting_slider(
             ui,
             "Scroll speed",
-            egui::Slider::new(&mut prefs.scroll, super::SCROLL_SPEEDS)
-                .step_by(25.)
-                .suffix("%"),
+            &mut prefs.scroll,
+            super::SCROLL_SPEEDS,
+            25.,
+            "%",
         )
         .on_hover_text("Mouse wheel and trackpad, everywhere in initd");
         ui.add_space(5.);
@@ -433,19 +876,51 @@ impl App {
             .on_hover_text("After a reply, ask the provider for a short draft. Both providers may use an extra request. Press Tab to edit it before sending.");
         preferences::setting_switch(ui, &mut prefs.keep_details, "Save tool output and reasoning summaries")
             .on_hover_text("New replies only. Tool output can contain sensitive data. Saved locally without encryption.");
-        ui.separator();
-        if ui.button("Restore defaults").clicked() {
-            *prefs = Default::default();
-        }
         if changed || before != *prefs {
             self.changed(ctx);
         }
+    }
+
+    fn confirm_cli_update(&mut self, ui: &mut Ui, ctx: &Context, p: Provider) {
+        let i = p as usize;
+        let info = &self.setup.info[i];
+        ui.separator();
+        if !self.update_available(p) || info.bundled() {
+            ui.label("The update is no longer confirmed. Check the installed version again.");
+            if ui.button("Cancel").clicked() {
+                self.setup.confirm_update = None;
+            }
+            return;
+        }
+        ui.strong(format!(
+            "Update {} to {}?",
+            p.name(),
+            self.desk.news.channels[i].latest
+        ));
+        ui.label("The installed updater may download and replace this CLI. Its release channel determines the installed version.");
+        ui.add(egui::Label::new(RichText::new(info.exe.display().to_string()).monospace()).wrap());
+        copy(ui, ctx, &format!("{} update", p.cli()));
+        let ready = !self.setup.checking[i] && !self.setup.updating[i] && !self.provider_busy(p);
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(ready, primary("Run updater")).clicked() {
+                let info = self.setup.info[i].clone();
+                self.setup.updating[i] = true;
+                self.setup.confirm_update = None;
+                self.background(ctx, move || {
+                    Message::Updated(p, provider::update(p, &info).map_err(|e| format!("{e:#}")))
+                });
+            }
+            if ui.button("Cancel").clicked() {
+                self.setup.confirm_update = None;
+            }
+        });
     }
 
     fn providers(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.label(label(
             "Installed CLI versions are compared with the latest releases on npm.",
         ));
+        ui.add_space(4.);
         for p in BOTH {
             let i = p as usize;
             let check = &self.setup.versions[i];
@@ -459,22 +934,26 @@ impl App {
             }
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.;
                 let info = &self.setup.info[i];
                 let checking = self.setup.checking[i] || self.setup.updating[i];
-                let installed = !info.version.is_empty();
+                let version_known = !info.version.is_empty();
+                let installed = version_known || !info.exe.as_os_str().is_empty();
                 let bundled = info.bundled();
                 let running = self.provider_busy(p);
                 let versions = &self.setup.versions[i];
                 let fetching = matches!(versions, VersionCheck::Checking);
-                let available = self.update_available(p);
+                let available = version_known && self.update_available(p);
                 let tags = &self.desk.news.channels[i];
-                ui.horizontal_wrapped(|ui| {
+                let header = ui.horizontal_wrapped(|ui| {
+                    ui.set_height(26.);
+                    let (icon, ink) = Icon::route(Route::Single(p));
+                    let (_, slot) = ui.allocate_space(egui::vec2(18., 18.));
+                    icon.draw(ui.painter(), slot.center(), 17., ink);
                     ui.label(title(p.name()));
                     if self.setup.connections[i].running() {
                         ui.label("Setup in progress");
-                    } else if self.setup.updating[i] {
-                        ui.label("Updating…");
-                    } else if checking {
+                    } else if checking && !installed {
                         ui.label("Checking…");
                     } else if !installed {
                         ui.colored_label(colors().warn, "Not found");
@@ -484,39 +963,67 @@ impl App {
                         ui.colored_label(colors().warn, "Check sign-in");
                     }
                 });
-                if installed {
+                let result = self.setup.update_result[i].as_ref();
+                if installed || result.is_some() {
+                    let installed_version = if version_known {
+                        format!("Installed {}", provider_status::version(&info.version))
+                    } else if installed {
+                        "Installed".to_owned()
+                    } else {
+                        "Not detected".to_owned()
+                    };
                     ui.label(format!(
-                        "Installed {}    ·    {} models",
-                        info.version,
-                        info.models.len()
+                        "{installed_version}    ·    {}",
+                        model::count(info.models.len(), "model")
                     ))
                     .on_hover_text(info.exe.display().to_string());
-                    if !self.setup.updating[i] {
-                        if fetching {
-                            ui.label(label("Checking for updates…"));
-                        } else if let VersionCheck::Failed(error) = versions {
-                            ui.colored_label(
-                                colors().warn,
-                                "Couldn’t check for updates. Try again.",
-                            )
-                            .on_hover_text(error);
-                        } else if versions.fresh() && !checking {
-                            let (color, status) = match tags.compare_installed(&info.version) {
+                    // Reserve the same row for every check state. A label alone
+                    // is shorter than a horizontal row containing version tags.
+                    ui.horizontal(|ui| {
+                        ui.set_height(24.);
+                        let (color, status) = if self.setup.updating[i] {
+                            (colors().muted, "Installing update…")
+                        } else if result.is_some_and(Result::is_err) {
+                            (colors().warn, "Update failed")
+                        } else if (fetching || checking) && result.is_some() {
+                            (colors().muted, "Verifying installation…")
+                        } else if fetching || checking {
+                            (colors().muted, "Checking for updates…")
+                        } else if !version_known {
+                            (colors().muted, "Version unavailable")
+                        } else if let VersionCheck::Failed(_) = versions {
+                            (colors().warn, "Couldn’t check for updates. Try again.")
+                        } else if versions.fresh() {
+                            match tags.compare_installed(&info.version) {
                                 Some(std::cmp::Ordering::Less) => {
-                                    (colors().blue, "Update available")
+                                    (colors().accent, "Update available")
                                 }
                                 Some(std::cmp::Ordering::Equal) => (colors().good, "Up to date"),
                                 Some(std::cmp::Ordering::Greater) => {
                                     (colors().good, "Ahead of latest")
                                 }
                                 None => (colors().warn, "Can’t compare versions"),
-                            };
-                            ui.horizontal_wrapped(|ui| {
-                                ui.colored_label(color, status);
-                                ui.label(label(format!("·   Latest {}", tags.latest)));
-                            });
+                            }
+                        } else {
+                            (colors().muted, "Version not checked")
+                        };
+                        provider_status::indicator(
+                            ui,
+                            (checking || fetching) && color != colors().warn,
+                            color,
+                        );
+                        ui.colored_label(color, status);
+                        if let Some(Ok(log) | Err(log)) = result {
+                            provider_status::details(ui, log);
+                        } else if let VersionCheck::Failed(error) = versions {
+                            provider_status::details(ui, error);
+                        } else if !tags.latest.is_empty() {
+                            ui.add(
+                                egui::Label::new(label(format!("·   Latest {}", tags.latest)))
+                                    .truncate(),
+                            );
                         }
-                    }
+                    });
                     if bundled {
                         ui.label(label(
                             "Bundled CLI. Update the desktop app that supplied it.",
@@ -526,20 +1033,22 @@ impl App {
                 if !info.notice.is_empty() {
                     ui.colored_label(colors().warn, &info.notice);
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(action) = self.setup.connect_action(p)
-                        && ui.add(primary(action)).clicked()
-                    {
-                        self.dialog = Dialog::Connect(p);
-                    }
+                let short_version = self.desk.news.channels[i].latest.len() <= 16;
+                let mut actions = |ui: &mut Ui| {
                     if ui
                         .add_enabled(!checking && !fetching, Button::new("Check again"))
                         .clicked()
                     {
+                        self.setup.update_result[i] = None;
                         self.inspect(p, true, ctx);
-                        if installed {
+                        if version_known {
                             self.check_versions(p, ctx);
                         }
+                    }
+                    if let Some(action) = self.setup.connect_action(p)
+                        && ui.add(primary(action)).clicked()
+                    {
+                        self.dialog = Dialog::Connect(p);
                     }
                     if available
                         && !checking
@@ -547,24 +1056,43 @@ impl App {
                         && ui
                             .add_enabled(
                                 !running,
-                                primary(&format!(
-                                    "Update to {}…",
-                                    self.desk.news.channels[i].latest
-                                )),
+                                primary(&if short_version {
+                                    format!("Update to {}…", self.desk.news.channels[i].latest)
+                                } else {
+                                    "Update…".to_owned()
+                                }),
                             )
                             .on_disabled_hover_text("Finish running tasks before updating.")
                             .clicked()
                     {
-                        self.dialog = Dialog::Update(p);
+                        self.setup.confirm_update = Some(p);
+                        self.setup.update_result[i] = None;
                     }
-                });
+                };
+                // Keep Check again anchored as other actions appear and disappear.
+                // The layout depends on window width, never the fetched version.
+                let mut row = header.response.rect;
+                row.min.x += 220.;
+                row.max.x = ui.max_rect().right();
+                if row.width() >= 410. {
+                    let mut controls = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(row)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    );
+                    actions(&mut controls);
+                } else {
+                    ui.horizontal_wrapped(actions);
+                }
+                if self.setup.confirm_update == Some(p) {
+                    self.confirm_cli_update(ui, ctx, p);
+                }
             });
-        }
-        if ui.button("View provider releases").clicked() {
-            self.dialog = Dialog::Updates;
+            ui.add_space(4.);
         }
         ui.separator();
-        self.provider_defaults(ui, ctx);
+        ui.add_space(4.);
+        self.updates(ui, ctx);
     }
 
     fn schedules(&mut self, ui: &mut Ui, ctx: &Context) {
@@ -629,8 +1157,12 @@ impl App {
                 for path in &selection.folders {
                     let mode = if selection.worktrees.contains(path) { "Worktree" } else { "Shared" };
                     let full = path.display().to_string();
-                    ui.add(egui::Label::new(label(format!("{mode} · {full}"))).truncate())
-                        .on_hover_text(full);
+                    let name = file_name(path);
+                    let location = match path.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => format!("{mode} · {name}  ·  {}", parent.display()),
+                        _ => format!("{mode} · {name}"),
+                    };
+                    ui.add(egui::Label::new(label(location)).truncate()).on_hover_text(full);
                 }
                 if !selection.worktrees.is_empty() {
                     ui.label(label("Runs reuse the isolated checkouts. Project rules from the source folders stay there."));
@@ -653,6 +1185,11 @@ impl App {
             let valid = (|| -> Result<()> {
                 ensure!(!target.folders.is_empty(), "");
                 ensure!(!s.draft.text.trim().is_empty(), "");
+                ensure!(
+                    model::addressed(&s.draft.text).is_none()
+                        && crate::coordination::invited(&s.draft.text, s.order.primary()).is_none(),
+                    "Group chat mentions are for live conversations."
+                );
                 ensure!(
                     s.draft.images.is_empty()
                         && s.draft.markdown.is_empty()
@@ -727,13 +1264,19 @@ impl App {
         }
         let mut change = false;
         let mut pending = None;
-        for (i, a) in self.desk.schedules.iter_mut().enumerate() {
-            if i > 0 {
-                ui.add_space(8.);
+        // Preserve storage indices for edits and removal, even during a toggle.
+        let mut order: Vec<_> = (0..self.desk.schedules.len()).collect();
+        order.sort_by_key(|&i| !self.desk.schedules[i].enabled);
+        let mut group = None;
+        for i in order {
+            let a = &mut self.desk.schedules[i];
+            if group != Some(a.enabled) {
+                section(ui, if a.enabled { "Enabled" } else { "Paused" });
+                group = Some(a.enabled);
             }
             ui.push_id(i, |ui| {
                 let border = if a.enabled {
-                    colors().blue.gamma_multiply(0.55)
+                    colors().border
                 } else {
                     colors().edge
                 };
@@ -811,7 +1354,7 @@ impl App {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(if a.enabled {
-                            label("Active").color(colors().blue).family(bold())
+                            label("Active").color(colors().accent).family(bold())
                         } else {
                             label("Paused").family(bold())
                         });
@@ -839,23 +1382,23 @@ impl App {
     }
 
     fn updates(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label("Check the Claude and Codex release feeds and CLI versions on npm.");
-        ui.label(label("Pin ideas and add private notes. Only features reported by your installed CLIs appear in model menus."));
+        let heading = ui.label(title("Provider updates"));
+        if std::mem::take(&mut self.setup.jump_to_updates) {
+            heading.scroll_to_me(Some(egui::Align::Min));
+        }
+        ui.label(label(
+            "Check Claude and Codex release notes and CLI versions on npm.",
+        ));
+        ui.add_space(4.);
         let busy = self.setup.feed_busy.iter().any(|b| *b)
             || self
                 .setup
                 .versions
                 .iter()
                 .any(|v| matches!(v, VersionCheck::Checking));
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!busy, primary(if busy { "Checking…" } else { "Check now" }))
-                .clicked()
-            {
-                self.feeds(ctx);
-            }
-            if ui
-                .checkbox(&mut self.desk.news.watch, "Check daily while open")
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if preferences::setting_switch(ui, &mut self.desk.news.watch, "Check daily while open")
                 .changed()
             {
                 if self.desk.news.watch && !busy {
@@ -863,8 +1406,22 @@ impl App {
                 }
                 self.changed(ctx);
             }
-            ui.checkbox(&mut self.setup.pins_only, "Pinned only");
-            ui.checkbox(&mut self.setup.desktop_only, "Desktop mentions");
+            ui.separator();
+            preferences::setting_switch(ui, &mut self.setup.pins_only, "Pinned only");
+            preferences::setting_switch(ui, &mut self.setup.desktop_only, "Desktop mentions");
+        });
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !busy,
+                    primary(if busy { "Checking…" } else { "Check now" })
+                        .min_size(egui::vec2(102., 24.)),
+                )
+                .clicked()
+            {
+                self.feeds(ctx);
+            }
             if self.desk.news.items.iter().any(|e| e.pinned)
                 && ui
                     .button("Copy shortlist")
@@ -896,45 +1453,20 @@ impl App {
                 )));
             }
         });
-        if !self.setup.pins_only && !self.setup.desktop_only {
-            for p in BOTH {
-                let i = p as usize;
-                let tags = &self.desk.news.channels[i];
-                if tags.latest.is_empty() {
-                    continue;
-                }
-                let available = self.update_available(p);
-                ui.horizontal_wrapped(|ui| {
-                    let cached = if self.setup.versions[i].fresh() {
-                        ""
-                    } else {
-                        "Cached · "
-                    };
-                    ui.label(format!("{cached}{} CLI · {}", p.name(), tags.label()));
-                    if available && ui.small_button("Review update").clicked() {
-                        self.dialog = Dialog::Setup;
-                    }
-                });
-            }
-        }
-        for p in BOTH {
-            if let VersionCheck::Failed(e) = &self.setup.versions[p as usize] {
-                ui.colored_label(colors().warn, format!("{} versions · {e}", p.name()));
-            }
-        }
         for s in &self.setup.updates_note {
             if !s.is_empty() {
                 ui.colored_label(colors().warn, s);
             }
         }
-        if !self.setup.pins_only && !self.setup.desktop_only && !self.desk.news.changes.is_empty() {
-            ui.separator();
-            ui.label(title("CLI changes"));
-            for item in &self.desk.news.changes {
-                ui.colored_label(colors().good, item);
-            }
+        if !self.setup.pins_only && !self.setup.desktop_only {
+            ui.add_space(4.);
+            provider_status::changes(ui, self);
         }
+        ui.add_space(4.);
+        ui.label(title("Release notes"));
+        ui.label(label("Pin releases to add private notes. Only features reported by installed CLIs appear in model menus."));
         let mut changed = false;
+        let mut shown = false;
         for item in self
             .desk
             .news
@@ -943,10 +1475,14 @@ impl App {
             .filter(|i| !self.setup.pins_only || i.pinned)
             .filter(|i| !self.setup.desktop_only || i.desktop())
         {
+            shown = true;
             ui.separator();
             ui.horizontal(|ui| {
                 if ui
-                    .small_button(if item.pinned { "Unpin" } else { "Pin" })
+                    .add_sized(
+                        [60., 24.],
+                        Button::new(if item.pinned { "Unpin" } else { "Pin" }),
+                    )
                     .clicked()
                 {
                     item.pinned = !item.pinned;
@@ -981,6 +1517,13 @@ impl App {
                     .changed();
             }
         }
+        if !shown && !busy {
+            ui.label(label(if self.setup.pins_only || self.setup.desktop_only {
+                "No releases match these filters."
+            } else {
+                "Use Check now to load releases."
+            }));
+        }
         if changed {
             self.changed(ctx);
         }
@@ -988,25 +1531,28 @@ impl App {
 
     fn github(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.label("Allow a one-time scan with your signed-in GitHub CLI account. Only names and visibility are requested, 50 repositories per page.");
-        ui.label(label("Recent commits uses GitHub’s contribution history. All accessible includes your own, organisation and collaborator repositories."));
+        section(ui, "Repository scope");
         let mut scan = false;
         let mut more = false;
         let mut clone = None;
         let view = &mut self.github;
         ui.add_enabled_ui(!view.busy, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let mut changed = ui
-                    .selectable_value(&mut view.committed, true, "Recent commits")
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut view.committed, false, "All accessible")
-                    .changed();
-                if changed {
+                if chrome::segments(
+                    ui,
+                    &mut view.committed,
+                    &[(true, "Recent commits"), (false, "All accessible")],
+                ) {
                     view.page = Page::default();
                     view.notice.clear();
                 }
                 scan = ui.add(primary("Allow scan")).clicked();
             });
+            ui.label(label(if view.committed {
+                "Uses your GitHub contribution history."
+            } else {
+                "Includes your own, organization and collaborator repositories."
+            }));
             if !view.page.items.is_empty() {
                 ui.add(
                     TextEdit::singleline(&mut view.query)
@@ -1020,7 +1566,7 @@ impl App {
                     .filter(|r| r.name.to_lowercase().contains(&view.query.to_lowercase()))
                 {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Clone…").clicked() {
+                        if ui.button("Clone & add…").clicked() {
                             clone = Some(repo.clone());
                         }
                         ui.label(&repo.name);
@@ -1056,12 +1602,8 @@ impl App {
         {
             view.busy = true;
             view.notice.clear();
-            let owner = self.desk.active;
             self.background(ctx, move || {
-                Message::Cloned(
-                    owner,
-                    workspace::clone_repo(repo, dir).map_err(|e| format!("{e:#}")),
-                )
+                Message::Cloned(workspace::clone_repo(repo, dir).map_err(|e| format!("{e:#}")))
             });
         }
     }
@@ -1069,8 +1611,29 @@ impl App {
 fn copy(ui: &mut Ui, ctx: &Context, text: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.monospace(text);
-        if ui.small_button("Copy").clicked() {
+        if ui.button("Copy").clicked() {
             ctx.copy_text(text.to_owned());
         }
     });
+}
+
+fn prompt_header(ui: &mut Ui, icon: Icon, name: &str) -> bool {
+    let c = colors();
+    let header = ui.horizontal(|ui| {
+        ui.set_height(52.);
+        ui.add_space(18.);
+        let (r, _) = ui.allocate_exact_size(egui::vec2(20., 20.), egui::Sense::hover());
+        icon.draw(ui.painter(), r.center(), 18., c.muted);
+        ui.add_space(4.);
+        ui.label(title(name));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(11.);
+            Icon::Close.button(ui, 30., false, "Close dialog").clicked()
+        })
+        .inner
+    });
+    let r = header.response.rect;
+    ui.painter()
+        .hline(r.x_range(), r.bottom(), Stroke::new(1_f32, c.edge));
+    header.inner
 }

@@ -25,8 +25,8 @@
 
 <div class="wrap">
 <p class="eyebrow">initd <span></span> Mac and Windows</p>
-<h1>A (text)editor with<br><span class="accent">a little more intelligence.</span></h1>
-<p class="lead">Work with Claude Code and Codex in the same chat. Compare plans, split tasks and review changes alongside your code.</p>
+<h1>Group chat on your project<br><span class="accent">and work together!</span></h1>
+<p class="lead">Ask @Claude to explain a change, then ping @Codex to verify it. Each replies directly in the same chat, alongside your code.</p>
 <p class="terms"><strong>Free and <a href="assets/LICENSE.txt">MIT licensed</a>. initd has no accounts or subscriptions.</strong><br>
 AI is optional. Third-party AI subscriptions and usage fees are separate. <a href="#privacy">Privacy</a></p>
 <div id="downloads">
@@ -40,7 +40,7 @@ AI is optional. Third-party AI subscriptions and usage fees are separate. <a hre
 <!-- /downloads -->
 <p class="terms">AI can make mistakes. Review commands and file changes, and keep backups of your work.</p>
 </div>
-<figure class="preview"><button type="button" class="shot" aria-label="Enlarge editor screenshot"><img data-editor src="assets/initd-dark.png" width="2480" height="1520" alt="Example Rust code and a review in initd"></button></figure>
+<figure class="preview"><button type="button" class="shot" aria-label="Enlarge group chat preview"><img data-group src="assets/group-dark.png" width="2480" height="1600" alt="Group chat concept with Claude, Codex and two illustrative guests"></button><figcaption>Claude and Codex are supported. Antigravity and Pi appear here as concept guests only.</figcaption></figure>
 <div class="switch" role="group" aria-label="Page and editor appearance"><button data-mode="dark">Dark mode</button><button data-mode="light">Light mode</button></div>
 </div></section>
 <section class="wrap row" id="why">
@@ -64,10 +64,10 @@ AI is optional. Third-party AI subscriptions and usage fees are separate. <a hre
 <div><h3>Send the useful part</h3><p>Mark a bug on a page or add a failed terminal command to a draft. Check exactly what you’re sharing before you send it.</p></div>
 </div></section>
 <section class="workflow" id="review"><div class="wrap">
-<div><span class="label">Code review</span><h2>One writes the fix.<br>One checks it.</h2><p>Choose which agent leads and which reviews. Check the saved changes in each repository and keep the final decision in your hands.</p><a class="textlink" href="claude-code-and-codex-together/index.html">Try the review walkthrough <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+<div><span class="label">Code review</span><h2>One writes the fix.<br>One checks it.</h2><p>Ask @Claude to write the fix and @Codex to check it. Check the saved changes in each repository and keep the final decision in your hands.</p><a class="textlink" href="claude-code-and-codex-together/index.html">Try the review walkthrough <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
 <dl class="exchange">
 <dt><i class="agent-mark"></i>Parallel work</dt><dd>Assign separate tasks to Claude Code and Codex. Track progress and answer requests from the Agents panel.</dd>
-<dt><i class="agent-mark second"></i>Independent review</dt><dd>Ask a fresh reviewer to check the patch. Send concerns back to the lead for another pass.</dd>
+<dt><i class="agent-mark second"></i>Independent review</dt><dd>Ping either agent to check the patch. Follow up with the other in the same conversation.</dd>
 </dl></div>
 <a class="chat-example" href="assets/collaboration.png"><img src="assets/collaboration.png" width="1580" height="1420" loading="lazy" alt="Example chat in initd. Claude proposes a shipping rule, Codex spots a coupon edge case and the user decides how to handle it. Open full size."></a>
 </div></section>
@@ -79,8 +79,8 @@ AI is optional. Third-party AI subscriptions and usage fees are separate. <a hre
 <a href="claude-code-and-codex-together/index.html"><span class="tag">Workflow</span>Use Claude Code and Codex together</a></div></section>
 <section class="wrap faq" id="faq"><div><span class="label">FAQ</span><h2>Good to know.</h2><picture class="snooze"><source media="(prefers-reduced-motion: no-preference)" srcset="assets/flick-sleep.gif"><img loading="lazy" src="assets/flick-sleep.png" width="288" height="144" alt=""></picture></div>
 <div>
-<details open><summary>What does initd cost?</summary><p>The editor is free. Edit files, preview Markdown and use your terminal without an account. If you connect Claude Code or Codex, your provider’s pricing and usage limits apply. A joint workflow can use both accounts.</p></details>
-<details><summary>Do I need both coding agents?</summary><p>Use either provider on its own or run both in the same session. They share files and keep separate conversations. Assign different files for parallel edits and use a local workflow to coordinate a review.</p></details>
+<details open><summary>What does initd cost?</summary><p>The editor is free. Edit files, preview Markdown and use your terminal without an account. If you connect Claude Code or Codex, your provider’s pricing and usage limits apply. Inviting both agents uses both accounts.</p></details>
+<details><summary>Do I need both coding agents?</summary><p>Use either provider on its own or run both in the same session. Start with @Claude or @Codex for a direct reply. Mention the other agent inside the question to invite both. Check Preview prompt before sending.</p></details>
 <details><summary>Can I switch between light and dark?</summary><p>Yes. In Settings → Appearance, choose Light, Dark or follow the system. The theme buttons on this page change the editor preview too.</p></details>
 <details><summary>Can I replace my IDE?</summary><p>For editing, Git, terminal work and AI-assisted reviews, try initd. Keep your IDE for integrated debugging. The editor handles UTF-8 text files up to 2 MiB.</p></details>
 </div></section>
@@ -88,7 +88,7 @@ AI is optional. Third-party AI subscriptions and usage fees are separate. <a hre
 <h2 id="privacy-title">Privacy first.<br>Zero initd telemetry.</h2>
 <div>
 <p>You can edit offline without an account. initd collects no usage analytics. It saves drafts, chat history and attachments on your device without encrypting them.</p>
-<p>When you use AI, your installed tools may send prompts, code and attachments to their providers. Joint workflows can share content with both providers. Review permissions and attachments before sending.</p>
+<p>When you use AI, your installed tools may send prompts, code and attachments to their providers. Mentioned participants receive recent messages and can search earlier chat text in the session. Review permissions and attachments before sending.</p>
 <p>Optional initd update checks contact GitHub. Automatic checks are off by default. Local Git operations work offline. Remote Git operations, repository listings from hosting services, browsing and provider update checks use the network. Installed AI tools can contact their providers when checking sign-in status and available models. Sharing a browser tab with an agent is off by default.</p>
 </div>
 </section>

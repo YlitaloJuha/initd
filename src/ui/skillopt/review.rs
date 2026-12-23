@@ -3,7 +3,7 @@ use similar::{ChangeTag, TextDiff};
 
 impl App {
     pub(super) fn review(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
-        ui.label(label("SkillOpt · Changes apply to future prompts in opted-in chats with these exact folders."));
+        ui.label(label("Enable approved rules in Macro to include them in future prompts for these exact folders."));
         let folders = self.desk.session().folders.clone();
         let blank = crate::store::skills::Project::default();
         let project = self.desk.skills.project(&folders).unwrap_or(&blank);
@@ -92,8 +92,15 @@ fn rules_card(ui: &mut Ui, rules: &Rules, shared: bool) -> Option<Action> {
             }
             if let Some(change) = &rules.pending {
                 diff(ui, &rules.text, &change.text);
-                let key = ui.id().with("evidence");
-                let mut shown = ui.data(|d| d.get_temp::<bool>(key).unwrap_or_default());
+                if !change.evidence.is_empty() {
+                    section(ui, "Evidence");
+                    ScrollArea::vertical()
+                        .id_salt("proposal evidence")
+                        .max_height(96.)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(&change.evidence).wrap().selectable(true));
+                        });
+                }
                 ui.horizontal_wrapped(|ui| {
                     let valid = rules.version == change.base;
                     if ui
@@ -115,21 +122,20 @@ fn rules_card(ui: &mut Ui, rules: &Rules, shared: bool) -> Option<Action> {
                     if !valid {
                         ui.colored_label(colors().warn, "Outdated proposal");
                     }
-                    if ui.toggle_value(&mut shown, "Evidence").changed() {
-                        ui.data_mut(|d| d.insert_temp(key, shown));
-                    }
                 });
-                if shown {
-                    ui.add(egui::Label::new(&change.evidence).wrap().selectable(true));
-                }
             } else if rules.text.is_empty() {
                 ui.label(label("No approved instructions."));
             } else {
                 ui.add(egui::Label::new(&rules.text).wrap().selectable(true));
                 if let Some((version, previous)) = rules.earlier.last() {
                     ui.collapsing(format!("Review rollback to v{version}"), |ui| {
-                        diff(ui, &rules.text, previous);
-                        if ui.button("Roll back").clicked() {
+                        section(ui, &format!("Roll back from v{} to v{version}", rules.version));
+                        inset().show(ui,|ui|{
+                            ui.set_width(ui.available_width());
+                            diff(ui, &rules.text, previous);
+                        });
+                        ui.label(label("Queued and scheduled prompts keep their saved text."));
+                        if ui.add(danger("Roll back")).clicked() {
                             action = Some(Action::Rollback);
                         }
                     });

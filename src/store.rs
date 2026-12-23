@@ -47,7 +47,8 @@ pub struct Appearance {
     pub agents: bool,
     pub keep_details: bool,
     pub reply_suggestions: bool,
-    /// The whole interface, in percent, on top of the display's own scale.
+    /// Percent of the standard interface size, independent of display DPI.
+    #[serde(rename = "interface_scale", alias = "scale")]
     pub scale: u8,
     /// Wheel and trackpad scrolling, in percent of the system's own speed.
     pub scroll: u16,
@@ -82,8 +83,24 @@ pub struct SessionTemplate {
     pub worktrees: Vec<PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum SearchEngine {
+    #[default]
+    System,
+    Google,
+    DuckDuckGo,
+    Bing,
+    Yahoo,
+    Ecosia,
+    Brave,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Desk {
+    #[serde(default)]
+    pub search_engine: SearchEngine,
+    #[serde(default)]
+    pub session_cookies: bool,
     #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
@@ -117,6 +134,8 @@ impl Default for Desk {
             session_templates: vec![],
             sessions: vec![Session::new(vec![], Route::Single(Provider::Claude))],
             appearance: Appearance::default(),
+            search_engine: SearchEngine::default(),
+            session_cookies: false,
             themes: vec![],
             default_route: None,
             defaults: Default::default(),

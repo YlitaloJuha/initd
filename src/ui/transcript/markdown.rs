@@ -45,7 +45,7 @@ fn looks_like_file(path: &str) -> bool {
     }
     let ext = ext.to_ascii_lowercase();
     language_tile(&ext).is_some()
-        || "txt json jsonl csv toml lock yaml yml xml html css scss tsx jsx swift java sql sh ps1 bat ini log pdf png jpg jpeg webp svg zip docx xlsx pptx"
+        || "txt json jsonl csv toml lock yaml yml xml html htm css scss tsx jsx swift java sql sh ps1 bat ini log pdf png jpg jpeg webp svg zip docx xlsx pptx"
             .split_ascii_whitespace().any(|e| e == ext)
 }
 
@@ -76,6 +76,18 @@ impl Target {
     fn parse(value: &str, explicit: bool) -> Option<Self> {
         if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
             return None;
+        }
+        // Providers sometimes offer a local HTML URL for the user to paste.
+        // Resolve it as a session file. Never pass file: URLs to a webview.
+        #[cfg(any(windows, target_os = "macos"))]
+        if value.starts_with("file:///") {
+            let url = url::Url::parse(value).ok()?;
+            if url.host().is_some() {
+                return None;
+            }
+            let path = url.to_file_path().ok()?;
+            return (path.is_absolute() && editor::kind(&path) == "HTML")
+                .then_some(Self::File(path));
         }
         if value.contains("://") {
             #[cfg(any(windows, target_os = "macos"))]
@@ -227,21 +239,25 @@ impl Line {
             && let Some(target) = ui.data(|d| d.get_temp::<Target>(id))
             && let Some(path) = target.file()
         {
-            response.context_menu(|ui| {
-                if ui.button("Open in initd").clicked() {
-                    *action = Some(target.action());
-                    ui.close();
-                }
-                #[cfg(windows)]
-                if ui.button("Open with…").clicked() {
-                    *action = Some(Action::OpenWith(path.to_owned()));
-                    ui.close();
-                }
-                if ui.button("Copy path").clicked() {
-                    ui.ctx().copy_text(path.display().to_string());
-                    ui.close();
-                }
-            });
+            egui::Popup::context_menu(&response)
+                .frame(chrome::menu_frame(ui.ctx()))
+                .show(|ui| {
+                    ui.set_width(180.);
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    if chrome::menu_row(ui, Icon::File, "Open in initd", None, false).clicked() {
+                        *action = Some(target.action());
+                        ui.close();
+                    }
+                    #[cfg(windows)]
+                    if chrome::menu_row(ui, Icon::Folder, "Open with…", None, false).clicked() {
+                        *action = Some(Action::OpenWith(path.to_owned()));
+                        ui.close();
+                    }
+                    if chrome::menu_row(ui, Icon::Copy, "Copy path", None, false).clicked() {
+                        ui.ctx().copy_text(path.display().to_string());
+                        ui.close();
+                    }
+                });
         }
     }
 
@@ -284,9 +300,11 @@ struct Block {
 }
 
 #[derive(Default)]
-struct Reply {
+pub(super) struct Reply {
     blocks: Vec<Block>,
-    locations: Vec<Location>,
+    pub(super) locations: Vec<Location>,
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) pages: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -326,7 +344,7 @@ impl Builder {
             FontId::proportional(size)
         };
         let ink = if linked {
-            colors().blue
+            colors().accent
         } else if self.quote > 0 {
             colors().muted
         } else {
@@ -358,6 +376,12 @@ impl Builder {
                 }),
                 font_id: font,
                 color: ink,
+                // Links must remain identifiable without a colored accent.
+                underline: if linked {
+                    Stroke::new(0.75_f32, colors().muted)
+                } else {
+                    Stroke::NONE
+                },
                 italics: self.italic > 0,
                 strikethrough: if self.strike > 0 {
                     Stroke::new(1_f32, ink)
@@ -376,6 +400,13 @@ impl Builder {
             && !self.reply.locations.contains(loc)
         {
             self.reply.locations.push(loc.clone());
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Target::File(path) = &target
+            && editor::kind(path) == "HTML"
+            && !self.reply.pages.contains(path)
+        {
+            self.reply.pages.push(path.clone());
         }
         self.line
             .links
@@ -398,7 +429,7 @@ impl Builder {
         for token in tokens(text, mono) {
             let start = scanned;
             scanned += token.len();
-            if mono && token.contains("://") {
+            if mono && token.contains("://") && !token.starts_with("file:///") {
                 continue;
             }
             let trimmed = token.trim_start_matches(['(', '[', '\'', '"']);
@@ -583,6 +614,7 @@ impl egui::cache::ComputerMut<(&str, u8, u8, bool, Color32), Arc<Reply>> for Mar
 
 fn language(tag: &str) -> &str {
     match tag.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "HTML",
         "rust" | "rs" => "Rust",
         "python" | "py" => "Python",
         "bash" | "zsh" | "sh" | "shell" | "powershell" | "pwsh" => "Shell",
@@ -598,7 +630,13 @@ fn language(tag: &str) -> &str {
     }
 }
 
-fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8) {
+fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8, _action: &mut Option<Action>) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if (tag.eq_ignore_ascii_case("html") || tag.eq_ignore_ascii_case("htm"))
+        && html::snippet(ui, code, _action)
+    {
+        return;
+    }
     let lang = language(tag);
     // The newline before a closing fence belongs to the Markdown block.
     // Don't paste it into a terminal along with the command.
@@ -610,7 +648,7 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8) {
         .fill(mix(colors().code_bg, colors().fg, 0.02))
         .stroke(Stroke::new(1_f32, edge))
         .inner_margin(egui::Margin::symmetric(10, 5))
-        .corner_radius(10)
+        .corner_radius(7)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Measure actual glyphs once. Offer line wrapping only when a
@@ -639,7 +677,7 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8) {
                     super::copy_code(ui, text);
                     if overflow
                         && ui
-                            .add(Button::selectable(wrap, label("Wrap")))
+                            .add(theme::choice_button(wrap, label("Wrap")))
                             .on_hover_text(if wrap {
                                 "Disable line wrap"
                             } else {
@@ -744,7 +782,7 @@ impl Block {
             })
             .show(ui, |ui| match &self.content {
                 Content::Prose(line) => line.show(ui, action),
-                Content::Code(tag, text) => code_block(ui, tag, text, code),
+                Content::Code(tag, text) => code_block(ui, tag, text, code, action),
                 Content::Table(rows) => table(ui, rows, action),
                 Content::Rule => {
                     ui.separator();
@@ -804,13 +842,13 @@ pub(super) fn answer(
     action: &mut Option<Action>,
     streaming: bool,
     reduce_motion: bool,
-) -> Vec<Location> {
+) -> Arc<Reply> {
     let body = egui::TextStyle::Body.resolve(ui.style()).size as u8;
     let code = egui::TextStyle::Monospace.resolve(ui.style()).size as u8;
     let reply = ui.memory_mut(|m| {
         m.caches
             .cache::<egui::cache::FrameCache<Arc<Reply>, Markdown>>()
-            .get((text, body, code, colors().light, colors().blue))
+            .get((text, body, code, colors().light, colors().accent))
     });
     let now = ui.input(|i| i.time);
     let reveal = if streaming && !reduce_motion {
@@ -839,7 +877,11 @@ pub(super) fn answer(
             });
         }
     });
-    reply.locations.clone()
+    #[cfg(any(windows, target_os = "macos"))]
+    for path in &reply.pages {
+        html::file(ui, path, action);
+    }
+    reply
 }
 
 #[cfg(test)]
@@ -1003,7 +1045,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let width = ui.available_width();
-                        let locations = answer(ui, source, &mut None, true, true);
+                        let locations = &answer(ui, source, &mut None, true, true).locations;
                         assert_eq!(locations.len(), 1);
                         assert_eq!(locations[0].line, 9);
                         assert!(ui.min_rect().width() <= width + 1.);

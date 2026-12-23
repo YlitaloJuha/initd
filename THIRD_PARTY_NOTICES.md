@@ -13,6 +13,8 @@ These credits describe integrations, adaptations and design references in initd.
 
 ## Fonts, names and marks
 
+[Inter](https://github.com/rsms/inter) supplies the regular and medium interface faces. The bundled Latin subsets use the [SIL Open Font License 1.1](licenses/Inter.txt). [Lucide](https://lucide.dev/) supplies the toolbar icons, including work from Feather. The [ISC and MIT notices](licenses/Lucide.txt) cover this subset. See the [font sources](assets/fonts/README.md).
+
 JetBrains Mono is distributed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt). The desktop app displays the notice in **Settings → About**. The website includes the [same notice](website/assets/OFL.txt).
 
 The OpenAI mark is based on the [Simple Icons](https://simpleicons.org/) asset. The Claude and OpenAI marks identify the selected provider. Product names and trademarks belong to their respective owners. These acknowledgements imply no sponsorship or endorsement.
@@ -21,7 +23,7 @@ The OpenAI mark is based on the [Simple Icons](https://simpleicons.org/) asset. 
 
 [CodeGraph](https://github.com/colbymchenry/codegraph) informed the design of the local code index and was used for a separate comparison. initd implements its own index in Rust and ships no CodeGraph code or binaries.
 
-[T3 Code](https://github.com/pingdotgg/t3code) informed the usage view and [provider compatibility review](docs/provider-compatibility.md). The optional replay tests read fixtures from a separate checkout. The marketing site takes design inspiration from [JetBrains](https://www.jetbrains.com/idea/) and [T3 Code](https://t3.codes/). The editor screenshots use a synthetic project and example messages.
+[T3 Code](https://github.com/pingdotgg/t3code) informed the desktop menus, usage view and [provider compatibility review](docs/provider-compatibility.md). The optional replay tests read fixtures from a separate checkout. The marketing site takes design inspiration from [JetBrains](https://www.jetbrains.com/idea/) and [T3 Code](https://t3.codes/). The editor screenshots use a synthetic project and example messages.
 
 ## Desktop dependencies
 

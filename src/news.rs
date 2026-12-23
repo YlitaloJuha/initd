@@ -160,7 +160,7 @@ impl News {
                     if !extra.is_empty() {
                         notes.push(format!("{} added {}", m.name, extra.join(", ")));
                     }
-                } else {
+                } else if !last.models.iter().any(|old| old.name == m.name) {
                     notes.push(format!("New model · {}", m.name));
                 }
             }

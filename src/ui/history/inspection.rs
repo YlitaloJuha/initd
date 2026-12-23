@@ -54,7 +54,7 @@ impl Inspection {
             ui.label(label(file_name(&self.root)))
                 .on_hover_text(self.root.display().to_string());
             if ui
-                .small_button(format!("{}   Copy SHA", &c.id[..9]))
+                .button(format!("{}   Copy SHA", &c.id[..9]))
                 .on_hover_text(&c.id)
                 .clicked()
             {
@@ -79,7 +79,7 @@ impl Inspection {
                     ui.label(&details.message);
                 }
                 if !c.refs.is_empty() {
-                    ui.colored_label(colors().blue, c.refs.join("   ·   "));
+                    ui.colored_label(colors().fg, c.refs.join("   ·   "));
                 }
                 if c.parents.len() > 1 {
                     ui.label(label(format!(
@@ -98,35 +98,25 @@ impl Inspection {
         let mut files = area;
         files.max.x = split - 6.;
         ui.painter()
-            .vline(split, area.y_range(), Stroke::new(1_f32, colors().border));
+            .vline(split, area.y_range(), Stroke::new(1_f32, colors().edge));
         let mut selected = self.patch.as_ref().map_or(0, |p| p.0);
         ui.scope_builder(egui::UiBuilder::new().max_rect(files), |ui| {
             ui.label(label(format!("Changed files   {}", details.files.len())));
             ui.spacing_mut().item_spacing.y = 0.;
             ScrollArea::vertical().id_salt(("files", &c.id)).show_rows(
                 ui,
-                26.,
+                28.,
                 details.files.len(),
                 |ui, rows| {
                     for i in rows {
                         let (status, path) = &details.files[i];
                         let (r, resp) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+                            ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
                         let resp = art::named(resp, path);
                         if resp.clicked() {
                             selected = i;
                         }
-                        if selected == i || resp.hovered() || resp.has_focus() {
-                            ui.painter().rect_filled(
-                                r,
-                                4.,
-                                if selected == i {
-                                    colors().select
-                                } else {
-                                    colors().hover
-                                },
-                            );
-                        }
+                        choice_background(ui, r, &resp, selected == i, Color32::TRANSPARENT);
                         let color = match status.as_str() {
                             "A" => colors().good,
                             "D" => colors().red,
@@ -146,7 +136,7 @@ impl Inspection {
                             ui.painter(),
                             text,
                             path,
-                            FontId::proportional(12.5),
+                            FontId::proportional(13.),
                             colors().fg,
                         );
                     }
@@ -186,7 +176,7 @@ impl Inspection {
                         let ink = match line.as_bytes().first() {
                             Some(b'+') => colors().good,
                             Some(b'-') => colors().red,
-                            Some(b'@') => colors().blue,
+                            Some(b'@') => colors().fg,
                             Some(b' ') => colors().fg,
                             _ => colors().muted,
                         };

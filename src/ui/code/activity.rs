@@ -44,7 +44,7 @@ fn who(provider: Option<Provider>) -> &'static str {
 }
 
 fn mark(ui: &mut Ui, provider: Option<Provider>) {
-    let (icon, ink) = provider.map_or((Icon::Search, colors().blue), |p| {
+    let (icon, ink) = provider.map_or((Icon::Search, colors().accent), |p| {
         Icon::route(Route::Single(p))
     });
     let (_, r) = ui.allocate_space(vec2(16., 16.));
@@ -60,7 +60,7 @@ impl Panel {
         if !self.open {
             let frame = Frame::new()
                 .fill(colors().canvas)
-                .corner_radius(8)
+                .corner_radius(6)
                 .inner_margin(6);
             frame.show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -68,16 +68,7 @@ impl Panel {
                     let update = age(usage.updated).to_lowercase();
                     ui.label(label(format!("Checked {check}   ·   Updated {update}")));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if chrome::control(
-                            ui,
-                            Some(Icon::Chart),
-                            "Index activity",
-                            colors().blue,
-                            false,
-                            FontId::proportional(13.),
-                        )
-                        .clicked()
-                        {
+                        if ui.button("Index activity").clicked() {
                             self.open = true;
                         }
                         let searches = if usage.searches == 1 {
@@ -161,13 +152,18 @@ impl Panel {
             ui.label(format!("You  {}", usage.searches));
         });
         ui.horizontal_wrapped(|ui| {
-            for (scope, name, n) in [
-                (Scope::All, "All", agents + usage.searches),
-                (Scope::Agents, "Agents", agents),
-                (Scope::You, "You", usage.searches),
-            ] {
-                ui.selectable_value(&mut self.scope, scope, format!("{name} · {n}"));
-            }
+            let total = format!("All · {}", agents + usage.searches);
+            let agents = format!("Agents · {agents}");
+            let local = format!("You · {}", usage.searches);
+            chrome::segments(
+                ui,
+                &mut self.scope,
+                &[
+                    (Scope::All, total.as_str()),
+                    (Scope::Agents, &agents),
+                    (Scope::You, &local),
+                ],
+            );
             ui.label(label(format!(
                 "Last {HISTORY} lookups in this tab   ·   Local time"
             )));
@@ -207,7 +203,7 @@ fn event_row(ui: &mut Ui, event: &Lookup) {
     let (mut r, response) = ui.allocate_exact_size(vec2(width, 36.), egui::Sense::hover());
     let (icon, ink) = event
         .agent
-        .map_or((Icon::Search, c.blue), |p| Icon::route(Route::Single(p)));
+        .map_or((Icon::Search, c.accent), |p| Icon::route(Route::Single(p)));
     let p = ui.painter();
     p.hline(r.x_range(), r.bottom(), Stroke::new(1_f32, c.edge));
     icon.draw(p, r.left_center() + vec2(10., 0.), 15., ink);
@@ -244,7 +240,7 @@ fn event_row(ui: &mut Ui, event: &Lookup) {
     r.max.x = right(r.right(), &event.outcome, c.fg);
     for (text, w, color) in [
         (who(event.agent), 66., c.fg),
-        (event.mode.label(), 86., c.blue),
+        (event.mode.label(), 86., c.accent),
     ] {
         chrome::line(p, r, text, FontId::proportional(13.), color);
         r.min.x += w;

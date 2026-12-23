@@ -27,29 +27,43 @@ pub(super) fn menu(output: &egui::text_edit::TextEditOutput, text: &str) -> Opti
             .data_mut(|d| d.insert_temp(key, identifier(text, cursor.index)));
     }
     let mut result = None;
-    response.context_menu(|ui| {
-        let name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
-        if !name.is_empty() {
-            ui.label(label(chrome::short(&name, 40)));
-        }
-        for (mode, action) in [
-            (Mode::Definitions, "Find definition"),
-            (Mode::References, "Find references"),
-            (Mode::Callers, "Show callers"),
-            (Mode::Impact, "Explore impact"),
-        ] {
-            if ui.button(action).clicked() {
-                result = Some((mode, name.clone()));
-                ui.close();
+    egui::Popup::context_menu(response)
+        .frame(chrome::menu_frame(&response.ctx))
+        .show(|ui| {
+            ui.set_width(216.);
+            ui.spacing_mut().item_spacing.y = 0.;
+            let name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+            if !name.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.add(egui::Label::new(label(&name).monospace()).truncate())
+                        .on_hover_text(&name);
+                });
+                chrome::menu_separator(ui);
             }
-        }
-    });
+            for (mode, icon, action) in [
+                (Mode::Definitions, Icon::CodeIndex, "Find definition"),
+                (Mode::References, Icon::Search, "Find references"),
+                (Mode::Callers, Icon::Reply, "Show callers"),
+                (Mode::Impact, Icon::Branch, "Explore impact"),
+            ] {
+                if chrome::menu_row(ui, icon, action, None, false).clicked() {
+                    result = Some((mode, name.clone()));
+                    ui.close();
+                }
+            }
+        });
     result
 }
 
 #[derive(Default)]
 pub(super) struct View {
     pub service: Option<Service>,
+    // A draft grant is local to one opening of the setup dialog. Nothing
+    // is shared until the user also confirms with Index and share.
+    share_on_start: bool,
+    folder: Option<usize>,
+    folder_names: Vec<String>,
     mode: Mode,
     query: String,
     focus: bool,
@@ -65,15 +79,15 @@ pub(super) struct View {
 }
 
 impl View {
-    pub fn menu_label(&self) -> &'static str {
+    pub fn index_hint(&self) -> &'static str {
         #[cfg(any(windows, target_os = "macos"))]
         if self.service.as_ref().is_some_and(|s| s.sharing.is_some()) {
-            return "Code intelligence · Shared…";
+            return "Code index · Shared with agents";
         }
         if self.service.is_some() {
-            "Code intelligence · Local…"
+            "Code index · Local only"
         } else {
-            "Code intelligence…"
+            "Code index · Indexing off"
         }
     }
 
@@ -90,6 +104,7 @@ impl View {
     }
 
     fn search(&mut self, mode: Mode, name: String) {
+        self.share_on_start = false;
         self.activity = activity::Panel::default();
         self.pending = None;
         self.requested = true;
@@ -121,7 +136,7 @@ impl View {
             return self.welcome(ui, folders);
         }
         let mut usage = false;
-        let index = self.controls(ui, folders, &mut usage);
+        let index = self.controls(ui, &mut usage);
         if usage {
             self.finish_search();
             return Some(Action::Usage);
@@ -132,10 +147,103 @@ impl View {
             return None;
         }
         ui.add_space(4.);
-        if !self.update_query(ui, ctx, ws, &index) {
+        if self.folder_names.is_empty() {
+            self.folder_names = folder_names(&index.folders);
+        }
+        let multi = self.file.is_none() && self.folder_names.len() > 1;
+        if multi && ui.available_width() >= 745. {
+            let width = (ui.available_width() * 0.275).clamp(222., 272.);
+            return ui
+                .horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        Frame::new()
+                            .fill(colors().canvas)
+                            .inner_margin(7)
+                            .corner_radius(6)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 3.;
+                                ui.label(
+                                    label(format!("Folders   ·   {}", index.folders.len()))
+                                        .family(bold()),
+                                );
+                                self.folders(ui, &index, false);
+                            });
+                    });
+                    ui.add_space(7.);
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        self.results_panel(ui, ctx, ws, dirty, &index)
+                    })
+                    .inner
+                })
+                .inner;
+        }
+        if multi {
+            let selected = self.folder.map_or_else(
+                || format!("All folders ({})", index.folders.len()),
+                |i| self.folder_names[i].clone(),
+            );
+            egui::ComboBox::from_id_salt("folder filter")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(selected)
+                .show_ui(ui, |ui| self.folders(ui, &index, true));
+        }
+        self.results_panel(ui, ctx, ws, dirty, &index)
+    }
+
+    fn folders(&mut self, ui: &mut Ui, index: &Index, menu: bool) {
+        ui.spacing_mut().item_spacing.y = 1.;
+        let before = self.folder;
+        if folder_row(ui, "All folders", None, self.folder.is_none()).clicked() {
+            self.folder = None;
+        }
+        let mut rows = |ui: &mut Ui| {
+            for (i, name) in self.folder_names.iter().enumerate() {
+                let stats = &index.folder_stats[i];
+                let info = format!(
+                    "{} · {}",
+                    model::count(stats.files, "file"),
+                    model::count(stats.definitions, "definition")
+                );
+                if folder_row(ui, name, Some(&info), self.folder == Some(i))
+                    .on_hover_text(index.folders[i].display().to_string())
+                    .clicked()
+                {
+                    self.folder = Some(i);
+                }
+            }
+        };
+        if menu {
+            rows(ui);
+        } else {
+            ScrollArea::vertical()
+                .id_salt("indexed folders")
+                .auto_shrink([false, false])
+                .show(ui, rows);
+        }
+        if before != self.folder {
+            self.requested = true;
+            if menu {
+                ui.close();
+            }
+        }
+    }
+
+    fn results_panel(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &Context,
+        ws: &Workspace,
+        dirty: bool,
+        index: &Arc<Index>,
+    ) -> Option<Action> {
+        if !self.update_query(ui, ctx, ws, index) {
             return None;
         }
-        let draft = self.summary(ui, &index, dirty);
+        let draft = self.summary(ui, index, dirty);
         let action = self.rows(ui).or(draft);
         if let Some((due, _)) = self.pending.as_ref() {
             let delay = due - ctx.input(|i| i.time);
@@ -160,20 +268,30 @@ impl View {
         ui.add_space(6.);
         ui.label(title("Find definitions and trace calls across files"));
         ui.add_space(6.);
-        ui.label("Index saved Rust, JavaScript, TypeScript, TSX, Python and Go files in this tab. The index stays in memory and clears when you close the tab or change its folders.");
-        ui.add_space(14.);
+        ui.label("Index saved Rust, JavaScript, TypeScript, TSX, Python and Go files. Hidden files, ignored files and unsaved edits are excluded.");
+        ui.add_space(6.);
         card().show(ui, |ui| {
-            ui.label(label("SESSION FOLDERS"));
+            ui.set_width(ui.available_width());
+            ui.label(label("Session folders").family(bold()));
             ScrollArea::vertical().max_height(100.).show(ui, |ui| {
                 for root in folders {
                     ui.label(root.display().to_string());
                 }
             });
         });
-        ui.add_space(12.);
+        ui.add_space(6.);
         ui.label(label(
-            "Local only. You can choose to share symbol and location results with agents later.",
+            "The index stays in memory until you close this tab or change its folders.",
         ));
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            preferences::setting_switch(
+                ui,
+                &mut self.share_on_start,
+                "Share with Claude and Codex",
+            );
+            ui.label(label("Allow read-only lookups of symbol names, relative paths and line numbers in new regular chat turns in this tab."));
+        }
         if !self.error.is_empty() {
             ui.colored_label(colors().red, &self.error);
         }
@@ -182,7 +300,15 @@ impl View {
             "Usage keeps daily totals on this device. Symbol names stay in memory.",
         ));
         ui.horizontal(|ui| {
-            if ui.add(primary("Index this session")).clicked() {
+            let start = if self.share_on_start {
+                "Index and share"
+            } else {
+                "Index this session"
+            };
+            if ui
+                .add(primary(start).min_size(egui::vec2(144., 26.)))
+                .clicked()
+            {
                 Some(Action::Start)
             } else {
                 ui.button("Lifetime usage")
@@ -193,12 +319,7 @@ impl View {
         .inner
     }
 
-    fn controls(
-        &mut self,
-        ui: &mut Ui,
-        folders: &[PathBuf],
-        usage: &mut bool,
-    ) -> Option<Arc<Index>> {
+    fn controls(&mut self, ui: &mut Ui, usage: &mut bool) -> Option<Arc<Index>> {
         let service = self.service.as_mut()?;
         let (snapshot, busy) = service.snapshot();
         let mut stop = false;
@@ -232,28 +353,17 @@ impl View {
         }
         let index = snapshot?;
         #[cfg(any(windows, target_os = "macos"))]
-        ui.horizontal_wrapped(|ui| {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.;
             let mut share = service.sharing.is_some();
-            if ui
-                .checkbox(&mut share, "Share with Claude and Codex")
-                .changed()
+            if preferences::setting_switch(ui, &mut share, "Share with Claude and Codex").changed()
             {
                 service.share(share);
             }
             ui.label(label(
-                "Allow symbol and location lookups on new regular chat turns.",
+                "Allow lookups across all indexed folders in new regular chat turns.",
             ));
         });
-        if folders.len() > 1 {
-            let names = folders
-                .iter()
-                .enumerate()
-                .map(|(i, f)| format!("{} / {}", i + 1, file_name(f)))
-                .collect::<Vec<_>>()
-                .join("     ");
-            ui.add(egui::Label::new(label(&names)).truncate())
-                .on_hover_text(names);
-        }
         ui.add_space(6.);
         Some(index)
     }
@@ -304,18 +414,13 @@ impl View {
                 }
             }
         } else {
-            ui.horizontal(|ui| {
-                for mode in [
-                    Mode::Definitions,
-                    Mode::References,
-                    Mode::Callers,
-                    Mode::Impact,
-                ] {
-                    self.requested |= ui
-                        .selectable_value(&mut self.mode, mode, mode.label())
-                        .changed();
-                }
-            });
+            let modes = [
+                Mode::Definitions,
+                Mode::References,
+                Mode::Callers,
+                Mode::Impact,
+            ];
+            self.requested |= chrome::segments(ui, &mut self.mode, &modes.map(|m| (m, m.label())));
             ui.add_space(4.);
             let edit = ui.add(
                 TextEdit::singleline(&mut self.query)
@@ -350,11 +455,12 @@ impl View {
         }
         if update {
             let start = Instant::now();
-            self.results = index.query(
+            self.results = index.query_in(
                 self.mode,
                 &self.query,
                 self.file.as_deref(),
                 self.lines.as_ref(),
+                self.folder,
             );
             // Ignore cache invalidations and empty browsing. Live search can
             // run once per key, so only retain a settled or acted-on query.
@@ -457,21 +563,45 @@ impl View {
         let results = &self.results;
         let mut action = None;
         let mut drill = None;
+        // The two-line rows already include their own padding. Avoid a
+        // second gap so three results fit above the minimum window's edge.
+        ui.spacing_mut().item_spacing.y = 0.;
+        let row_height = 42.;
+        let room = ui.available_height();
+        let whole_rows = (room / row_height).floor().max(1.);
         ScrollArea::vertical()
-            .id_salt(("code results", self.mode.label(), &self.query, &self.file))
+            .max_height((whole_rows * row_height).min(room))
+            .id_salt((
+                "code results",
+                self.folder,
+                self.mode.label(),
+                &self.query,
+                &self.file,
+            ))
             .auto_shrink([false, false])
-            .show_rows(ui, 42., results.hits.len(), |ui, rows| {
+            .show_rows(ui, row_height, results.hits.len(), |ui, rows| {
+                let mut visible_group = None;
                 for i in rows {
                     let hit = &results.hits[i];
                     let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 42.),
+                        egui::vec2(ui.available_width(), row_height),
                         egui::Sense::click(),
                     );
-                    let response =
-                        art::named(response, &format!("{} · {}", hit.detail, hit.location));
-                    if response.hovered() || response.has_focus() {
-                        ui.painter().rect_filled(rect, 6., colors().hover);
-                    }
+                    let location = if self.folder_names.len() > 1 {
+                        let path = hit
+                            .location
+                            .split_once('/')
+                            .map_or(hit.location.as_str(), |(_, path)| path);
+                        if self.folder.is_none() {
+                            format!("{}  /  {path}", self.folder_names[hit.folder])
+                        } else {
+                            path.to_owned()
+                        }
+                    } else {
+                        hit.location.clone()
+                    };
+                    let response = art::named(response, &format!("{} · {}", hit.detail, location));
+                    choice_background(ui, rect, &response, false, Color32::TRANSPARENT);
                     let w = if self.mode == Mode::Definitions {
                         145.
                     } else {
@@ -479,6 +609,28 @@ impl View {
                     };
                     let mut area = rect.shrink2(egui::vec2(8., 1.));
                     area.max.x -= w;
+                    if self.mode == Mode::Impact && area.width() > 265. {
+                        // Keep the distance visible even after scrolling past
+                        // the first match in a long group of callers.
+                        if visible_group != Some(hit.indirect)
+                            && rect.center().y >= ui.clip_rect().top()
+                        {
+                            visible_group = Some(hit.indirect);
+                            ui.painter().hline(
+                                rect.x_range(),
+                                rect.top() - 2.,
+                                Stroke::new(1_f32, colors().border),
+                            );
+                            chrome::line(
+                                ui.painter(),
+                                area,
+                                if hit.indirect { "Indirect" } else { "Direct" },
+                                egui::FontId::proportional(12.),
+                                colors().accent,
+                            );
+                        }
+                        area.min.x += 76.;
+                    }
                     let top = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), 21.));
                     let base = top.translate(egui::vec2(0., 19.));
                     let ink = if hit.test { colors().good } else { colors().fg };
@@ -497,7 +649,7 @@ impl View {
                     chrome::line(
                         ui.painter(),
                         base,
-                        &hit.location,
+                        &location,
                         egui::FontId::monospace(11.5),
                         colors().muted,
                     );
@@ -515,7 +667,10 @@ impl View {
                             }
                         }
                     }
-                    if response.on_hover_text(&hit.location).clicked() {
+                    if response
+                        .on_hover_text(format!("{} · line {}", hit.path.display(), hit.line))
+                        .clicked()
+                    {
                         action = Some(Action::Open(crate::locations::Location {
                             path: hit.path.clone(),
                             line: hit.line,
@@ -532,6 +687,74 @@ impl View {
     }
 }
 
+fn folder_names(roots: &[PathBuf]) -> Vec<String> {
+    roots
+        .iter()
+        .map(|root| {
+            let mut parts = root.components().rev();
+            let mut suffix = PathBuf::from(parts.next().unwrap().as_os_str());
+            while roots
+                .iter()
+                .filter(|p| p.ends_with(&suffix))
+                .nth(1)
+                .is_some()
+            {
+                let Some(parent) = parts.next() else { break };
+                suffix = std::path::Path::new(parent.as_os_str()).join(suffix);
+            }
+            suffix.display().to_string()
+        })
+        .collect()
+}
+
+fn folder_row(ui: &mut Ui, name: &str, info: Option<&str>, selected: bool) -> egui::Response {
+    use egui::{FontId, vec2};
+    let (r, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if info.is_some() { 42. } else { 31. }),
+        egui::Sense::click(),
+    );
+    let resp = art::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(r) {
+        choice_background(ui, r, &resp, selected, Color32::TRANSPARENT);
+        let c = colors();
+        let ink = c.fg;
+        let slot = r.shrink2(vec2(8., 3.));
+        let y = if info.is_some() {
+            slot.top() + 10.
+        } else {
+            slot.center().y
+        };
+        Icon::Folder.draw(
+            ui.painter(),
+            egui::pos2(slot.left() + 8., y),
+            15.,
+            if selected { ink } else { c.muted },
+        );
+        let mut line = slot.with_min_x(slot.left() + 24.);
+        line.max.x -= 20.;
+        if selected {
+            Icon::Check.draw(ui.painter(), slot.right_center() - vec2(7., 0.), 15., c.fg);
+        }
+        line.set_center(egui::pos2(line.center().x, y));
+        let font = if selected {
+            FontId::new(13., bold())
+        } else {
+            FontId::proportional(13.)
+        };
+        chrome::line(ui.painter(), line, name, font, ink);
+        if let Some(info) = info {
+            chrome::line(
+                ui.painter(),
+                line.translate(vec2(0., 17.)),
+                info,
+                FontId::proportional(11.5),
+                c.muted,
+            );
+        }
+    }
+    resp
+}
+
 enum Action {
     Start,
     Usage,
@@ -542,6 +765,7 @@ enum Action {
 impl App {
     pub(super) fn explore_code(&mut self, mode: Mode, name: String) {
         let ex = self.explorer.entry(self.desk.active).or_default();
+        ex.code.folder = None;
         ex.code.search(mode, name);
         self.dialog = Dialog::Code;
     }
@@ -574,6 +798,14 @@ impl App {
                     self.store.code_usage.recorder(),
                 ) {
                     Ok(service) => {
+                        #[cfg(any(windows, target_os = "macos"))]
+                        let service = {
+                            let mut service = service;
+                            if std::mem::take(&mut ex.code.share_on_start) {
+                                service.share(true);
+                            }
+                            service
+                        };
                         ex.code.service = Some(service);
                         ex.code.error.clear();
                     }

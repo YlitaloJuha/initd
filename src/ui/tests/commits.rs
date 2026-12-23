@@ -235,3 +235,63 @@ fn repository_rows_open_an_inspectable_merge_and_file_diffs() -> Result<()> {
     assert!(app.dialog == Dialog::None);
     Ok(())
 }
+
+#[test]
+fn setup_and_worktree_controls_stay_put_when_switching_scope() -> Result<()> {
+    for scheme in [crate::store::Scheme::Dark, crate::store::Scheme::Light] {
+        let (dir, mut app, ctx) = app()?;
+        app.desk.appearance.scheme = scheme;
+        let root = model::normalise(dir.path())?.join("shop");
+        init(&root)?;
+        app.desk.session_mut().folders = vec![root];
+        let size = [790, 570];
+        let fixed = |before: &egui::FullOutput, after: &egui::FullOutput, names: &[&str]| {
+            for name in names {
+                let from = label_pos(before, name);
+                let to = label_pos(after, name);
+                assert!(
+                    from.distance(to) < 1.,
+                    "{name} moved from {from:?} to {to:?}"
+                );
+            }
+        };
+        app.open_session_setup();
+        render(&mut app, &ctx, size, 0.);
+        let first = render(&mut app, &ctx, size, 0.1);
+        click(
+            &mut app,
+            &ctx,
+            size,
+            label_pos(&first, "Use current folders"),
+        );
+        let folders = render(&mut app, &ctx, size, 0.6);
+        fixed(
+            &first,
+            &folders,
+            &["Session name", "Save template", "Start session"],
+        );
+        let isolated = click(&mut app, &ctx, size, label_pos(&folders, "Use worktree"));
+        fixed(&folders, &isolated, &["Use worktree", "Start session"]);
+        app.open_trees();
+        render(&mut app, &ctx, size, 1.);
+        let initial = render(&mut app, &ctx, size, 1.1);
+        click(&mut app, &ctx, size, label_pos(&initial, "Isolate in Git"));
+        let trees = render(&mut app, &ctx, size, 1.6);
+        fixed(
+            &initial,
+            &trees,
+            &["Share folder", "Isolate in Git", "Start new chat"],
+        );
+        app.dialog = Dialog::GitHub;
+        render(&mut app, &ctx, size, 2.);
+        let scope = render(&mut app, &ctx, size, 2.1);
+        click(&mut app, &ctx, size, label_pos(&scope, "All accessible"));
+        let all = render(&mut app, &ctx, size, 2.6);
+        fixed(
+            &scope,
+            &all,
+            &["Recent commits", "All accessible", "Allow scan"],
+        );
+    }
+    Ok(())
+}
