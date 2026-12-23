@@ -135,7 +135,7 @@ pub fn tools() -> Value {
             props
         },json!([])),
         tool("chat_search","Search older visible messages for literal text. Use chat_history to read a match.",search,json!(["query"])),
-        tool("chat_wait","Wait without polling for the other participant’s final answer to this request. Returns the answer when ready.",json!({}),json!([]))
+        tool("chat_wait","Only in a two-participant request, call once if your task depends on the other participant’s final answer. Waits without polling.",json!({}),json!([]))
     ]})
 }
 
