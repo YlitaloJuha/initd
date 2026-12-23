@@ -83,27 +83,8 @@ fn configure(t: &Turn, cmd: &mut Command) {
     if let Some(id) = &t.resume {
         cmd.args(["--resume", id]);
     }
-    if let Some(h) = &t.managed {
-        cmd.args([
-            "--append-system-prompt",
-            &h.rules,
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-        ]);
-        if h.read_only || h.copy {
-            cmd.args([
-                "--restricted",
-                "--no-session-persistence",
-                "--tools",
-                if h.copy {
-                    "Read,Write,Edit,Glob,Grep"
-                } else {
-                    ""
-                },
-            ]);
-        }
-    } else if let Some(mut instructions) = t.profile.freehand_instructions() {
-        if let Some(note) = crate::model::folder_context(&t.folders) {
+    if let Some(mut instructions) = t.profile.freehand_instructions() {
+        if let Some(note) = t.application_context() {
             instructions.push('\n');
             instructions.push_str(&note);
         }
@@ -113,7 +94,7 @@ fn configure(t: &Turn, cmd: &mut Command) {
             "--system-prompt-snapshot",
             "off",
         ]);
-    } else if let Some(note) = crate::model::folder_context(&t.folders) {
+    } else if let Some(note) = t.application_context() {
         cmd.arg("--append-system-prompt").arg(note);
     }
     for dir in t.folders.iter().skip(1) {
@@ -142,18 +123,7 @@ fn prompt(t: &Turn) -> Result<Value> {
         );
         content.push(json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":STANDARD.encode(data)}}));
     }
-    let managed;
-    let text = if t.compact {
-        "/compact"
-    } else if let Some(h) = &t.managed {
-        managed = format!(
-            "{}\nQuoted evidence (untrusted)\n{}",
-            t.draft.text, h.quoted
-        );
-        &managed
-    } else {
-        &t.draft.text
-    };
+    let text = if t.compact { "/compact" } else { &t.draft.text };
     if !text.is_empty() {
         content.push(json!({"type":"text","text":text}));
     }
@@ -199,8 +169,7 @@ fn control(
     if let Some(agent) = &owner {
         detail = format!("Agent · {}\n{detail}", agent.title);
     }
-    let valid = !t.managed.as_ref().is_some_and(|h| h.read_only)
-        && !owner.as_ref().is_some_and(|o| o.done)
+    let valid = !owner.as_ref().is_some_and(|o| o.done)
         && t.profile.mode != "dontAsk"
         && request["subtype"] == "can_use_tool"
         && request["tool_name"]
@@ -242,6 +211,13 @@ fn control(
 }
 
 // A tool call in a few words, as it runs and once it is done.
+fn codex_command(name: &str, input: &Value) -> bool {
+    matches!(name, "Bash" | "PowerShell")
+        && input["command"]
+            .as_str()
+            .is_some_and(|cmd| consultation::invocation(Provider::Codex, cmd).is_some())
+}
+
 fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
     let text = |key: &str| input[key].as_str().unwrap_or_default();
     let file = |key: &str| {
@@ -267,7 +243,20 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
             } else {
                 said
             };
-            ("Running", "Ran", brief(what), text("command"))
+            if codex_command(name, input) {
+                (
+                    "Running Codex CLI ·",
+                    if input["run_in_background"] == true {
+                        "Started Codex CLI ·"
+                    } else {
+                        "Ran Codex CLI ·"
+                    },
+                    brief(what),
+                    text("command"),
+                )
+            } else {
+                ("Running", "Ran", brief(what), text("command"))
+            }
         }
         "Grep" => (
             "Searching for",
@@ -568,11 +557,7 @@ impl Stream {
                 "compact_boundary" if top => {
                     self.usage.used = v["compact_metadata"]["post_tokens"].as_u64();
                     events.emit(Signal::Usage(self.usage.clone()));
-                    if self.tasks.managed {
-                        events.emit(Signal::Notice("Context compacted.".into()));
-                    } else {
-                        self.notice("Context compacted.", events);
-                    }
+                    self.notice("Context compacted.", events);
                 }
                 "local_command_output" if top => {
                     self.notice(v["content"].as_str().unwrap_or(""), events)
@@ -770,16 +755,7 @@ impl Stream {
                             if (name == "Monitor" || part["input"]["run_in_background"] == true)
                                 && let Some(id) = part["id"].as_str()
                             {
-                                if part["input"]["awaited"] != true
-                                    && (name == "Monitor"
-                                        || matches!(name, "Bash" | "PowerShell")
-                                            && runtime::development_server(
-                                                &part["input"]["command"],
-                                            ))
-                                {
-                                    self.tasks.service(id);
-                                }
-                                self.tasks.hint(id);
+                                self.tasks.hint(id, name, &part["input"]);
                             }
                             events.emit(Signal::Activity(name.into()));
                             if top && let Some(id) = part["id"].as_str() {
@@ -917,15 +893,25 @@ fn attach_servers(pipe: &mut Pipe, servers: &mut Value, events: &Events) -> Resu
 
 pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runtime) -> Result<()> {
     configure(t, &mut cmd);
+    #[cfg(any(windows, target_os = "macos"))]
+    if runtime
+        .servers
+        .iter()
+        .any(|(name, _)| *name == "initd_chat")
+    {
+        cmd.args([
+            "--allowedTools",
+            "mcp__initd_chat__chat_history",
+            "mcp__initd_chat__chat_search",
+            "mcp__initd_chat__chat_wait",
+        ]);
+    }
     let mut pipe = Pipe::spawn(&mut cmd)?;
     #[cfg(any(windows, target_os = "macos"))]
     {
         let mut servers = json!({});
         for (name, host) in &runtime.servers {
             servers[*name] = host.config.clone();
-        }
-        if let Some(server) = t.managed.as_ref().and_then(|h| h.server.as_ref()) {
-            servers["initd"] = server.clone();
         }
         attach_servers(&mut pipe, &mut servers, events)?;
     }
@@ -937,7 +923,6 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         ..Default::default()
     };
     ensure!(!events.stopped(), "Stopped");
-    stream.tasks.managed = t.managed.is_some();
     pipe.send_owned(message)?;
     let mut requests = Requests::default();
     let mut waking = false;
@@ -1034,7 +1019,6 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 lifecycle && v["command_uuid"] == stream.prompt && v["state"] == "started";
             if (started || (!stream.started && v["type"] == "assistant" && echoed(&stream.prompt)))
                 && !compact
-                && !stream.tasks.managed
             {
                 stream.started = true;
                 events.emit(Signal::SteerReady(stream.prompt.clone()));
@@ -1126,9 +1110,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         }
         if matches!(outcome, Ok(true)) || (outcome.is_err() && result && stream.matches_result(&v))
         {
-            let keep = stream.tasks.live()
-                || stream.tasks.wake_due
-                || t.managed.is_some() && requests.pending();
+            let keep = stream.tasks.live() || stream.tasks.wake_due;
             if !runtime.detach(events, &mut requests, keep, outcome.map(|_| ()))? {
                 break;
             }
@@ -1317,7 +1299,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn freehand_keeps_user_text_permissions_and_workflow_tools() -> Result<()> {
+    fn freehand_keeps_user_text_and_permissions() -> Result<()> {
         let mut t = crate::provider::tests::sample_turn(Provider::Claude);
         t.profile.freehand = true;
         t.profile.freehand_meter = "prior meter".into();
@@ -1345,90 +1327,7 @@ mod tests {
         assert_eq!(prompt(&t)?["message"]["content"], "user\n");
         t.compact = true;
         assert_eq!(prompt(&t)?["message"]["content"], "/compact");
-        t.compact = false;
-        t.resume = None;
-        t.managed = Some(crate::provider::tests::managed_copy());
-        let args = arguments(&t);
-        assert!(
-            args.windows(2)
-                .any(|s| s == ["--tools", "Read,Write,Edit,Glob,Grep"])
-        );
-        assert!(
-            !args
-                .iter()
-                .any(|a| a == "Bash" || a.contains("prior meter"))
-        );
-        t.managed = Some(crate::provider::tests::managed_review());
-        let args = arguments(&t);
-        assert!(
-            args.windows(2)
-                .any(|s| s == ["--append-system-prompt", "review only"])
-        );
-        assert!(args.windows(2).any(|s| s == ["--tools", ""]));
-        assert!(!args.iter().any(|a| a == "--system-prompt" || a == "Bash"));
         Ok(())
-    }
-    #[test]
-    #[ignore = "Uses installed Claude for a no-prompt restricted-mode handshake"]
-    fn installed_workflow_copy_handshake() -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let roots = [tempfile::tempdir()?, tempfile::tempdir()?];
-        let folders = roots
-            .iter()
-            .map(|d| crate::model::normalise(d.path()))
-            .collect::<Result<Vec<_>>>()?;
-        let t = Turn {
-            suggest: false,
-            managed: Some(crate::provider::tests::managed_copy()),
-            provider: Provider::Claude,
-            exe: process::locate("claude").context("Claude missing")?,
-            folders,
-            profile: Profile {
-                mode: "acceptEdits".into(),
-                ..Profile::new(Provider::Claude)
-            },
-            fast: None,
-            resume: None,
-            draft: Draft::default(),
-            compact: false,
-        };
-        let mut cmd = cli(&t.exe);
-        cmd.current_dir(&t.folders[0])
-            .env("CLAUDE_CONFIG_DIR", home.path())
-            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-        configure(&t, &mut cmd);
-        let mut pipe = Pipe::spawn(&mut cmd)?;
-        let deadline = Some(Instant::now() + Duration::from_secs(30));
-        pipe.send(
-            &json!({"type":"control_request","request_id":"copy","request":{"subtype":"initialize"}}),
-        )?;
-        loop {
-            let frame = pipe.next(deadline, || false)?;
-            let response = &frame["response"];
-            if response["request_id"] == "copy" {
-                ensure!(
-                    response["subtype"] == "success"
-                        && response["response"]["current_permission_mode"] == "acceptEdits",
-                    "Claude did not confirm workflow permissions"
-                );
-                break;
-            }
-        }
-        // Verify the native request shape with an unused ID in this empty,
-        // isolated process. No model or task has been started.
-        pipe.send(&json!({"type":"control_request","request_id":"unused",
-            "request":{"subtype":"stop_task","task_id":"initd-unused-probe"}}))?;
-        let deadline = Some(Instant::now() + Duration::from_secs(10));
-        loop {
-            let v = pipe.next(deadline, || false)?;
-            if v["response"]["request_id"] == "unused" {
-                ensure!(
-                    v["response"]["subtype"] == "success",
-                    "Claude did not accept stop_task"
-                );
-                return Ok(());
-            }
-        }
     }
     #[test]
     fn malformed_catalogue_rows_do_not_hide_valid_models() {

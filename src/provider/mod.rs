@@ -2,6 +2,7 @@
 mod chat_details;
 pub mod claude;
 pub mod codex;
+pub(crate) mod consultation;
 pub mod interaction;
 #[cfg(test)]
 mod recordings;
@@ -71,11 +72,6 @@ pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
 
 pub(crate) fn cli(exe: &Path) -> Command {
     let mut cmd = process::command(exe);
-    #[cfg(test)]
-    if exe == Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fixtures/workflow.py") {
-        cmd = process::command(Path::new(if cfg!(windows) { "python" } else { "python3" }));
-        cmd.arg(exe);
-    }
     // Keep CLI subscription sign-in under provider control. Never fall back
     // to metered API credentials inherited from a development shell.
     for key in [
@@ -195,7 +191,7 @@ fn run_update(installation: &Installation, located: Option<&Path>) -> Result<Str
 
 pub struct Turn {
     pub(crate) suggest: bool,
-    pub managed: Option<crate::workflow::harness::Harness>,
+    pub(crate) guidance: String,
     pub provider: Provider,
     pub exe: PathBuf,
     pub profile: Profile,
@@ -206,12 +202,23 @@ pub struct Turn {
     pub compact: bool,
 }
 impl Turn {
+    fn application_context(&self) -> Option<String> {
+        let mut note = crate::model::folder_context(&self.folders).unwrap_or_default();
+        if !self.guidance.is_empty() {
+            if !note.is_empty() {
+                note.push('\n');
+            }
+            note.push_str(&self.guidance);
+        }
+        (!note.is_empty()).then_some(note)
+    }
+
     fn freehand(&self) -> bool {
-        self.managed.is_none() && self.profile.freehand
+        self.profile.freehand
     }
 
     fn disable_external_tools(&self) -> bool {
-        self.managed.is_some() || self.profile.freehand
+        self.profile.freehand
     }
 
     pub(crate) fn run(
@@ -221,6 +228,7 @@ impl Turn {
         control: Option<mpsc::Receiver<runtime::Control>>,
         #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
         #[cfg(any(windows, target_os = "macos"))] code: Option<crate::intelligence::Grant>,
+        #[cfg(any(windows, target_os = "macos"))] chat: Option<crate::coordination::Grant>,
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         let mut cmd = cli(&self.exe);
@@ -230,6 +238,13 @@ impl Turn {
         #[cfg(any(windows, target_os = "macos"))]
         let runtime = {
             let mut runtime = runtime;
+            if !self.disable_external_tools()
+                && let Some(grant) = chat
+            {
+                runtime
+                    .servers
+                    .push(("initd_chat", crate::browser_tools::chat_host(grant)?));
+            }
             if !self.disable_external_tools()
                 && let Some(grant) = browser
             {
@@ -409,7 +424,7 @@ mod tests {
     pub(super) fn sample_turn(provider: Provider) -> Turn {
         Turn {
             suggest: false,
-            managed: None,
+            guidance: String::new(),
             provider,
             exe: provider.cli().into(),
             folders: vec!["a".into(), "b".into()],
@@ -421,25 +436,6 @@ mod tests {
                 ..Draft::default()
             },
             compact: false,
-        }
-    }
-
-    pub(super) fn managed_copy() -> crate::workflow::harness::Harness {
-        crate::workflow::harness::Harness {
-            rules: "work on a project copy".into(),
-            read_only: false,
-            copy: true,
-            ..managed_review()
-        }
-    }
-
-    pub(super) fn managed_review() -> crate::workflow::harness::Harness {
-        crate::workflow::harness::Harness {
-            rules: "review only".into(),
-            quoted: "evidence".into(),
-            server: None,
-            read_only: true,
-            copy: false,
         }
     }
 

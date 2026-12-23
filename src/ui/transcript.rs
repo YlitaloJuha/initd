@@ -2,6 +2,9 @@ use super::*;
 use crate::{locations::Location, model::Session};
 mod chapters;
 mod details;
+mod exchanges;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) mod html;
 mod markdown;
 mod quote;
 mod scroll;
@@ -9,11 +12,14 @@ mod scroll;
 enum Action {
     #[cfg(any(windows, target_os = "macos"))]
     Browse(String),
+    #[cfg(any(windows, target_os = "macos"))]
+    Html(html::Request),
     Open(PathBuf),
     #[cfg(windows)]
     OpenWith(PathBuf),
     Jump(Location),
     Share(Provider, String),
+    Direct(Provider, String),
     Quote(String),
     QuoteSelection(String),
 }
@@ -57,8 +63,11 @@ impl App {
         let jump = self.stacks.jump.take();
         let mut anchors = scroll::Anchors::new(&viewport);
         let entries = self.desk.session().history.len();
+        // An empty chat starts at the greeting, even when setup needs to scroll.
+        // Following the bottom and jumping to latest only make sense for messages.
+        let welcome_only = entries == 0 && !self.jobs.contains_key(&index);
         anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
-        let probed = quote::begin(ctx);
+        let probed = quote::begin(&viewport);
         let rail = chapters::Rail::new(&viewport, left, self.stacks.chapters.len());
         let wheel = !super::stacks::agent_list_takes_wheel(ctx)
             && !rail.as_ref().is_some_and(|r| r.takes_wheel(&viewport));
@@ -115,10 +124,12 @@ impl App {
                 if jump == Some(session.history.len()) {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
-                anchors.adjust(ui, jump.is_some());
+                if !welcome_only {
+                    anchors.adjust(ui, jump.is_some());
+                }
                 inner.advance_cursor_after_rect(ui.min_rect());
             });
-        quote::end(ctx, probed);
+        quote::end(&viewport, probed);
         let clip = viewport.clip_rect();
         let column = egui::Rect::from_x_y_ranges(left..=left + content_width, clip.y_range())
             .intersect(clip);
@@ -144,7 +155,11 @@ impl App {
                 anchors.first_row().filter(|_| !self.stacks.at_bottom),
             )
         {
-            self.stacks.jump = Some(row);
+            if prefs.reduce_motion {
+                self.stacks.jump = Some(row);
+            } else {
+                anchors.chapter(&viewport, row);
+            }
             ctx.request_repaint();
         }
         let streamed = self.jobs.get(&index).map_or(0, |job| {
@@ -152,7 +167,7 @@ impl App {
         });
         let new_reply = anchors.save(
             &viewport,
-            self.stacks.at_bottom,
+            self.stacks.at_bottom || welcome_only,
             &self.desk.session().history,
             streamed,
         );
@@ -193,6 +208,12 @@ impl App {
             None => {}
             #[cfg(any(windows, target_os = "macos"))]
             Some(Action::Browse(address)) => self.dock.open_url(address),
+            #[cfg(any(windows, target_os = "macos"))]
+            Some(Action::Html(request)) => {
+                if let Err(e) = self.show_html(ctx, request) {
+                    self.notice = format!("HTML preview · {e}");
+                }
+            }
             Some(Action::Jump(loc)) => self.open_at(ctx, loc.path.clone(), Some(loc)),
             Some(Action::Open(p)) => self.open_file(ctx, p),
             #[cfg(windows)]
@@ -218,6 +239,14 @@ impl App {
                     self.changed(ctx);
                 }
             }
+            Some(Action::Direct(p, context)) => {
+                let s = self.desk.session_mut();
+                s.order.route = Route::Single(p);
+                s.draft.address(p, Some(context));
+                s.suggestion = None;
+                chat::focus_end(ctx, index);
+                self.changed(ctx);
+            }
             Some(Action::Share(p, text)) => {
                 let s = self.desk.session_mut();
                 s.order.route = Route::Single(p);
@@ -235,9 +264,9 @@ pub(super) fn beside(margin: f32) -> bool {
     margin >= 98.
 }
 
-// A small text button that stays out of the way of the conversation.
+// Secondary transcript actions use a muted label.
 fn quiet(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(Button::new(label(text)).frame_when_inactive(false))
+    ui.add(Button::new(label(text)))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -317,6 +346,7 @@ fn history(
             }
         }
     }
+    let background = exchanges::Background::collect(&s.history[start..]);
     for (n, entry) in visible {
         let row = ui
             .push_id(n, |ui| {
@@ -352,7 +382,7 @@ fn history(
                         });
                 } else {
                     ui.add_space(8.);
-                    reply(ui, s, dir, entry, action, reduce_motion);
+                    reply(ui, s, dir, entry, action, reduce_motion, &background);
                 }
             })
             .response
@@ -410,7 +440,7 @@ fn prompt(
             let toggle = folded || text.rows.len() > 7;
             let bubble = Frame::new()
                 .fill(colors().bubble)
-                .corner_radius(17)
+                .corner_radius(12)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     let rect = ui
@@ -497,6 +527,7 @@ fn reply(
     entry: &Entry,
     action: &mut Option<Action>,
     reduce_motion: bool,
+    background: &exchanges::Background,
 ) {
     Frame::new()
         .inner_margin(egui::Margin::symmetric(6, 0))
@@ -506,14 +537,18 @@ fn reply(
             if let Some(work) = &entry.work {
                 details::summary(ui, &work.summary, action);
             }
-            let mut linked = Vec::new();
+            let mut linked = None;
             if !entry.body.is_empty() {
                 if entry.failed {
                     ui.add(egui::Label::new(&entry.body).wrap().selectable(true));
                 } else {
-                    linked = markdown::answer(ui, &entry.body, action, false, reduce_motion);
+                    let text = if !entry.exchanges.is_empty() {
+                        entry.body.rsplit_once("\n\nWorkflow ").map_or(entry.body.as_str(),|(answer,_)| answer)
+                    } else { background.body(entry) };
+                    linked = Some(markdown::answer(ui, text, action, false, reduce_motion));
                 }
             }
+            exchanges::saved(ui, entry, dir, action,background);
             for question in &entry.questions {
                 if !entry.body.contains(&question.title) {
                     ui.add(egui::Label::new(RichText::new(&question.title).strong()).wrap());
@@ -538,53 +573,92 @@ fn reply(
                     }
                 });
             }
-            let mut locations = entry
-                .locations
-                .iter()
-                .filter(|loc| {
-                    // Previously saved replies may contain host:port pairs.
-                    !linked.contains(loc)
-                        && !loc
-                            .path
-                            .to_str()
-                            .is_some_and(crate::locations::address_or_version)
-                })
-                .peekable();
-            if locations.peek().is_some() {
-                ui.horizontal_wrapped(|ui| {
-                    for loc in locations {
-                        if ui
-                            .link(format!("{}:{}", file_name(&loc.path), loc.line))
-                            .on_hover_text(loc.path.display().to_string())
-                            .clicked()
-                        {
-                            *action = Some(Action::Jump(loc.clone()));
+            let mut references = std::collections::BTreeMap::<_, Vec<_>>::new();
+            for loc in &entry.locations {
+                // Older replies may include a host:port pair among the links.
+                if !linked.as_ref().is_some_and(|r| r.locations.contains(loc))
+                    && !loc.path.to_str().is_some_and(crate::locations::address_or_version)
+                {
+                    references.entry(&loc.path).or_default().push(loc);
+                }
+            }
+            if let Some(work) = &entry.work {
+                let lookups = work.steps.iter().filter(|(_,name)| name=="Used initd_code · explore_code").collect::<Vec<_>>();
+                if !lookups.is_empty() {
+                    let failed = lookups.iter().filter(|(failed,_)|*failed).count();
+                    ui.horizontal_wrapped(|ui|{
+                        let (_,slot)=ui.allocate_space(egui::vec2(17.,20.));
+                        Icon::CodeIndex.draw(ui.painter(),slot.center(),15.,colors().accent);
+                        ui.label(label(format!("Code index   ·   {}",model::count(lookups.len(),"lookup"))).color(colors().accent));
+                        if failed>0 {ui.label(label(format!("{failed} failed")).color(colors().warn));}
+                    });
+                }
+            }
+            if !references.is_empty() {
+                let total = references.values().map(Vec::len).sum::<usize>();
+                let heading = format!("File links   ·   {} in {}", model::count(total, "location"), model::count(references.len(), "file"));
+                inset().inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::CollapsingHeader::new(heading).id_salt("code references").show(ui, |ui| {
+                        ui.label(label("Lines mentioned in the reply or tool output. Open a line to view the source."));
+                        for (path, mut locations) in references {
+                            locations.sort_by_key(|loc| (loc.line, loc.column));
+                            ui.horizontal_wrapped(|ui| {
+                                let shown = s.folders.iter().find_map(|dir| path.strip_prefix(dir).ok()).unwrap_or(path);
+                                ui.add(egui::Label::new(RichText::new(shown.display().to_string()).monospace().size(12.)).truncate())
+                                    .on_hover_text(path.display().to_string());
+                                for loc in locations {
+                                    let target = if loc.column > 1 { format!("{}:{}", loc.line, loc.column) } else { loc.line.to_string() };
+                                    if ui.link(target).on_hover_text(format!("Open {} at line {}", path.display(), loc.line)).clicked() {
+                                        *action = Some(Action::Jump(loc.clone()));
+                                    }
+                                }
+                            });
                         }
-                    }
+                    });
                 });
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            for path in &entry.files {
+                if !linked.as_ref().is_some_and(|r| r.pages.contains(path)) {
+                    html::file(ui, path, action);
+                }
             }
             if !entry.files.is_empty() {
-                let group = format!("Files and media   {}", entry.files.len());
-                egui::CollapsingHeader::new(group).show(ui, |ui| {
-                    for path in &entry.files {
-                        let name = file_name(path);
-                        let name = if name.len() == 68 && name.ends_with(".png") {
-                            format!("Image · {}", name.chars().take(8).collect::<String>())
-                        } else {
-                            name
-                        };
-                        if ui
-                            .link(name)
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
-                        {
-                            *action = Some(Action::Open(path.clone()));
-                        }
-                    }
-                });
+                let mut group = format!("Files and media   {}", entry.files.len());
+                let preview = entry.files.iter().filter_map(|path| {
+                    let name = file_name(path);
+                    (!(name.len() == 68 && name.ends_with(".png"))).then_some(name)
+                }).take(2).collect::<Vec<_>>().join(", ");
+                if !preview.is_empty() && ui.available_width() > 380. {
+                    group.push_str("   ·   ");
+                    group.push_str(&chrome::short(&preview, ((ui.available_width() - 208.) / 8.) as usize));
+                }
+                inset()
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::CollapsingHeader::new(group).id_salt("files and media").show(ui, |ui| {
+                            for path in &entry.files {
+                                let name = file_name(path);
+                                let name = if name.len() == 68 && name.ends_with(".png") {
+                                    format!("Image · {}", name.chars().take(8).collect::<String>())
+                                } else {
+                                    name
+                                };
+                                if ui
+                                    .link(name)
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
+                                {
+                                    *action = Some(Action::Open(path.clone()));
+                                }
+                            }
+                        });
+                    });
             }
             if !entry.body.is_empty() {
-                reply_actions(ui, s, entry, action, reduce_motion);
+                reply_actions(ui, s, entry, background.body(entry), action, reduce_motion);
             }
         });
 }
@@ -627,9 +701,12 @@ fn copy_control(
             .request_repaint_after(Duration::from_secs_f64(until - now));
     }
     let hot = resp.has_focus() || resp.hovered();
-    if hot {
-        ui.painter().rect_filled(r, 5., colors().hover);
-    }
+    let base = if r.width() > 24. {
+        colors().bar
+    } else {
+        Color32::TRANSPARENT
+    };
+    choice_background(ui, r, &resp, false, base);
     if visible || hot || copied {
         let (icon, ink) = if copied {
             (Icon::Check, colors().good)
@@ -672,6 +749,7 @@ fn reply_actions(
     ui: &mut Ui,
     s: &Session,
     entry: &Entry,
+    body: &str,
     action: &mut Option<Action>,
     reduce_motion: bool,
 ) {
@@ -698,7 +776,7 @@ fn reply_actions(
         let compact = ui.available_width() < 200.;
         let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::click());
         focused |= resp.has_focus();
-        copy_control(ui, r, resp, &entry.body, "Copy reply", true);
+        copy_control(ui, r, resp, body, "Copy reply", true);
         let response = if compact {
             Icon::Reply.button(ui, 24., false, "Quote reply")
         } else {
@@ -714,7 +792,7 @@ fn reply_actions(
         };
         focused |= response.has_focus();
         if response.clicked() {
-            *action = Some(Action::Quote(quote(&entry.body)));
+            *action = Some(Action::Quote(quote(body)));
         }
         if let Some(other) = other
             && !entry.failed
@@ -722,16 +800,14 @@ fn reply_actions(
             let empty = s.draft.text.is_empty() && s.draft.images.is_empty();
             let caption = format!("Ask {}", other.name());
             let response = ui
-                .add_enabled_ui(empty, |ui| {
-                    ui.add(Button::new(label(&caption)).frame_when_inactive(false))
-                })
+                .add_enabled_ui(empty, |ui| ui.add(Button::new(label(&caption))))
                 .inner
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Place this reply in an editable draft. Nothing is sent yet.")
                 .on_disabled_hover_text("Finish your current draft before switching providers");
             focused |= response.has_focus();
             if response.clicked() {
-                *action = Some(Action::Share(other, entry.body.clone()));
+                *action = Some(Action::Share(other, body.to_owned()));
             }
         }
     });
@@ -752,29 +828,59 @@ enum Mark {
 // One step on a line: its mark, its name and, on the right, how long it took.
 // `open` is given for a step whose details can be shown.
 fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>) -> egui::Response {
+    paint_step(ui, mark, name, time, open, None)
+}
+
+const LIVE_ROW: f32 = 26.;
+
+fn paint_step(
+    ui: &mut Ui,
+    mark: Mark,
+    name: &str,
+    time: &str,
+    open: Option<bool>,
+    entry: Option<f32>,
+) -> egui::Response {
     let sense = if open.is_some() {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), sense);
+    let height = if entry.is_some() { LIVE_ROW } else { 22. };
+    let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     if ui.is_rect_visible(r) {
-        let paint = ui.painter();
-        if open.is_some() && (row.hovered() || row.has_focus()) {
-            paint.rect_filled(r, 4., colors().surface);
+        // The hit target and all following rows stay at their final positions.
+        let mut painter = ui.painter().clone();
+        let progress = entry.unwrap_or(1.);
+        painter.multiply_opacity(progress);
+        let paint = &painter;
+        let r = r.translate(egui::vec2(0., (1. - progress) * 6.));
+        let hot = open.is_some() && (row.hovered() || row.has_focus());
+        if mark == Mark::Running {
+            paint.rect_filled(
+                r,
+                4.,
+                if hot {
+                    colors().select
+                } else {
+                    colors().bubble
+                },
+            );
+        } else if hot {
+            paint.rect_filled(r, 4., colors().hover);
         }
-        let at = r.left_center() + egui::vec2(9., 0.);
+        let at = r.left_center() + egui::vec2(13., 0.);
         match mark {
             Mark::Done => Icon::Check.draw(paint, at, 13., colors().good),
             Mark::Failed => Icon::Close.draw(paint, at, 12., colors().red),
             Mark::Running => {
-                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().blue));
-                paint.circle_filled(at, 1.8, colors().blue);
+                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().accent));
+                paint.circle_filled(at, 1.8, colors().accent);
             }
         }
         let mut line = r;
-        line.min.x += 23.;
-        line.max.x -= 6.;
+        line.min.x += 27.;
+        line.max.x -= 10.;
         if let Some(open) = open {
             let icon = if open { Icon::Down } else { Icon::Right };
             icon.draw(
@@ -801,7 +907,12 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
         } else {
             colors().muted
         };
-        chrome::line(paint, line, name, egui::FontId::proportional(13.), ink);
+        let name = match name {
+            "Using initd_code · explore_code" => "Searching the code index",
+            "Used initd_code · explore_code" => "Code index lookup",
+            name => name,
+        };
+        chrome::line(paint, line, name, egui::FontId::proportional(13.5), ink);
     }
     if open.is_some() {
         art::named(row, name)
@@ -870,7 +981,7 @@ fn reply_author(ui: &mut Ui, author: &str, ink: Color32, freehand: bool) {
     ui.label(label(author).family(bold()).size(13.).color(ink));
     if freehand {
         Frame::new()
-            .fill(colors().blue.gamma_multiply(0.12))
+            .fill(colors().bubble)
             .corner_radius(5)
             .inner_margin(egui::Margin::symmetric(6, 2))
             .show(ui, |ui| {
@@ -878,7 +989,7 @@ fn reply_author(ui: &mut Ui, author: &str, ink: Color32, freehand: bool) {
                     label("FreeHand mode")
                         .size(11.5)
                         .family(bold())
-                        .color(colors().blue),
+                        .color(colors().accent),
                 );
             });
     }
@@ -928,21 +1039,17 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
         sent(ui, entry);
     });
     if open && let Some(work) = &entry.work {
-        ScrollArea::vertical()
-            .id_salt("steps")
-            .min_scrolled_height(232.)
-            .max_height(232.)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.;
-                for (n, (failed, name)) in work.steps.iter().enumerate() {
-                    let mark = if *failed { Mark::Failed } else { Mark::Done };
-                    if let Some(detail) = work.details.get(n) {
-                        ui.push_id(n, |ui| details::saved(ui, mark, name, detail, dir));
-                    } else {
-                        step_row(ui, mark, name, "", None);
-                    }
+        ui.push_id("steps", |ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            for (n, (failed, name)) in work.steps.iter().enumerate() {
+                let mark = if *failed { Mark::Failed } else { Mark::Done };
+                if let Some(detail) = work.details.get(n) {
+                    ui.push_id(n, |ui| details::saved(ui, mark, name, detail, dir));
+                } else {
+                    step_row(ui, mark, name, "", None);
                 }
-            });
+            }
+        });
     }
 }
 
@@ -964,25 +1071,51 @@ pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bo
     Some((text, idle && silent.is_some_and(|secs| secs >= 120)))
 }
 
-fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
+fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Option<usize> {
+    let count = live.steps.len();
     let mut tapped = None;
+    // The slot exists before the first tool arrives. It never grows with
+    // step count or a switch from running to complete while folded.
+    let rows = if ui.ctx().content_rect().height() < 680. {
+        4
+    } else {
+        6
+    };
+    let height = (LIVE_ROW + 1.) * rows as f32 - 1.;
+    let key = ui.id().with("step entry");
+    let now = ui.input(|i| i.time);
+    let (previous, mut first, mut start) = ui
+        .data(|d| d.get_temp::<(usize, usize, f64)>(key))
+        .unwrap_or_default();
+    if count != previous {
+        first = previous.min(count);
+        start = now;
+        ui.data_mut(|d| d.insert_temp(key, (count, first, start)));
+    }
+    let progress = if reduce_motion {
+        1.
+    } else {
+        1. - (1. - ((now - start) / 0.16).clamp(0., 1.) as f32).powi(3)
+    };
+    if count > first && progress < 1. {
+        ui.ctx().request_repaint();
+    }
+    let expanded = live.steps.iter().any(|s| s.shown);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 1.;
-        let all = ui.id().with("all");
-        let hidden = if ui.data(|d| d.get_temp(all).unwrap_or(false)) {
-            0
-        } else {
-            live.steps.len().saturating_sub(8)
-        };
-        if hidden > 0 {
-            let more = format!("Show {}", model::count(hidden, "earlier step"));
-            if quiet(ui, &more).clicked() {
-                scroll::keep_place(ui);
-                ui.data_mut(|d| d.insert_temp(all, true));
-                ui.ctx().request_repaint();
-            }
+        let mut area = ScrollArea::vertical()
+            .id_salt("live steps")
+            .auto_shrink([false, false])
+            .min_scrolled_height(height)
+            .max_height(height)
+            .stick_to_bottom(!expanded);
+        let follow = key.with("follow");
+        let at_end = ui.data(|d| d.get_temp::<bool>(follow)).unwrap_or(true);
+        if count > previous && at_end && !expanded {
+            area = area.vertical_scroll_offset(count.saturating_sub(rows) as f32 * (LIVE_ROW + 1.));
         }
-        for (n, step) in live.steps.iter().enumerate().skip(hidden) {
+        let mut draw = |ui: &mut Ui, n: usize| {
+            let step = &live.steps[n];
             let mark = if step.open() {
                 Mark::Running
             } else if step.failed {
@@ -998,7 +1131,17 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
             } else {
                 model::span(secs)
             };
-            if step_row(ui, mark, step.title(), &time, detailed.then_some(shown)).clicked() {
+            let entry = if n >= first { progress } else { 1. };
+            if paint_step(
+                ui,
+                mark,
+                step.title(),
+                &time,
+                detailed.then_some(shown),
+                Some(entry),
+            )
+            .clicked()
+            {
                 tapped = Some(n);
             }
             if shown {
@@ -1006,7 +1149,33 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
                     details::result(ui, &step.detail, &step.output, step.failed, step.open())
                 });
             }
+        };
+        // An explicit disclosure uses the transcript's own scroll surface.
+        let reveal_offset = key.with("step offset");
+        if expanded {
+            // Moving from the folded list into the outer transcript exposes
+            // all earlier rows. Keep the chosen step at the same screen Y.
+            if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(reveal_offset)) {
+                ui.scroll_with_delta(egui::vec2(0., -offset));
+                ui.ctx().request_discard("keep expanded step visible");
+            }
+            ui.set_min_height(height);
+            for n in 0..count {
+                draw(ui, n);
+            }
+            return;
         }
+        let output = area.show_rows(ui, LIVE_ROW, count, |ui, range| {
+            for n in range {
+                draw(ui, n);
+            }
+        });
+        if tapped.is_some() && output.state.offset.y > 0. {
+            ui.data_mut(|d| d.insert_temp(reveal_offset, output.state.offset.y));
+        }
+        let at_end =
+            output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
+        ui.data_mut(|d| d.insert_temp(follow, at_end));
     });
     tapped
 }
@@ -1024,7 +1193,11 @@ fn active_turn(
         return;
     }
     let details = chat::activity_expanded(ui.ctx(), session_index);
-    if !details && live.answer.is_empty() && live.summary.trim().is_empty() {
+    if !details
+        && live.answer.is_empty()
+        && live.summary.trim().is_empty()
+        && !exchanges::has_cli(p, live)
+    {
         return;
     }
     ui.push_id(p, |ui| {
@@ -1040,10 +1213,11 @@ fn active_turn(
                         markdown::answer(ui, &live.answer, action, !live.finished, reduce_motion);
                     });
                 }
-                // Keep the steps near the composer disclosure even for long answers.
+                exchanges::live(ui, p, live, action);
+                // The live step list follows streamed text. Tool output stays opt-in.
                 if details
                     && live.requests.is_empty()
-                    && let Some(n) = activity(ui, live)
+                    && let Some(n) = activity(ui, live, reduce_motion)
                 {
                     scroll::keep_place(ui);
                     live.steps[n].shown = !live.steps[n].shown;

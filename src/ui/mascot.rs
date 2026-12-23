@@ -13,7 +13,10 @@ pub(super) enum Pose {
 impl Pose {
     fn sheet(self, ctx: &Context) -> TextureHandle {
         let id = Id::new(("Flick texture", self));
-        if let Some(texture) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        let detail = colors().detail;
+        if let Some((cached, texture)) = ctx.data(|d| d.get_temp::<(Color32, TextureHandle)>(id))
+            && cached == detail
+        {
             return texture;
         }
         let bytes: &[u8] = match self {
@@ -26,9 +29,24 @@ impl Pose {
             .expect("Flick sprite sheet")
             .into_rgba8();
         let size = [png.width() as usize, png.height() as usize];
-        let image = ColorImage::from_rgba_unmultiplied(size, png.as_raw());
+        // Recolor only the two tail inks in the original sprite sheets.
+        let image = ColorImage::new(
+            size,
+            png.pixels()
+                .map(|p| {
+                    use image::Pixel;
+                    let [r, g, b, alpha] = p.0;
+                    let color = match [r, g, b] {
+                        [17, 102, 255] => detail,
+                        [56, 134, 255] => theme::mix(detail, Color32::WHITE, 0.22),
+                        _ => Color32::from_gray(p.to_luma().0[0]),
+                    };
+                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+                })
+                .collect(),
+        );
         let texture = ctx.load_texture("Flick", image, TextureOptions::NEAREST);
-        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        ctx.data_mut(|d| d.insert_temp(id, (detail, texture.clone())));
         texture
     }
 
@@ -59,6 +77,10 @@ impl Pose {
 }
 
 pub(super) fn welcome(ui: &mut Ui, session: &str) {
+    welcome_sized(ui, session, 96.);
+}
+
+pub(super) fn welcome_sized(ui: &mut Ui, session: &str, side: f32) {
     let now = ui.input(|i| i.time);
     let id = Id::new(("Flick greeting", session));
     let start = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
@@ -68,7 +90,7 @@ pub(super) fn welcome(ui: &mut Ui, session: &str) {
     } else {
         Pose::Idle
     };
-    let (slot, response) = ui.allocate_exact_size(egui::Vec2::splat(96.), egui::Sense::hover());
+    let (slot, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Flick, the initd fox")
     });
@@ -80,13 +102,13 @@ impl App {
     // or cover a reply, a pending request, or the jump-to-latest button.
     pub(super) fn resting_flick(&self, ui: &Ui, column: Rect, spare: f32) {
         let session = self.desk.session();
-        if spare < 120.
+        if (self.sidebar && self.tab == Tab::Agents)
+            || spare < 120.
             || column.width() < 150.
             || !self.notice.is_empty()
             || !self.jobs.is_empty()
             || !self.background_jobs.is_empty()
             || self.learning.running()
-            || self.workflows.values().any(workflows::Board::busy)
             || !session.queue.is_empty()
             || !session.draft.text.is_empty()
             || !session.draft.images.is_empty()

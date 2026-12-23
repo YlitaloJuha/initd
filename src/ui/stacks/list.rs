@@ -99,9 +99,7 @@ impl App {
                     let (r, resp) =
                         ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::click());
                     let p = ui.painter();
-                    if resp.hovered() || resp.has_focus() {
-                        p.rect_filled(r, 7., colors().hover);
-                    }
+                    choice_background(ui, r, &resp, false, Color32::TRANSPARENT);
                     (if open { Icon::Down } else { Icon::Right }).draw(
                         p,
                         r.left_center() + vec2(14., 0.),
@@ -196,17 +194,15 @@ impl App {
 fn agent_row(ui: &mut Ui, agent: &Agent, n: usize, size: f32, pick: &mut Option<Pick>) {
     let row = row_height(size);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::click());
-    let stop = Rect::from_center_size(r.right_center() - vec2(15., 0.), vec2(22., 22.));
+    let button = Rect::from_center_size(r.right_center() - vec2(15., 0.), vec2(22., 22.));
     let stop = agent.stoppable.then(|| {
         art::named(
-            ui.interact(stop, resp.id.with("stop"), Sense::click()),
+            ui.interact(button, resp.id.with("stop"), Sense::click()),
             &format!("Stop {}", agent.name),
         )
     });
     let p = ui.painter();
-    if resp.hovered() || resp.has_focus() {
-        p.rect_filled(r, 7., colors().hover);
-    }
+    choice_background(ui, r, &resp, false, Color32::TRANSPARENT);
     let finished = agent.finished();
     let (icon, ink) = Icon::route(Route::Single(agent.provider));
     icon.draw(
@@ -216,22 +212,26 @@ fn agent_row(ui: &mut Ui, agent: &Agent, n: usize, size: f32, pick: &mut Option<
         if finished { colors().muted } else { ink },
     );
     let mut text = Rect::from_min_max(r.left_top() + vec2(30., 0.), r.right_bottom());
-    text.max.x -= 8.;
+    // Removing Stop during cancellation must not shift the status column.
+    text.max.x = if finished {
+        r.right() - 8.
+    } else {
+        button.left() - 4.
+    };
     if let Some(stop) = &stop {
         let hot = stop.hovered() || stop.has_focus();
-        if hot {
-            p.rect_filled(stop.rect, 5., colors().border);
-        }
+        choice_background(ui, stop.rect, stop, hot, Color32::TRANSPARENT);
         p.rect_filled(
             Rect::from_center_size(stop.rect.center(), vec2(9., 9.)),
             2.,
             if hot { colors().fg } else { colors().muted },
         );
-        text.max.x = stop.rect.left() - 4.;
     }
     // Running agents show their time, the rest what became of them.
     let (aside, aside_ink) = if agent.waiting {
         ("Needs you".to_owned(), colors().warn)
+    } else if agent.id.is_some() && agent.status.eq_ignore_ascii_case("stopping") {
+        ("Stopping…".to_owned(), colors().muted)
     } else if let Some(age) = agent.age.filter(|_| !finished) {
         (compact(age), colors().muted)
     } else if finished && text.width() >= size * 7. {

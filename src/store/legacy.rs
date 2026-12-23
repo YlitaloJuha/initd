@@ -38,6 +38,11 @@ fn recover_note(task: &mut Value) {
 
 pub(super) fn read(reader: impl Read) -> Result<Snapshot<Desk>> {
     let mut raw: Value = serde_json::from_reader(reader)?;
+    // The previous 110% size is now the baseline. New saves use
+    // interface_scale so a new selection of 110% survives future restarts.
+    if raw["appearance"]["scale"] == 110 {
+        raw["appearance"]["scale"] = Value::from(100);
+    }
     if raw["default_route"] == "Duet" {
         raw["default_route"] = Value::Null;
     }
@@ -101,6 +106,29 @@ mod tests {
     use crate::store::Store;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn previous_interface_scale_is_rebased_only_once() -> Result<()> {
+        for (old, expected) in [(90, 90), (100, 100), (110, 100), (125, 125)] {
+            let mut raw = serde_json::to_value(Desk::default())?;
+            raw["appearance"]
+                .as_object_mut()
+                .unwrap()
+                .remove("interface_scale");
+            raw["appearance"]["scale"] = json!(old);
+            let mut saved = read(serde_json::to_vec(&raw)?.as_slice())?;
+            assert_eq!(saved.desk.appearance.scale, expected);
+            saved.desk.appearance.scale = 110;
+            assert_eq!(
+                read(serde_json::to_vec(&saved)?.as_slice())?
+                    .desk
+                    .appearance
+                    .scale,
+                110
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn incomplete_saved_profiles_return_an_error() {

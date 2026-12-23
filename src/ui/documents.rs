@@ -166,16 +166,35 @@ impl Documents {
                 }
                 Step::Changed => {
                     ui.label(label("Documents changed"));
-                    if ui.small_button("Convert again").clicked() {
+                    if ui.button("Convert again").clicked() {
                         start = Some(false);
                     }
                 }
                 Step::Setup | Step::Failed(_) => {
                     let failed = matches!(job.step, Step::Failed(_));
-                    if failed && ui.small_button("Retry").clicked() {
+                    if failed && ui.button("Retry").clicked() {
                         start = Some(false);
                     }
                     if !failed || job.external_cli {
+                        let source = if files.len() == 1 {
+                            chrome::short(&file_name(&files[0]), 40)
+                        } else {
+                            model::count(files.len(), "document")
+                        };
+                        ui.end_row();
+                        ui.label(label(format!(
+                            "Extract Markdown from {source} locally. The provider receives the text when you send. Review it in Preview prompt."
+                        )));
+                        ui.end_row();
+                        if ui
+                            .button("Use reference")
+                            .on_hover_text("Leave only the file references in your draft")
+                            .clicked()
+                        {
+                            self.jobs.remove(&s.id);
+                            s.draft.markdown.clear();
+                            return true;
+                        }
                         let name = if failed {
                             "Install readers"
                         } else {
@@ -183,7 +202,7 @@ impl Documents {
                         };
                         if self.jobs.values().any(|j| matches!(j.step, Step::Running(_, true))) {
                             ui.label(label("Setup in progress"));
-                        } else if ui.small_button(name)
+                        } else if ui.button(name)
                             .on_hover_text("Download MarkItDown and its document readers into initd’s private Python environment, then convert the files. Requires uv (selects Python 3.13) or Python 3.11–3.14.")
                             .clicked()
                         {
@@ -191,6 +210,7 @@ impl Documents {
                         }
                     }
                     if let Step::Failed(message) = &job.step {
+                        ui.end_row();
                         ui.add(egui::Label::new(label(message).color(colors().warn)).wrap());
                     }
                 }

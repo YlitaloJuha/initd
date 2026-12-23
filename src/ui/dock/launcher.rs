@@ -1,26 +1,34 @@
 use super::*;
-use egui::{Align2, StrokeKind, pos2};
+use egui::{StrokeKind, pos2};
 
-pub(super) const TOOLS: [(Key, &str, Icon, Launch); 4] = [
-    (Key::Num4, "Side chat", Icon::Chat, Launch::Chat),
+pub(super) const TOOLS: [(Key, &str, Icon, Launch); 3] = [
     (Key::Num5, "Terminal", Icon::Terminal, Launch::Terminal),
     (Key::Num6, "Browser", Icon::Globe, Launch::Browser),
-    (Key::Num7, "Notes", Icon::File, Launch::Notes),
+    (Key::Num7, "Notes", Icon::Notes, Launch::Notes),
 ];
+
+const ROW_HEIGHT: f32 = 44.;
+
+enum Hit {
+    File(String, PathBuf),
+    Browser(String),
+}
 
 pub(super) struct Launcher {
     query: String,
     focus: bool,
-    error: String,
+    selected: usize,
 }
+
 impl Launcher {
     pub(super) fn new() -> Self {
         Self {
             query: String::new(),
             focus: true,
-            error: String::new(),
+            selected: 0,
         }
     }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -29,365 +37,426 @@ impl Launcher {
         active_pane: bool,
     ) -> Option<Action> {
         let area = ui.available_rect_before_wrap();
-        let width = (area.width() - 32.).min(636.);
+        let width = (area.width() - if area.width() < 350. { 12. } else { 26. }).min(520.);
         let compact = area.height() < 250.;
-        let height = if compact { 135. } else { 228. };
-        let start = pos2(
-            area.center().x - width * 0.5,
-            area.top() + ((area.height() - height) * 0.43).max(4.),
-        );
-        let box_rect = Rect::from_min_max(start, pos2(start.x + width, area.bottom()));
-        let mut layer = ui.new_child(egui::UiBuilder::new().max_rect(box_rect));
-        let ui = &mut layer;
-        let mut action = None;
-        let ctx = ui.ctx().clone();
-        let edit = Frame::new()
-            .fill(colors().border)
-            .corner_radius(26)
-            .inner_margin(egui::Margin::symmetric(16, if compact { 6 } else { 13 }))
-            .show(ui, |ui| {
-                ui.set_width(width - 32.);
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(21., 22.), Sense::hover());
-                    Icon::Search.draw(ui.painter(), r.center(), 17., colors().muted);
-                    ui.add(
-                        TextEdit::singleline(&mut self.query)
-                            .id(edit_id(id))
-                            .frame(false)
-                            .vertical_align(Align::Center)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Search files or enter a URL"),
-                    )
-                })
-                .inner
-            })
-            .inner;
-        if self.focus {
-            edit.request_focus();
-            self.focus = false;
-        }
-        if edit.changed() {
-            self.error.clear();
-        }
-        let text = self.query.trim();
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if !text.is_empty() {
-            let q = text.to_lowercase();
-            let ws = &app.explorer[&app.desk.active].workspace;
-            let files = ws
-                .files
-                .iter()
-                .filter_map(|path| {
-                    let relative = ws.roots.iter().find_map(|r| path.strip_prefix(r).ok())?;
-                    let name = relative.to_string_lossy().replace('\\', "/");
-                    name.to_lowercase()
-                        .contains(&q)
-                        .then_some((name, path.clone()))
-                })
-                .take(8)
-                .collect::<Vec<_>>();
-            let link = browser::url(text);
-            let mut selected = None;
-            let mut go = false;
-            ScrollArea::vertical()
-                .max_height(ui.available_height())
-                .show(ui, |ui| {
-                    if let Ok(url) = &link
-                        && row(
-                            ui,
-                            format!("Open   {}", chrome::short(url, 68)),
-                            files.is_empty(),
-                        )
-                        .clicked()
-                    {
-                        go = true;
+        let was_empty = self.query.trim().is_empty();
+        let limit = ((area.height() - 230.) / ROW_HEIGHT) as usize;
+        let mut recent = Vec::new();
+        if was_empty
+            && limit > 0
+            && let Some(ex) = app.explorer.get(&app.desk.active)
+        {
+            let roots = &app.desk.session().folders;
+            for path in &ex.recent_files {
+                if let Some((root, rel)) = roots
+                    .iter()
+                    .find_map(|r| path.strip_prefix(r).ok().map(|p| (r, p)))
+                {
+                    let mut name = rel.to_string_lossy().replace('\\', "/");
+                    if roots.len() > 1 {
+                        name = format!("{}/{name}", file_name(root));
                     }
-                    for (i, (name, path)) in files.iter().enumerate() {
-                        if row(ui, name, i == 0).clicked() {
-                            selected = Some(path.clone());
-                        }
-                    }
-                    if !self.error.is_empty() {
-                        ui.colored_label(colors().warn, &self.error);
-                    }
-                });
-            if enter && !text.contains("://") {
-                selected = files.first().map(|(_, p)| p.clone());
-            }
-            if let Some(path) = selected {
-                self.query.clear();
-                app.open_file(&ctx, path);
-                return Some(Action::Hide);
-            }
-            if enter || go {
-                match link {
-                    Ok(url) => return Some(Action::Replace(Launch::Browser, url)),
-                    Err(e) => {
-                        self.error = e;
-                        edit.request_focus();
+                    recent.push(Hit::File(name, path.clone()));
+                    if recent.len() == limit {
+                        break;
                     }
                 }
             }
-            return None;
+        }
+        let height = if !was_empty {
+            // Search field, gap, frame and up to three complete suggestions.
+            43. + 8. + 12. + ROW_HEIGHT * 3.
+        } else if compact {
+            92.
+        } else {
+            165. + if recent.is_empty() {
+                0.
+            } else {
+                51. + ROW_HEIGHT * recent.len() as f32
+            }
+        };
+        let top = area.top() + ((area.height() - height) * 0.45).max(0.);
+        let mut bounds = Rect::from_center_size(area.center(), vec2(width, area.height()));
+        bounds.min.y = top;
+        let mut layer = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+        layer.spacing_mut().item_spacing.y = 0.;
+        let ui = &mut layer;
+        if !compact && was_empty {
+            Flick::Tail.draw(ui.painter(), pos2(area.center().x, top + 28.), 56.);
+            ui.add_space(73.);
+        }
+        let edit = self.search_field(ui, id, app);
+        let empty = self.query.trim().is_empty();
+        if was_empty != empty {
+            ui.ctx().request_discard("New tab launcher changed layout");
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if !empty {
+            return self.results(ui, app, &edit, enter);
         }
         if enter {
             return Some(Action::Replace(Launch::Browser, String::new()));
         }
-        ui.add_space(if compact { 4. } else { 26. });
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Open")
-                    .family(bold())
-                    .color(colors().muted)
-                    .size(13.),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let options = Icon::More.button(ui, 22., false, "More actions");
-                egui::Popup::menu(&options).show(|ui| {
-                    if ui.button("Search all files and actions").clicked() {
-                        app.open_palette();
-                        ui.close();
-                    }
-                });
-            });
-        });
-        if !compact {
-            ui.add_space(8.);
+        ui.add_space(14.);
+        let launch = tools(ui, active_pane);
+        if launch.is_some() || recent.is_empty() {
+            return launch;
         }
-        let gap = if width < 390. { 5. } else { 10. };
-        let w = (width - 3. * gap) / 4.;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (key, name, icon, what) in TOOLS {
-                let (r, response) = ui
-                    .allocate_exact_size(vec2(w, if compact { 62. } else { 94. }), Sense::click());
-                let hot = response.hovered() || response.has_focus();
-                let pad = if w < 96. { 8. } else { 21. };
-                ui.painter().rect_filled(
-                    r,
-                    15.,
-                    if hot {
-                        colors().border
-                    } else {
-                        colors().select
-                    },
-                );
-                if response.has_focus() {
-                    ui.painter().rect_stroke(
-                        r,
-                        15.,
-                        Stroke::new(1_f32, colors().accent),
-                        StrokeKind::Inside,
-                    );
-                }
-                icon.draw(
-                    ui.painter(),
-                    r.min + vec2(pad + 8., r.height() * 0.33),
-                    16.,
-                    colors().fg,
-                );
-                ui.painter().text(
-                    r.left_bottom() + vec2(pad, -r.height() * 0.33),
-                    Align2::LEFT_CENTER,
-                    name,
-                    FontId::new(if w < 85. { 11.5 } else { 13. }, bold()),
-                    colors().fg,
-                );
-                if active_pane && hints::workspace(&ctx) {
-                    hints::badge(&ctx, r.right_top() + vec2(-17., 17.), key.name());
-                }
-                if art::named(response, name)
-                    .on_hover_text(shortcut(key.name()))
-                    .clicked()
-                {
-                    action = Some(Action::Replace(what, String::new()));
-                }
+        ui.add_space(29.);
+        ui.label(label("Recent files"));
+        ui.add_space(6.);
+        for hit in recent {
+            if hit.row(ui, false).clicked()
+                && let Hit::File(_, path) = hit
+            {
+                app.open_file(ui.ctx(), path);
+                return Some(Action::Hide);
             }
+        }
+        None
+    }
+
+    fn search_field(&mut self, ui: &mut Ui, id: u64, app: &mut App) -> egui::Response {
+        let c = colors();
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.), Sense::hover());
+        ui.painter().rect_filled(r, 8., c.bar);
+        let mut field = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r.shrink2(vec2(9., 0.)))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        field.spacing_mut().item_spacing.x = 6.;
+        let (_, icon) = field.allocate_space(vec2(23., 20.));
+        let hint = "Search files or enter a URL";
+        let edit = field.add(
+            TextEdit::singleline(&mut self.query)
+                .id(edit_id(id))
+                .frame(false)
+                .font(FontId::proportional(13.))
+                .min_size(vec2(0., 39.))
+                .vertical_align(Align::Center)
+                .desired_width(field.available_width() - 34.)
+                .hint_text(hint),
+        );
+        art::field_name(&edit, hint);
+        let escape =
+            (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape));
+        if self.query.is_empty() {
+            if Icon::More
+                .button(&mut field, 28., false, "Search all files and actions")
+                .clicked()
+            {
+                app.open_palette();
+            }
+        } else if escape
+            || Icon::Close
+                .button(&mut field, 28., false, "Clear search")
+                .clicked()
+        {
+            self.query.clear();
+            self.focus = true;
+        }
+        if edit.changed() {
+            self.selected = 0;
+        }
+        if self.focus {
+            edit.request_focus();
+            self.focus = false;
+        }
+        let focused = edit.has_focus();
+        Icon::Search.draw(
+            ui.painter(),
+            icon.center(),
+            17.,
+            if focused { c.accent } else { c.muted },
+        );
+        ui.painter().rect_stroke(
+            r,
+            8.,
+            Stroke::new(1_f32, if focused { c.accent } else { c.edge }),
+            StrokeKind::Inside,
+        );
+        edit
+    }
+
+    fn results(
+        &mut self,
+        ui: &mut Ui,
+        app: &mut App,
+        edit: &egui::Response,
+        enter: bool,
+    ) -> Option<Action> {
+        let text = self.query.trim();
+        let query = text.to_lowercase();
+        let ws = &app.explorer[&app.desk.active].workspace;
+        let mut hits = ws
+            .files
+            .iter()
+            .filter_map(|path| {
+                let relative = ws.roots.iter().find_map(|r| path.strip_prefix(r).ok())?;
+                let name = relative.to_string_lossy().replace('\\', "/");
+                name.to_lowercase()
+                    .contains(&query)
+                    .then(|| Hit::File(name, path.clone()))
+            })
+            .take(8)
+            .collect::<Vec<_>>();
+        if let Ok(url) = browser::url(text) {
+            if text.contains("://") {
+                hits.insert(0, Hit::Browser(url));
+            } else {
+                hits.push(Hit::Browser(url));
+            }
+        } else if hits.is_empty() {
+            ui.add_space(8.);
+            ui.label(label("No matching files. Enter an HTTP or HTTPS address."));
+            if enter {
+                edit.request_focus();
+            }
+            return None;
+        }
+        let count = hits.len();
+        self.selected = self.selected.min(count - 1);
+        let focused = edit.has_focus();
+        let (down, up) = ui.input(|i| {
+            (
+                focused && i.key_pressed(Key::ArrowDown),
+                focused && i.key_pressed(Key::ArrowUp),
+            )
         });
-        action
+        if down {
+            self.selected = (self.selected + 1) % count;
+        } else if up {
+            self.selected = (self.selected + count - 1) % count;
+        }
+        let mut chosen = enter.then_some(self.selected);
+        let c = colors();
+        ui.add_space(8.);
+        Frame::new()
+            .fill(c.bar)
+            .stroke(Stroke::new(1_f32, c.edge))
+            .corner_radius(8)
+            .inner_margin(5)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                let rows = (ui.available_height() / ROW_HEIGHT).floor().clamp(1., 5.);
+                ScrollArea::vertical()
+                    .min_scrolled_height(ROW_HEIGHT)
+                    .max_height(rows * ROW_HEIGHT)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (i, hit) in hits.iter().enumerate() {
+                            let row = hit.row(ui, self.selected == i);
+                            if row.clicked() {
+                                chosen = Some(i);
+                            }
+                            if self.selected == i && (up || down || edit.changed()) {
+                                row.scroll_to_me(None);
+                            }
+                        }
+                    });
+            });
+        match hits.swap_remove(chosen?) {
+            Hit::File(_, path) => {
+                self.query.clear();
+                app.open_file(ui.ctx(), path);
+                Some(Action::Hide)
+            }
+            Hit::Browser(url) => Some(Action::Replace(Launch::Browser, url)),
+        }
     }
 }
-pub(super) fn notes(ui: &mut Ui, id: u64, text: &mut String, app: &mut App) {
-    Frame::new().inner_margin(10).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(label("Temporary note"));
-            if ui
-                .add_enabled(!text.trim().is_empty(), Button::new("Add to chat"))
-                .clicked()
-            {
-                append(app, ui.ctx(), text);
+
+impl Hit {
+    fn row(&self, ui: &mut Ui, selected: bool) -> egui::Response {
+        let (name, detail, icon) = match self {
+            Self::File(path, _) => {
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("Project root", path));
+                (name, folder, Icon::File)
             }
-        });
-        ui.separator();
-        ScrollArea::vertical().show(ui, |ui| {
-            ui.add(
-                TextEdit::multiline(text)
-                    .id(edit_id(id))
-                    .hint_text("Write a note…")
-                    .frame(false)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(12),
-            );
-        });
-    });
+            Self::Browser(url) => (url.as_str(), "Open in Browser", Icon::Globe),
+        };
+        let (r, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+        let c = colors();
+        let p = ui.painter();
+        let hot = selected || response.has_focus() || response.hovered();
+        choice_background(ui, r, &response, selected, Color32::TRANSPARENT);
+        let ink = c.fg;
+        icon.draw(
+            p,
+            r.left_center() + vec2(16., 0.),
+            16.,
+            if hot { c.fg } else { c.muted },
+        );
+        let mut line = r;
+        line.min.x += 33.;
+        line.max.x -= 31.;
+        if hot {
+            Icon::Enter.draw(p, r.right_center() - vec2(16., 0.), 14., ink);
+        }
+        chrome::line(
+            p,
+            line.translate(vec2(0., -8.)),
+            name,
+            FontId::proportional(13.),
+            ink,
+        );
+        chrome::line(
+            p,
+            line.translate(vec2(0., 8.)),
+            detail,
+            FontId::proportional(11.5),
+            c.muted,
+        );
+        art::named(response, &format!("{name} · {detail}"))
+    }
 }
 
-pub(super) fn chat(ui: &mut Ui, id: u64, index: usize, app: &mut App) {
-    let ctx = ui.ctx().clone();
-    Frame::new().inner_margin(10).show(ui, |ui| {
-        if index == app.desk.active {
-            ui.label(label("This conversation is open in the main chat."));
-            return;
-        }
-        let mut activate = false;
-        let mut send = false;
-        let mut changed = false;
-        let pending = app
-            .session_jobs(index)
-            .any(|job| job.sides.iter().any(|side| !side.requests.is_empty()));
-        let mut order = app.desk.chat_order(&app.desk.sessions[index]);
-        let s = &mut app.desk.sessions[index];
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if pending {
-                    "Review request"
-                } else {
-                    "Open in main chat"
-                })
+fn tools(ui: &mut Ui, active: bool) -> Option<Action> {
+    let c = colors();
+    let narrow = ui.available_width() < 350.;
+    let gap = if narrow { 5. } else { 7. };
+    let padding = if narrow { 10. } else { 14. };
+    let buttons = TOOLS.map(|(key, name, icon, what)| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(name.into(), FontId::proportional(12.5), c.fg);
+        let width = padding * 2. + 16. + gap + text.size().x;
+        (key, name, icon, what, text, width)
+    });
+    let total = buttons.iter().map(|(.., width)| width).sum::<f32>() + gap * 2.;
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.add_space(((ui.available_width() - total) * 0.5).max(0.));
+        for (key, name, icon, what, text, width) in buttons {
+            let (r, response) = ui.allocate_exact_size(vec2(width, 35.), Sense::click());
+            let hot = response.hovered() || response.has_focus();
+            let ink = c.fg;
+            let p = ui.painter();
+            choice_background(ui, r, &response, false, c.bar);
+            icon.draw(
+                p,
+                r.left_center() + vec2(padding + 8., 0.),
+                16.,
+                if hot { ink } else { c.muted },
+            );
+            let origin = r.left_center() + vec2(padding + 16. + gap, -text.size().y * 0.5);
+            p.galley_with_override_text_color(origin, text, ink);
+            if active && hints::workspace(ui.ctx()) {
+                hints::badge(ui.ctx(), r.center_bottom() + vec2(0., 14.), key.name());
+            }
+            if art::named(response, name)
+                .on_hover_text(shortcut(key.name()))
                 .clicked()
             {
-                activate = true;
+                action = Some(Action::Replace(what, String::new()));
             }
-            if let Some(job) = app.jobs.get_mut(&index)
-                && ui.button("Stop").clicked()
-            {
-                job.stop();
-            }
-            ui.label(label(
-                s.folders.first().map_or_else(String::new, |p| file_name(p)),
-            ));
-        });
-        let locked = s.interrupted
-            || s.paused
-            || s.order
-                .route
-                .providers()
-                .iter()
-                .any(|p| s.order.profiles[*p as usize].unrestricted())
-            || !s.draft.images.is_empty()
-            || !s.draft.markdown.is_empty()
-            || app.documents.pending(s);
-        if locked {
-            ui.label(label(
-                "Continue in the main chat to review settings or attachments.",
-            ));
-        } else {
-            egui::TopBottomPanel::bottom(egui::Id::new(("side composer", id)))
-                .frame(
-                    Frame::new()
-                        .fill(colors().bar)
-                        .inner_margin(6)
-                        .corner_radius(8),
-                )
-                .show_inside(ui, |ui| {
-                    let edit = edit_id(id);
-                    if ui.memory(|m| m.has_focus(edit)) {
-                        send = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        }
+    });
+    action
+}
+
+pub(super) fn notes(ui: &mut Ui, id: u64, text: &mut String, app: &mut App) {
+    let c = colors();
+
+    let height = (ui.available_height() - 34. - ui.spacing().item_spacing.y - 14.).max(1.);
+    Frame::new()
+        .fill(c.bar)
+        .corner_radius(6)
+        .stroke(Stroke::new(1_f32, c.edge))
+        .inner_margin(egui::Margin::symmetric(1, 6))
+        .show(ui, |ui| {
+            ui.set_height(height);
+            let size = ui.available_size();
+            ScrollArea::vertical()
+                .id_salt(("note", id))
+                .auto_shrink([false, false])
+                .show_viewport(ui, |ui, viewport| {
+                    use egui::emath::GuiRounding;
+                    let step = 26_f32.round_to_pixels(ui.painter().pixels_per_point());
+                    let pad = egui::Margin::symmetric(16, 5);
+                    let font = FontId::proportional(14.);
+                    // Let the paper move with the text. Align the rules to the
+                    // same device-pixel pitch as the wrapped rows.
+                    let origin = ui.cursor().min;
+                    let text_height = ui.fonts_mut(|f| f.row_height(&font));
+                    let first = pad.topf() + (step + text_height) * 0.5;
+                    let mut y = first + ((viewport.top() - first) / step).ceil().max(0.) * step;
+                    while y <= viewport.bottom() {
+                        ui.painter().hline(
+                            origin.x..=origin.x + ui.available_width(),
+                            origin.y + y,
+                            Stroke::new(1_f32, c.edge),
+                        );
+                        y += step;
                     }
-                    ScrollArea::vertical().max_height(66.).show(ui, |ui| {
-                        changed |= ui
-                            .add(
-                                TextEdit::multiline(&mut s.draft.text)
-                                    .frame(false)
-                                    .id(edit)
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(2)
-                                    .hint_text("Message side chat…"),
-                            )
-                            .changed();
-                    });
-                    ui.horizontal(|ui| {
-                        for p in BOTH {
-                            changed |= ui
-                                .selectable_value(&mut s.order.route, Route::Single(p), p.name())
-                                .changed();
-                        }
-                        if !s.queue.is_empty() {
-                            ui.label(label(format!("{} queued", s.queue.len())));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            send |= Icon::Send
-                                .button(ui, 24., false, "Send to side chat")
-                                .clicked();
-                        });
-                    });
-                    if order.route != s.order.route {
-                        order.route = s.order.route;
-                        let p = order.primary();
-                        if order.freehand() {
-                            order.profiles[p as usize].freehand_meter = s.freehand_meter(p);
-                        }
-                    }
-                    ui.add(egui::Label::new(label(order.describe())).truncate());
+                    let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
+                        let mut job = egui::text::LayoutJob::simple(
+                            buf.as_str().to_owned(),
+                            font.clone(),
+                            c.fg,
+                            width,
+                        );
+                        job.sections[0].format.line_height = Some(step);
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    };
+                    let edit = ui.add(
+                        TextEdit::multiline(text)
+                            .id(edit_id(id))
+                            .font(font.clone())
+                            .hint_text(RichText::new("Write a note…").line_height(Some(step)))
+                            .margin(pad)
+                            .layouter(&mut layout)
+                            .frame(false)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(1)
+                            .min_size(vec2(0., size.y)),
+                    );
+                    art::field_name(&edit, "Temporary note");
                 });
-        }
-        ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-            if s.history.is_empty() {
-                ui.label(label("A separate conversation in the same folders."));
-            }
-            for e in s.history.iter().skip(s.history.len().saturating_sub(50)) {
-                ui.label(label(&e.author).color(if e.failed {
-                    colors().red
-                } else {
-                    colors().blue
-                }));
-                ui.add(egui::Label::new(&e.body).wrap());
-                ui.add_space(6.);
-            }
-            if let Some(job) = app.jobs.get(&index) {
-                for &p in job.route.providers() {
-                    let side = &job.sides[p as usize];
-                    ui.label(label(&side.activity));
-                    ui.add(egui::Label::new(&side.answer).wrap());
-                }
-            }
         });
-        if send && !s.draft.text.trim().is_empty() {
-            let result = (|| -> Result<()> {
-                ensure!(
-                    !app.workflows
-                        .get(&index)
-                        .is_some_and(workflows::Board::active),
-                    "A workflow is active. Open the main chat to review it or queue this prompt."
+    ui.horizontal(|ui| {
+        ui.set_height(34.);
+        ui.add_space(5.);
+        let (_, clock) = ui.allocate_space(vec2(16., 16.));
+        Icon::Clock.draw(ui.painter(), clock.center(), 15., c.muted);
+        ui.label(label("Temporary note"))
+            .on_hover_text("Notes are discarded when you close the tab or quit initd.");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(3.);
+            ui.add_enabled_ui(!text.trim().is_empty(), |ui| {
+                let add = chrome::tinted(
+                    ui,
+                    Some((Icon::Chat, c.muted)),
+                    "Add to chat",
+                    c.fg,
+                    false,
+                    FontId::proportional(12.),
                 );
-                ensure!(
-                    matches!(
-                        model::command(&s.draft.text, s.order.route),
-                        Command::Prompt
-                    ) && !s.draft.text.trim_start().starts_with('/'),
-                    "Open the main chat for slash commands."
-                );
-                let p = Pending {
-                    order,
-                    draft: s.draft.clone(),
+                if add
+                    .on_hover_text("Append the note to your draft without sending")
+                    .clicked()
+                {
+                    append(app, ui.ctx(), text);
+                }
+                let copy = if ui.available_width() >= 100. {
+                    chrome::tinted(
+                        ui,
+                        Some((Icon::Copy, c.muted)),
+                        "Copy note",
+                        c.muted,
+                        false,
+                        FontId::proportional(12.),
+                    )
+                } else {
+                    Icon::Copy.button(ui, 26., false, "Copy note")
                 };
-                Prepared::from(&p, s, &app.setup.info)?;
-                // As in the main chat, Enter never leaves a prompt waiting.
-                s.send_now(p)?;
-                s.draft = Draft::default();
-                Ok(())
-            })();
-            if let Err(e) = result {
-                app.notice = e.to_string();
-            }
-            changed = true;
-            ctx.request_repaint();
-        }
-        if changed {
-            app.changed(&ctx);
-        }
-        if activate {
-            app.activate(&ctx, index);
-        }
+                if copy.clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+            });
+        });
     });
 }

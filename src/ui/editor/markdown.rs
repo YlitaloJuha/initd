@@ -1,7 +1,26 @@
-//! Markdown stays in egui. HTML is inert, images are represented by their
-//! alt text, and only an explicit click may follow a link.
+//! Native, offline Markdown. HTML stays inert and only clicks follow links.
 use super::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+mod images;
+mod sync;
+pub(in crate::ui) use images::Images;
+pub(super) use images::Paste;
+pub(super) use sync::{Pane, ScrollSync};
+mod outline;
+mod table;
+mod write;
+pub(super) use outline::{has_outline, outline};
+pub(super) use table::Table;
+pub(super) use write::{layout, toolbar};
+
+pub(super) fn margin(width: f32) -> i8 {
+    ((width - 780.) / 2.).clamp(14., 125.) as i8
+}
+
+fn options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
+}
 
 pub(super) fn follow(app: &mut App, ctx: &Context, source: &Path, target: &str) {
     #[cfg(any(windows, target_os = "macos"))]
@@ -28,60 +47,168 @@ pub(super) fn follow(app: &mut App, ctx: &Context, source: &Path, target: &str) 
     }
 }
 
-pub(super) fn show(ui: &mut Ui, id: impl std::hash::Hash, source: &str) -> Option<String> {
+pub(super) struct Preview {
+    pub edit_at: Option<usize>,
+    pub link: Option<String>,
+    pub table: Option<Result<Table>>,
+    pub pane: Pane,
+}
+
+pub(super) fn show(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    source: &str,
+    jump: Option<usize>,
+    images: &mut Images,
+    split: bool,
+) -> Preview {
     let mut page = Page::default();
-    ScrollArea::vertical()
+    let mut anchors = Vec::new();
+    let scroll = ScrollArea::vertical()
+        .animated(!split)
         .id_salt(("markdown", id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let side = ((ui.available_width() - 780.) / 2.).clamp(14., 125.) as i8;
-            Frame::new()
-                .inner_margin(egui::Margin::symmetric(side, 16))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    if source.trim().is_empty() {
-                        ui.label(label("Choose Edit to start writing."));
-                    }
-                    let options = Options::ENABLE_STRIKETHROUGH
-                        | Options::ENABLE_TABLES
-                        | Options::ENABLE_TASKLISTS;
-                    for event in Parser::new_ext(source, options) {
-                        page.event(ui, event);
-                    }
-                    page.flush(ui);
-                    if let Some(target) = page.link.as_deref().and_then(|l| l.strip_prefix('#'))
-                        && let Some((_, rect)) =
-                            page.headings.iter().find(|(slug, _)| slug == target)
-                    {
-                        ui.scroll_to_rect(*rect, Some(egui::Align::TOP));
-                        page.link = None;
-                    }
-                });
+            let origin = ui.max_rect().top();
+            // egui's integer margin saturates at 127. Keep long paragraphs
+            // centred at a readable width even on a full-screen display.
+            let mut page_rect = ui.available_rect_before_wrap();
+            if !split {
+                let excess = ((page_rect.width() - 1030.) * 0.5).max(0.);
+                page_rect = page_rect.shrink2(egui::vec2(excess, 0.));
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(page_rect), |ui| {
+                let side = margin(ui.available_width());
+                Frame::new()
+                    .inner_margin(egui::Margin::symmetric(side, if split { 3 } else { 16 }))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        if source.trim().is_empty() && ui.button("Start writing").clicked() {
+                            page.edit_at = Some(0);
+                        }
+                        for (event, range) in Parser::new_ext(source, options()).into_offset_iter()
+                        {
+                            if split
+                                && matches!(
+                                    event,
+                                    Event::Start(
+                                        Tag::Heading { .. }
+                                            | Tag::Item
+                                            | Tag::CodeBlock(_)
+                                            | Tag::Paragraph
+                                            | Tag::Table(_)
+                                    ) | Event::Rule
+                                )
+                            {
+                                anchors.push((range.start, ui.cursor().top() - origin));
+                            }
+                            if let Event::Start(Tag::Image { dest_url, .. }) = &event
+                                && let Some(texture) = images.texture(ui.ctx(), dest_url)
+                            {
+                                page.line.images.push(texture);
+                                continue;
+                            }
+                            if matches!(event, Event::Start(Tag::Heading { .. }))
+                                && Some(range.start) == jump
+                            {
+                                ui.scroll_to_cursor(Some(egui::Align::TOP));
+                            }
+                            // Keep source byte ranges alongside rendered spans. Formatting
+                            // delimiters, link destinations and escapes are absent from the galley.
+                            if !split
+                                && page.table.is_empty()
+                                && page.code.is_none()
+                                && let Event::Text(text) | Event::Code(text) = &event
+                            {
+                                let raw = &source[range.clone()];
+                                let start =
+                                    range.start + raw.find(text.as_ref()).unwrap_or_default();
+                                page.line.offsets.push((
+                                    page.line.job.text.len(),
+                                    start,
+                                    range.end,
+                                ));
+                            }
+                            if let Event::Start(Tag::Table(align)) = &event {
+                                if ui.button("Edit table").clicked() {
+                                    page.edit = Some(Table::existing(source, range, align.clone()));
+                                }
+                                ui.add_space(5.);
+                            }
+                            page.event(ui, event);
+                        }
+                        page.flush(ui);
+                        if let Some(target) = page.link.as_deref().and_then(|l| l.strip_prefix('#'))
+                            && let Some((_, rect)) =
+                                page.headings.iter().find(|(slug, _)| slug == target)
+                        {
+                            ui.scroll_to_rect(*rect, Some(egui::Align::TOP));
+                            page.link = None;
+                        }
+                    });
+            });
         });
-    page.link
+    Preview {
+        edit_at: page.edit_at,
+        link: page.link,
+        table: page.edit,
+        pane: Pane { scroll, anchors },
+    }
 }
 
 #[derive(Default)]
 struct Line {
+    images: Vec<egui::TextureHandle>,
     job: LayoutJob,
+    offsets: Vec<(usize, usize, usize)>,
     links: Vec<(std::ops::Range<usize>, String)>,
 }
 
 impl Line {
-    fn draw(mut self, ui: &mut Ui, width: f32, clicked: &mut Option<String>) {
+    fn draw(
+        mut self,
+        ui: &mut Ui,
+        width: f32,
+        clicked: &mut Option<String>,
+        edit_at: &mut Option<usize>,
+    ) {
+        for image in &self.images {
+            // The remaining viewport height depends on scroll position.
+            // Size against the column so the scroll range stays stable.
+            let size = image.size_vec2();
+            let scale = (width.max(1.) / size.x).min(500. / size.y).min(1.);
+            ui.add(egui::Image::new(image).fit_to_exact_size(size * scale));
+            ui.add_space(4.);
+        }
+        if self.job.text.is_empty() {
+            return;
+        }
         self.job.wrap.max_width = width.max(24.);
         let galley = ui.fonts_mut(|f| f.layout_job(self.job));
         let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
-        if self.links.is_empty() {
-            return;
-        }
         let Some(p) = response.hover_pos() else {
             return;
         };
         // Hit-test actual glyphs. A click in a wrapped row's empty margin
         // must not open the URL at the end of that row.
         let p = (p - response.rect.min).to_pos2();
+        if !self.offsets.is_empty() && galley.rows.iter().any(|row| row.rect().contains(p)) {
+            response.clone().on_hover_cursor(egui::CursorIcon::Text);
+            if response.clicked() {
+                let i = galley.cursor_from_pos(p.to_vec2()).index;
+                let byte = galley
+                    .text()
+                    .char_indices()
+                    .nth(i)
+                    .map_or(galley.text().len(), |(n, _)| n);
+                if let Some(&(rendered, source, end)) =
+                    self.offsets.iter().rev().find(|(at, _, _)| *at <= byte)
+                {
+                    *edit_at = Some((source + byte - rendered).min(end));
+                }
+            }
+        }
         let mut offset = 0;
         for row in &galley.rows {
             if row.rect().contains(p) {
@@ -92,6 +219,7 @@ impl Line {
                         self.links.iter().find(|(range, _)| range.contains(&byte))
                 {
                     if response.clicked() {
+                        *edit_at = None;
                         *clicked = Some(target.clone());
                     }
                     response
@@ -106,27 +234,19 @@ impl Line {
 }
 
 #[derive(Default)]
-struct Page {
-    line: Line,
+struct Style {
     heading: usize,
-    headings: Vec<(String, egui::Rect)>,
     quote: usize,
-    lists: Vec<Option<u64>>,
-    marker: String,
-    code: Option<String>,
     strong: usize,
     italic: usize,
     strike: usize,
-    target: Option<(usize, String)>,
-    table: Vec<Vec<Line>>,
-    link: Option<String>,
 }
 
-impl Page {
-    fn span(&mut self, text: &str, mono: bool) {
-        let linked = self.target.is_some();
-        let size = [14.5, 26., 22., 19., 17., 16., 15.][self.heading];
-        let strong = self.heading != 0 || self.strong > 0 || self.table.len() == 1;
+impl Style {
+    fn format(&self, mono: bool, linked: bool, table_head: bool) -> TextFormat {
+        let heading = self.heading;
+        let size = [14.5, 26., 22., 19., 17., 16., 15.][heading];
+        let strong = heading != 0 || self.strong > 0 || table_head;
         let font_id = if mono {
             FontId::monospace(13.)
         } else if strong {
@@ -135,7 +255,7 @@ impl Page {
             FontId::proportional(size)
         };
         let color = if linked {
-            colors().blue
+            colors().accent
         } else if mono {
             colors().warn
         } else if self.quote > 0 {
@@ -143,45 +263,65 @@ impl Page {
         } else {
             colors().fg
         };
-        self.line.job.append(
-            text,
-            0.,
-            TextFormat {
-                font_id,
-                color,
-                line_height: Some((size * 1.48).round()),
-                italics: self.italic > 0,
-                background: if mono {
-                    colors().surface
-                } else {
-                    Color32::TRANSPARENT
-                },
-                underline: if linked {
-                    Stroke::new(0.75_f32, colors().blue)
-                } else {
-                    Stroke::NONE
-                },
-                strikethrough: if self.strike > 0 {
-                    Stroke::new(1_f32, colors().muted)
-                } else {
-                    Stroke::NONE
-                },
-                valign: egui::Align::Center,
-                ..Default::default()
+        TextFormat {
+            font_id,
+            color,
+            line_height: Some((size * 1.48).round()),
+            italics: self.italic > 0,
+            background: if mono {
+                colors().surface
+            } else {
+                Color32::TRANSPARENT
             },
-        );
+            underline: if linked {
+                Stroke::new(0.75_f32, colors().accent)
+            } else {
+                Stroke::NONE
+            },
+            strikethrough: if self.strike > 0 {
+                Stroke::new(1_f32, colors().muted)
+            } else {
+                Stroke::NONE
+            },
+            valign: egui::Align::Center,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+struct Page {
+    edit_at: Option<usize>,
+    style: Style,
+    line: Line,
+    headings: Vec<(String, egui::Rect)>,
+    lists: Vec<Option<u64>>,
+    marker: String,
+    code: Option<String>,
+    target: Option<(usize, String)>,
+    table: Vec<Vec<Line>>,
+    alignment: Vec<pulldown_cmark::Alignment>,
+    edit: Option<Result<Table>>,
+    link: Option<String>,
+}
+
+impl Page {
+    fn span(&mut self, text: &str, mono: bool) {
+        let linked = self.target.is_some();
+        let format = self.style.format(mono, linked, self.table.len() == 1);
+        self.line.job.append(text, 0., format);
     }
 
     fn event(&mut self, ui: &mut Ui, event: Event<'_>) {
         match event {
-            Event::Start(Tag::Heading { level, .. }) => self.heading = level as usize,
+            Event::Start(Tag::Heading { level, .. }) => self.style.heading = level as usize,
             Event::Start(Tag::BlockQuote(_)) => {
                 self.flush(ui);
-                self.quote += 1;
+                self.style.quote += 1;
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 self.flush(ui);
-                self.quote -= 1;
+                self.style.quote -= 1;
             }
             Event::Start(Tag::List(start)) => {
                 self.flush(ui);
@@ -203,12 +343,12 @@ impl Page {
                 };
             }
             Event::TaskListMarker(done) => self.marker = if done { "☑" } else { "☐" }.into(),
-            Event::Start(Tag::Strong) => self.strong += 1,
-            Event::End(TagEnd::Strong) => self.strong -= 1,
-            Event::Start(Tag::Emphasis) => self.italic += 1,
-            Event::End(TagEnd::Emphasis) => self.italic -= 1,
-            Event::Start(Tag::Strikethrough) => self.strike += 1,
-            Event::End(TagEnd::Strikethrough) => self.strike -= 1,
+            Event::Start(Tag::Strong) => self.style.strong += 1,
+            Event::End(TagEnd::Strong) => self.style.strong -= 1,
+            Event::Start(Tag::Emphasis) => self.style.italic += 1,
+            Event::End(TagEnd::Emphasis) => self.style.italic -= 1,
+            Event::Start(Tag::Strikethrough) => self.style.strike += 1,
+            Event::End(TagEnd::Strikethrough) => self.style.strike -= 1,
             Event::Start(Tag::CodeBlock(kind)) => {
                 self.flush(ui);
                 self.code = Some(match kind {
@@ -227,6 +367,7 @@ impl Page {
                 }
             }
             Event::Start(Tag::Image { .. }) => self.span("Image · ", false),
+            Event::Start(Tag::Table(align)) => self.alignment = align,
             Event::Start(Tag::TableHead | Tag::TableRow) => self.table.push(Vec::new()),
             Event::End(TagEnd::TableCell) => {
                 if let Some(row) = self.table.last_mut() {
@@ -260,11 +401,11 @@ impl Page {
     fn flush(&mut self, ui: &mut Ui) {
         let line = std::mem::take(&mut self.line);
         let marker = std::mem::take(&mut self.marker);
-        let heading = std::mem::take(&mut self.heading);
-        if line.job.text.is_empty() && self.code.is_none() {
+        let heading = std::mem::take(&mut self.style.heading);
+        if line.job.text.is_empty() && line.images.is_empty() && self.code.is_none() {
             return;
         }
-        let depth = (self.lists.len().min(5) * 21 + self.quote.min(2) * 14) as i8;
+        let depth = (self.lists.len().min(5) * 21 + self.style.quote.min(2) * 14) as i8;
         if heading != 0 && !self.headings.is_empty() {
             ui.add_space(10.);
         }
@@ -292,21 +433,29 @@ impl Page {
                     Frame::new()
                         .fill(colors().code_bg)
                         .stroke(Stroke::new(1_f32, colors().edge))
-                        .corner_radius(7)
+                        .corner_radius(6)
                         .inner_margin(10)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(label(language).monospace());
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("Copy").clicked() {
-                                            ui.ctx().copy_text(line.job.text.clone());
-                                        }
-                                    },
-                                );
-                            });
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), ui.spacing().interact_size.y),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Copy").clicked() {
+                                        ui.ctx().copy_text(line.job.text.clone());
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(label(&language).monospace())
+                                                    .truncate(),
+                                            )
+                                            .on_hover_text(language);
+                                        },
+                                    );
+                                },
+                            );
                             ui.add_space(6.);
                             ui.add(
                                 egui::Label::new(
@@ -320,7 +469,7 @@ impl Page {
                         });
                 } else {
                     let width = ui.available_width();
-                    line.draw(ui, width, &mut self.link);
+                    line.draw(ui, width, &mut self.link, &mut self.edit_at);
                 }
             })
             .response
@@ -331,11 +480,11 @@ impl Page {
                 ui.separator();
             }
         }
-        if self.quote > 0 {
+        if self.style.quote > 0 {
             ui.painter().vline(
                 r.left() + 2.,
                 r.y_range(),
-                Stroke::new(2.5f32, colors().blue),
+                Stroke::new(2.5f32, colors().accent),
             );
         }
         if !marker.is_empty() {
@@ -344,7 +493,7 @@ impl Page {
                 Align2::RIGHT_CENTER,
                 marker,
                 FontId::proportional(14.),
-                colors().blue,
+                colors().accent,
             );
         }
         ui.add_space(if self.lists.is_empty() { 10. } else { 4. });
@@ -360,6 +509,7 @@ impl Page {
             .inner_margin(8)
             .corner_radius(6)
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
                     egui::Grid::new(("table", id))
                         .num_columns(n)
@@ -368,8 +518,15 @@ impl Page {
                         .spacing(vec2(16., 10.))
                         .show(ui, |ui| {
                             for row in rows {
-                                for cell in row {
-                                    cell.draw(ui, width, &mut self.link);
+                                for (col, cell) in row.into_iter().enumerate() {
+                                    let align = table::alignment(self.alignment[col]);
+                                    ui.allocate_ui_with_layout(
+                                        vec2(width, 0.),
+                                        egui::Layout::top_down(align),
+                                        |ui| {
+                                            cell.draw(ui, width, &mut self.link, &mut self.edit_at);
+                                        },
+                                    );
                                 }
                                 ui.end_row();
                             }
@@ -400,55 +557,350 @@ mod tests {
             .unwrap_or_else(|| panic!("Missing: {text}"))
     }
 
-    #[test]
-    fn narrow_mode_switch_keeps_edits_and_jumps_reveal_source() -> Result<()> {
-        for name in ["README.MD", "Guide.markdown", "notes.mdx"] {
-            assert_eq!(kind(Path::new(name)), "Markdown");
-        }
+    fn setup(source: &str) -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
         let dir = tempfile::tempdir()?;
         let root = model::normalise(dir.path())?;
         let path = root.join("Guide.md");
-        let source = "# Guide\n\n- **Bold** and *italic*\n\n> Review\n\n| Foo | Bar |\n| --- | --- |\n| 1 | 2 |\n\n```rs\nlet a = 1;\n```\n\n![example](https://example.invalid/test.png)\n\n";
         std::fs::write(&path, source)?;
         let (store, desk) = Store::open(root.join("state"))?;
         let mut app = App::new(store, desk);
+        app.desk.session_mut().folders = vec![root.clone()];
         let ex = app.explorer.entry(0).or_default();
         ex.docs.push(Document::open(path.clone(), &[root])?);
         ex.active = Some(0);
         let ctx = Context::default();
         configure(&ctx);
-        let frame = |app: &mut App, events| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(270., 600.),
-                )),
-                events,
-                ..Default::default()
-            };
-            ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| app.editor(ui, true));
-            })
+        Ok((dir, path, app, ctx))
+    }
+
+    fn press(key: Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn frame(ctx: &Context, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+        render(ctx, app, events, 270.)
+    }
+    fn render(
+        ctx: &Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+        width: f32,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(width, 600.),
+            )),
+            events,
+            ..Default::default()
         };
-        let click = |app: &mut App, pos| {
-            for pressed in [true, false] {
-                frame(
-                    app,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: Default::default(),
-                        },
-                    ],
-                );
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.editor(ui, true));
+        })
+    }
+
+    fn click(ctx: &Context, app: &mut App, pos: egui::Pos2) -> egui::FullOutput {
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        frame(ctx, app, vec![])
+    }
+
+    #[test]
+    fn clicking_formatted_text_edits_the_right_unicode_span() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("# Intro\n\n**Héllo**")?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Héllo"));
+        assert!(app.explorer[&0].pages[&path].view == View::Write);
+        assert!(app.writing_markdown(&ctx));
+        frame(&ctx, &mut app, vec![egui::Event::Text("!".into())]);
+        let text = app.explorer[&0].docs[0].text();
+        assert!(
+            text.starts_with("# Intro\n\n**H") && text.ends_with("o**") && text.contains('!'),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wide_markdown_keeps_headings_beside_preview_and_write() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("# Cart totals\n\n## Checkout\n\nBody text")?;
+        let draw = |app: &mut App| render(&ctx, app, vec![], 1050.);
+        draw(&mut app);
+        let preview = draw(&mut app);
+        assert!(find(&preview, "On this page").x < 210.);
+        assert!(find(&preview, "Body text").x > 210.);
+        let pages = app
+            .explorer
+            .get_mut(&0)
+            .unwrap()
+            .pages
+            .get_mut(&path)
+            .unwrap();
+        pages.view = View::Write;
+        let write = draw(&mut app);
+        assert!(find(&write, "On this page").x < 210.);
+        assert!(find(&write, "Link").x > 210.);
+        let narrow = frame(&ctx, &mut app, vec![]);
+        assert!(!narrow.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "On this page")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn split_updates_inline_and_scrolls_from_either_side() -> Result<()> {
+        let source = (0..60)
+            .map(|i| format!("## Chapter {i}\n\nSome **bold** text.\n\n"))
+            .collect::<String>();
+        let (_dir, path, mut app, ctx) = setup(&source)?;
+        let draw = |app: &mut App, events| render(&ctx, app, events, 940.);
+        draw(&mut app, vec![]);
+        let pos = find(&draw(&mut app, vec![]), "Split");
+        for pressed in [true, false] {
+            draw(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        let out = draw(&mut app, vec![]);
+        assert!(app.explorer[&0].pages[&path].view == View::Source);
+        assert!(find(&out, "Chapter 0").x > 470.);
+        let offset = |app: &App| app.explorer[&0].pages[&path].sync.last;
+        let wheel = |x| {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(x, 285.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., -180.),
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        for x in [220., 720.] {
+            let prev = offset(&app);
+            draw(&mut app, wheel(x));
+            for _ in 0..35 {
+                draw(&mut app, vec![]);
             }
-            frame(app, vec![])
-        };
-        frame(&mut app, vec![]);
-        let out = frame(&mut app, vec![]);
+            let now = offset(&app);
+            assert!(
+                now[0] > prev[0] + 30. && now[1] > prev[1] + 30.,
+                "{x}: {prev:?} to {now:?}"
+            );
+        }
+        draw(&mut app, vec![press(Key::A, egui::Modifiers::COMMAND)]);
+        draw(&mut app, vec![egui::Event::Paste("# Edited".into())]);
+        let out = draw(&mut app, vec![]);
+        assert_eq!(app.explorer[&0].docs[0].text(), "# Edited");
+        assert!(app.explorer[&0].pages[&path].paste.is_none());
+        assert!(find(&out, "Edited").x > 470.);
+        Ok(())
+    }
+
+    #[test]
+    fn png_paste_replaces_unicode_selection_and_is_undoable() -> Result<()> {
+        let original = "✓ replace me";
+        let (_dir, path, mut app, ctx) = setup(original)?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Write"));
+        let pages = app
+            .explorer
+            .get_mut(&0)
+            .unwrap()
+            .pages
+            .get_mut(&path)
+            .unwrap();
+        let id = pages.edit_id(0, &path);
+        let mut state = TextEdit::load_state(&ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(2),
+                egui::text::CCursor::new(original.chars().count()),
+            )));
+        state.store(&ctx, id);
+        pages.paste = Some(Paste::start(
+            &ctx,
+            id,
+            original,
+            &path,
+            &app.desk.session().folders,
+            || Ok(image::RgbaImage::new(18, 12)),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.explorer[&0].pages[&path].paste.is_some() {
+            ensure!(Instant::now() < deadline, "Paste stalled");
+            frame(&ctx, &mut app, vec![]);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let text = app.explorer[&0].docs[0].text();
+        let filename = text
+            .strip_prefix("✓ ![Image](")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        let png = path.parent().unwrap().join(filename);
+        assert_eq!(media::load(&png)?.dimensions(), (18, 12));
+        assert_eq!(std::fs::read_to_string(path)?, original);
+        frame(
+            &ctx,
+            &mut app,
+            vec![press(Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(app.explorer[&0].docs[0].text(), original);
+        assert!(png.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn outline_grid_and_keyboard_actions_update_the_same_document() -> Result<()> {
+        let source = "# First\n\n| Foo | Bar |\n| --- | --- |\n| 1 | 2 |\n\n## Next\n\n- parent";
+        let (_dir, path, mut app, ctx) = setup(source)?;
+        let key = |key| press(key, egui::Modifiers::COMMAND);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let out = click(&ctx, &mut app, find(&out, "Edit table"));
+        assert!(!app.explorer[&0].docs[0].dirty());
+        click(&ctx, &mut app, find(&out, "Foo"));
+        frame(&ctx, &mut app, vec![key(Key::A)]);
+        let out = frame(&ctx, &mut app, vec![egui::Event::Text("🌲|A".into())]);
+        assert!(app.explorer[&0].docs[0].text().contains("🌲\\|A"));
+        let out = click(&ctx, &mut app, find(&out, "+ Row"));
+        assert!(app.explorer[&0].docs[0].text().contains("|  |  |"));
+        let out = click(&ctx, &mut app, find(&out, "+ Column"));
+        assert!(app.explorer[&0].docs[0].text().contains("|  |  |  |"));
+        click(&ctx, &mut app, find(&out, "Done"));
+        frame(&ctx, &mut app, vec![key(Key::Z)]);
+        assert_eq!(app.explorer[&0].docs[0].text(), source);
+
+        let out = frame(&ctx, &mut app, vec![]);
+        let out = click(&ctx, &mut app, find(&out, "Outline"));
+        click(&ctx, &mut app, find(&out, "Next"));
+        let id = app.explorer[&0].pages[&path].edit_id(0, &path);
+        let cursor = TextEdit::load_state(&ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        assert_eq!(cursor.primary.index, source.find("## Next").unwrap());
+        assert!(app.writing_markdown(&ctx));
+        frame(&ctx, &mut app, vec![key(Key::A)]);
+        frame(&ctx, &mut app, vec![egui::Event::Text("- paren".into())]);
+        frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::Text("t".into()),
+                press(Key::Enter, egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(app.explorer[&0].docs[0].text(), "- parent\n- ");
+        frame(&ctx, &mut app, vec![press(Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(app.explorer[&0].docs[0].text(), "- parent\n  - ");
+        frame(
+            &ctx,
+            &mut app,
+            vec![press(Key::Tab, egui::Modifiers::SHIFT)],
+        );
+        assert_eq!(app.explorer[&0].docs[0].text(), "- parent\n- ");
+        frame(
+            &ctx,
+            &mut app,
+            vec![press(Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.explorer[&0].docs[0].text(), "- parent\n");
+        assert_eq!(std::fs::read_to_string(path)?, source);
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_actions_stay_separate_after_editing_in_a_narrow_pane() -> Result<()> {
+        let (_dir, _, mut app, ctx) = setup("# Draft")?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let out = click(&ctx, &mut app, find(&out, "Source"));
+        let outline = find(&out, "Outline");
+        app.explorer.get_mut(&0).unwrap().docs[0].edit(|text| text.push('!'));
+        let out = frame(&ctx, &mut app, vec![]);
+        assert_eq!(find(&out, "Outline"), outline);
+        for width in [245., 270., 320., 340., 400., 430., 470., 500., 920.] {
+            let out = render(&ctx, &mut app, vec![], width);
+            let mut controls = Vec::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && matches!(
+                        t.galley.text(),
+                        "Preview"
+                            | "Source"
+                            | "Write"
+                            | "Wrap"
+                            | "Save"
+                            | "Outline"
+                            | "Split"
+                            | "Paste image"
+                    )
+                {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    assert!(
+                        s.clip_rect.contains_rect(rect),
+                        "Clipped {} at {width}",
+                        t.galley.text()
+                    );
+                    for (name, other) in &controls {
+                        assert!(
+                            !rect.expand(6.).intersects(*other),
+                            "{} overlaps {name} at {width}",
+                            t.galley.text()
+                        );
+                    }
+                    controls.push((t.galley.text(), rect));
+                }
+            }
+            for name in ["Preview", "Write", "Source", "Outline", "Save"] {
+                find(&out, name);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_mode_switch_keeps_edits_and_jumps_reveal_source() -> Result<()> {
+        for name in ["README.MD", "Guide.markdown", "notes.mdx"] {
+            assert_eq!(kind(Path::new(name)), "Markdown");
+        }
+        let source = "# Guide\n\n- **Bold** and *italic*\n\n> Review\n\n| Foo | Bar |\n| --- | --- |\n| 1 | 2 |\n\n```rs\nlet a = 1;\n```\n\n![example](https://example.invalid/test.png)\n\n";
+        let (_dir, path, mut app, ctx) = setup(source)?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
         for name in [
             "Guide",
             "Bold and italic",
@@ -461,21 +913,61 @@ mod tests {
             find(&out, name);
         }
         assert!(out.platform_output.commands.is_empty());
-        click(&mut app, find(&out, "Edit"));
-        let out = frame(&mut app, vec![egui::Event::Text("# Draft".into())]);
-        let out = click(&mut app, find(&out, "Formatted"));
+        let out = click(&ctx, &mut app, find(&out, "Write"));
+        assert!(app.writing_markdown(&ctx));
+        assert!(!app.explorer[&0].docs[0].dirty());
+        for name in [
+            "B", "I", "S", "<>", "Link", "Table", "H1", "H2", "H3", "• List", "1. List", "Quote",
+        ] {
+            find(&out, name);
+        }
+        let key = |key| press(key, egui::Modifiers::COMMAND);
+        click(&ctx, &mut app, find(&out, "B"));
+        let out = frame(&ctx, &mut app, vec![egui::Event::Text("文🌲".into())]);
+        assert_eq!(app.explorer[&0].docs[0].text(), format!("{source}**文🌲**"));
+        let out = click(&ctx, &mut app, find(&out, "Source"));
+        find(&out, "Save");
+        frame(&ctx, &mut app, vec![key(Key::Z)]);
+        assert_eq!(app.explorer[&0].docs[0].text(), format!("{source}**bold**"));
+        frame(&ctx, &mut app, vec![key(Key::Z)]);
+        assert!(!app.explorer[&0].docs[0].dirty());
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Write"));
+        frame(&ctx, &mut app, vec![key(Key::I)]);
+        assert_eq!(app.explorer[&0].docs[0].text(), format!("{source}*italic*"));
+        let out = frame(&ctx, &mut app, vec![key(Key::Z)]);
+        assert!(!app.explorer[&0].docs[0].dirty());
+        click(&ctx, &mut app, find(&out, "Source"));
+        let out = frame(&ctx, &mut app, vec![egui::Event::Text("# Draft".into())]);
+        let out = click(&ctx, &mut app, find(&out, "Preview"));
         find(&out, "Draft");
         find(&out, "Save");
         assert_eq!(std::fs::read_to_string(&path)?, source);
         let ex = app.explorer.get_mut(&0).unwrap();
-        assert!(ex.docs[0].dirty() && !ex.pages[&path].editing);
+        assert!(ex.docs[0].dirty() && ex.pages[&path].view == View::Preview);
         ex.jump = Some(crate::locations::Location {
             path: path.clone(),
             line: 1,
             column: 1,
         });
-        frame(&mut app, vec![]);
-        assert!(app.explorer[&0].pages[&path].editing);
+        frame(&ctx, &mut app, vec![]);
+        assert!(app.explorer[&0].pages[&path].view == View::Source);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Write"));
+        frame(&ctx, &mut app, vec![key(Key::B)]);
+        let out = frame(&ctx, &mut app, vec![egui::Event::Text("🌲".into())]);
+        click(&ctx, &mut app, find(&out, "Save"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.explorer[&0].saving.is_empty() {
+            assert!(Instant::now() < deadline);
+            app.messages(&ctx);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.explorer[&0].docs[0].dirty());
+        assert_eq!(
+            std::fs::read_to_string(&path)?,
+            format!("**🌲**{source}# Draft")
+        );
         Ok(())
     }
 }

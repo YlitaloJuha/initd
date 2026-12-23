@@ -60,19 +60,23 @@ impl App {
         ui.label(label(
             "These settings apply across sessions on this computer.",
         ));
+        ui.add_space(4.);
         let mut enabled = self.desk.skills.enabled;
         let mut sleep = self.desk.skills.allows_sleep();
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             preferences::setting_switch(ui, &mut enabled, "SkillOpt");
             ui.label(label("Review suggested instructions for a model or the whole project. Enable approved rules in Macro, then check Preview prompt before sending."));
+            ui.add_space(4.);
             ui.separator();
+            ui.add_space(4.);
             if !enabled { sleep = false; }
             ui.add_enabled_ui(enabled, |ui| {
                 preferences::setting_switch(ui, &mut sleep, "Sleep");
             });
-            ui.label(label("Requires SkillOpt. Run once uses turns you select. Idle runs can use future turns. Both require separate consent and may incur provider charges."));
+            ui.label(label("Requires SkillOpt. Turning Sleep on starts no runs. Run once uses selected turns. Idle runs can use future turns. Both require separate consent and may incur provider charges."));
         });
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             ui.label(label("Microsoft projects"));
             ui.hyperlink_to(
@@ -95,6 +99,7 @@ impl App {
             self.learning.unsaved_disable = !self.save_now();
             ctx.request_repaint();
         }
+        ui.add_space(4.);
         self.idle_plan(ui, ctx);
         ui.label(label("Turning these off keeps saved rules, handwritten macros and existing queued or scheduled prompts. Turning Sleep off also cancels idle runs."));
         if !enabled {
@@ -245,25 +250,34 @@ impl App {
         if !self.desk.skills.enabled || (*page == Page::Sleep && !self.desk.skills.allows_sleep()) {
             *page = Page::Instructions;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(title(format!("{}  ·  {id}", p.name())));
+        let heading = format!("{}  ·  {id}", p.name());
+        ui.horizontal(|ui| {
+            // Reserve the commands before fitting long model IDs.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.desk.skills.enabled {
-                    return;
-                }
-                if self.desk.skills.allows_sleep() {
-                    ui.selectable_value(page, Page::Sleep, "Sleep");
-                }
-                ui.selectable_value(
-                    page,
-                    Page::Review,
-                    if pending {
-                        "Review changes"
+                if self.desk.skills.enabled {
+                    let pages = [
+                        (Page::Instructions, "Macro"),
+                        (
+                            Page::Review,
+                            if pending {
+                                "Review changes"
+                            } else {
+                                "Project rules"
+                            },
+                        ),
+                        (Page::Sleep, "Sleep"),
+                    ];
+                    let count = if self.desk.skills.allows_sleep() {
+                        3
                     } else {
-                        "Project rules"
-                    },
-                );
-                ui.selectable_value(page, Page::Instructions, "Macro");
+                        2
+                    };
+                    chrome::segments(ui, page, &pages[..count]);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(title(&heading)).truncate())
+                        .on_hover_text(heading);
+                });
             });
         });
         ui.add_space(4.);
@@ -288,7 +302,7 @@ impl App {
     }
 
     fn instructions(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
-        ui.label("Your instructions");
+        section(ui, "Your instructions");
         ui.label(label("Saved for this model on this computer."));
         ui.add(
             TextEdit::multiline(&mut self.macro_form.text)
@@ -302,14 +316,16 @@ impl App {
         if !valid {
             ui.colored_label(colors().warn, "Use text instead of a slash command.");
         }
-        ui.checkbox(
+        preferences::setting_switch(
+            ui,
             &mut self.macro_form.enabled,
             "Use for this model in this session",
         );
         let s = self.desk.session();
         if self.desk.skills.enabled && !s.folders.is_empty() {
             ui.add_enabled_ui(self.macro_form.enabled, |ui| {
-                ui.checkbox(
+                preferences::setting_switch(
+                    ui,
                     &mut self.learning.editor.include_project,
                     "Include approved model rules and the shared project skill",
                 );
@@ -370,6 +386,7 @@ impl App {
                     .selectable(true),
             );
         }
+        ui.add_space(4.);
         self.idle_plan(ui, ctx);
         if self.desk.session().folders.is_empty() {
             ui.label("Choose a working folder to use Sleep.");
@@ -381,16 +398,22 @@ impl App {
         let before = (plan.source, form.recurring);
         ui.horizontal_wrapped(|ui| {
             ui.label("Use turns from");
-            for p in BOTH {
-                ui.selectable_value(&mut plan.source, Some(p), p.name());
-            }
-            ui.selectable_value(&mut plan.source, None, "Both");
+            chrome::segments(
+                ui,
+                &mut plan.source,
+                &[
+                    (Some(BOTH[0]), BOTH[0].name()),
+                    (Some(BOTH[1]), BOTH[1].name()),
+                    (None, "Both"),
+                ],
+            );
             ui.label(label(format!("· {} chats", mode(plan))));
         });
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut form.recurring, false, "Run once");
-            ui.selectable_value(&mut form.recurring, true, "When idle");
-        });
+        chrome::segments(
+            ui,
+            &mut form.recurring,
+            &[(false, "Run once"), (true, "When idle")],
+        );
         if before != (plan.source, form.recurring) {
             form.inspecting = None;
             form.consent = false;
@@ -414,11 +437,11 @@ impl App {
                     form.selected.len(),
                     pairs.len()
                 ));
-                if !pairs.is_empty() && ui.small_button("Select all").clicked() {
+                if !pairs.is_empty() && ui.button("Select all").clicked() {
                     form.selected = pairs.iter().map(|pair| pair.id.clone()).collect();
                     form.consent = false;
                 }
-                if !form.selected.is_empty() && ui.small_button("Clear selection").clicked() {
+                if !form.selected.is_empty() && ui.button("Clear selection").clicked() {
                     form.selected.clear();
                     form.consent = false;
                 }
@@ -431,7 +454,8 @@ impl App {
                         ui.push_id(&pair.id, |ui| {
                             ui.horizontal(|ui| {
                                 let mut checked = form.selected.contains(&pair.id);
-                                if ui.checkbox(&mut checked, pair.provider.name()).changed() {
+                                if theme::checkbox(ui, &mut checked, pair.provider.name()).changed()
+                                {
                                     form.consent = false;
                                     if checked {
                                         form.selected.insert(pair.id.clone());
@@ -440,10 +464,7 @@ impl App {
                                     }
                                 }
                                 let open = form.inspecting.as_ref() == Some(&pair.id);
-                                if ui
-                                    .small_button(if open { "Hide" } else { "View" })
-                                    .clicked()
-                                {
+                                if ui.button(if open { "Hide" } else { "View" }).clicked() {
                                     form.inspecting = (!open).then(|| pair.id.clone());
                                 }
                                 ui.add(
@@ -474,17 +495,31 @@ impl App {
                 colors().warn,
                 format!(
                     "Cross-provider sharing sends {} transcript text to {}.",
-                    crate::workflow::other(plan.provider).name(),
+                    crate::model::other(plan.provider).name(),
                     plan.provider.name()
                 ),
             );
         }
-        ui.label(format!("{} · {} receives prompt and reply text plus approved rules and the shared skill. Redaction can miss secrets. Up to {} CLI calls may incur charges.", plan.provider.name(), plan.model, runner::CALLS));
+        inset().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(format!("{} · {}", plan.provider.name(), plan.model));
+            ui.label(
+                "The provider receives prompt and reply text, approved rules and the shared skill.",
+            );
+            ui.label(
+                label(format!(
+                    "Redaction can miss secrets. Up to {} CLI calls may incur charges.",
+                    runner::CALLS
+                ))
+                .color(colors().warn),
+            );
+        });
         if pending {
             ui.label(label("Review pending changes before running Sleep again."));
         }
         let recurring = form.recurring;
-        ui.checkbox(
+        theme::checkbox(
+            ui,
             &mut form.consent,
             if recurring {
                 "I allow daily sharing and usage for this project"

@@ -1,5 +1,7 @@
 //! Each tab owns its PTY. Only an explicit Add to chat puts output in a draft.
 mod failure;
+mod find;
+mod toolbar;
 use super::*;
 use egui::{Align2, Event, FontId, Id, Rect, Sense, Vec2, vec2};
 use portable_pty::{CommandBuilder, PtySize};
@@ -7,6 +9,7 @@ use std::{
     io::{Read, Write},
     sync::{Arc, Mutex, mpsc::SyncSender},
 };
+use toolbar::Action;
 
 type Cell = (u16, u16);
 type Selection = (Cell, Cell);
@@ -21,6 +24,8 @@ pub(super) struct Terminal {
     cwd: PathBuf,
     shell: Option<Shell>,
     selection: Option<Selection>,
+    copied_until: f64,
+    find: Option<find::Find>,
     paste: Option<String>,
     wheel: f32,
     notice: String,
@@ -37,10 +42,24 @@ struct Shell {
 
 // ConPTY asks the host for its cursor position during startup. Answer only
 // terminal status queries. In particular, do not implement OSC 52 clipboard I/O.
-struct Replies(SyncSender<Vec<u8>>, failure::Tracker);
+struct Replies {
+    input: SyncSender<Vec<u8>>,
+    tracker: failure::Tracker,
+    generation: u64,
+}
+
+impl Replies {
+    fn new(input: SyncSender<Vec<u8>>) -> Self {
+        Self {
+            input,
+            tracker: failure::Tracker::new(),
+            generation: 0,
+        }
+    }
+}
 impl vt100::Callbacks for Replies {
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
-        self.1.marker(params);
+        self.tracker.marker(params);
     }
 
     fn unhandled_csi(
@@ -59,7 +78,7 @@ impl vt100::Callbacks for Replies {
             (None, 'c', [[0]]) => "\x1b[?1;2c".into(),
             _ => return,
         };
-        let _ = self.0.try_send(reply.into_bytes());
+        let _ = self.input.try_send(reply.into_bytes());
     }
 }
 
@@ -72,7 +91,7 @@ impl Shell {
             size.rows,
             size.cols,
             2000,
-            Replies(input.clone(), failure::Tracker::new()),
+            Replies::new(input.clone()),
         )));
         let output = screen.clone();
         let ctx = ctx.clone();
@@ -153,7 +172,7 @@ fn run(
     };
     #[cfg(unix)]
     let mut command = login_shell();
-    let tag = screen.lock().unwrap().callbacks().1.tag.clone();
+    let tag = screen.lock().unwrap().callbacks().tracker.tag.clone();
     #[cfg(unix)]
     let _hooks = failure::configure(&mut command, &tag).unwrap_or_default();
     #[cfg(windows)]
@@ -259,6 +278,8 @@ impl Terminal {
             cwd: cwd.to_owned(),
             shell: None,
             selection: None,
+            copied_until: 0.,
+            find: None,
             paste: None,
             wheel: 0.,
             notice: String::new(),
@@ -274,84 +295,63 @@ impl Terminal {
             shell.exit = Some(status);
             self.paste = None;
         }
-        let mut restart = false;
         let mut focus = self.shell.is_none();
         let mut input = String::new();
         let mut approved_paste = None;
         let mut copy = false;
-        let exit = self.shell.as_ref().and_then(|s| s.exit.as_ref());
-        ui.horizontal(|ui| {
-            ui.add_space(5.);
-            if let Some(status) = exit {
-                restart = ui.small_button("Restart").clicked();
-                ui.add(egui::Label::new(label(status)).truncate())
-                    .on_hover_text(status);
-            } else if let Some(paste) = &self.paste {
-                if ui
-                    .small_button("Paste")
-                    .on_hover_text(paste.chars().take(500).collect::<String>())
-                    .clicked()
-                {
-                    approved_paste = self.paste.take();
-                    focus = true;
-                }
-                if ui.small_button("Cancel").clicked() {
-                    self.paste = None;
-                    focus = true;
-                }
-                ui.add(
-                    egui::Label::new(label("Multiple lines may run commands").color(colors().warn))
-                        .truncate(),
-                );
-            } else {
-                if ui.available_width() >= 335. {
-                    ui.label(label(SHELL).color(colors().fg))
-                        .on_hover_text("Select terminal text to add it to the chat draft");
-                    ui.separator();
-                }
-                if ui
-                    .small_button("Ctrl+C")
-                    .on_hover_text("Interrupt running command")
-                    .clicked()
-                {
-                    input.push('\x03');
-                    focus = true;
-                }
-                copy = ui
-                    .small_button("Copy")
-                    .on_hover_text("Copy selection or visible screen")
-                    .clicked();
-                if self.selection.is_some() {
-                    add_selection = ui.small_button("Add to chat")
-                        .on_hover_text("Append the selection to your draft without sending")
-                        .clicked();
-                } else if let Some(shell) = &self.shell
-                    && let Some(failed) = &shell.screen.lock().unwrap().callbacks().1.failure
-                {
-                    let hint = format!("{}\nAppend the command, exit code and output to your draft. Check for secrets before sending.", failed.command);
-                    if ui.small_button("Add to chat").on_hover_text(hint).clicked() {
-                        report = Some(failed.report.clone());
-                    }
-                    ui.add(egui::Label::new(label(format!("Exit {}", failed.code)).color(colors().warn)).truncate())
-                        .on_hover_text(&failed.command);
-                    return;
-                }
-                if !self.notice.is_empty() {
-                    ui.label(label(&self.notice).color(colors().warn));
-                } else {
-                    ui.add(egui::Label::new(label(file_name(&self.cwd))).truncate())
-                        .on_hover_text(format!("Started in {}", self.cwd.display()));
-                }
-            }
-        });
-        if restart {
-            *self = Self::new(&self.cwd);
-            focus = true;
+        let shell_id = ui.make_persistent_id("shell input");
+        let find_id = ui.make_persistent_id("terminal find");
+        let shortcut_pressed = self.paste.is_none()
+            && ui.is_enabled()
+            && ui.memory(|m| m.has_focus(shell_id) || m.has_focus(find_id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F));
+        if shortcut_pressed {
+            self.find.get_or_insert_default();
         }
-
-        let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let searching = self.find.is_some();
+        let focus_find = shortcut_pressed || ui.memory(|m| m.has_focus(shell_id));
+        match self.toolbar(ui, find_id, focus_find) {
+            Action::None => (),
+            Action::Find => {
+                self.find.get_or_insert_default();
+                ui.memory_mut(|m| m.request_focus(find_id));
+                ui.ctx().request_repaint();
+            }
+            Action::CloseFind => {
+                self.find = None;
+                focus = true;
+            }
+            Action::Restart => {
+                *self = Self::new(&self.cwd);
+                focus = true;
+            }
+            Action::Interrupt => {
+                input.push('\x03');
+                focus = true;
+            }
+            Action::Copy => copy = true,
+            Action::AddSelection => add_selection = true,
+            Action::Report(text) => report = Some(text),
+            Action::Paste => {
+                approved_paste = self.paste.take();
+                focus = true;
+            }
+            Action::CancelPaste => {
+                self.paste = None;
+                focus = true;
+            }
+        }
+        let (_, area) = ui.allocate_space(ui.available_size());
+        let response = ui.interact(area, shell_id, Sense::click_and_drag());
         let response = response.on_hover_cursor(egui::CursorIcon::Text);
-        let rect = area.shrink2(vec2(9., 5.));
+        ui.painter().rect_filled(area, 6., colors().canvas);
+        ui.painter().rect_stroke(
+            area,
+            6.,
+            Stroke::new(1_f32, colors().edge),
+            egui::StrokeKind::Inside,
+        );
+        let rect = area.shrink2(vec2(12., 10.));
         if rect.width() < 30. || rect.height() < 25. {
             return report;
         }
@@ -371,9 +371,16 @@ impl Terminal {
         }
         shell.resize(size);
         if ui.is_enabled() && (focus || response.clicked() || response.drag_started()) {
-            response.request_focus();
+            if self.find.is_some() {
+                ui.memory_mut(|m| m.request_focus(find_id));
+            } else {
+                response.request_focus();
+            }
         }
-        let active = response.has_focus() && ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx());
+        let active = self.find.is_none()
+            && response.has_focus()
+            && ui.is_enabled()
+            && !egui::Popup::is_any_open(ui.ctx());
         if active {
             ui.data_mut(|d| d.insert_temp(Id::new("focused terminal"), response.id));
             ui.memory_mut(|m| {
@@ -389,7 +396,15 @@ impl Terminal {
             });
         }
         let mut parser = shell.screen.lock().unwrap();
+        let generation = parser.callbacks().generation;
         let screen = parser.screen_mut();
+        if let Some(find) = &mut self.find {
+            let previous = screen.scrollback();
+            find.update(ui, screen, generation);
+            if previous != screen.scrollback() {
+                self.selection = None;
+            }
+        }
         if let Some(text) = approved_paste {
             append_paste(&mut input, &text, screen.bracketed_paste());
         }
@@ -406,26 +421,38 @@ impl Terminal {
                 self.selection = None;
             }
         }
-        if response.clicked() {
+        let at = |p: egui::Pos2| {
+            (
+                (((p.y - rect.top()) / cell.y) as u16).min(rows - 1),
+                (((p.x - rect.left()) / cell.x) as u16).min(cols - 1),
+            )
+        };
+        let primary = egui::PointerButton::Primary;
+        let released = response.drag_stopped_by(primary);
+        let mut auto_copy = false;
+        if response.clicked_by(primary) {
             self.selection = None;
-        }
-        if (response.dragged() || response.drag_stopped())
+            if response.double_clicked_by(primary)
+                && let Some(pos) = response.interact_pointer_pos()
+                && rect.contains(pos)
+                && pos.y < rect.top() + f32::from(rows) * cell.y
+            {
+                let (r, _) = at(pos);
+                self.selection = Some(((r, 0), (r, cols - 1)));
+                auto_copy = true;
+            }
+        } else if (response.dragged_by(primary) || released)
             && let Some(pos) = response.interact_pointer_pos()
         {
-            let at = |p: egui::Pos2| {
-                (
-                    (((p.y - rect.top()) / cell.y) as u16).min(rows - 1),
-                    (((p.x - rect.left()) / cell.x) as u16).min(cols - 1),
-                )
-            };
             let start = ui
                 .input(|i| i.pointer.press_origin())
                 .map(at)
                 .or_else(|| self.selection.map(|s| s.0))
                 .unwrap_or_else(|| at(pos));
             self.selection = Some((start, at(pos)));
+            auto_copy = released;
         }
-        if active && self.paste.is_none() && !focus {
+        if active && !searching && self.paste.is_none() && !focus {
             ui.input_mut(|i| {
                 i.events.retain(|event| {
                     match event {
@@ -466,7 +493,21 @@ impl Terminal {
                 })
             });
         }
-        let selection = self.selection.map(|(a, b)| (a.min(b), a.max(b)));
+        let selection = self.selection.map(|(a, b)| {
+            let (mut start, mut end) = (a.min(b), a.max(b));
+            // Include the complete character even if the drag hits just one
+            // cell of a double-width glyph. Keep the original drag anchor.
+            if screen
+                .cell(start.0, start.1)
+                .is_some_and(vt100::Cell::is_wide_continuation)
+            {
+                start.1 = start.1.saturating_sub(1);
+            }
+            if screen.cell(end.0, end.1).is_some_and(vt100::Cell::is_wide) {
+                end.1 = (end.1 + 1).min(cols - 1);
+            }
+            (start, end)
+        });
         if add_selection && let Some(((r, c), (rr, cc))) = selection {
             let text = screen.contents_between(r, c, rr, cc + 1);
             if !text.trim().is_empty() {
@@ -477,13 +518,22 @@ impl Terminal {
                 self.selection = None;
             }
         }
-        if copy {
+        if copy || auto_copy {
             let text = match selection {
                 Some(((r, c), (rr, cc))) => screen.contents_between(r, c, rr, cc + 1),
                 None => screen.contents(),
             };
-            ui.ctx().copy_text(text);
-            self.selection = None;
+            if !text.trim().is_empty() {
+                ui.ctx().copy_text(text);
+                self.copied_until = ui.input(|i| i.time) + 1.2;
+                ui.ctx().request_repaint_after(Duration::from_millis(1200));
+            } else {
+                self.selection = None;
+            }
+            // Mouse selection stays highlighted for the Add to chat action.
+            if copy {
+                self.selection = None;
+            }
         }
         if !input.is_empty() && shell.exit.is_none() {
             screen.set_scrollback(0);
@@ -499,7 +549,10 @@ impl Terminal {
             cell,
             &font,
             screen,
-            selection,
+            Marks {
+                selection,
+                find: self.find.as_ref(),
+            },
             active && shell.exit.is_none(),
         );
         report
@@ -621,15 +674,21 @@ fn ansi(color: vt100::Color, default: Color32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+struct Marks<'a> {
+    selection: Option<Selection>,
+    find: Option<&'a find::Find>,
+}
+
 fn draw(
     ui: &Ui,
     rect: Rect,
     size: Vec2,
     font: &FontId,
     screen: &vt100::Screen,
-    selection: Option<Selection>,
+    marks: Marks<'_>,
     active: bool,
 ) {
+    let mut highlights = marks.find.map(|find| find.highlights(screen));
     let p = ui.painter_at(rect);
     let (rows, cols) = screen.size();
     let at = |r: u16, c: u16| rect.min + vec2(c as f32 * size.x, r as f32 * size.y);
@@ -638,7 +697,9 @@ fn draw(
             let Some(cell) = screen.cell(r, c) else {
                 continue;
             };
-            let selected = selection.is_some_and(|(start, end)| start <= (r, c) && (r, c) <= end);
+            let selected = marks
+                .selection
+                .is_some_and(|(start, end)| start <= (r, c) && (r, c) <= end);
             let mut bg = ansi(cell.bgcolor(), colors().canvas);
             let mut fg = ansi(cell.fgcolor(), colors().fg);
             if cell.inverse() {
@@ -646,6 +707,17 @@ fn draw(
             }
             if selected {
                 bg = colors().text_select;
+            } else if let Some(current) = highlights.as_mut().and_then(|next| next((r, c))) {
+                bg = if current {
+                    colors().accent
+                } else {
+                    mix(colors().canvas, colors().accent, 0.22)
+                };
+                fg = if current {
+                    colors().on_accent
+                } else {
+                    colors().fg
+                };
             }
             let tile = Rect::from_min_size(at(r, c), size);
             if bg != colors().canvas {
@@ -676,7 +748,7 @@ fn draw(
         p.rect_filled(
             Rect::from_min_size(at(r, c.min(cols - 1)), vec2(2., size.y)),
             0,
-            colors().blue,
+            colors().accent,
         );
     }
 }
@@ -687,14 +759,9 @@ pub(super) fn fixture(failed: bool) -> (Terminal, Receiver<Vec<u8>>) {
     let (input, typed) = mpsc::sync_channel(4);
     let (resize, _sizes) = mpsc::sync_channel(1);
     let (_done, finished) = mpsc::channel();
-    let mut parser = vt100::Parser::new_with_callbacks(
-        8,
-        48,
-        20,
-        Replies(input.clone(), failure::Tracker::new()),
-    );
+    let mut parser = vt100::Parser::new_with_callbacks(8, 48, 20, Replies::new(input.clone()));
     if failed {
-        let tag = &parser.callbacks().1.tag;
+        let tag = &parser.callbacks().tracker.tag;
         let marker = format!("\x1b]1337;initd;{tag}");
         let data = format!(
             "$ cargo test\r\n{marker};begin;cargo test\x07running 1 test\r\ntest cart::totals ... \x1b[31mFAILED\x1b[0m\r\n\r\nexpected 42, got 40\r\n{marker};end;101\x07$ "
@@ -732,8 +799,7 @@ mod tests {
     #[test]
     fn cursor_and_colour() {
         let (tx, rx) = mpsc::sync_channel(2);
-        let mut parser =
-            vt100::Parser::new_with_callbacks(4, 12, 100, Replies(tx, failure::Tracker::new()));
+        let mut parser = vt100::Parser::new_with_callbacks(4, 12, 100, Replies::new(tx));
         parser.process(b"\x1b[4;6H\x1b[6n\x1b[38;5;202mhello");
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[4;6R");
         assert_eq!(
@@ -743,8 +809,100 @@ mod tests {
     }
 
     #[test]
+    fn drag_and_double_click_copy_without_typing_or_clearing_the_highlight() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let (mut tab, typed) = fixture(false);
+        let shell = tab.shell.as_mut().unwrap();
+        let (tx, _rx) = mpsc::sync_channel(2);
+        shell.resize = tx;
+        shell
+            .screen
+            .lock()
+            .unwrap()
+            .process("  alpha 界 beta  \r\nnext".as_bytes());
+        let mut time = 0.;
+        let mut draw = |events| {
+            time += 0.05;
+            ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(512., 220.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
+                },
+            )
+        };
+        let out = draw(vec![]);
+        let glyph = |text: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let copied = |out: egui::FullOutput| {
+            out.platform_output
+                .commands
+                .into_iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t),
+                    _ => None,
+                })
+        };
+        let button = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let first = glyph("a");
+        let wide = glyph("界");
+        draw(button(wide, true));
+        assert_eq!(copied(draw(vec![Event::PointerMoved(first)])), None);
+        assert_eq!(
+            copied(draw(button(first, false))).as_deref(),
+            Some("alpha 界")
+        );
+        let b = glyph("b");
+        draw(button(b, true));
+        assert_eq!(copied(draw(button(b, false))), None);
+        draw(button(b, true));
+        let row = copied(draw(button(b, false))).unwrap();
+        assert_eq!(row.trim_end(), "  alpha 界 beta");
+        assert!(!row.contains('\n'));
+        let blank = b + vec2(0., 75.);
+        for _ in 0..2 {
+            draw(button(blank, true));
+            assert_eq!(copied(draw(button(blank, false))), None);
+        }
+        let end = glyph("x");
+        draw(button(first, true));
+        draw(vec![Event::PointerMoved(end)]);
+        assert_eq!(
+            copied(draw(button(end, false))).as_deref(),
+            Some("alpha 界 beta  \nnex")
+        );
+        assert!(tab.selection.is_some());
+        assert!(typed.try_recv().is_err());
+    }
+
+    #[test]
     fn focused_panel_keeps_keyboard_input_local() {
         let ctx = Context::default();
+        configure(&ctx);
         let (mut tab, typed) = fixture(false);
         let mut draw = |events| {
             let raw = egui::RawInput {

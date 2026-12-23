@@ -159,11 +159,15 @@ fn reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
     if display.contains(['\n', '\r', '"']) {
         return None;
     }
-    Some(if display.contains(char::is_whitespace) {
-        format!("@\"{display}\"")
-    } else {
-        format!("@{display}")
-    })
+    Some(
+        if display.contains(char::is_whitespace)
+            || model::addressed(&format!("@{display}")).is_some()
+        {
+            format!("@\"{display}\"")
+        } else {
+            format!("@{display}")
+        },
+    )
 }
 
 impl Suggestions {
@@ -226,6 +230,18 @@ impl Suggestions {
         let q = t.query.to_lowercase();
         if let Some(path_query) = q.strip_prefix('@') {
             let filter = path_query.trim_start_matches('"');
+            if !path_query.starts_with('"') {
+                for p in BOTH {
+                    let value = format!("@{}", p.name());
+                    if value.to_lowercase().starts_with(&q) {
+                        self.rows.push(Item {
+                            value,
+                            hint: "Ask in this chat".into(),
+                            file: None,
+                        });
+                    }
+                }
+            }
             for path in &ws.files {
                 let Some(value) = reference(path, roots) else {
                     continue;
@@ -332,7 +348,7 @@ impl Suggestions {
         if changed
             || catalog
             || (t.query.starts_with('@')
-                && self.rows.is_empty()
+                && self.rows.iter().all(|r| r.file.is_none())
                 && !ex.workspace.files.is_empty()
                 && !ex.loading
                 && self.file_generation != Some((ex.generation, ex.workspace.files.len())))
@@ -379,90 +395,73 @@ impl Suggestions {
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(anchor)
             .show(&ctx, |ui| {
-                Frame::popup(ui.style())
-                    .corner_radius(12)
-                    .inner_margin(8)
-                    .fill(colors().bar)
-                    .show(ui, |ui| {
-                        ui.set_width(width - 16.);
-                        ui.spacing_mut().item_spacing.y = 2.;
-                        ScrollArea::vertical()
-                            .id_salt(id)
-                            .max_height((anchor.y - 70.).clamp(58., 208.))
-                            .show(ui, |ui| {
-                                if count == 0 {
-                                    let hint = if t.query == "@" {
-                                        if s.folders.is_empty() {
-                                            "Choose a project folder first"
-                                        } else if ex.loading {
-                                            "Indexing workspace files…"
-                                        } else {
-                                            "No indexed files in this project"
-                                        }
-                                    } else if self.catalog.as_ref().is_some_and(|c| c.rx.is_some())
-                                    {
-                                        "Checking Codex skills…"
+                chrome::menu_frame(&ctx).show(ui, |ui| {
+                    ui.set_width(width - 10.);
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    let rows = ((anchor.y - 70.) / chrome::MENU_ROW_HEIGHT)
+                        .floor()
+                        .clamp(2., 7.);
+                    ScrollArea::vertical()
+                        .id_salt(id)
+                        .max_height(rows * chrome::MENU_ROW_HEIGHT)
+                        .show(ui, |ui| {
+                            if count == 0 {
+                                let hint = if t.query == "@" {
+                                    if s.folders.is_empty() {
+                                        "Choose a project folder first"
+                                    } else if ex.loading {
+                                        "Indexing workspace files…"
                                     } else {
-                                        "No skills found. Check Codex in Providers."
-                                    };
-                                    ui.label(label(hint));
+                                        "No indexed files in this project"
+                                    }
+                                } else if self.catalog.as_ref().is_some_and(|c| c.rx.is_some()) {
+                                    "Checking Codex skills…"
+                                } else {
+                                    "No skills found. Check Codex in Providers."
+                                };
+                                ui.label(label(hint));
+                            }
+                            for (n, item) in self.rows.iter().enumerate() {
+                                let (r, response) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), chrome::MENU_ROW_HEIGHT),
+                                    egui::Sense::click(),
+                                );
+                                let active = n == self.selected;
+                                if active && moved {
+                                    response.scroll_to_me(None);
                                 }
-                                for (n, item) in self.rows.iter().enumerate() {
-                                    let (r, response) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), 27.),
-                                        egui::Sense::click(),
-                                    );
-                                    let active = n == self.selected;
-                                    if active && moved {
-                                        response.scroll_to_me(None);
-                                    }
-                                    if !ui.is_rect_visible(r) {
-                                        continue;
-                                    }
-                                    if active || response.hovered() {
-                                        ui.painter().rect_filled(
-                                            r,
-                                            6.,
-                                            if active {
-                                                colors().select
-                                            } else {
-                                                colors().surface
-                                            },
-                                        );
-                                    }
-                                    let text = chrome::short(
-                                        &item.value,
-                                        ((r.width() - 110.) / 7.).max(10.) as usize,
-                                    );
-                                    ui.painter()
-                                        .with_clip_rect(r.shrink2(egui::vec2(4., 0.)))
-                                        .text(
-                                            r.left_center() + egui::vec2(8., 0.),
-                                            egui::Align2::LEFT_CENTER,
-                                            text,
-                                            egui::FontId::proportional(13.5),
-                                            colors().fg,
-                                        );
-                                    ui.painter().text(
-                                        r.right_center() - egui::vec2(7., 0.),
-                                        egui::Align2::RIGHT_CENTER,
-                                        chrome::short(
-                                            &item.hint,
-                                            if width > 350. { 27 } else { 14 },
-                                        ),
-                                        egui::FontId::proportional(11.5),
-                                        colors().muted,
-                                    );
-                                    if art::named(response, &item.value)
-                                        .on_hover_text(&item.value)
-                                        .clicked()
-                                    {
-                                        self.selected = n;
-                                        accept = true;
-                                    }
+                                if !ui.is_rect_visible(r) {
+                                    continue;
                                 }
-                            });
-                    });
+                                choice_background(ui, r, &response, active, Color32::TRANSPARENT);
+                                let c = colors();
+                                let p = ui.painter();
+                                let line = r.shrink2(egui::vec2(8., 0.));
+                                let font = egui::FontId::proportional(11.5);
+                                let width = p
+                                    .layout_no_wrap(item.hint.clone(), font.clone(), c.muted)
+                                    .size()
+                                    .x
+                                    .min(line.width() * 0.44);
+                                let hint = line.with_min_x(line.right() - width);
+                                chrome::line(p, hint, &item.hint, font, c.muted);
+                                chrome::line(
+                                    p,
+                                    line.with_max_x(hint.left() - 10.),
+                                    &item.value,
+                                    egui::FontId::proportional(14.),
+                                    c.fg,
+                                );
+                                if art::named(response, &item.value)
+                                    .on_hover_text(&item.value)
+                                    .clicked()
+                                {
+                                    self.selected = n;
+                                    accept = true;
+                                }
+                            }
+                        });
+                });
             });
         if accept {
             let item = &self.rows[self.selected];

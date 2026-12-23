@@ -7,15 +7,12 @@ const MOD: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl"
 };
-const INK: Color32 = Color32::from_rgb(201, 222, 255);
-const FILL: Color32 = Color32::from_rgb(27, 55, 102);
-const RIM: Color32 = Color32::from_rgb(82, 133, 216);
-
 #[derive(Default, Clone, Copy)]
 struct Hints {
     pinned: bool,
     visible: bool,
     workspace: bool,
+    writing: bool,
 }
 
 fn id() -> Id {
@@ -25,7 +22,7 @@ fn state(ctx: &Context) -> Hints {
     ctx.data(|d| d.get_temp(id()).unwrap_or_default())
 }
 
-pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool) {
+pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool, writing: bool) {
     let (focused, held, alt) = ctx.input(|i| (i.focused, i.modifiers.command, i.modifiers.alt));
     let available = enabled && focused && !egui::Popup::is_any_open(ctx);
     let pinned = available
@@ -39,17 +36,25 @@ pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool) {
                 pinned,
                 visible,
                 workspace: visible && workspace,
+                writing,
             },
         )
     });
 }
 
 fn keycap(p: &egui::Painter, center: Pos2, key: &str, active: bool) {
-    let font = FontId::new(if key == "⌘" { 13. } else { 11.5 }, bold());
+    let font = FontId::new(
+        match key {
+            "⌘" => 13.,
+            "Shift+B" => 9.5,
+            _ => 11.5,
+        },
+        bold(),
+    );
     let (bg, rim, ink) = if active {
-        (FILL, RIM, INK)
+        (colors().accent, colors().fg, colors().on_accent)
     } else {
-        (colors().surface, Color32::from_gray(69), colors().muted)
+        (colors().surface, colors().border, colors().muted)
     };
     let text = p.layout_no_wrap(key.to_owned(), font, ink);
     let rect = Rect::from_center_size(center, vec2((text.size().x + 9.).max(17.), 16.));
@@ -95,7 +100,7 @@ impl KeyHint for Response {
     fn panel_hint(self, key: &str, selected: bool) -> Self {
         if selected && self.enabled() && visible(&self.ctx) {
             let pos = if key == "Shift+B" {
-                self.rect.center_bottom() - vec2(9., 2.)
+                self.rect.center_bottom() + vec2(-3., 12.)
             } else {
                 self.rect.center_top() - vec2(0., 2.)
             };
@@ -116,7 +121,7 @@ pub(super) fn status(ui: &mut Ui) {
         });
     let p = ui.painter();
     let ink = if response.hovered() || current.visible {
-        INK
+        colors().fg
     } else {
         colors().muted
     };
@@ -161,7 +166,7 @@ pub(super) fn status(ui: &mut Ui) {
     if current.visible && ui.available_width() > 610. {
         ui.add_space(6.);
         if current.workspace {
-            legend(ui, "B", "Sidebar");
+            legend(ui, "B", if current.writing { "Bold" } else { "Sidebar" });
         }
         #[cfg(any(windows, target_os = "macos"))]
         {

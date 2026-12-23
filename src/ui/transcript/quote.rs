@@ -10,6 +10,7 @@ use std::sync::Arc;
 #[derive(Default)]
 struct Probe {
     armed: bool,
+    highlighted: bool,
     before: usize,
     text: Option<String>,
 }
@@ -44,6 +45,7 @@ impl egui::Plugin for Probe {
                 _ => None,
             }
         });
+        let text = text.filter(|_| self.highlighted);
         if text != self.text {
             self.text = text;
             ctx.request_repaint();
@@ -53,7 +55,8 @@ impl egui::Plugin for Probe {
 
 /// Ask the labels drawn until [`end`] for their selected text. Call this just
 /// before the conversation is drawn.
-pub(super) fn begin(ctx: &Context) -> bool {
+pub(super) fn begin(ui: &Ui) -> Option<usize> {
+    let ctx = ui.ctx();
     if ctx.plugin_opt::<Probe>().is_none() {
         ctx.add_plugin(Probe::default());
     }
@@ -67,6 +70,7 @@ pub(super) fn begin(ctx: &Context) -> bool {
     let probe = selected && !copying;
     ctx.with_plugin(|p: &mut Probe| {
         p.armed = probe;
+        p.highlighted = probe;
         if !selected {
             p.text = None;
         }
@@ -74,13 +78,42 @@ pub(super) fn begin(ctx: &Context) -> bool {
     if probe {
         ctx.input_mut(|i| i.events.push(egui::Event::Copy));
     }
-    probe
+    probe.then(|| {
+        ctx.graphics(|g| {
+            g.get(ui.layer_id())
+                .map_or(0, |list| list.all_entries().len())
+        })
+    })
 }
 
 /// Keep the request away from the editor, terminal and composer.
-pub(super) fn end(ctx: &Context, probed: bool) {
-    if probed {
-        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
+pub(super) fn end(ui: &Ui, probed: Option<usize>) {
+    let Some(start) = probed else { return };
+    let ctx = ui.ctx();
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
+    // egui 0.33 copies an entire label for a zero-length caret too. Only
+    // accept a copy if the transcript actually painted a selection rectangle.
+    // Label selection appends its four background vertices after the glyphs.
+    let fill = ui.visuals().selection.bg_fill;
+    let highlighted = ctx.graphics(|g| {
+        g.get(ui.layer_id()).is_some_and(|list| {
+            list.all_entries().skip(start).any(|entry| {
+                let egui::Shape::Text(text) = &entry.shape else {
+                    return false;
+                };
+                text.galley.rows.iter().any(|row| {
+                    let mesh = &row.visuals.mesh;
+                    let end = mesh.vertices.len();
+                    end >= row.visuals.glyph_vertex_range.end + 4
+                        && mesh.vertices[end - 4..].iter().all(|v| v.color == fill)
+                })
+            })
+        })
+    });
+    if !highlighted {
+        // Still remove the synthetic clipboard command in on_end_pass. The
+        // previous text is needed until control() handles a press on Quote.
+        ctx.with_plugin(|p: &mut Probe| p.highlighted = false);
     }
 }
 
@@ -168,7 +201,7 @@ fn pill(ui: &Ui, column: Rect, anchor: egui::Id, offset: f32) -> (bool, bool) {
     let active = response.hovered() || response.has_focus();
     painter.rect_filled(
         rect,
-        15.,
+        6.,
         if active {
             colors().select
         } else {
@@ -177,13 +210,13 @@ fn pill(ui: &Ui, column: Rect, anchor: egui::Id, offset: f32) -> (bool, bool) {
     );
     painter.rect_stroke(
         rect,
-        15.,
+        6.,
         Stroke::new(
             1_f32,
             if active {
-                colors().blue
+                colors().accent
             } else {
-                colors().border
+                colors().edge
             },
         ),
         egui::StrokeKind::Inside,

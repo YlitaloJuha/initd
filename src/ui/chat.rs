@@ -20,6 +20,9 @@ pub(super) fn provider_request(
     };
     let header = ui.horizontal_wrapped(|ui| {
         ui.colored_label(colors().warn, format!("{} {title}", provider.name()));
+        if request.questions.len() > 1 {
+            ui.label(label(model::count(request.questions.len(), "question")));
+        }
         if count > 1 {
             ui.label(label(format!("1 of {count}")));
         }
@@ -50,7 +53,14 @@ pub(super) fn provider_request(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !request.detail.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&request.detail).monospace()).wrap());
+                inset().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(RichText::new(&request.detail).monospace())
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
             }
             for (i, q) in request.questions.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
@@ -58,18 +68,45 @@ pub(super) fn provider_request(
                         ui.separator();
                     }
                     ui.add(egui::Label::new(RichText::new(&q.text).strong()).wrap());
+                    // Line descriptions up beside their choices when there is
+                    // room. Keep long labels and narrow panes free to wrap.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let mut column = egui::Vec2::ZERO;
+                    for o in &q.options {
+                        let text =
+                            ui.painter()
+                                .layout_no_wrap(o.label.clone(), font.clone(), colors().fg);
+                        column = column.max(text.size());
+                    }
+                    column.x += 8.;
+                    let inline = ui.available_width() >= 500.
+                        && column.x <= ui.available_width() / 3.
+                        && column.y <= ui.spacing().interact_size.y;
+                    if inline {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                    }
                     let mut selected = None;
                     for (n, o) in q.options.iter().enumerate() {
+                        use egui::AtomExt;
+                        let describe = !o.description.is_empty() && o.description != o.label;
+                        let choice = if inline && describe {
+                            egui::Atoms::new((
+                                o.label.as_str().atom_size(column),
+                                label(&o.description).atom_shrink(true),
+                            ))
+                        } else {
+                            egui::Atoms::new(&o.label)
+                        };
                         let r = if q.multiple {
                             let mut checked = o.selected;
-                            ui.checkbox(&mut checked, &o.label)
+                            theme::checkbox(ui, &mut checked, choice)
                         } else {
-                            ui.radio(o.selected, &o.label)
+                            ui.radio(o.selected, choice)
                         };
                         if r.clicked() {
                             selected = Some(n);
                         }
-                        if !o.description.is_empty() && o.description != o.label {
+                        if describe && !inline {
                             ui.indent(n, |ui| {
                                 ui.add(egui::Label::new(label(&o.description)).wrap());
                             });
@@ -115,11 +152,7 @@ pub(super) fn provider_request(
             return Some(Reply::Decline);
         }
         let response = request.answer();
-        let button = if question {
-            primary(request.action)
-        } else {
-            Button::new(request.action)
-        };
+        let button = primary(request.action);
         if ui.add_enabled(response.is_some(), button).clicked() {
             return response;
         }
@@ -128,106 +161,29 @@ pub(super) fn provider_request(
     .inner
 }
 
-fn macro_button(ui: &mut Ui, profile: &model::Profile, folders: &[PathBuf]) -> bool {
-    let active = !profile.steering.is_empty() || profile.includes_project(folders);
-    let available = !profile.model.is_empty() && profile.model != "default";
-    let hint = if available {
-        "Edit this model’s macro"
-    } else {
-        "Choose a model to add a macro"
-    };
-    let name = if active { "Macro on" } else { "Macro" };
-    let resp = chrome::control(
-        ui,
-        Some(Icon::Rules),
-        name,
-        if active {
-            colors().blue
-        } else if available {
-            colors().muted
-        } else {
-            colors().faint
-        },
-        false,
-        FontId::proportional(12.),
-    )
-    .on_hover_text(hint);
-    available && resp.clicked()
-}
-
 pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
-    let caption = if active {
-        format!("{name} on")
-    } else {
-        name.into()
-    };
-    chrome::control(
-        ui,
-        Some(icon),
-        &caption,
-        if active {
-            colors().warn
-        } else {
-            colors().muted
-        },
-        false,
-        FontId::proportional(12.),
-    )
-    .on_hover_text(hint)
-    .clicked()
+    chooser::toggle(ui, icon, name, active)
+        .on_hover_text(hint)
+        .clicked()
 }
 
 pub(super) const FREEHAND_HINT: &str = "FreeHand uses a short brief and a separate conversation for this model across chats. Files and permissions stay the same. Claude uses Bash only. Codex limits search, integrations and multi-agent tools. Turn off to resume the ordinary conversation.";
 
-pub(super) fn model_modes(
-    ui: &mut Ui,
-    profile: &mut model::Profile,
-    models: &[model::Model],
-    freehand_models: &mut std::collections::BTreeSet<String>,
-) -> bool {
-    let supports_fast = models
-        .iter()
-        .any(|m| m.id == profile.model && m.fast.is_some());
-    // A saved alias can lose Fast when the provider changes its version.
-    let fast_clicked = if supports_fast {
-        mode_button(
-            ui,
-            Icon::Speed,
-            "Fast",
-            profile.fast,
-            "Fast mode · Additional usage or charges may apply",
-        )
-    } else {
-        profile.fast && ui.button("Turn off Fast").on_hover_text(
-            "Fast is unavailable for this model. Turn it off to continue with the same model."
-        ).clicked()
-    };
-    if fast_clicked {
-        profile.fast = !profile.fast;
-    }
-    let enabled = freehand_models.contains(&profile.model);
-    if !mode_button(ui, Icon::Paintbrush, "FreeHand", enabled, FREEHAND_HINT) {
-        return fast_clicked;
-    }
-    if enabled {
-        freehand_models.remove(&profile.model)
-    } else {
-        freehand_models.insert(profile.model.clone())
-    }
+fn context_remaining(u: &model::Usage) -> Option<f32> {
+    let used = u.used?;
+    let limit = u.limit?;
+    (limit > 0).then(|| limit.saturating_sub(used) as f32 / limit as f32)
 }
 
-fn context_button(ui: &mut Ui, u: &model::Usage) -> Response {
-    let fraction = match (u.used, u.limit) {
-        (Some(used), Some(limit)) if limit > 0 => Some(used as f32 / limit as f32),
-        _ => None,
-    };
+fn context_button(ui: &mut Ui, u: &model::Usage, expanded: bool) -> Response {
+    let fraction = context_remaining(u);
+    // When expanded the readout is already beside the token counts.
+    let show_label = fraction.is_some() && !expanded;
     let (r, resp) = ui.allocate_exact_size(
-        vec2(if fraction.is_some() { 53. } else { 22. }, 22.),
+        vec2(if show_label { 78. } else { 22. }, 22.),
         egui::Sense::click(),
     );
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 4., colors().hover);
-    }
+    choice_background(ui, r, &resp, expanded, Color32::TRANSPARENT);
     let center = r.left_center() + vec2(11., 0.);
     ui.painter().circle_stroke(
         center,
@@ -241,33 +197,31 @@ fn context_button(ui: &mut Ui, u: &model::Usage) -> Response {
             },
         ),
     );
-    if let Some(f) = fraction {
-        let arc = (0..=30)
-            .map(|i| {
-                let a = std::f32::consts::TAU * (f.min(1.) * i as f32 / 30. - 0.25);
-                center + vec2(a.cos(), a.sin()) * 6.
-            })
-            .collect();
-        if f > 0. {
-            ui.painter().add(egui::Shape::line(
-                arc,
-                Stroke::new(
-                    2_f32,
-                    if f > 0.8 {
-                        colors().warn
-                    } else {
-                        colors().muted
-                    },
-                ),
-            ));
+    if let Some(left) = fraction {
+        let color = if left < 0.1 {
+            colors().warn
+        } else {
+            colors().muted
+        };
+        if left > 0. {
+            let arc = (0..=30)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * (left * i as f32 / 30. - 0.25);
+                    center + vec2(a.cos(), a.sin()) * 6.
+                })
+                .collect();
+            ui.painter()
+                .add(egui::Shape::line(arc, Stroke::new(2_f32, color)));
         }
-        ui.painter().text(
-            center + vec2(11., 0.),
-            egui::Align2::LEFT_CENTER,
-            format!("{:.0}%", f * 100.),
-            FontId::proportional(11.5),
-            colors().muted,
-        );
+        if show_label {
+            ui.painter().text(
+                center + vec2(11., 0.),
+                egui::Align2::LEFT_CENTER,
+                format!("{:.0}% left", left * 100.),
+                FontId::proportional(11.5),
+                color,
+            );
+        }
     }
     art::named(resp, "Context use and compaction")
 }
@@ -348,26 +302,54 @@ fn context_settings(
 ) -> bool {
     let mut compact = false;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        if let Some(left) = context_remaining(u) {
+            ui.label(
+                label(format!("{:.0}% left", left * 100.)).color(if left < 0.1 {
+                    colors().warn
+                } else {
+                    colors().accent
+                }),
+            );
+        }
         ui.label(label(context_counts(u, token_count)))
             .on_hover_text(context_counts(u, stats::number));
         let mut custom = profile.compact.is_some();
-        if ui.checkbox(&mut custom, "Auto-compact limit").changed() {
+        let limit_switch = ui
+            .allocate_ui_with_layout(
+                vec2(168., 24.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| preferences::setting_switch(ui, &mut custom, "Auto-compact limit"),
+            )
+            .inner;
+        if limit_switch.changed() {
             profile.compact = custom.then_some(100_000);
         }
-        if let Some(limit) = &mut profile.compact {
-            ui.add(
-                egui::DragValue::new(limit)
-                    .range(100_000..=10_000_000)
-                    .speed(1000)
-                    .custom_formatter(|n, _| format_token_limit(n))
-                    .custom_parser(parse_token_limit),
-            )
-            .on_hover_text(format!("{} tokens", stats::number(*limit)));
-        }
+        ui.allocate_ui_with_layout(
+            vec2(86., 24.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                if let Some(limit) = &mut profile.compact {
+                    ui.add(
+                        egui::DragValue::new(limit)
+                            .range(100_000..=10_000_000)
+                            .speed(1000)
+                            .custom_formatter(|n, _| format_token_limit(n))
+                            .custom_parser(parse_token_limit),
+                    )
+                    .on_hover_text(format!("{} tokens", stats::number(*limit)));
+                } else {
+                    ui.label(label("Default"));
+                }
+            },
+        );
         compact = ui
             .add_enabled(has_thread, Button::new("Compact now"))
             .clicked();
     });
+    ui.label(label(
+        "Compaction summarizes earlier context in this conversation.",
+    ));
     compact
 }
 /// A turn left waiting for background agents stays in the agent list.
@@ -381,7 +363,7 @@ fn activity_id(idx: usize) -> egui::Id {
 }
 
 pub(super) fn activity_expanded(ctx: &Context, idx: usize) -> bool {
-    ctx.data(|d| d.get_temp(activity_id(idx)).unwrap_or(false))
+    ctx.data(|d| d.get_temp(activity_id(idx)).unwrap_or(true))
 }
 
 pub(super) fn reset_activity(ctx: &Context, idx: usize) {
@@ -407,6 +389,12 @@ fn turn_status(
         "Stopping…"
     } else if waiting {
         "Waiting for you"
+    } else if job.waiting_on_peer() {
+        if p == Provider::Claude {
+            "Waiting for Codex"
+        } else {
+            "Waiting for Claude"
+        }
     } else if stalled {
         "No recent activity"
     } else if let Some(step) = live.steps.iter().rfind(|s| s.open()) {
@@ -455,7 +443,7 @@ fn turn_status(
         .layout_no_wrap(text.clone(), font.clone(), ink)
         .size()
         .x;
-    // Keep the compact activity line on short windows so expanded steps stay readable.
+    // Keep space for the live step list on short windows.
     let working = !waiting && !stalled && !job.stopping();
     let typing = working
         && ui.ctx().content_rect().height() >= 620.
@@ -470,8 +458,8 @@ fn turn_status(
     };
     let (row, response) = ui.allocate_exact_size(vec2(width, height), sense);
     let paint = ui.painter();
-    if toggle && (response.hovered() || response.has_focus()) {
-        paint.rect_filled(row, 7., colors().hover);
+    if toggle {
+        choice_background(ui, row, &response, false, Color32::TRANSPARENT);
     }
     if typing {
         let rect = egui::Rect::from_center_size(row.left_center() + vec2(26., 0.), vec2(48., 48.));
@@ -622,20 +610,25 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(9.);
                 let more = Icon::More.button(ui, 25., false, "Session actions");
-                egui::Popup::menu(&more).show(|ui| {
-                    if ui.button("Usage").clicked() {
-                        self.dialog = Dialog::Stats;
-                        ui.close();
-                    }
-                    if ui.button("Commands").clicked() {
-                        self.dialog = Dialog::Help;
-                        ui.close();
-                    }
-                    if ui.button("Providers").clicked() {
-                        self.dialog = Dialog::Setup;
-                        ui.close();
-                    }
-                });
+                egui::Popup::menu(&more)
+                    .frame(chrome::menu_frame(ui.ctx()))
+                    .show(|ui| {
+                        ui.set_width(168.);
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        if chrome::menu_row(ui, Icon::Chart, "Usage", None, false).clicked() {
+                            self.dialog = Dialog::Stats;
+                            ui.close();
+                        }
+                        if chrome::menu_row(ui, Icon::TextQuote, "Commands", None, false).clicked()
+                        {
+                            self.dialog = Dialog::Help;
+                            ui.close();
+                        }
+                        if chrome::menu_row(ui, Icon::Package, "Providers", None, false).clicked() {
+                            self.dialog = Dialog::Setup;
+                            ui.close();
+                        }
+                    });
                 if show_file
                     && Icon::File
                         .button(
@@ -743,8 +736,10 @@ impl App {
             .iter()
             .map(|r| r.changes.count)
             .sum::<usize>();
-        let summary = if empty && BOTH.iter().all(|&p| !self.setup.ready(p)) {
-            "Choose a provider to get started.".to_owned()
+        let first = empty && BOTH.iter().all(|&p| !self.setup.ready(p));
+        let mut pick = false;
+        let summary = if first {
+            "Open a folder or connect a provider.".to_owned()
         } else if empty {
             "Start in the Files sidebar.".to_string()
         } else if ex.loading {
@@ -769,20 +764,24 @@ impl App {
         let mut example = None;
         let suggest = !empty && s.draft.text.trim().is_empty() && s.draft.images.is_empty();
         let width = ui.available_width().min(360.);
-        let controls = if suggest {
+        let controls = if first {
+            290.
+        } else if suggest {
             289.
         } else if empty {
             250.
         } else {
             184.
         };
-        let greet = (empty || (suggest && height >= controls + 104.))
+        let side = if height >= controls + 114. { 96. } else { 48. };
+        let greet = (empty || suggest)
+            && height >= controls + side + 8.
             && self.session_jobs(self.desk.active).next().is_none();
-        let content_height = controls + if greet { 104. } else { 0. };
+        let content_height = controls + if greet { side + 8. } else { 0. };
         ui.add_space(((height - content_height) * 0.5).clamp(0., 260.));
         ui.vertical_centered(|ui| {
             if greet {
-                mascot::welcome(ui, &s.id);
+                mascot::welcome_sized(ui, &s.id, side);
                 ui.add_space(5.);
             }
             ui.label(
@@ -791,6 +790,9 @@ impl App {
                     .family(bold()),
             );
             ui.label(label(summary).size(12.5));
+            if first {
+                pick = ui.add(primary("Open folder").min_size(vec2(width, 32.))).clicked();
+            }
             ui.label(label("Chats and files you attach are saved locally without encryption.").size(12.))
                 .on_hover_text("Providers receive your prompts and can keep separate records. See Local data in the README for removal steps.");
             ui.add_space(4.);
@@ -815,15 +817,7 @@ impl App {
                 };
                 let (r, resp) = ui.allocate_exact_size(vec2(width, 31.), Sense::click());
                 let painter = ui.painter();
-                painter.rect_filled(
-                    r,
-                    6.,
-                    if resp.hovered() {
-                        colors().surface
-                    } else {
-                        colors().bar
-                    },
-                );
+                choice_background(ui, r, &resp, false, colors().bar);
                 let mark = r.left_center() + vec2(16., 0.);
                 if ready {
                     painter.circle_filled(mark, 6.3, colors().good);
@@ -879,9 +873,7 @@ impl App {
                     "What should I look at next here?",
                 ] {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, 24.), Sense::click());
-                    if resp.hovered() || resp.has_focus() {
-                        ui.painter().rect_filled(r, 5., colors().hover);
-                    }
+                    choice_background(ui, r, &resp, false, Color32::TRANSPARENT);
                     Icon::Right.draw(
                         ui.painter(),
                         r.left_center() + vec2(16., 0.),
@@ -912,6 +904,9 @@ impl App {
                 .color(colors().faint),
             );
         });
+        if pick {
+            self.pick(ctx);
+        }
         if daily != was_daily {
             self.desk.news.app.daily = daily;
             self.changed(ctx);
@@ -923,7 +918,6 @@ impl App {
         }
     }
     fn composer(&mut self, ui: &mut Ui, ctx: &Context, max_question_height: f32) {
-        self.workflow_bar(ui);
         if self.dialog == Dialog::None {
             self.learning.stop_button(ui);
         }
@@ -957,28 +951,48 @@ impl App {
         }
         let session_id = egui::Id::new(("prompt", idx));
         let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
-        let queue = queue::show(ui, self.desk.session_mut(), session_id, chat_size, keys);
+        let active_job = self.jobs.get(&idx).filter(|job| turn_line(job).is_some());
+        let queue = queue::show(
+            ui,
+            self.desk.session_mut(),
+            session_id,
+            chat_size,
+            keys,
+            active_job,
+        );
         changed |= queue.changed;
         let must_wait = self.prompt_must_wait() || queue.editing;
+        let clear_held = self.can_clear_held_context() && !queue.editing;
         let mut steer = false;
         if let Some((_, p, text)) = &self.desk.session().steering {
-            ui.label(label(format!(
-                "Waiting for {} to read correction…",
-                p.name()
-            )))
-            .on_hover_text(text);
+            inset().inner_margin(7).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    label(format!("Waiting for {} to read correction…", p.name()))
+                        .color(colors().accent),
+                );
+                ui.add(egui::Label::new(text).truncate())
+                    .on_hover_text(text);
+            });
         } else if keys
             && !queue.editing
             && !self.documents.pending(self.desk.session())
             && !self.paint.saving(idx)
-            && let Some(job) = self.jobs.get(&idx)
-            && let Some(target) = job.steer_target(self.desk.session())
+            && let Some(job) = active_job
+            && !self.desk.session().draft.text.trim().is_empty()
         {
             let provider = job.route.provider().name();
+            let target = job.steer_target(self.desk.session());
+            let reason = job.steer_input(self.desk.session(), None).err();
             ui.push_id(("steer", idx, target), |ui| {
-                steer = ui.small_button("Steer now")
-                    .on_hover_text(format!("Send this text to the active {provider} turn with its current settings. No extra macro."))
-                    .clicked();
+                ui.horizontal(|ui| {
+                    steer = ui.add_enabled(target.is_some(), primary("Steer now"))
+                        .on_disabled_hover_text(reason.unwrap_or_default())
+                        .on_hover_text(format!("Send this text to the active {provider} turn with its current settings. No extra macro."))
+                        .clicked();
+                    let hint = reason.map_or_else(|| format!("Use the current {provider} turn’s settings"), String::from);
+                    ui.add(egui::Label::new(label(&hint)).truncate()).on_hover_text(hint);
+                });
             });
         }
         let s = &mut self.desk.sessions[idx];
@@ -1072,16 +1086,48 @@ impl App {
         }
         changed |= self.documents.poll(s);
         let focus = ctx.animate_bool_responsive(session_id.with("focus"), selected);
-        let outline = mix(colors().border, colors().blue, 0.44 * focus);
+        let outline = mix(colors().border, colors().accent, 0.30 * focus);
         Frame::new()
+            // Keep both antialiased edges inside the controls' scroll clip.
+            .outer_margin(egui::Margin::symmetric(2, 0))
             .inner_margin(egui::Margin::symmetric(13, 10))
-            .corner_radius(20)
+            .corner_radius(12)
             .fill(colors().bar)
             .stroke(Stroke::new(1_f32, outline))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
+                let target=model::addressed(&s.draft.text).map(|(p,_)|p);
+                if s.draft.group.as_ref().is_some_and(|(p,_)|Some(*p)!=target){s.draft.group=None;}
+                let peer=crate::coordination::invited(&s.draft.text,target.unwrap_or(s.order.primary()));
+                if target.is_some() || peer.is_some() || self.setup.info.iter().all(|info|info.signed_in) {
+                    ui.horizontal_wrapped(|ui|{
+                        ui.spacing_mut().item_spacing.x=6.;
+
+                        for who in BOTH {
+                            let name=format!("@{}",who.name());
+                            let ink=if peer.is_some() || target==Some(who){colors().fg}else{colors().muted};
+                            if chrome::tinted(ui,Some(Icon::route(Route::Single(who))),&name,ink,false,FontId::proportional(12.5))
+                                .on_hover_text(format!("Ask {} directly. Mention the other in your question to invite both. Preview before sending.",who.name())).clicked(){
+                                if target==Some(who){
+                                    s.draft.text=model::addressed(&s.draft.text).unwrap().1.to_owned();
+                                    s.draft.group=None;
+                                }else{s.draft.address(who,None);}
+                                s.suggestion=None;
+                                focus_end(ctx,idx);
+                                changed=true;
+                            }
+                        }
+                        if let Some(q)=peer{
+                            let caption=if width>410. { format!("{} + {} · Shares chat text",model::other(q).name(),q.name()) }else{"Both · Shares chat".into()};
+                            ui.label(label(&caption)).on_hover_text("Both accounts receive this question and can retrieve earlier chat text. Attachments go to the first provider only.");
+                        }else if let Some(to)=model::addressed(&s.draft.text).map(|(p,_)|p){
+                            if s.draft.text.trim_start().len()>to.name().len()+1 {s.order.route=Route::Single(to);}
+                            if width>410. {ui.label(label(if s.draft.group.is_some(){"Selected exchange"}else{"Recent chat text"}));}
+                        }else if width>490. {ui.label(label("Mention one or both"));}
+                    });
+                }
                 let p = s.order.route.provider();
                 let i = p as usize;
                 let freehand = self.desk.freehand_models[i].contains(&s.order.profiles[i].model);
@@ -1107,7 +1153,7 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.;
                         if ui
-                            .link(label("Preview prompt").color(colors().blue))
+                            .link(label("Preview prompt").color(colors().accent))
                             .clicked()
                         {
                             self.dialog = Dialog::PromptPreview;
@@ -1146,7 +1192,7 @@ impl App {
                 let compact_hint = width < chat_size * 21.;
                 let follow_up = format!("Follow up · {} to queue", shortcut("Enter"));
                 let hint = match p {
-                    _ if must_wait && width < 340. => follow_up.as_str(),
+                    _ if must_wait && width < 375. => follow_up.as_str(),
                     _ if compact_hint => "Ask anything…",
                     Provider::Claude => "Ask anything. @ files, / skills and commands",
                     Provider::Codex => "Ask anything. @ files, $ skills, / commands",
@@ -1157,7 +1203,12 @@ impl App {
                     suggestion_hint.as_str()
                 } else { hint };
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
-                if edit.changed() { s.suggestion = None; }
+                if edit.changed() {
+                    s.suggestion = None;
+                    if let Some((to,_))=model::addressed(&s.draft.text) && s.draft.text.trim_start().len()>to.name().len()+1 {s.order.route=Route::Single(to);}
+                }
+                let command = model::command(&s.draft.text, s.order.route);
+                let clear_now = clear_held && command == Command::Clear;
                 art::field_name(&edit, "Message");
                 if self.focus_prompt {
                     edit.request_focus();
@@ -1176,17 +1227,18 @@ impl App {
                             ui,
                             30.,
                             false,
-                            "Attach files or open a local workflow",
+                            "Attach files and commands",
                         );
-                        egui::Popup::menu(&paperclip).show(|ui| {
+                        egui::Popup::menu(&paperclip).frame(chrome::menu_frame(ui.ctx())).show(|ui| {
+                            ui.set_width(215.);
+                            ui.spacing_mut().item_spacing.y = 0.;
                             for folder in [false, true] {
-                                if ui
-                                    .button(if folder {
-                                        "Reference folder…"
-                                    } else {
-                                        "Insert file path…"
-                                    })
-                                    .clicked()
+                                let (icon, caption) = if folder {
+                                    (Icon::Folder, "Reference folder…")
+                                } else {
+                                    (Icon::File, "Insert file path…")
+                                };
+                                if chrome::menu_row(ui, icon, caption, None, false).clicked()
                                 {
                                     ui.close();
                                     let picker = rfd::FileDialog::new()
@@ -1206,8 +1258,7 @@ impl App {
                                     }
                                 }
                             }
-                            if ui
-                                .button("Attach documents…")
+                            if chrome::menu_row(ui, Icon::FileText, "Attach documents…", None, false)
                                 .on_hover_text("Add visible file references. Use MarkItDown to include their contents.")
                                 .clicked()
                             {
@@ -1225,47 +1276,33 @@ impl App {
                                     focus_end(ctx, idx);
                                 }
                             }
-                            if ui.button("Attach image…").clicked() {
+                            if chrome::menu_row(ui, Icon::Media, "Attach image…", None, false).clicked() {
                                 attach = true;
                                 ui.close();
                             }
-                            if ui.button("Paste image").clicked() {
+                            if chrome::menu_row(ui, Icon::Copy, "Paste image", None, false).clicked() {
                                 paste = true;
                                 ui.close();
                             }
-                            ui.separator();
-                            let code = &self.explorer[&idx].code;
-                            if ui.button(code.menu_label())
-                                .on_hover_text("Find definitions, references and callers, or manage agent access")
-                                .clicked()
-                            {
-                                explore = true;
-                                ui.close();
-                            }
-                            if ui
-                                .button("Local workflow…")
-                                .on_hover_text(
-                                    "Delegate a task or request a review across Claude and Codex",
-                                )
-                                .clicked()
-                            {
-                                let board = self.workflows.entry(idx).or_default();
-                                board.set_lead(p);
-                                board.open = true;
-                                ui.close();
-                            }
-                            if ui.button("Commands").clicked() {
+                            chrome::menu_separator(ui);
+                            if chrome::menu_row(ui, Icon::TextQuote, "Commands", None, false).clicked() {
                                 self.dialog = Dialog::Help;
                                 ui.close();
                             }
                         });
+                        let code = &self.explorer[&idx].code;
+                        explore = Icon::CodeIndex
+                            .button(ui, 30., code.service.is_some(), code.index_hint())
+                            .clicked();
                         // Ctrl+Enter is the only way to queue. Say so only
                         // when Enter cannot send right away.
-                        if must_wait && width >= 340. {
+                        if clear_now && width >= 375. {
+                            ui.label(label("Enter to clear"));
+                        } else if must_wait && width >= 375. {
                             ui.label(label(format!("{} to queue", shortcut("Enter"))));
                         }
                         if width >= 450.
-                            && context_button(ui, &s.thread(p, freehand).usage).clicked()
+                            && context_button(ui, &s.thread(p, freehand).usage, self.expand_settings).clicked()
                         {
                             self.expand_settings = !self.expand_settings;
                         }
@@ -1287,16 +1324,21 @@ impl App {
                                 dialog: &mut self.dialog,
                                 edit_macro: &mut edit_macro,
                             };
+                            let prior=picker.order.route;
                             changed |= picker.show(ui, ui.available_width());
+                            if prior!=s.order.route && model::addressed(&s.draft.text).is_some(){
+                                s.draft.address(s.order.primary(),None);
+                            }
                         });
                     },
                 );
                 {
-                    let local = !matches!(
-                        model::command(&s.draft.text, s.order.route),
+                    let local = clear_now || !matches!(
+                        command,
                         Command::Prompt | Command::Compact | Command::Clear
                     );
-                    let wait = queue.editing || (must_wait && !local);
+                    let wait = queue.editing || (must_wait && !local)
+                        || (command == Command::Clear && (s.paused || s.staged) && !clear_now);
                     let enabled = (!s.folders.is_empty() || local)
                         && !wait
                         && !self.paint.saving(idx)
@@ -1309,6 +1351,8 @@ impl App {
                         "Waiting for images to finish saving"
                     } else if queue.editing {
                         "Finish editing the queued prompt first"
+                    } else if clear_now {
+                        "Clear context and keep the queue on hold"
                     } else if local {
                         "Open command"
                     } else if wait {
@@ -1327,12 +1371,14 @@ impl App {
                     let hot = interactive && (resp.hovered() || resp.has_focus());
                     let fill = if interactive {
                         let tint = ctx.animate_bool_responsive(resp.id.with("hover"), hot);
-                        mix(colors().accent, Color32::WHITE, tint * 0.12)
+                        mix(colors().accent, colors().on_accent, tint * 0.12)
+                    } else if colors().light {
+                        colors().bubble
                     } else {
                         colors().select
                     };
                     let ink = if interactive {
-                        Color32::WHITE
+                        colors().on_accent
                     } else {
                         colors().faint
                     };
@@ -1358,6 +1404,13 @@ impl App {
         changed |= s.order != before;
         if stop && let Some(job) = self.jobs.get(&idx) {
             job.stop();
+            if job.paired
+                && let Some(peer) = self
+                    .background_jobs
+                    .get(&(idx, model::other(job.route.provider())))
+            {
+                peer.stop();
+            }
         }
         if let Some(p) = edit_macro {
             self.open_macro(p);
@@ -1384,7 +1437,14 @@ impl App {
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();
         }
-        if steer && !stop {
+        if !stop
+            && keys
+            && let Some(n) = queue.steer
+        {
+            if let Err(e) = self.steer_input(Some(n)) {
+                self.notice = e.to_string();
+            }
+        } else if steer && !stop {
             if let Err(e) = self.steer_now() {
                 self.notice = e.to_string();
             }

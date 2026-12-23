@@ -234,7 +234,27 @@ fn observed_keys() -> [&'static NSString; 3] {
     ]
 }
 
+// Retain the ephemeral jar only while at least one private view is alive.
+type Jar = Rc<Retained<WKWebsiteDataStore>>;
+fn cookie_jar(profile: &Path, mtm: MainThreadMarker, session_only: bool) -> anyhow::Result<Jar> {
+    if !session_only {
+        return data_store(profile, mtm).map(Rc::new);
+    }
+    thread_local! {
+        static PRIVATE: RefCell<std::rc::Weak<Retained<WKWebsiteDataStore>>> = const {RefCell::new(std::rc::Weak::new())};
+    }
+    Ok(PRIVATE.with_borrow_mut(|weak| {
+        if let Some(store) = weak.upgrade() {
+            return store;
+        }
+        let store = Rc::new(unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) });
+        *weak = Rc::downgrade(&store);
+        store
+    }))
+}
+
 pub(in crate::ui) struct WebView {
+    _jar: Jar,
     parent: Retained<NSView>,
     view: Retained<WKWebView>,
     delegate: Retained<Delegate>,
@@ -246,13 +266,14 @@ impl WebView {
         parent: isize,
         profile: &Path,
         ctx: egui::Context,
+        session_only: bool,
     ) -> anyhow::Result<Self> {
         let mtm = MainThreadMarker::new().context("WebKit requires the main thread")?;
         // winit supplies its live NSView through raw-window-handle. Keep a
         // reference for the lifetime of the tab, including while it is hidden.
         let parent = unsafe { Retained::retain(parent as *mut NSView) }
             .context("Missing browser parent view")?;
-        let store = data_store(profile, mtm)?;
+        let store = cookie_jar(profile, mtm, session_only)?;
         let state = Rc::new(State {
             ctx,
             events: RefCell::default(),
@@ -286,6 +307,7 @@ impl WebView {
         let monitor = monitor(&view, &state);
         state.send(Event::Ready);
         Ok(Self {
+            _jar: store,
             parent,
             view,
             delegate,

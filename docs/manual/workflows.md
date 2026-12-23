@@ -1,36 +1,28 @@
 [← Manual](README.md) · [initd](../../README.md)
 
-# Reviews and automation
+# Group chat and learning
 
-[Local workflows](#local-workflows) · [FreeHand](#freehand) · [SkillOpt and Sleep](#skillopt-and-sleep)
+[Group chat](#group-chat) · [FreeHand](#freehand) · [SkillOpt and Sleep](#skillopt-and-sleep)
 
-## Local workflows
+## Group chat
 
-Use the installed Claude Code and Codex accounts on this computer. Both clients must be available under **Providers**. **Ask Claude** and **Ask Codex** prepare editable drafts. To delegate work between providers, start a local workflow.
+Group chat replaces the Local workflow panel in the [development build](building.md#installers). Connect both accounts in **Settings → Providers**. Select **@Claude** or **@Codex** above the composer, or start a message with the name to address one provider directly. To invite both, mention the other provider inside your question. Check the names above the message before sending.
 
-1. Save your changes. In chat, type a request and leave it unsent. For example, “Ask Codex to check the zero case. Then fix the bounds check and run the project tests.”
-2. Open **Paperclip → Local workflow → Delegate**. For this example, choose **Claude** as **Lead** and **Codex** as **Managed worker**. Check each provider's model, mode, effort and Fast setting. To change one, use the normal chat controls before authorizing. The lead gets its own fresh conversation, the current request and the selected macro once.
-3. List the text files that workers may see, one relative path per line. With multiple folders use `1/src/lib.rs`, `2/tests/bounds.rs` and so on. For **Worker brief**, try “Trace the zero input and identify the first failing line.” Set constraints and acceptance criteria. The original workspace is available to the lead under its CLI permissions. File assignments guide the lead and do not confine its tools.
-4. Set limits and select **Preview saved evidence**. Inspect the content for secrets, including deleted lines. Consent covers later saved revisions of these files. **Authorize and start** allows both providers to take additional turns within the grant. Starting a workflow leaves the original draft and queued prompts in place.
-5. Select the workflow status above the composer or in **Agents** to inspect tasks, answer permissions, review isolated edits or stop work. The lead's final answer goes to the originating chat. An active workflow holds this chat's queue. Other chats remain usable.
+- With Claude selected, try “Assess this change, then let @Codex check your answer.”
+- To reverse the roles, try “@Codex explain the bug and have @Claude verify your explanation.”
+- For independent opinions, try “Propose a fix. @Codex suggest a separate approach.”
 
-| Policy | What happens |
-| --- | --- |
-| Delegate | A worker investigates a focused assignment. Enable isolated copies for an implementation assignment. The lead remains responsible. |
-| Request review | A fresh reviewer assesses the saved revision after the lead's writers settle. The lead verifies the report. |
-| Council | A fresh reviewer checks each revision. Concerns go back to the lead for verification and fixes. Insufficient evidence pauses the workflow. Agreement requires a current verdict and the lead's final verification. |
-| Collaborate | The lead's provider designs a change and the other provider looks for test cases in parallel. The lead synthesizes their reports. |
-| Swarm | Start with the two complementary assignments. The lead can add scoped tasks through the local tools, including same-provider workers. Depth above one allows narrower read-only subassignments. |
+Both participants start in their own threads. They can work independently or use **chat_wait** to receive the other participant’s finished reply. Look for **Waiting for Claude** or **Waiting for Codex**. The queue advances after both finish. **Stop** in the composer stops both active participants. The app rejects circular waits and only your messages can invite another provider. Each participant uses its own account, model, permissions and project access. Both can see the same files, so avoid overlapping edits. Use regular chat for two participants. FreeHand runs separately.
 
-**Try the review in both directions.** Choose **Council**, **Claude** as lead and **Codex** as worker. Ask for the zero-case fix above, name the affected source and test files and set a brief such as “Check negative, zero and upper bounds. Cite the line and a reproducible case.” Allow five or more launches and two reviews for one fix-and-recheck round. Repeat in a separate test folder with **Codex** leading and **Claude** reviewing. The offline equivalent is `cargo test --locked adapter_round_trips_with_detached_writers_and_servers`. It uses local fixtures and never sends an account prompt.
+**Preview prompt** shows the initial text prepared for each provider. Both receive your question. Only the first gets the attached files. Each provider keeps its own conversation and any enabled macro. Each mention includes up to four recent messages (6,600 bytes total) and up to three short excerpts of earlier user decisions or constraints, selected locally. When a thread resumes, initd uses its saved position to limit repeated context. A regular message without a mention stays with the selected provider.
 
-**Hand off lead** holds new launches. Wait for in-flight work, copy decisions and approvals, inspect the preview and explicitly transfer to the other provider. Recent chat is optional and stops at the last clear. The destination starts a fresh workflow thread. Ordinary conversations stay separate.
+In a mentioned turn, **chat_search** finds matching text and **chat_history** retrieves earlier messages in small pages. These tools read visible regular chat messages from this session since the last `/clear`. They exclude failed entries, FreeHand, raw tool logs, reasoning summaries and attachments. The preview shows the initial message. Later lookups and the other participant’s reply may add text. A participant can still see text quoted in a reply. Clearing a provider resets its own thread. The other provider may retain messages it has already received.
 
-**Limits and recovery.** Worker and turn limits count managed launches. The lead has its own slot. The dollar limit uses your per-turn reservation and available provider reports. It cannot cap actual charges, internal model calls or native agents. Stop revokes new launches. Saved changes remain. After interruption, examine the local journal details and files before choosing **Resume and authorize retries** or **Discard workflow**. A retry can repeat an accepted turn. A lost temporary copy cannot be recovered. The latest workflow per session is saved under `workflows/` in initd's local data folder, including briefs, selected history, reports and receipts. See [provider requirements and boundaries](../provider-compatibility.md#local-workflow-protocols).
+If a provider ran the other CLI, expand the exchange and choose **Ask Claude directly** or **Ask Codex directly**. This prepares a draft with the selected request and reply in place of recent messages. Review it before sending. Click the selected mention again to remove it. Each provider’s account usage and permissions apply.
 
 ## FreeHand
 
-Click **FreeHand** in the model menu or use the switches for the current models under **Settings → Providers → FreeHand**. The button reads **FreeHand on** when active. Hover over it for a brief explanation. The choice is saved on this computer for that provider and model across chats. **CLI default** has its own setting. New sends use the current setting. Running turns, queued prompts and saved schedules keep their original settings. Managed local workflows use their own tools and instructions.
+Click **FreeHand** in the model menu. The button reads **FreeHand on** when active. Hover over it for a brief explanation. The choice is saved on this computer for that provider and model across chats. **CLI default** has its own setting. New sends use the current setting. Running turns, queued prompts and saved schedules keep their original settings.
 
 This is an adaptation of [Microsoft FreeHand](https://github.com/microsoft/FreeHand) for the installed CLIs. It replaces the usual base instructions with a short description of the workspace and available tools. Claude uses Bash. Codex keeps native tools with search, external integrations and several optional features disabled. Existing permission choices still apply. A shell can modify files within those permissions. Review the instructions in **Preview prompt** and use trusted projects.
 
@@ -45,7 +37,7 @@ Choose a folder and a specific model in chat, then return to **Settings → Lear
 1. Select **Configure Sleep**. The selected model runs the analysis through its installed CLI. Choose Claude, Codex or both as the source. It starts with the same provider. Select at least four distinct completed turns. Choose **View** to inspect the full prompt and reply.
 2. Check the destination and usage warning, confirm sharing and select **Run Sleep now**. Choosing the other provider or both can send Claude conversations to Codex or Codex conversations to Claude. The same transfer applies to idle runs. **Stop Sleep** cancels remaining work. Calls already made can still incur charges.
 3. Open **Review changes**. Inspect the diff and **Evidence** before accepting or discarding each proposal. A learned rule belongs to this provider and model in this project. The shared skill has one approved copy for the whole project. **Review rollback** lets you step back through up to ten previous versions, including an empty starting version.
-4. On **Macro**, enable the macro for this session and check **Include approved model rules and the shared project skill**, then **Save**. Do this for each model that should receive them. **Preview prompt** shows your text, model rules and shared skill before the request. They apply in ordinary and FreeHand chats and once for a local workflow lead. Commands skip them. Queued and scheduled prompts keep their original snapshot. Approving a change never turns a macro on.
+4. On **Macro**, enable the macro for this session and check **Include approved model rules and the shared project skill**, then **Save**. Do this for each model that should receive them. **Preview prompt** shows your text, model rules and shared skill before the request. They apply in ordinary and FreeHand chats. Commands skip them. Queued and scheduled prompts keep their original snapshot. Approving a change never turns a macro on.
 
 **Check what applies.** Above the composer, hover over the macro summary to read the full text or click **Preview prompt**. Under **Applied**, select **Your macro**, **Learned rules** or **Shared skill** to inspect each included instruction. The complete prompt below shows the combined instructions followed by your draft. To check a previous turn, expand **Claude macro** or **Codex macro** beneath your sent message. This shows the instructions that went with that message even if you have since changed the rules. **Project rules** shows the current model rules and shared skill separately. Changes still awaiting review do not appear in the outgoing prompt.
 

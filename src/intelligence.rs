@@ -73,8 +73,15 @@ struct Source {
     parsed: Arc<Parsed>,
 }
 
+#[derive(Default, Clone)]
+pub(crate) struct FolderStats {
+    pub files: usize,
+    pub definitions: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Index {
+    pub folder_stats: Vec<FolderStats>,
     files: Vec<Source>,
     // Coordinates in files and Parsed::items. Only one reverse lookup per name.
     by_name: BTreeMap<Arc<str>, Vec<(usize, usize)>>,
@@ -157,6 +164,7 @@ impl Index {
             .collect();
         let mut index = Index {
             folders: folders.to_vec(),
+            folder_stats: vec![FolderStats::default(); folders.len()],
             ..Self::default()
         };
         let mut bytes = 0;
@@ -239,8 +247,13 @@ impl Index {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
+            let stats = &mut index.folder_stats[src.folder];
+            stats.files += 1;
             for (i, item) in src.parsed.items.iter().enumerate() {
-                index.definitions += usize::from(matches!(item.role, Role::Definition(_)));
+                if matches!(item.role, Role::Definition(_)) {
+                    stats.definitions += 1;
+                    index.definitions += 1;
+                }
                 index
                     .by_name
                     .entry(item.name.clone())

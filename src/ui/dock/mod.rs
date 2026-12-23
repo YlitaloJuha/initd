@@ -3,6 +3,7 @@
 mod annotation;
 mod browser;
 mod launcher;
+pub(super) mod preview;
 use super::*;
 use crate::browser_tools::Bridge;
 use browser::Browser;
@@ -53,7 +54,6 @@ enum Kind {
     Browser(Box<Browser>),
     Terminal(Box<terminal::Terminal>),
     Notes(String),
-    Chat(usize),
 }
 #[derive(Clone, Copy)]
 pub(super) enum Launch {
@@ -61,7 +61,6 @@ pub(super) enum Launch {
     Browser,
     Terminal,
     Notes,
-    Chat,
 }
 enum Action {
     Activate(usize),
@@ -81,8 +80,7 @@ impl Tool {
             Kind::Launcher(_) => (None, "New tab"),
             Kind::Browser(b) => (Some(Icon::Globe), b.title()),
             Kind::Terminal(_) => (Some(Icon::Terminal), "Terminal"),
-            Kind::Notes(_) => (Some(Icon::File), "Notes"),
-            Kind::Chat(_) => (Some(Icon::Chat), "Side chat"),
+            Kind::Notes(_) => (Some(Icon::Notes), "Notes"),
         }
     }
     fn browser(&mut self) -> Option<&mut Browser> {
@@ -132,11 +130,17 @@ impl Dock {
         self.open = true;
         self.pending = Some((what, String::new()));
     }
+    pub(super) fn preview_html(&mut self, text: &str) -> std::io::Result<()> {
+        let browser = Browser::preview(text)?;
+        self.open = true;
+        self.add(self.selected, None, Kind::Browser(Box::new(browser)));
+        Ok(())
+    }
     pub(super) fn open_url(&mut self, address: String) {
         self.open = true;
         self.pending = Some((Launch::Browser, address));
     }
-    pub(super) fn shortcuts(&mut self, ctx: &Context) {
+    pub(super) fn shortcuts(&mut self, ctx: &Context, dialog: &mut Dialog) {
         use egui::Modifiers as M;
         if ctx.input_mut(|i| i.consume_key(M::COMMAND | M::SHIFT, Key::B)) {
             self.toggle();
@@ -150,7 +154,7 @@ impl Dock {
         } else if self.open && (cfg!(target_os = "macos") || !terminal::focused(ctx)) {
             if ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::W)) {
                 let active = self.panes.get(self.selected).map_or(0, |p| p.active);
-                self.close(self.selected, active);
+                self.request_close(self.selected, active, dialog);
             } else if let Some(b) = self
                 .panes
                 .get_mut(self.selected)
@@ -208,6 +212,39 @@ impl Dock {
         }
         self.selected = pane;
     }
+    fn request_close(&mut self, pane: usize, tab: usize, dialog: &mut Dialog) {
+        if let Some(tool) = self.panes.get(pane).and_then(|p| p.tabs.get(tab))
+            && let Kind::Notes(text) = &tool.kind
+            && !text.is_empty()
+        {
+            *dialog = Dialog::DiscardNote(tool.id);
+            return;
+        }
+        self.close(pane, tab);
+    }
+
+    pub(super) fn note(&self, id: u64) -> Option<&str> {
+        self.panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .find_map(|tool| match &tool.kind {
+                Kind::Notes(text) if tool.id == id => Some(text.as_str()),
+                _ => None,
+            })
+    }
+
+    // A close mark can target an inactive tab in either pane.
+    pub(super) fn discard_note(&mut self, id: u64) {
+        if let Some((pane, tab)) = self.panes.iter().enumerate().find_map(|(pane, p)| {
+            p.tabs
+                .iter()
+                .position(|t| t.id == id && matches!(t.kind, Kind::Notes(_)))
+                .map(|tab| (pane, tab))
+        }) {
+            self.close(pane, tab);
+        }
+    }
+
     fn close(&mut self, pane: usize, tab: usize) {
         let Some(p) = self.panes.get_mut(pane) else {
             return;
@@ -251,18 +288,6 @@ impl Dock {
                 Kind::Terminal(Box::new(terminal::Terminal::new(&cwd)))
             }
             Launch::Notes => Kind::Notes(String::new()),
-            Launch::Chat => {
-                if app.desk.session().folders.is_empty() {
-                    app.notice = "Choose a working folder before opening a side chat.".into();
-                    return;
-                }
-                let index = app.desk.active;
-                app.desk.new_session(true);
-                let child = app.desk.active;
-                app.desk.active = index;
-                app.changed(ctx);
-                Kind::Chat(child)
-            }
         };
         let pos = replace.then(|| self.panes[pane].active);
         self.add(pane, pos, kind);
@@ -277,9 +302,9 @@ impl Dock {
             }
             Action::Close => {
                 let active = self.panes.get(n).map_or(0, |p| p.active);
-                self.close(n, active);
+                self.request_close(n, active, &mut app.dialog);
             }
-            Action::CloseTab(i) => self.close(n, i),
+            Action::CloseTab(i) => self.request_close(n, i, &mut app.dialog),
             Action::Add => self.create(app, ctx, n, Launch::New, String::new(), false),
             Action::Replace(what, v) => self.create(app, ctx, n, what, v, true),
             Action::Hide => self.toggle(),
@@ -379,10 +404,6 @@ impl Dock {
                     launcher::notes(ui, id, text, app);
                     None
                 }
-                Kind::Chat(index) => {
-                    launcher::chat(ui, id, *index, app);
-                    None
-                }
             };
             if let Some(a) = action {
                 op = Some((n, a));
@@ -424,19 +445,21 @@ impl Pane {
         chrome::strip(ui, |ui| {
             let room = available - if n == 0 { 81. } else { 55. };
             let count = self.tabs.len() as f32;
-            let width = (room / count).clamp(100., 196.);
+            let width = ((room - 2. * (count - 1.)) / count).clamp(100., 196.);
             egui::ScrollArea::horizontal()
                 .id_salt(("tabs", n))
                 .auto_shrink([false, true])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .max_width(room)
                 .show(ui, |ui| {
+                    // Reserve the entire strip before centering the scrollable
+                    // row. The default 24pt row drops tabs below the divider.
+                    ui.spacing_mut().interact_size.y = 32.;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.;
                         for (i, t) in self.tabs.iter().enumerate() {
                             let (icon, name) = t.title();
                             let selected = i == self.active;
-                            let lead = if icon.is_some() { 61. } else { 43. };
                             let hint = if selected {
                                 format!("Close tab · {}", shortcut("W"))
                             } else {
@@ -447,7 +470,7 @@ impl Pane {
                                 ui,
                                 id,
                                 icon,
-                                &chrome::short(name, ((width - lead) / 7.5) as usize),
+                                name,
                                 selected,
                                 width,
                                 Some(hint.as_str()),
@@ -456,6 +479,7 @@ impl Pane {
                             if resp.clicked() {
                                 action = Some(Action::Activate(i));
                             }
+                            let bounds = x.as_ref().map_or(resp.rect, |x| resp.rect.union(x.rect));
                             if let Some(x) = x {
                                 let x = x.panel_hint("W", selected && close_key);
                                 if x.clicked() || resp.middle_clicked() {
@@ -464,9 +488,10 @@ impl Pane {
                             }
                             if selected {
                                 let key = ui.id().with("last-active");
-                                if ui.data(|d| d.get_temp::<u64>(key)) != Some(t.id) {
-                                    resp.scroll_to_me(None);
-                                    ui.data_mut(|d| d.insert_temp(key, t.id));
+                                let view = (t.id, room, width);
+                                if ui.data(|d| d.get_temp(key)) != Some(view) {
+                                    ui.scroll_to_rect(bounds, None);
+                                    ui.data_mut(|d| d.insert_temp(key, view));
                                 }
                             }
                         }
@@ -588,5 +613,53 @@ impl App {
         dock.main_width = ctx.available_rect().width();
         self.dock = dock;
         self.switch_side_panel(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_tabs_align_with_actions_and_clear_the_separator() {
+        let ctx = Context::default();
+        configure(&ctx);
+        for count in [1, 3] {
+            let pane = Pane {
+                tabs: (0..count)
+                    .map(|id| Tool {
+                        id,
+                        kind: Kind::Notes(String::new()),
+                    })
+                    .collect(),
+                active: 0,
+            };
+            for width in [330., 720.] {
+                let mut top = 0.;
+                let out = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        top = ui.cursor().top();
+                        pane.header(ui, false, 0, true);
+                        assert!((ui.cursor().top() - top - 32.).abs() < 1.);
+                    });
+                });
+                let tab = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "Notes" => {
+                            Some(t.pos.y + t.galley.size().y * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .expect("active tab label");
+                assert!(
+                    (tab - top - 16.).abs() < 1.,
+                    "Tab centered at {tab} with top {top}"
+                );
+            }
+        }
     }
 }

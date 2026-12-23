@@ -3,12 +3,11 @@ use super::*;
 const GITHUB: &str = "https://github.com/YlitaloJuha/initd";
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
-    ui.add_space(6.);
     ui.horizontal(|ui| {
         mascot::welcome(ui, "about initd");
-        ui.add_space(8.);
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
                 ui.label(title("initd").size(24.));
                 ui.label(label(concat!("Version ", env!("CARGO_PKG_VERSION"))));
             });
@@ -17,11 +16,17 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
                 .on_hover_text("Repository access may be required");
         });
     });
-    app.initd_settings(ui, ctx);
+    ui.add_space(6.);
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        app.initd_settings(ui, ctx);
+    });
     #[cfg(target_os = "macos")]
     {
+        ui.add_space(4.);
         let key = egui::Id::new("web data removal status");
         let status = ui.ctx().data(|d| d.get_temp::<String>(key));
+        ui.horizontal(|ui| {
         if ui.add_enabled(status.as_deref() != Some("Clearing…"), egui::Button::new("Clear browser data…")).clicked()
             && rfd::MessageDialog::new()
                 .set_title("Clear initd browser data?")
@@ -38,10 +43,12 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
             }
         }
         if let Some(message) = status {
-            ui.label(message);
+            ui.add(egui::Label::new(&message).truncate()).on_hover_text(message);
         }
+        });
     }
-    ui.add_space(6.);
+    ui.spacing_mut().item_spacing.y = 4.;
+    ui.add_space(4.);
     ui.separator();
     ui.label(title("Licenses and notices"));
     ui.label(label(
@@ -51,9 +58,21 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
         ui.label(include_str!("../../LICENSE"));
     });
     notice_links(ui);
-    ui.collapsing("JetBrains Mono license", |ui| {
-        ui.add(egui::Label::new(label(include_str!("../../assets/fonts/OFL.txt"))).wrap());
-    });
+    for (name, text) in [
+        (
+            "JetBrains Mono license",
+            include_str!("../../assets/fonts/OFL.txt"),
+        ),
+        ("Inter license", include_str!("../../licenses/Inter.txt")),
+        (
+            "Lucide icon licenses",
+            include_str!("../../licenses/Lucide.txt"),
+        ),
+    ] {
+        ui.collapsing(name, |ui| {
+            ui.add(egui::Label::new(label(text)).wrap().selectable(true));
+        });
+    }
 }
 
 // Resolve the files shipped with this exact build, independent of the working directory.
@@ -144,24 +163,19 @@ impl App {
     }
 
     fn initd_settings(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width().min(280.), 26.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    if preferences::setting_switch(
-                        ui,
-                        &mut self.desk.news.app.daily,
-                        "Check for initd updates",
-                    )
-                    .changed()
-                    {
-                        self.changed(ctx);
-                    }
-                },
-            );
-            ui.add_space(8.);
+        if preferences::setting_switch(ui, &mut self.desk.news.app.daily, "Check for initd updates")
+            .changed()
+        {
+            self.changed(ctx);
+        }
+        ui.label(label(
+            "Automatic checks contact GitHub once a day while initd is open. Downloads are manual.",
+        ));
+        ui.add_space(4.);
+        // A result replaces the idle status in the same row. Keep the action and
+        // everything below it still during a check, even with a cached release.
+        let stacked = ui.available_width() < 450.;
+        ui.horizontal(|ui| {
             if ui
                 .add_enabled(
                     !self.checking_initd,
@@ -171,26 +185,46 @@ impl App {
             {
                 self.check_initd(ctx);
             }
+            if !stacked {
+                self.update_status(ui);
+            }
         });
-        ui.label(label(
-            "Automatic checks contact GitHub once a day while initd is open. Downloads are manual.",
-        ));
-        let state = &self.desk.news.app;
-        if self.checking_initd {
-            ui.label("Checking GitHub…");
-        } else if self.initd_check_failed {
-            ui.colored_label(colors().warn, "Couldn’t check GitHub. Try again later.");
-        } else if state.available().is_none() && state.latest.is_some() {
-            ui.label(format!(
-                "No newer version found at the last check. Installed version {}",
-                env!("CARGO_PKG_VERSION")
-            ));
+        if stacked {
+            ui.horizontal(|ui| self.update_status(ui));
         }
-        if let Some(v) = state.available() {
-            ui.hyperlink_to(
-                format!("initd {v} is available · View release"),
-                format!("{GITHUB}/releases/tag/v{v}"),
+    }
+
+    fn update_status(&self, ui: &mut Ui) {
+        ui.set_min_height(ui.spacing().interact_size.y.max(18.));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        let state = &self.desk.news.app;
+        let release = state.available();
+        if self.checking_initd {
+            ui.spinner();
+            ui.label(label(if release.is_some() {
+                "Checking…"
+            } else {
+                "Checking GitHub…"
+            }));
+        } else if self.initd_check_failed {
+            ui.colored_label(
+                colors().warn,
+                if release.is_some() {
+                    "Check failed"
+                } else {
+                    "Couldn’t check GitHub. Try again later."
+                },
             );
+        } else if release.is_none() && state.latest.is_some() {
+            ui.label(label("No newer version found at the last check."));
+        }
+        if let Some(v) = release {
+            let text = if self.checking_initd || self.initd_check_failed {
+                format!("View initd {v}")
+            } else {
+                format!("initd {v} is available · View release")
+            };
+            ui.hyperlink_to(text, format!("{GITHUB}/releases/tag/v{v}"));
         }
     }
 }

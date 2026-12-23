@@ -3,53 +3,89 @@
 use super::*;
 use egui::{Align, FontId, Layout, Sense, vec2};
 
+pub(super) const HEIGHT: f32 = 36.;
+
 pub(super) fn tab_name(s: &model::Session) -> String {
-    if s.custom_title || s.folders.is_empty() {
-        return s.name().to_owned();
+    tab_preview(s, &s.title)
+}
+
+pub(super) fn tab_preview(s: &model::Session, title: &str) -> String {
+    let custom = if title == s.title {
+        s.custom_title
+    } else {
+        !title.is_empty()
+    };
+    if custom || s.folders.is_empty() {
+        return if title.is_empty() {
+            "New session".into()
+        } else {
+            title.into()
+        };
     }
     let mut name = file_name(&s.folders[0]);
     if s.folders.len() > 1 {
         name.push_str(&format!(" +{}", s.folders.len() - 1));
     }
-    if !s.title.is_empty() {
-        name.push_str(&format!("  ·  {}", s.title));
+    if !title.is_empty() {
+        name.push_str(&format!("  ·  {title}"));
     }
     name
+}
+
+enum TabAction {
+    Edit,
+    Worktree,
+    Duplicate,
+    Close,
+}
+
+// The tab identifies the session. Repeating its title in the menu obscures
+// the source tab and pushes the action under the pointer as menus open.
+fn tab_menu(tab: &egui::Response, bounds: egui::Rect, has_folders: bool) -> Option<TabAction> {
+    egui::Popup::context_menu(tab)
+        .anchor(bounds)
+        .align(egui::emath::RectAlign::BOTTOM_START)
+        .gap(4.)
+        .frame(chrome::menu_frame(&tab.ctx))
+        .show(|ui| {
+            let duplicate = "New session with same folders";
+            let width = if has_folders {
+                let text = ui.painter().layout_no_wrap(
+                    duplicate.into(),
+                    FontId::proportional(14.),
+                    colors().fg,
+                );
+                (text.size().x + 40.).max(245.)
+            } else {
+                200.
+            };
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.;
+            let mut action = None;
+            for (icon, label, target) in [
+                (Icon::Pencil, "Rename and color…", TabAction::Edit),
+                (Icon::Branch, "Switch to worktree…", TabAction::Worktree),
+                (Icon::FolderPlus, duplicate, TabAction::Duplicate),
+                (Icon::Close, "Close tab", TabAction::Close),
+            ] {
+                match target {
+                    TabAction::Worktree | TabAction::Duplicate if !has_folders => continue,
+                    TabAction::Close => chrome::menu_separator(ui),
+                    _ => {}
+                }
+                if chrome::menu_row(ui, icon, label, None, false).clicked() {
+                    ui.close();
+                    action = Some(target);
+                }
+            }
+            action
+        })
+        .and_then(|response| response.inner)
 }
 
 impl App {
     pub(super) fn folders_locked(&self, index: usize) -> bool {
         self.desk.folders_locked(index) || self.session_jobs(index).next().is_some()
-    }
-
-    pub(super) fn finish_clone(&mut self, owner: usize, path: PathBuf, ctx: &Context) {
-        let active = self.desk.active;
-        if active == owner {
-            self.add_folders(vec![path], ctx);
-            return;
-        }
-        let fresh = self.folders_locked(owner);
-        let mut roots = if fresh {
-            vec![]
-        } else {
-            self.desk.sessions[owner].folders.clone()
-        };
-        roots.push(path);
-        match model::folders(&roots) {
-            Ok(valid) => {
-                if fresh {
-                    self.desk.active = owner;
-                    self.desk.new_session(false);
-                    self.desk.session_mut().folders = valid;
-                    self.desk.show_session(self.desk.active);
-                    self.desk.active = active;
-                } else {
-                    self.desk.sessions[owner].folders = valid;
-                }
-                self.changed(ctx);
-            }
-            Err(e) => self.notice = e.to_string(),
-        }
     }
 
     pub(super) fn close_tab(&mut self, ctx: &Context, i: usize) {
@@ -71,13 +107,12 @@ impl App {
     pub(super) fn session_tabs(&mut self, ctx: &Context) {
         let mut switch = None;
         let mut close = None;
-        let mut previous = false;
         let mut setup = false;
+        let mut same = None;
+        let mut isolate = None;
         let mut edit = None;
-        let mut templates = false;
-        let mut trees = false;
         egui::TopBottomPanel::top("session tabs")
-            .exact_height(36.)
+            .exact_height(HEIGHT)
             .frame(Frame::new())
             .show_separator_line(false)
             .show(ctx, |ui| {
@@ -93,17 +128,9 @@ impl App {
                     } else {
                         6.
                     });
-                    let overlap = self.concurrent_folders();
-                    let branch = self.current_branch().map(|name| {
-                        let short = chrome::short(name, 19);
-                        (name, if overlap { format!("⚠ {short}") } else { short })
-                    });
                     // Keep the new-tab button and a draggable gap available
                     // even when the session tabs overflow.
-                    let branch_width = branch
-                        .as_ref()
-                        .map_or(0., |(_, text)| 42. + 7.6 * text.chars().count() as f32);
-                    let space = ui.available_width() - 112. - branch_width;
+                    let space = ui.available_width() - 87.;
                     let width = ((space - 4.) / self.desk.open_tabs.len().max(1) as f32 - 2.)
                         .clamp(142., 218.);
                     ScrollArea::horizontal()
@@ -128,34 +155,25 @@ impl App {
                                     let dismiss = ui.interact(x, id.with("close"), Sense::click());
                                     if active {
                                         let key = ui.id().with("active session");
-                                        if ui.data(|d| d.get_temp::<usize>(key)) != Some(i) {
-                                            tab.scroll_to_me(None);
-                                            ui.data_mut(|d| d.insert_temp(key, i));
+                                        let view = (i, space, width);
+                                        if ui.data(|d| d.get_temp(key)) != Some(view) {
+                                            ui.scroll_to_rect(r, None);
+                                            ui.data_mut(|d| d.insert_temp(key, view));
                                         }
                                     }
                                     if ui.is_rect_visible(r) {
                                         let p = ui.painter_at(r);
                                         let color =
                                             if active { colors().fg } else { colors().muted };
-                                        if active
-                                            || tab.hovered()
-                                            || tab.has_focus()
-                                            || dismiss.hovered()
-                                        {
-                                            p.rect_filled(
-                                                r,
-                                                10.,
-                                                if active {
-                                                    colors().bar.gamma_multiply(0.82)
-                                                } else {
-                                                    colors().select.gamma_multiply(0.6)
-                                                },
-                                            );
+                                        if dismiss.hovered() && !active {
+                                            p.rect_filled(r, 6., colors().hover);
                                         } else {
-                                            p.vline(
-                                                r.right() - 1.,
-                                                (r.top() + 7.)..=(r.bottom() - 7.),
-                                                Stroke::new(1_f32, colors().border),
+                                            choice_background(
+                                                ui,
+                                                r,
+                                                &tab,
+                                                active,
+                                                Color32::TRANSPARENT,
                                             );
                                         }
                                         let icon = if s.folders.is_empty() {
@@ -173,12 +191,8 @@ impl App {
                                             icon.draw(
                                                 &p,
                                                 r.left_center() + vec2(17., 0.),
-                                                15.,
-                                                if active {
-                                                    colors().blue
-                                                } else {
-                                                    colors().muted
-                                                },
+                                                16.,
+                                                color,
                                             );
                                         }
                                         let mut label = target;
@@ -209,7 +223,7 @@ impl App {
                                             label,
                                             &name,
                                             FontId::new(
-                                                12.5,
+                                                13.,
                                                 if active {
                                                     bold()
                                                 } else {
@@ -218,7 +232,7 @@ impl App {
                                             ),
                                             color,
                                         );
-                                        chrome::close_mark(&p, &dismiss, color);
+                                        chrome::close_mark(&p, &dismiss, colors().muted);
                                     }
                                     tab.widget_info(|| {
                                         egui::WidgetInfo::selected(
@@ -237,12 +251,13 @@ impl App {
                                                 ui.label(folder.display().to_string());
                                             }
                                         });
-                                    tab.context_menu(|ui| {
-                                        if ui.button("Rename and color…").clicked() {
-                                            edit = Some(i);
-                                            ui.close();
-                                        }
-                                    });
+                                    match tab_menu(&tab, r, !s.folders.is_empty()) {
+                                        Some(TabAction::Edit) => edit = Some(i),
+                                        Some(TabAction::Worktree) => isolate = Some(i),
+                                        Some(TabAction::Duplicate) => same = Some(i),
+                                        Some(TabAction::Close) => close = Some(i),
+                                        None => {}
+                                    }
                                     if active && tab.double_clicked() {
                                         edit = Some(i);
                                     } else if tab.clicked() && !active {
@@ -270,62 +285,19 @@ impl App {
                     if plus.clicked() {
                         setup = true;
                     }
-                    let more = Icon::Down.button(ui, 23., false, "New session options");
-                    egui::Popup::menu(&more).show(|ui| {
-                        if ui
-                            .add_enabled(
-                                !self.desk.session().folders.is_empty(),
-                                Button::new("Start session with previous folders"),
-                            )
-                            .on_disabled_hover_text("This session has no folders")
-                            .clicked()
-                        {
-                            previous = true;
-                            ui.close();
-                        }
-                        if ui.button("Git worktrees…").clicked() {
-                            trees = true;
-                            ui.close();
-                        }
-                        if ui.button("Start session with label template…").clicked() {
-                            templates = true;
-                            ui.close();
-                        }
-                    });
-                    if let Some((name, text)) = branch {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(10.);
-                            if chrome::control(
-                                ui,
-                                Some(Icon::Branch),
-                                &text,
-                                colors().muted,
-                                false,
-                                FontId::monospace(11.5),
-                            )
-                            .on_hover_text(if overlap {
-                                format!("{name}\nConcurrent agents can overwrite shared files. Choose Git worktrees from New session options.\nCopy branch name")
-                            } else {
-                                format!("{name}\nCopy branch name")
-                            })
-                            .clicked()
-                            {
-                                ctx.copy_text(name.to_owned());
-                            }
-                        });
-                    }
                 });
             });
         if let Some(i) = edit {
             self.open_label_editor(i);
-        } else if trees {
-            self.open_trees();
-        } else if templates {
-            self.open_templates();
+        } else if let Some(i) = isolate {
+            if self.desk.active != i {
+                self.activate(ctx, i);
+            }
+            self.switch_to_worktree();
+        } else if let Some(i) = same {
+            self.setup_with_folders(i);
         } else if setup {
             self.open_session_setup();
-        } else if previous {
-            self.new_chat(ctx, true);
         } else if let Some(i) = close {
             self.close_tab(ctx, i);
         } else if let Some(i) = switch {

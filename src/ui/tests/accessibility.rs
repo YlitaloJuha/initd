@@ -182,7 +182,7 @@ fn keyboard_focus_and_unicode_paste_survive_dpi_and_zoom_changes() -> Result<()>
                 .iter()
                 .any(|(id, node)| *id == tree.focus && node.label() == Some("Message"))
         );
-        assert!((out.pixels_per_point - scale * f32::from(zoom) / 100.).abs() < 0.01);
+        assert!((out.pixels_per_point - scale * 1.1 * f32::from(zoom) / 100.).abs() < 0.01);
         assert_eq!(app.desk.session().draft.text, expected);
         assert!(app.jobs.is_empty());
     }
@@ -190,7 +190,7 @@ fn keyboard_focus_and_unicode_paste_survive_dpi_and_zoom_changes() -> Result<()>
 }
 
 #[test]
-fn white_button_text_keeps_contrast_on_saturated_custom_accents() -> Result<()> {
+fn action_text_keeps_contrast_on_saturated_custom_themes() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let mut custom = theme::theme_at(0, &[]);
     app.desk.appearance.theme = theme::PRESETS.len();
@@ -205,9 +205,16 @@ fn white_button_text_keeps_contrast_on_saturated_custom_accents() -> Result<()> 
             [0, 255, 255],
         ] {
             custom.accent = rgb;
-            theme::apply(&ctx, &app.desk.appearance, std::slice::from_ref(&custom));
-            let c = egui::Rgba::from(theme::colors().accent);
-            let contrast = 1.05 / (0.05 + 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b());
+            app.desk.themes = vec![custom.clone()];
+            theme::apply(&ctx, &app.desk.appearance, &app.desk.themes);
+            let _ = ctx.run(Default::default(), |ctx| theme::frame_glow(ctx, &app.desk));
+            let luminance = |color| {
+                let c = egui::Rgba::from(color);
+                0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+            };
+            let bg = luminance(colors().accent);
+            let fg = luminance(colors().on_accent);
+            let contrast = (bg.max(fg) + 0.05) / (bg.min(fg) + 0.05);
             assert!(contrast >= 4.5, "{rgb:?} contrast {contrast}");
         }
     }

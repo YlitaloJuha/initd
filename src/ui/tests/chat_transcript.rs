@@ -94,10 +94,13 @@ fn chapter_preview_and_jump_reach_unloaded_turns() -> Result<()> {
         0.2,
         vec![egui::Event::PointerMoved(at)],
     );
+    label_pos(&hover, "Turn 3 of 45");
     label_pos(&hover, "Prompt 2");
     label_pos(&hover, "Reply 2 with code.");
     assert!(app.stacks.at_bottom);
     click(&mut app, &ctx, size, at);
+    let middle = app.stacks.reading.unwrap();
+    assert!(middle > 6 && middle < 130, "intermediate row {middle}");
     let out = frame(
         &mut app,
         &ctx,
@@ -480,7 +483,6 @@ fn expanded_activity_stays_in_view_below_a_long_streaming_reply() -> Result<()> 
     app.jobs.insert(0, job);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "1 failed"));
     let step = label_pos(&out, "Ran the cart tests");
     let status = label_pos(&out, "1 failed");
     assert!(step.y > 0. && (0.0..140.).contains(&(status.y - step.y)));
@@ -802,6 +804,13 @@ fn saved_replies_show_their_provider_and_original_freehand_mode() -> Result<()> 
     render(&mut app, &ctx, [820, 900], 0.);
     let out = render(&mut app, &ctx, [820, 900], 0.3);
     let tag = label_pos(&out, "FreeHand mode");
+    // The composer now begins with the same provider marks as the feed.
+    let composer = label_pos(&out, "@Claude").y;
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Group chat"))
+    );
     assert_eq!(
         out.shapes
             .iter()
@@ -818,7 +827,9 @@ fn saved_replies_show_their_provider_and_original_freehand_mode() -> Result<()> 
             .iter()
             .filter_map(|s| match &s.shape {
                 egui::Shape::Mesh(m)
-                    if m.texture_id == texture.id() && m.calc_bounds().left() < 120. =>
+                    if m.texture_id == texture.id()
+                        && m.calc_bounds().left() < 120.
+                        && m.calc_bounds().bottom() < composer =>
                 {
                     Some(m.calc_bounds().center())
                 }
@@ -830,5 +841,372 @@ fn saved_replies_show_their_provider_and_original_freehand_mode() -> Result<()> 
             assert!((marks[0].y - tag.y).abs() < 3.);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn command_categories_keep_the_tabs_in_place() -> Result<()> {
+    for size in [[790, 570], [1360, 900]] {
+        let (_dir, mut app, ctx) = app()?;
+        app.dialog = Dialog::Help;
+        render(&mut app, &ctx, size, 0.);
+        let mut out = render(&mut app, &ctx, size, 0.1);
+        label_pos(&out, "/permissions");
+        let anchor = label_pos(&out, "Tools");
+        for (tab, cmd) in [("Sessions", "/same"), ("Tools", "/usage-limits")] {
+            out = click(&mut app, &ctx, size, label_pos(&out, tab));
+            label_pos(&out, cmd);
+            let after = label_pos(&out, "Tools");
+            assert!(
+                anchor.distance(after) < 1.,
+                "{size:?} {tab} moved Tools from {anchor:?} to {after:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn viewer_annotates_a_new_copy_and_keeps_tools_in_place() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let original = image::RgbaImage::from_pixel(240, 140, image::Rgba([255; 4]));
+    let path = media::store(&app.store.media, original.clone())?;
+    app.preview(&ctx, path.clone(), None);
+    app.paint.loaded(
+        &ctx,
+        path.clone(),
+        true,
+        Ok(original.clone()),
+        &mut app.notice,
+    );
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Annotate"));
+    let undo = label_pos(&out, "Undo");
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Erase"));
+    let after = label_pos(&out, "Undo");
+    assert!(
+        undo.distance(after) < 1.,
+        "Undo moved from {undo:?} to {after:?}"
+    );
+    click(&mut app, &ctx, size, label_pos(&out, "Marker"));
+    let mark = egui::pos2(395., 300.);
+    let out = click(&mut app, &ctx, size, mark);
+    click(&mut app, &ctx, size, label_pos(&out, "Apply"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.paint.busy() {
+        app.messages(&ctx);
+        ensure!(Instant::now() < deadline, "Image save stalled");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(media::load(&path)?, original);
+    assert_eq!(app.desk.session().draft.images.len(), 1);
+    assert_ne!(app.desk.session().draft.images[0], path);
+    Ok(())
+}
+
+#[test]
+fn a_caret_in_chat_does_not_offer_or_insert_a_quote() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    example(&mut app, dir.path());
+    let size = [1130, 890];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    for line in ["Every order pays", "Shipping is now free"] {
+        let pos = text_rect(&out, line).0.center();
+        let pressed = click(&mut app, &ctx, size, pos);
+        let t = ctx.input(|i| i.time);
+        let settled = render(&mut app, &ctx, size, t + 0.12);
+        let keyed = frame(
+            &mut app,
+            &ctx,
+            size,
+            t + 0.2,
+            vec![egui::Event::Key {
+                key: Key::R,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    shift: true,
+                    ..command()
+                },
+            }],
+        );
+        for frame in [pressed, settled, keyed] {
+            assert!(!copied(&frame));
+            assert!(
+                !frame.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Quote")
+                )
+            );
+        }
+        assert!(app.desk.session().draft.text.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn live_steps_hold_the_reply_in_place_and_animate_unless_disabled() -> Result<()> {
+    use crate::provider::{Signal, StepUpdate};
+    for reduce in [true, false] {
+        let (dir, mut app, ctx) = app()?;
+        app.desk.appearance.reduce_motion = reduce;
+        let size = [1130, 890];
+        let p = Provider::Claude;
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().to_owned()];
+        s.order.route = Route::Single(p);
+        s.history.push(prompt("Test", p));
+        let mut baseline = None;
+        for count in [0, 1, 6, 9, 80] {
+            let s = app.desk.session_mut();
+            let mut steps = vec![(p, Signal::Delta("Progress here".into()))];
+            for i in 1..=count {
+                steps.push((
+                    p,
+                    Signal::Step(StepUpdate {
+                        id: i.to_string(),
+                        doing: format!("Working on {i}"),
+                        done: format!("Finished {i}"),
+                        detail: format!("Details for {i}"),
+                        ..Default::default()
+                    }),
+                ));
+            }
+            app.jobs.insert(
+                0,
+                Job::replay(s.order.route, steps, Duration::from_secs(8), s, &ctx),
+            );
+            let t = ctx.input(|i| i.time);
+            render(&mut app, &ctx, size, t + 0.1);
+            let early = render(&mut app, &ctx, size, t + 0.14);
+            let out = render(&mut app, &ctx, size, t + 0.4);
+            let pos = label_pos(&out, "Progress here");
+            assert!(pos.distance(*baseline.get_or_insert(pos)) < 1.);
+            if count > 0 {
+                let title = format!("Working on {count}");
+                let after = label_pos(&out, &title);
+                let before = label_pos(&early, &title);
+                if reduce {
+                    assert!(before.distance(after) < 0.5);
+                } else {
+                    assert!(before.y > after.y + 1., "{before:?} {after:?}");
+                }
+                if count == 80 {
+                    let open = click(&mut app, &ctx, size, after);
+                    label_pos(&open, &title);
+                    label_pos(&open, "Details for 80");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn html_messages_offer_both_preview_targets() -> Result<()> {
+    for body in [
+        "```html\n<h1>Test</h1>\n```",
+        "[Page](page.html) and `page.html`",
+    ] {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?;
+        std::fs::write(root.join("page.html"), "<h1>Test</h1>")?;
+        let s = app.desk.session_mut();
+        s.folders = vec![root];
+        s.history.push(Entry::output("Claude", body));
+        let size = [1130, 890];
+        render(&mut app, &ctx, size, 0.);
+        let out = render(&mut app, &ctx, size, 0.1);
+        assert!(app.html.is_none() && !app.dock.open);
+        let out = click(&mut app, &ctx, size, label_pos(&out, "Preview here"));
+        assert!(app.html.is_some() && !app.dock.open);
+        assert!(
+            !out.shapes.iter().any(
+                |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Preview here")
+            )
+        );
+        let out = click(&mut app, &ctx, size, label_pos(&out, "Close preview"));
+        assert!(app.html.is_none());
+        click(&mut app, &ctx, size, label_pos(&out, "Show as web page"));
+        assert!(app.dock.browser_selected(), "{}", app.notice);
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn html_file_urls_are_limited_to_session_files() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?;
+    let project = root.join("project");
+    std::fs::create_dir(&project)?;
+    app.desk.session_mut().folders = vec![project.clone()];
+    let size = [1130, 890];
+    for folder in [&root, &project] {
+        let path = folder.join("A page.html");
+        std::fs::write(&path, "<p>Example</p>")?;
+        let url = url::Url::from_file_path(path).unwrap();
+        let body = format!(
+            "Paste this address in your browser.
+
+`{url}`"
+        );
+        app.desk.session_mut().history = vec![Entry::output("Claude", &body)];
+        let time = ctx.input(|i| i.time);
+        render(&mut app, &ctx, size, time + 0.1);
+        let out = render(&mut app, &ctx, size, time + 0.2);
+        click(&mut app, &ctx, size, label_pos(&out, "Preview here"));
+        assert_eq!(app.html.is_some(), folder == &project, "{}", app.notice);
+        assert!(!app.dock.open);
+        app.notice.clear();
+    }
+    app.new_chat(&ctx, false);
+    assert!(app.html.is_none());
+    Ok(())
+}
+
+#[test]
+fn only_actual_index_calls_earn_the_database_summary() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    let mut entry = Entry::output("Claude", "Check cart.rs");
+    entry.locations.push(crate::locations::Location {
+        path: "cart.rs".into(),
+        line: 2,
+        column: 1,
+    });
+    entry.work = Some(model::Work {
+        steps: vec![(false, "Read cart.rs".into())],
+        ..Default::default()
+    });
+    app.desk.session_mut().history.push(entry);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    label_pos(&out, "File links   ·   1 location in 1 file");
+    assert!(
+        !out.shapes.iter().any(
+            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("1 lookup"))
+        )
+    );
+    app.desk.session_mut().history[0]
+        .work
+        .as_mut()
+        .unwrap()
+        .steps
+        .push((false, "Used initd_code · explore_code".into()));
+    let out = render(&mut app, &ctx, size, 0.4);
+    label_pos(&out, "Code index   ·   1 lookup");
+    Ok(())
+}
+
+#[test]
+fn flick_recolors_the_cached_tail_when_the_theme_changes() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    for scheme in [crate::store::Scheme::Dark, crate::store::Scheme::Light] {
+        app.desk.appearance.scheme = scheme;
+        for theme in [0, 1, 3] {
+            app.desk.appearance.theme = theme;
+            let out = render(&mut app, &ctx, [1100, 720], 0.1);
+            let (_, delta) = out
+                .textures_delta
+                .set
+                .iter()
+                .find(|(_, d)| d.image.size() == [480, 240])
+                .expect("recolored wave sheet");
+            let ImageData::Color(sheet) = &delta.image;
+            assert!(sheet.pixels.contains(&colors().detail));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn consultation_disclosures_are_local_to_each_reply_in_both_schemes() -> Result<()> {
+    for (scheme, from) in [
+        (crate::store::Scheme::Dark, Provider::Codex),
+        (crate::store::Scheme::Light, Provider::Claude),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        app.sidebar = false;
+        app.desk.appearance.scheme = scheme;
+        let to = crate::model::other(from);
+        let size = [910, 720];
+        let body = format!("I asked {} to check the threshold.", to.name());
+        app.desk
+            .session_mut()
+            .history
+            .push(Entry::output(from.name(), &body));
+        let out = render(&mut app, &ctx, size, 0.);
+        let has = |out: &egui::FullOutput, part: &str| {
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(part)))
+        };
+        assert!(!has(&out, "View transcript"));
+        let entry = &mut app.desk.session_mut().history[0];
+        entry.exchanges.push(model::Exchange {
+            from,
+            to,
+            request: "Check discounted totals".into(),
+            reply: "Only the subtotal counts.".into(),
+        });
+        entry.exchanges.push(model::Exchange {
+            from,
+            to,
+            request: "Test the boundary".into(),
+            reply: "Exactly fifty qualifies.".into(),
+        });
+        *entry = serde_json::from_str(&serde_json::to_string(entry)?)?;
+        let out = render(&mut app, &ctx, size, 0.3);
+        assert!(!has(&out, "Exactly fifty"));
+        let open = click(&mut app, &ctx, size, label_pos(&out, "View transcript"));
+        assert!(has(&open, "Exactly fifty") && !has(&open, "Only the subtotal"));
+        label_pos(&open, "Request");
+        label_pos(&open, "Reply");
+        let closed = click(&mut app, &ctx, size, label_pos(&open, "Hide transcript"));
+        assert!(!has(&closed, "Exactly fifty"));
+        assert_eq!(app.desk.session().history[0].body, body);
+    }
+    Ok(())
+}
+
+#[test]
+fn cli_exchange_opens_the_saved_command_and_model_output() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.sidebar = false;
+    let size = [840, 700];
+    let mut entry = Entry::output("Codex", "I checked with Claude.");
+    entry.work = Some(model::Work {
+        steps: vec![(false, "Ran claude -p …".into())],
+        details: vec![model::StepDetail {
+            input: "claude -p 'Check the threshold'".into(),
+            output: r#"{"type":"result","is_error":false,"result":"Confirmed the boundary."}"#
+                .into(),
+            secs: Some(2),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    app.desk.session_mut().history.push(entry);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "View output"));
+    for key in [
+        "Check the threshold",
+        "Confirmed the boundary.",
+        "Original CLI output",
+    ] {
+        label_pos(&out, key);
+    }
+    click(&mut app, &ctx, size, label_pos(&out, "Ask Claude directly"));
+    let draft = &app.desk.session().draft;
+    assert_eq!(draft.text, "@Claude ");
+    let (to, context) = draft.group.as_ref().unwrap();
+    assert_eq!(*to, Provider::Claude);
+    assert!(context.contains("Check the threshold") && context.contains("Confirmed the boundary."));
     Ok(())
 }

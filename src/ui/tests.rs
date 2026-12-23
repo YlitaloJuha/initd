@@ -8,6 +8,7 @@ mod chat_stacks;
 mod chat_transcript;
 mod code;
 mod commits;
+mod layout;
 mod live_chat;
 mod onboarding;
 mod preferences;
@@ -80,6 +81,7 @@ fn frame_at_scale(
 #[test]
 fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
+    app.desk.appearance.scheme = crate::store::Scheme::Light;
     let size = [790, 570];
     let shown = |out: &egui::FullOutput| {
         out.shapes
@@ -98,6 +100,14 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
     );
     assert!(!shown(&idle));
     let held = frame_at_scale(&mut app, &ctx, size, 0.2, vec![], 1., command());
+    for caption in ["Hold", "for shortcuts"] {
+        assert!(
+            held.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == caption && t.pos.x >= 16. && t.fallback_color == colors().fg))
+        );
+    }
     for key in ["N", "K", "O", "1", "2", "3", "U", "L", "B"] {
         label_pos(&held, key);
     }
@@ -139,6 +149,29 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
 }
 // Exercise the real popup widgets and hit regions in an in-memory egui
 // context. No window, OS input or provider process is involved.
+fn settings_close_pos(out: &egui::FullOutput) -> egui::Pos2 {
+    button_pos(out, "Close settings")
+}
+fn button_pos(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
+    let bounds = out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some(name)
+        })
+        .unwrap_or_else(|| panic!("missing accessible button {name}"))
+        .1
+        .bounds()
+        .unwrap();
+    egui::pos2(
+        (bounds.x0 + bounds.x1) as f32 * 0.5,
+        (bounds.y0 + bounds.y1) as f32 * 0.5,
+    )
+}
 fn label_pos(out: &egui::FullOutput, caption: &str) -> egui::Pos2 {
     label_below(out, caption, 0.)
 }
@@ -151,7 +184,8 @@ fn label_below(out: &egui::FullOutput, caption: &str, top: f32) -> egui::Pos2 {
                 && t.galley.text() == caption
                 && t.pos.y >= top
             {
-                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                // Right-aligned labels have a negative local x offset.
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
                 assert!(s.clip_rect.contains(rect.center()), "{caption} is clipped");
                 Some(rect.center())
             } else {
@@ -209,11 +243,12 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     let project = dir.path().join("demo");
     std::fs::create_dir(&project)?;
     app.desk.session_mut().folders = vec![project.clone()];
+    ctx.enable_accesskit();
     let size = [790, 570];
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.12);
     let menu = click(&mut app, &ctx, size, label_pos(&out, "Claude"));
-    let out = click(&mut app, &ctx, size, label_pos(&menu, "Codex"));
+    let out = click(&mut app, &ctx, size, button_pos(&menu, "Codex models"));
     assert_eq!(
         app.desk.session().order.route,
         Route::Single(Provider::Codex)
@@ -226,7 +261,7 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
             .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Queue")))
     );
     let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
-    let out = click(&mut app, &ctx, size, label_pos(&menu, "Claude"));
+    let out = click(&mut app, &ctx, size, button_pos(&menu, "Claude models"));
     assert_eq!(
         app.desk.session().order.route,
         Route::Single(Provider::Claude)
@@ -269,8 +304,9 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     Ok(())
 }
 #[test]
-fn the_model_picker_keeps_the_draft_available_for_local_delegation() -> Result<()> {
+fn the_model_picker_and_attachment_menu_preserve_the_draft() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
     let size = [1060, 730];
     let request = "Ask Codex to check shipping tests.";
     let s = app.desk.session_mut();
@@ -280,7 +316,7 @@ fn the_model_picker_keeps_the_draft_available_for_local_delegation() -> Result<(
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
-    let menu = click(&mut app, &ctx, size, label_pos(&menu, "Claude"));
+    let menu = click(&mut app, &ctx, size, button_pos(&menu, "Claude models"));
     let out = click(&mut app, &ctx, size, label_pos(&menu, "Done"));
     assert_eq!(
         app.desk.session().order.route,
@@ -298,15 +334,79 @@ fn the_model_picker_keeps_the_draft_available_for_local_delegation() -> Result<(
         .expect("draft text");
     let paperclip = egui::pos2(left + 15., row.y);
     let menu = click(&mut app, &ctx, size, paperclip);
-    let board = click(&mut app, &ctx, size, label_pos(&menu, "Local workflow…"));
-    label_pos(&board, "Lead");
-    label_pos(&board, "Managed worker");
-    let board = click(&mut app, &ctx, size, label_pos(&board, "Delegate"));
-    label_pos(&board, "Worker brief");
-    assert!(app.workflows[&0].open);
-    assert!(app.workflows[&0].controller.is_none());
+    label_pos(&menu, "Commands");
     assert_eq!(app.desk.session().draft.text, request);
     assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn model_picker_keeps_filter_mode_and_action_targets_separate() -> Result<()> {
+    for scheme in [crate::store::Scheme::Dark, crate::store::Scheme::Light] {
+        for size in [[520, 460], [790, 570], [1060, 730]] {
+            let (_dir, mut app, ctx) = app()?;
+            ctx.enable_accesskit();
+            app.sidebar = false;
+            app.desk.appearance.scheme = scheme;
+            app.setup.info[0].models = ["Opus", "Sonnet"]
+                .map(|name| model::Model {
+                    id: name.to_lowercase(),
+                    name: name.into(),
+                    efforts: vec!["high".into()],
+                    fast: Some("fast".into()),
+                    ..Default::default()
+                })
+                .into();
+            let s = app.desk.session_mut();
+            s.order.profiles[0].model = "opus".into();
+            s.draft.text = "Stay in the draft".into();
+            let id = egui::Id::new("composer models");
+            egui::Popup::open_id(&ctx, id);
+            render(&mut app, &ctx, size, 0.);
+            let menu = render(&mut app, &ctx, size, 0.1);
+            let area = || ctx.memory(|m| m.area_rect(id)).unwrap();
+            let bounds = area();
+            assert!(ctx.content_rect().expand(1.).contains_rect(bounds));
+            let done = button_pos(&menu, "Done");
+            let fast = button_pos(&menu, "Fast");
+            let edit = button_pos(&menu, "Macro");
+            let separate = button_pos(&menu, "FreeHand");
+            for at in [done, fast, edit, separate] {
+                assert!(bounds.contains(at), "{at:?} outside {bounds:?}");
+            }
+            assert!(edit.x < fast.x && fast.x < done.x);
+            assert!((label_pos(&menu, "CLI default").y - label_pos(&menu, "Default").y).abs() < 1.);
+            let mark = button_pos(&menu, "Favorite · Sonnet");
+            let menu = click(&mut app, &ctx, size, mark);
+            assert!(app.desk.favorite_models[0].contains("sonnet"));
+            assert_eq!(app.desk.session().order.profiles[0].model, "opus");
+            let menu = click(&mut app, &ctx, size, button_pos(&menu, "Favorite models"));
+            let only_favorite = button_pos(&menu, "Sonnet");
+            assert!(only_favorite.y < mark.y);
+            let menu = click(&mut app, &ctx, size, button_pos(&menu, "Favorite models"));
+            let search = label_pos(&menu, "Search models…");
+            click(&mut app, &ctx, size, search);
+            let now = ctx.input(|i| i.time);
+            let menu = frame(
+                &mut app,
+                &ctx,
+                size,
+                now + 0.1,
+                vec![egui::Event::Text("SON".into())],
+            );
+            assert!(only_favorite.distance(button_pos(&menu, "Sonnet")) < 1.);
+            let menu = click(&mut app, &ctx, size, separate);
+            assert!(app.desk.freehand_models[0].contains("opus"));
+            assert!(button_pos(&menu, "Macro").distance(edit) < 1.);
+            let menu = click(&mut app, &ctx, size, fast);
+            assert!(app.desk.session().order.profiles[0].fast);
+            assert!(button_pos(&menu, "Done").distance(done) < 1.);
+            assert!(bounds.min.distance(area().min) < 1.);
+            click(&mut app, &ctx, size, done);
+            assert!(!egui::Popup::is_id_open(&ctx, id));
+            assert_eq!(app.desk.session().draft.text, "Stay in the draft");
+        }
+    }
     Ok(())
 }
 
@@ -374,6 +474,8 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     label_pos(&out, "200 / 1K tokens");
     let menu = click(&mut app, &ctx, size, label_below(&out, "Claude", 360.));
     let target = label_pos(&menu, "FreeHand");
+    let explanation = label_pos(&menu, "Separate conversation");
+    assert!((explanation.y - target.y).abs() < 2. && explanation.x > target.x);
     let hint = |out: &egui::FullOutput| {
         out.shapes.iter().any(
             |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == chat::FREEHAND_HINT),
@@ -394,6 +496,8 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     assert!(app.desk.freehand_models[0].contains(""));
     assert!(app.desk.freehand_models[1].is_empty());
     label_pos(&menu, "300 / 1K tokens");
+    label_pos(&menu, "70% left");
+    label_pos(&menu, "Separate conversation");
     let menu = click(&mut app, &ctx, size, label_pos(&menu, "Sonnet"));
     assert!(!app.desk.chat_order(app.desk.session()).freehand());
     let menu = click(&mut app, &ctx, size, label_pos(&menu, "CLI default"));
@@ -402,20 +506,27 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     assert!(app.desk.freehand_models[0].is_empty());
     let out = click(&mut app, &ctx, size, label_pos(&menu, "Done"));
     label_pos(&out, "200 / 1K tokens");
+    label_pos(&out, "80% left");
+    app.expand_settings = false;
+    let now = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, size, now + 0.1);
+    let left = label_pos(&out, "80% left");
+    let model = label_below(&out, "Claude", 360.);
+    assert!(left.x < model.x && (left.y - model.y).abs() < 3.);
     Ok(())
 }
 
 #[test]
 fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
-    assert_eq!(colors().canvas, Color32::from_rgb(11, 12, 14));
+    assert_eq!(colors().canvas, Color32::from_gray(10));
     assert_eq!(
         language_tile("rs"),
         Some(("Rs", colors().icon_amber, "Rust"))
     );
     assert_eq!(
         language_tile("mts"),
-        Some(("TS", colors().icon_blue, "TypeScript"))
+        Some(("TS", colors().icon_primary, "TypeScript"))
     );
     for (n, size) in [[790, 570], [1100, 720], [1640, 910]]
         .into_iter()
@@ -669,10 +780,19 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     };
     assert_eq!(updates(&out), 1);
     click(&mut app, &ctx, size, label_pos(&out, "Update to 0.178.0…"));
-    assert!(app.dialog == Dialog::Update(Provider::Codex));
+    assert!(app.dialog == Dialog::Setup && app.setup.confirm_update == Some(Provider::Codex));
+    let out = render(&mut app, &ctx, size, 0.5);
+    label_pos(&out, "Run updater");
     app.setup.info[1].version = "codex-cli 0.178.0".into();
-    label_pos(&render(&mut app, &ctx, size, 0.6), "Back to providers");
-    app.dialog = Dialog::Setup;
+    let invalid = render(&mut app, &ctx, size, 0.6);
+    label_pos(&invalid, "Cancel");
+    assert!(
+        !invalid
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Run updater"))
+    );
+    app.setup.confirm_update = None;
     app.setup.info[1].version = "codex-cli 0.177.4".into();
     app.setup.versions[1] = VersionCheck::Checking;
     let pending = render(&mut app, &ctx, size, 0.7);
@@ -700,6 +820,44 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
 }
 
 #[test]
+fn idle_agents_focus_the_existing_draft_and_make_room_for_recent_work() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    app.tab = Tab::Agents;
+    app.sidebar = true;
+    app.desk.session_mut().draft.text = "Keep this draft".into();
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let status = label_pos(&out, "No agents running");
+    let chat = label_pos(&out, "Go to chat");
+    assert!(status.x < 300. && status.y < chat.y);
+    click(&mut app, &ctx, size, chat);
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new(("prompt", app.desk.active)))));
+    assert_eq!(app.desk.session().draft.text, "Keep this draft");
+    assert!(app.jobs.is_empty() && app.desk.session().queue.is_empty());
+    app.desk
+        .session_mut()
+        .subsessions
+        .push_back(model::Subsession {
+            provider: Provider::Codex,
+            id: "test-task".into(),
+            description: "Review cart totals".into(),
+            status: "completed".into(),
+        });
+    let out = render(&mut app, &ctx, size, 0.7);
+    let recent = label_pos(&out, "Recent in this session");
+    assert!(label_pos(&out, "No agents running").y < recent.y);
+    assert!(recent.y < label_pos(&out, "Review cart totals").y);
+    label_pos(&out, "Codex · completed");
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Go to chat"))
+    );
+    Ok(())
+}
+
+#[test]
 fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
@@ -709,10 +867,11 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Rect(r)
-                if r.rect.right() < 40. && r.fill == Color32::from_rgb(67, 134, 255) =>
+            egui::Shape::Mesh(mesh)
+                if mesh.calc_bounds().right() < 40.
+                    && mesh.vertices.iter().any(|v| v.color == colors().detail) =>
             {
-                Some(r.rect.center())
+                Some(mesh.calc_bounds().center())
             }
             _ => None,
         })
@@ -732,8 +891,8 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
             },
         );
         out.shapes.iter().any(|s| {
-            matches!(&s.shape, egui::Shape::Rect(r)
-            if r.rect.width() == 4. && r.fill == Color32::from_rgb(132, 208, 255))
+            matches!(&s.shape, egui::Shape::Mesh(m)
+            if m.vertices.iter().any(|v|v.pos.y>=14. && v.color==Color32::from_gray(220)))
         })
     };
     assert!(cursor(0.1));
@@ -746,13 +905,12 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
 #[test]
 fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
     let size = [790, 570];
     for (n, (dialog, heading, content)) in [
         (Dialog::Help, "Commands", "/permissions"),
         (Dialog::Setup, "Settings", "Check again"),
         (Dialog::Schedule, "Automations", "Schedule draft"),
-        (Dialog::Updates, "Provider updates", "Check now"),
-        (Dialog::GitHub, "Clone from GitHub", "Allow scan"),
         (
             Dialog::Terminal("/plugins".into()),
             "Open in your terminal",
@@ -767,7 +925,12 @@ fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
         let output = render(&mut app, &ctx, size, n as f64 + 0.1);
         label_pos(&output, heading);
         label_pos(&output, content);
-        click(&mut app, &ctx, size, label_pos(&output, "Close"));
+        let close = if heading == "Settings" {
+            settings_close_pos(&output)
+        } else {
+            label_pos(&output, "Close")
+        };
+        click(&mut app, &ctx, size, close);
         assert!(app.dialog == Dialog::None, "{heading} did not close");
         assert!(app.jobs.is_empty());
     }
@@ -1137,7 +1300,10 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         render(&mut app, &ctx, size, 0.);
         let out = render(&mut app, &ctx, size, 0.1);
         let at = |out: &egui::FullOutput, text: &str| label_pos(out, text).y;
-        // The current action stays visible. Open its details to see tool output.
+        // The step list starts open. Its command and output start closed.
+        label_pos(&out, "Ran the cart tests");
+        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "cargo test cart" || t.galley.text().contains("free_shipping_boundary"))));
+        let out = click(&mut app, &ctx, size, label_pos(&out, "1 failed"));
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Ran the cart tests" || t.galley.text().contains("last activity"))));
         let out = click(&mut app, &ctx, size, label_pos(&out, "1 failed"));
         let ran = label_pos(&out, "Ran the cart tests");
@@ -1162,9 +1328,12 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
 
         // A step opens to what it ran and what came back.
         click(&mut app, &ctx, size, ran);
-        let out = render(&mut app, &ctx, size, 0.75);
+        let out = render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.12);
         let ran = at(&out, "cargo test cart");
-        assert!(at(&out, "Edited cart.rs") < ran && ran < at(&out, "Edited tests.rs"));
+        assert!(at(&out, "Ran the cart tests") < ran);
+        // Full output can push later rows below the fold. Closing restores them.
+        let folded = click(&mut app, &ctx, size, label_pos(&out, "Ran the cart tests"));
+        assert!(at(&folded, "Ran the cart tests") < at(&folded, "Edited tests.rs"));
         assert!(out.shapes.iter().any(|s| matches!(
             &s.shape,
             egui::Shape::Text(t) if t.galley.text().contains("free_shipping_boundary")
@@ -1177,8 +1346,8 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         assert!(work.secs >= 72);
         assert_eq!(work.steps.len(), 4);
         assert_eq!(work.steps[2], (true, "Ran the cart tests".to_owned()));
-        render(&mut app, &ctx, size, 0.8);
-        let out = render(&mut app, &ctx, size, 0.9);
+        render(&mut app, &ctx, size, 1.3);
+        let out = render(&mut app, &ctx, size, 1.4);
         label_pos(&out, "1 failed");
         let summary = format!("4 steps · {}", model::span(work.secs));
         let out = click(&mut app, &ctx, size, label_pos(&out, &summary));
@@ -1209,7 +1378,7 @@ fn the_send_button_stops_a_running_turn() -> Result<()> {
         .iter()
         .find_map(|s| match &s.shape {
             egui::Shape::Rect(r)
-                if r.fill == Color32::WHITE && (r.rect.width() - 10.).abs() < 0.01 =>
+                if r.fill == colors().on_accent && (r.rect.width() - 10.).abs() < 0.01 =>
             {
                 Some(r.rect.center())
             }
@@ -1275,10 +1444,16 @@ fn questionnaire_uses_the_chat_column_and_resizes_with_it() -> Result<()> {
             let top = label_pos(&out, &title).y;
             let bottom = label_pos(&out, "Send answers").y;
             let height = bottom - top;
-            assert!(
-                height > size[1] as f32 * 0.5 - 100. && height < size[1] as f32 * 0.5,
-                "{size:?}: {height}"
-            );
+            assert!(height < size[1] as f32 * 0.5, "{size:?}: {height}");
+            if i == 0 {
+                assert!(height > size[1] as f32 * 0.5 - 100.);
+            } else {
+                // All twelve choices fit without scrolling at desktop size.
+                for zone in 1..=12 {
+                    let choice = label_pos(&out, &format!("Zone {zone}"));
+                    assert!(choice.y > top && choice.y < bottom);
+                }
+            }
             let text = out
                 .shapes
                 .iter()
@@ -1528,50 +1703,6 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
     Ok(())
 }
 
-fn attach_workflow(app: &mut App, index: usize) -> Result<&mut crate::workflow::Controller> {
-    use crate::workflow::{Controller, Flow, Plan};
-    let s = &mut app.desk.sessions[index];
-    std::fs::write(s.folders[0].join("task.rs"), "before")?;
-    s.draft.text = "Check task.rs".into();
-    let flow = Flow::new(
-        s,
-        Plan {
-            paths: vec!["task.rs".into()],
-            ..Plan::default()
-        },
-    )?;
-    let path = Controller::path(&app.store.dir, &s.id);
-    let board = app.workflows.entry(index).or_default();
-    Ok(board.controller.insert(Controller::create(path, flow)?))
-}
-
-#[test]
-fn timers_skip_only_the_session_with_an_active_workflow() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
-    app.desk.session_mut().folders = model::folders(&[dir.path().to_owned()])?;
-    attach_workflow(&mut app, 0)?;
-    app.desk.new_session(true);
-    let now = Local::now();
-    app.desk.schedules = app
-        .desk
-        .sessions
-        .iter()
-        .map(|s| schedule_for(s, &now))
-        .collect();
-    app.timers(&ctx, &now);
-
-    assert!(app.desk.sessions[0].queue.is_empty());
-    assert!(app.desk.schedules[0].status.contains("Skipped"));
-    assert_eq!(
-        app.desk.schedules[0].last_day,
-        Some(crate::model::schedule_day(now.date()))
-    );
-    assert_eq!(
-        app.desk.sessions[1].queue,
-        [app.desk.schedules[1].task.clone()]
-    );
-    Ok(())
-}
 #[test]
 #[ignore = "Measure local layout and storage with a long, synthetic transcript"]
 fn long_session() -> Result<()> {
@@ -1656,7 +1787,10 @@ fn previews() -> Result<()> {
             written.insert(name.to_owned()),
             "Duplicate preview name {name}"
         );
-        let scale = if matches!(name, "demo" | "stacks-retina" | "collaboration") {
+        let scale = if matches!(
+            name,
+            "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
+        ) {
             2.
         } else {
             1.
@@ -1864,6 +1998,77 @@ fn previews() -> Result<()> {
             return draw(&mut app, "automation-picker", [970, 690]);
         }
         return draw(&mut app, "automation", [970, 690]);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("group-")) {
+        use crate::store::Scheme;
+        let root = model::normalise(dir.path())?.join("Storefront");
+        std::fs::create_dir(&root)?;
+        let file = root.join("checkout.ts");
+        std::fs::write(
+            &file,
+            r#"const FREE_FROM = 5_000;
+const DELIVERY = 499;
+
+type Cart = {
+  subtotal: number;
+  discount: number;
+};
+
+export function shipping(cart: Cart) {
+  const net = cart.subtotal - cart.discount;
+  return net >= FREE_FROM ? 0 : DELIVERY;
+}
+
+export function total(cart: Cart) {
+  return cart.subtotal
+    - cart.discount
+    + shipping(cart);
+}
+"#,
+        )?;
+        app.sidebar = false;
+        for info in &mut app.setup.info {
+            info.signed_in = true;
+            info.exe = root.join("preview-cli");
+        }
+        let s = app.desk.session_mut();
+        ctx.data_mut(|d| {
+            d.insert_persisted(
+                egui::Id::new("chat"),
+                egui::containers::panel::PanelState {
+                    rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(685., 800.)),
+                },
+            )
+        });
+        s.title = "Cart".into();
+        s.folders = vec![root];
+        s.order.route = Route::Single(Provider::Claude);
+        for (p, question, answer) in [
+            (
+                Provider::Claude,
+                "@Claude Fix free shipping when a coupon drops the total below €50.",
+                "Checkout checked the original subtotal. I changed `shipping` to use the **discounted subtotal**.",
+            ),
+            (
+                Provider::Codex,
+                "@Codex Verify the coupon case and the cutoff.",
+                "A €55 cart with a €10 coupon now pays **€4.99** for shipping. All three checks pass.\n\n| After discounts | Shipping |\n|---|---|\n| €45.00 | €4.99 |\n| €49.99 | €4.99 |\n| €50.00 | Free |",
+            ),
+        ] {
+            let mut ask = Entry::output(format!("You · {}", p.name()), question);
+            ask.input = true;
+            s.history.extend([ask, Entry::output(p.name(), answer)]);
+        }
+        s.draft.text = "@Claude Add these cases to the test suite.".into();
+        let ex = app.explorer.get_mut(&0).unwrap();
+        ex.workspace = workspace::scan(s.folders.clone());
+        ex.docs.push(Document::open(file, &s.folders)?);
+        ex.active = Some(0);
+        for (name, scheme) in [("group-dark", Scheme::Dark), ("group-light", Scheme::Light)] {
+            app.desk.appearance.scheme = scheme;
+            draw(&mut app, name, [1240, 800])?;
+        }
+        return Ok(());
     }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("collaboration") {
         chat_transcript::collaboration(&mut app, dir.path());
@@ -2142,6 +2347,7 @@ fn previews() -> Result<()> {
     let s = app.desk.session_mut();
     s.title = "Review the cart changes".into();
     s.history.push(Entry {
+        exchanges: vec![],
         author: "You  ·  Codex".into(),
         model: String::new(),
         freehand: false,
@@ -2428,7 +2634,8 @@ fn previews() -> Result<()> {
         latest: "0.170.0".into(),
         ..Default::default()
     };
-    app.dialog = Dialog::Updates;
+    app.setup.jump_to_updates = true;
+    app.dialog = Dialog::Setup;
     draw(&mut app, "updates", [1100, 720])?;
     app.dialog = Dialog::None;
     let path = media::store(
@@ -2806,5 +3013,132 @@ fn automation_selection_keeps_source_and_restores_the_chosen_days_and_folders() 
     assert_eq!(desk.sessions[1].folders, source[..1]);
     assert!(desk.sessions[1].history.is_empty());
     assert_eq!(desk.session().draft.text, saved.task.draft.text);
+    Ok(())
+}
+
+#[test]
+fn clear_from_enter_or_send_keeps_waiting_messages_on_hold_after_reopen() -> Result<()> {
+    for (p, staged, cmd, mouse, freehand) in [
+        (Provider::Claude, false, "/clear", false, false),
+        (Provider::Codex, false, "/clear", true, false),
+        (Provider::Claude, true, "/clean", true, true),
+        (Provider::Codex, true, "/reset", false, true),
+    ] {
+        let (dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let size = [1000, 720];
+        if freehand {
+            app.desk.freehand_models[p as usize].insert(String::new());
+        }
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().to_owned()];
+        s.order.route = Route::Single(p);
+        for provider in BOTH {
+            for mode in [false, true] {
+                s.thread_mut(provider, mode).id = Some("previous".into());
+            }
+        }
+        s.history.push(Entry::output(p.name(), "Earlier reply"));
+        for text in ["Keep this message", "Then this one"] {
+            s.push(Pending {
+                order: s.order.clone(),
+                draft: Draft {
+                    text: text.into(),
+                    ..Default::default()
+                },
+            })?;
+        }
+        s.paused = !staged;
+        s.staged = staged;
+        s.draft.text = cmd.into();
+        app.focus_prompt = true;
+        render(&mut app, &ctx, size, 0.);
+        let out = render(&mut app, &ctx, size, 0.12);
+        let pos = button_pos(&out, "Clear context and keep the queue on hold");
+        if mouse {
+            click(&mut app, &ctx, size, pos);
+        } else {
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                0.2,
+                vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        app.dispatch(&ctx);
+        assert!(
+            app.jobs.is_empty() && app.notice.is_empty(),
+            "{}",
+            app.notice
+        );
+        let check = |s: &model::Session| {
+            assert!(s.draft.text.is_empty() && !s.interrupted);
+            assert_eq!(s.history.len(), 2);
+            assert_eq!(s.history[0].body, "Earlier reply");
+            assert!(s.history[1].body.contains("context cleared"));
+            assert_eq!(
+                s.queue
+                    .iter()
+                    .map(|q| q.draft.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["Keep this message", "Then this one"]
+            );
+            for provider in BOTH {
+                for mode in [false, true] {
+                    assert_eq!(
+                        s.thread(provider, mode).id.is_none(),
+                        (provider, mode) == (p, freehand)
+                    );
+                }
+            }
+        };
+        let s = app.desk.session();
+        assert_eq!((s.paused, s.staged), (!staged, staged));
+        check(s);
+        drop(app);
+        let (_, desk) = Store::open(dir.path().join("store"))?;
+        assert!(desk.session().paused);
+        check(desk.session());
+    }
+    Ok(())
+}
+
+#[test]
+fn paused_clear_respects_live_context_and_explicit_queue_order() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.paused = true;
+    s.draft.text = "Keep waiting".into();
+    s.push(Pending {
+        order: s.order.clone(),
+        draft: s.draft.clone(),
+    })?;
+    s.draft.text = "/clear".into();
+    app.submit(&ctx, false)?;
+    assert!(app.notice.starts_with("No conversation"));
+    let s = app.desk.session_mut();
+    assert!(s.paused && s.queue.len() == 1 && s.history.is_empty());
+    let i = s.order.primary() as usize;
+    s.threads[i].id = Some("live".into());
+    s.background[i] = true;
+    s.draft.text = "/clear".into();
+    assert!(app.submit(&ctx, false).is_err());
+    let s = app.desk.session_mut();
+    assert!(s.has_context(&s.order) && s.draft.text == "/clear");
+    s.background[i] = false;
+    app.submit(&ctx, true)?;
+    app.dispatch(&ctx);
+    let s = app.desk.session();
+    assert!(s.paused && s.has_context(&s.order) && s.queue.len() == 2);
+    assert_eq!(s.queue[0].draft.text, "Keep waiting");
+    assert!(s.queue[1].order.clear && s.draft.text.is_empty());
     Ok(())
 }

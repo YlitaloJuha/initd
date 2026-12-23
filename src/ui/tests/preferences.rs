@@ -66,24 +66,6 @@ fn send_and_queue_shortcuts_keep_prompts_distinct() -> Result<()> {
 }
 
 #[test]
-fn active_workflow_shows_the_queue_shortcut_and_keeps_the_draft_until_queued() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
-    let root = crate::model::normalise(dir.path())?;
-    prepare(&root, &mut app, &ctx);
-    attach_workflow(&mut app, 0)?.flow.paused = "Waiting for review".into();
-    app.desk.session_mut().draft.text = "Follow up".into();
-    let out = render(&mut app, &ctx, [1240, 800], 0.3);
-    label_pos(&out, &format!("{} to queue", shortcut("Enter")));
-    let error = app.submit(&ctx, false).unwrap_err();
-    assert!(error.to_string().contains(&shortcut("Enter")));
-    assert_eq!(app.desk.session().draft.text, "Follow up");
-    assert!(app.desk.session().queue.is_empty());
-    enter(&mut app, &ctx, "Follow up", command());
-    assert_eq!(app.desk.session().queue[0].draft.text, "Follow up");
-    Ok(())
-}
-
-#[test]
 fn start_queue_runs_one_turn_at_a_time_even_for_an_old_batch_session() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     prepare(dir.path(), &mut app, &ctx);
@@ -139,38 +121,38 @@ fn saved_provider_choices_are_for_new_chats_and_never_grant_full_access() -> Res
 }
 
 #[test]
-fn freehand_in_defaults_follows_the_model_in_existing_and_new_chats() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
-    let size = [1240, 1100];
-    let mut profile = Profile::new(Provider::Claude);
-    profile.model = "sonnet".into();
-    app.setup.info[0].models.push(model::Model {
-        id: "sonnet".into(),
-        name: "Sonnet".into(),
-        fast: Some("fast".into()),
-        ..Default::default()
-    });
-    app.desk.defaults[0] = Some(profile);
-    app.desk.session_mut().order.profiles[0].model = "sonnet".into();
-    app.dialog = Dialog::Setup;
+fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1240, 900];
+    let mut saved = theme_at(0, &[]);
+    saved.name = "My custom theme".into();
+    app.desk.themes.push(saved);
+    app.dialog = Dialog::Appearance;
     render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.2);
-    click(&mut app, &ctx, size, label_pos(&out, "Claude defaults"));
-    let out = render(&mut app, &ctx, size, 0.9);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Fast"));
-    assert!(!app.desk.chat_order(app.desk.session()).freehand());
-    let out = click(&mut app, &ctx, size, label_pos(&out, "FreeHand"));
-    label_pos(&out, "Fast on");
-    label_pos(&out, "FreeHand on");
-    assert!(app.desk.defaults[0].as_ref().unwrap().fast);
-    assert!(app.desk.chat_order(app.desk.session()).freehand());
-    assert!(app.save_now());
-    drop(app);
-    let (_store, mut desk) = Store::open(dir.path().join("store"))?;
-    desk.new_session(false);
-    assert!(desk.chat_order(desk.session()).freehand());
-    assert!(desk.freehand_models[0].contains("sonnet"));
-    assert!(desk.freehand_models[1].is_empty());
+    let mut out = render(&mut app, &ctx, size, 0.1);
+    label_pos(&out, "My custom theme");
+    let close = settings_close_pos(&out);
+    for name in ["Close", "Create theme", "Copy theme", "Import"] {
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==name))
+        );
+    }
+    let origin = label_pos(&out, "Settings");
+    assert!(close.x - origin.x > 1100.);
+    for name in ["Providers", "Learning", "About", "Appearance"] {
+        out = click(&mut app, &ctx, size, label_pos(&out, name));
+        assert_eq!(settings_close_pos(&out), close);
+        assert_eq!(label_pos(&out, "Settings"), origin);
+        if name == "Providers" {
+            label_pos(&out, "Check now");
+            assert!(label_pos(&out, "Provider updates").x > origin.x + 180.);
+            label_pos(&out, "Check again");
+            assert!(!out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if matches!(t.galley.text(), "New chats" | "FreeHand" | "Use custom defaults"))));
+        }
+    }
     Ok(())
 }
 
@@ -190,11 +172,12 @@ fn interface_scale_follows_the_zoom_shortcuts_and_is_saved() -> Result<()> {
         frame_at_scale(app, &ctx, size, time, events, 1., command());
     };
     render(&mut app, &ctx, size, 0.);
+    assert!((ctx.zoom_factor() - 1.1).abs() < 0.001);
     press(&mut app, Key::Equals, 0.1);
     assert_eq!(app.desk.appearance.scale, 110);
     render(&mut app, &ctx, size, 0.2);
     render(&mut app, &ctx, size, 0.3);
-    assert!((ctx.zoom_factor() - 1.1).abs() < 0.001);
+    assert!((ctx.zoom_factor() - 1.21).abs() < 0.001);
     // Down to the smallest step, and no further.
     for n in 0..4 {
         press(&mut app, Key::Minus, 0.4 + f64::from(n) * 0.1);
@@ -244,10 +227,10 @@ fn scroll_speed_scales_wheel_scrolling_but_not_zoom_and_is_saved() -> Result<()>
 }
 
 #[test]
-fn appearance_changes_are_live_and_restore_initd_blue() -> Result<()> {
+fn appearance_changes_are_live_and_restore_neutral() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [1240, 920];
-    assert_eq!(theme_at(app.desk.appearance.theme, &[]).name, "initd blue");
+    assert_eq!(theme_at(app.desk.appearance.theme, &[]).name, "Neutral");
     app.dialog = Dialog::Appearance;
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.2);
@@ -256,6 +239,9 @@ fn appearance_changes_are_live_and_restore_initd_blue() -> Result<()> {
     assert!(colors().light);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Mint"));
     assert_eq!(theme_at(app.desk.appearance.theme, &[]).name, "Mint");
+    assert_eq!(colors().control, Color32::from_rgb(24, 125, 108));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Dark"));
+    assert_eq!(colors().control, Color32::from_rgb(63, 217, 174));
     click(&mut app, &ctx, size, label_pos(&out, "Restore defaults"));
     assert!(app.desk.appearance == crate::store::Appearance::default());
     assert!(!colors().light);
@@ -278,7 +264,24 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
         out = click(&mut app, &ctx, size, label_pos(&out, name));
     }
     let y = label_pos(&out, "Chat width").y;
-    click(&mut app, &ctx, size, egui::pos2(840., y));
+    let rail = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.center().y - y).abs() < 2. && (r.rect.width() - 148.).abs() < 4. =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("chat width slider");
+    click(
+        &mut app,
+        &ctx,
+        size,
+        rail.right_center() - egui::vec2(4., 0.),
+    );
     let prefs = app.desk.appearance;
     assert!(prefs.reduce_motion && !prefs.thumbnails && !prefs.agents && !prefs.keep_details);
     assert_eq!(prefs.width, 1160);
@@ -292,6 +295,7 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
 #[test]
 fn about_shows_the_version_owner_and_credits_at_minimum_size() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
     let size = [790, 570];
     app.dialog = Dialog::Appearance;
     render(&mut app, &ctx, size, 0.);
@@ -305,13 +309,53 @@ fn about_shows_the_version_owner_and_credits_at_minimum_size() -> Result<()> {
         "initd on GitHub",
         "Licenses and notices",
         "JetBrains Mono license",
+        "Inter license",
+        "Lucide icon licenses",
     ] {
         label_pos(&out, text);
     }
     let out = click(&mut app, &ctx, size, label_pos(&out, "Providers"));
     assert!(app.dialog == Dialog::Setup);
-    click(&mut app, &ctx, size, label_pos(&out, "Close"));
+    click(&mut app, &ctx, size, settings_close_pos(&out));
     assert!(app.dialog == Dialog::None);
+    Ok(())
+}
+
+#[test]
+fn about_update_results_keep_the_check_button_and_credits_in_place() -> Result<()> {
+    for size in [[790, 570], [1100, 720]] {
+        let (_dir, mut app, ctx) = app()?;
+        app.dialog = Dialog::About;
+        render(&mut app, &ctx, size, 0.);
+        let baseline = render(&mut app, &ctx, size, 0.1);
+        for (i, (checking, failed, latest)) in [
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some("0.0.1")),
+            (false, false, Some("100.0.0")),
+            (true, false, Some("100.0.0")),
+            (false, true, Some("100.0.0")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.checking_initd = checking;
+            app.initd_check_failed = failed;
+            app.desk.news.app.latest = latest.map(str::to_owned);
+            let out = render(&mut app, &ctx, size, 0.3 + i as f64 * 0.2);
+            for name in [
+                "Check for updates now",
+                "Licenses and notices",
+                "JetBrains Mono license",
+            ] {
+                assert_eq!(
+                    label_pos(&out, name),
+                    label_pos(&baseline, name),
+                    "{name} moved during update state {i}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 
@@ -369,5 +413,204 @@ fn manual_initd_check_works_with_automatic_checks_disabled() -> Result<()> {
     }
     assert!(app.desk.news.app.latest.is_some() && !app.desk.news.app.daily);
     println!("Latest initd {:?}", app.desk.news.app.latest);
+    Ok(())
+}
+
+#[test]
+fn search_links_to_updates_inside_providers() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    app.open_palette();
+    render(&mut app, &ctx, size, 0.);
+    render(&mut app, &ctx, size, 0.1);
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        0.2,
+        vec![egui::Event::Text("Provider updates".into())],
+    );
+    let out = render(&mut app, &ctx, size, 0.4);
+    let at = label_pos(&out, "Provider updates");
+    click(&mut app, &ctx, size, at);
+    let out = render(&mut app, &ctx, size, 1.);
+    assert!(app.dialog == Dialog::Setup);
+    assert!(!app.setup.jump_to_updates);
+    assert!(label_pos(&out, "Provider updates").x > 175.);
+    assert!(label_pos(&out, "Check now").y < 520.);
+    assert!(!app.desk.news.watch);
+    assert!(app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn action_buttons_follow_the_current_scheme() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    for (time, scheme) in [(0., Scheme::Light), (0.25, Scheme::Dark)] {
+        app.desk.appearance.scheme = scheme;
+        render(&mut app, &ctx, [920, 680], time);
+        let c = colors();
+        assert_eq!(c.light, scheme == Scheme::Light);
+        let v = &ctx.style().visuals.widgets;
+        for state in [v.inactive, v.hovered, v.active, v.open] {
+            assert_eq!(state.corner_radius, egui::CornerRadius::same(5));
+            assert_eq!(state.expansion, 0.);
+        }
+        assert_eq!(v.inactive.weak_bg_fill, c.bar);
+        assert_eq!(v.inactive.bg_stroke.color, c.edge);
+        assert_eq!(v.hovered.bg_stroke.color, c.border);
+        assert_eq!(v.hovered.weak_bg_fill, c.hover);
+        assert_eq!(v.active.weak_bg_fill, c.select);
+        assert_eq!(v.open.weak_bg_fill, c.select);
+        assert_ne!(c.select, c.hover);
+    }
+    Ok(())
+}
+
+#[test]
+fn appearance_rows_align_and_the_footer_stays_visible() -> Result<()> {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let (_dir, mut app, ctx) = app()?;
+        app.dialog = Dialog::Appearance;
+        app.desk.appearance.scheme = scheme;
+        for size in [
+            [1240, 800],
+            [1216, 784],
+            [1127, 727],
+            [1105, 713],
+            [790, 570],
+        ] {
+            let time = ctx.input(|i| i.time) + 1.;
+            render(&mut app, &ctx, size, time);
+            let out = render(&mut app, &ctx, size, time + 0.25);
+            let left = |text: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let restore = label_pos(&out, "Restore defaults");
+            assert!(restore.y < size[1] as f32 - 24.);
+            if size[1] >= 713 {
+                for name in [
+                    "Frame glow",
+                    "Chat text",
+                    "Code and editor",
+                    "Chat width",
+                    "Scroll speed",
+                ] {
+                    assert!((left(name) - left("Interface scale")).abs() < 1., "{name}");
+                }
+                let last = label_pos(&out, "Save tool output and reasoning summaries");
+                assert!(restore.y - last.y >= 30.);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn settings_frame_clears_the_tab_strip_and_uses_one_heading_column() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    for (size, scale) in [([1216, 784], 100), ([790, 570], 80), ([790, 570], 125)] {
+        app.desk.appearance.scale = scale;
+        for (page, name) in [
+            (Dialog::Appearance, "Appearance"),
+            (Dialog::Setup, "Providers"),
+            (Dialog::Learning, "Learning"),
+            (Dialog::About, "About"),
+        ] {
+            app.dialog = page;
+            let time = ctx.input(|i| i.time) + 1.;
+            render(&mut app, &ctx, size, time);
+            render(&mut app, &ctx, size, time + 0.1);
+            let out = render(&mut app, &ctx, size, time + 0.2);
+            let bounds = ctx
+                .memory(|m| m.area_rect(egui::Id::new(("dialog", "Settings"))))
+                .unwrap();
+            if cfg!(target_os = "macos") {
+                assert!(bounds.top() * ctx.zoom_factor() >= 31., "{bounds:?}");
+            }
+            assert!(
+                bounds.bottom() <= ctx.content_rect().bottom() - 10.,
+                "{bounds:?}"
+            );
+            let title = label_pos(&out, name);
+            assert!((title.y - label_pos(&out, "Settings").y).abs() < 1.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn neutral_controls_and_focus_stay_achromatic_in_both_schemes() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let neutral = |ink: Color32| {
+        assert_eq!(ink.r(), ink.g(), "Unexpected tint {ink:?}");
+        assert_eq!(ink.g(), ink.b(), "Unexpected tint {ink:?}");
+    };
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        app.desk.appearance.scheme = scheme;
+        for theme in (0..theme::PRESETS.len()).chain([theme::JETBRAINS_GREY]) {
+            app.desk.appearance.theme = theme;
+            theme::apply(&ctx, &app.desk.appearance, &app.desk.themes);
+            let c = colors();
+            if theme == 0 {
+                assert!(c.detail.b() > c.detail.r());
+            } else if theme == 1 {
+                assert!(c.detail.g() > c.detail.b());
+            }
+            let style = ctx.style();
+            let v = &style.visuals;
+            for ink in [
+                c.canvas,
+                c.bar,
+                c.surface,
+                c.bubble,
+                c.select,
+                c.hover,
+                c.edge,
+                c.border,
+                c.fg,
+                c.muted,
+                c.faint,
+                c.text_select,
+                c.accent,
+                c.on_accent,
+                v.hyperlink_color,
+                v.text_cursor.stroke.color,
+                v.selection.bg_fill,
+                v.selection.stroke.color,
+            ] {
+                neutral(ink);
+            }
+            assert_eq!(if c.light { c.select } else { c.accent }, Color32::WHITE);
+            assert_ne!(c.select, c.surface);
+            assert_ne!(c.hover, c.select);
+            for state in [
+                v.widgets.inactive,
+                v.widgets.hovered,
+                v.widgets.active,
+                v.widgets.open,
+            ] {
+                for ink in [
+                    state.bg_fill,
+                    state.weak_bg_fill,
+                    state.fg_stroke.color,
+                    state.bg_stroke.color,
+                ] {
+                    neutral(ink);
+                }
+                // A radio dot uses the foreground and the disc uses the solid fill.
+                assert!(state.fg_stroke.color.r().abs_diff(state.bg_fill.r()) > 100);
+            }
+        }
+        let pair = theme::theme_at(0, &[]);
+        neutral(theme::rgb(pair.light));
+        neutral(theme::rgb(pair.dark));
+    }
     Ok(())
 }

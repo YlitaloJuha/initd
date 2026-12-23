@@ -11,6 +11,7 @@ struct Task {
     background: bool,
     explicit: bool,
     detached: bool,
+    codex_cli: Option<String>,
     done: bool,
     notified: bool,
     report: Report,
@@ -22,7 +23,11 @@ impl Task {
             self.notified = true;
             let mut report = std::mem::take(&mut self.report);
             report.name = self.name.clone();
-            if !report.text.is_empty() || !report.files.is_empty() || !report.locations.is_empty() {
+            if report.step.is_some()
+                || !report.text.is_empty()
+                || !report.files.is_empty()
+                || !report.locations.is_empty()
+            {
                 events.emit(Signal::Report(report));
             }
         }
@@ -38,12 +43,9 @@ pub(super) struct Owner<'a> {
 #[derive(Default)]
 pub(super) struct Tasks {
     entries: HashMap<String, Task>,
-    pub managed: bool,
-    services: HashSet<String>,
-    service_tools: HashSet<String>,
     retired: HashMap<String, HashSet<String>>,
     by_tool: HashMap<String, String>,
-    hints: HashSet<String>,
+    hints: HashMap<String, Option<String>>,
     sequence: u64,
     pub wake_due: bool,
 }
@@ -111,14 +113,10 @@ impl Tasks {
         (task.detached && !task.notified).then_some(&mut task.report)
     }
 
-    pub fn service(&mut self, tool: &str) {
-        if self.managed {
-            self.service_tools.insert(tool.to_owned());
-        }
-    }
-
-    pub fn hint(&mut self, tool: &str) {
-        self.hints.insert(tool.into());
+    pub fn hint(&mut self, tool: &str, name: &str, input: &Value) {
+        let command = codex_command(name, input)
+            .then(|| input["command"].as_str().unwrap_or_default().to_owned());
+        self.hints.insert(tool.into(), command);
     }
 
     // Some releases expose the background ID first in the tool result.
@@ -189,28 +187,6 @@ impl Tasks {
         }
         let sub = v["subtype"].as_str().unwrap_or("snapshot");
         let starts = matches!(sub, "task_started" | "snapshot");
-        // Only explicit service metadata or a known monitor launch exempts
-        // a native task. Descriptions can contain arbitrary agent prose.
-        if self.managed {
-            if v["awaited"] == true {
-                self.services.remove(id);
-            } else if matches!(v["task_type"].as_str(), Some("monitor" | "dev_server"))
-                || v["tool_use_id"]
-                    .as_str()
-                    .is_some_and(|tool| self.service_tools.contains(tool))
-            {
-                self.services.insert(id.into());
-                events.emit(Signal::Activity(
-                    "Native service · outside the review".into(),
-                ));
-                return;
-            } else if self.services.contains(id) {
-                if sub != "task_started" {
-                    return;
-                }
-                self.services.remove(id);
-            }
-        }
         let native = v["run_id"].as_str().filter(|r| !r.is_empty());
         if native.is_some_and(|run| self.retired.get(id).is_some_and(|past| past.contains(run))) {
             return;
@@ -247,7 +223,11 @@ impl Tasks {
             task.native_run = Some(run.to_owned());
         }
         let tool = v["tool_use_id"].as_str();
-        let hinted = tool.is_some_and(|call| self.hints.remove(call));
+        let hint = tool.and_then(|call| self.hints.remove(call));
+        let hinted = hint.is_some();
+        if let Some(cmd) = hint.flatten() {
+            task.codex_cli = Some(cmd);
+        }
         if let Some(call) = tool {
             self.by_tool.insert(call.into(), id.into());
             if runs.remove(call) && call != id {
@@ -262,6 +242,9 @@ impl Tasks {
             && (sub != "task_progress" || task.name.is_empty())
         {
             task.name = name.chars().take(180).collect();
+        }
+        if task.codex_cli.is_some() && !task.name.starts_with("Codex CLI · ") {
+            task.name = format!("Codex CLI · {}", task.name);
         }
         // Older versions omit the flag. Keep unclosed tasks, but do not
         // mistake a foreground shell that already finished for a pending wake.
@@ -314,6 +297,23 @@ impl Tasks {
             }) {
                 task.report.text = text.into();
             }
+            if let Some(command) = &task.codex_cli {
+                let output = v["output"]
+                    .as_str()
+                    .or_else(|| v["stdout"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_default();
+                task.report.step = Some(Box::new(StepUpdate {
+                    id: id.into(),
+                    doing: "Running Codex CLI".into(),
+                    done: "Codex CLI output".into(),
+                    detail: command.clone(),
+                    result: Some((task.report.failed, output.into())),
+                }));
+                if output.is_empty() && matches!(status, "completed" | "finished") {
+                    task.report.text.push_str("\n\nClaude reported the command status only. No Codex transcript was returned to initd.");
+                }
+            }
             task.flush(events);
             task.notified = true;
         }
@@ -323,6 +323,55 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_shell_exit_and_returned_output_are_distinct() {
+        let cancelled = AtomicBool::new(false);
+        for output in [None, Some("response from CLI")] {
+            let result = std::cell::RefCell::new(None);
+            let record = |signal| {
+                if let Signal::Report(report) = signal {
+                    result.replace(Some(report));
+                }
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut tasks = Tasks::default();
+            let mut runs = HashSet::new();
+            assert!(!codex_command(
+                "Bash",
+                &json!({"command":"echo codex exec"})
+            ));
+            let command = json!({"command":"cd project && codex exec -o answer.md -","run_in_background":true});
+            assert!(
+                step("x", "Bash", &command)
+                    .done
+                    .starts_with("Started Codex CLI")
+            );
+            tasks.hint("x", "Bash", &command);
+            tasks.receive(&json!({"subtype":"task_started","task_id":"a","tool_use_id":"x","description":"Review","is_backgrounded":true}),&mut runs,&events);
+            tasks.detach();
+            tasks.receive(&json!({"subtype":"task_notification","task_id":"a","status":"completed","summary":"Exit code 0", "output":output}),&mut runs,&events);
+            let report = result.take().unwrap();
+            assert_eq!(report.name, "Codex CLI · Review");
+            assert_eq!(
+                report.step.as_ref().unwrap().detail,
+                command["command"].as_str().unwrap()
+            );
+            assert_eq!(
+                report.text.contains("No Codex transcript"),
+                output.is_none()
+            );
+            assert_eq!(
+                report
+                    .step
+                    .as_ref()
+                    .and_then(|s| s.result.as_ref())
+                    .map(|r| r.1.as_str())
+                    .filter(|s| !s.is_empty()),
+                output
+            );
+        }
+    }
 
     #[test]
     fn background_progress_preserves_the_agent_name_and_stop_report() {

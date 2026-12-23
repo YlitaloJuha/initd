@@ -646,3 +646,215 @@ fn signed_in_reply_hint() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "Uses both signed-in accounts for three short group chat turns"]
+fn signed_in_group_chat() -> Result<()> {
+    ensure!(
+        std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("group"),
+        "Set INITD_LIVE_CHAT=group to use both accounts"
+    );
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?.join("group-test");
+    fs::create_dir(&root)?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    for p in BOTH {
+        setup(&mut app, p)?;
+    }
+    let case = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let mut first = None;
+    for (p,question) in [
+        (Provider::Claude,format!("The reference is {case}. A €55 cart has a €10 coupon. Shipping is free at €50 after discounts. Include the reference and the final subtotal in one sentence. No tools.")),
+        (Provider::Codex,"Verify Claude’s subtotal and whether shipping is free. Include the reference and the subtotal in one sentence. No tools.".into()),
+        (Provider::Claude,"What did Codex conclude? Include the reference and subtotal in one sentence. No tools.".into())
+    ] {
+        let s=app.desk.session_mut();
+        s.draft.text=format!("@{} {question}",p.name());
+        app.submit(&ctx,false)?;
+        ensure!(app.desk.session().queue.front().unwrap().order.primary()==p);
+        app.dispatch(&ctx);
+        let start=Instant::now();
+        loop{
+            app.messages(&ctx);
+            app.dispatch(&ctx);
+            if let Some(job)=app.jobs.get_mut(&0) && (!job.sides[p as usize].requests.is_empty() || start.elapsed()>Duration::from_secs(90)){
+                job.stop();
+                bail!("Unexpected tool or timeout");
+            }
+            if app.jobs.is_empty() && app.background_jobs.is_empty() && app.desk.session().queue.is_empty(){break;}
+            ensure!(start.elapsed()<Duration::from_secs(100),"Queue stalled");
+            thread::sleep(Duration::from_millis(30));
+        }
+        let s=app.desk.session();
+        let reply=s.history.last().context("missing reply")?;
+        println!("{} {}",reply.author,reply.body);
+        ensure!(reply.author==p.name() && !reply.failed && reply.body.contains(&case) && reply.body.contains("45"));
+        if p==Provider::Claude{
+            let current=s.threads[p as usize].id.clone().context("Missing Claude conversation")?;
+            if let Some(old)=first{ensure!(old==current);}
+            first=Some(current);
+        }
+    }
+    ensure!(fs::read_dir(root)?.next().is_none());
+    ensure!(app.save_now());
+    drop(app);
+    let (_, desk) = Store::open(dir.path().join("store"))?;
+    let names = desk
+        .session()
+        .history
+        .iter()
+        .filter(|e| !e.input)
+        .map(|e| e.author.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Claude", "Codex", "Claude"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses both signed-in accounts to test chat retrieval and waiting in each direction"]
+fn signed_in_coordination() -> Result<()> {
+    ensure!(std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("coordination"));
+    ensure!(
+        std::env::var_os("INITD_TEST_MCP_EXE").is_some(),
+        "Build the initd binary for the MCP subprocess"
+    );
+    for primary in BOTH {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?.join("chat");
+        fs::create_dir(&root)?;
+        for p in BOTH {
+            setup(&mut app, p)?;
+        }
+        let guest = model::other(primary);
+        let key = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
+        let s = app.desk.session_mut();
+        s.folders = vec![root.clone()];
+        s.order.route = Route::Single(primary);
+        s.history.push(Entry::output(
+            "Claude",
+            format!("Case code {key}. Starting price €84."),
+        ));
+        s.history
+            .push(Entry::output("Codex", "Coupon marker SILVER. Discount €9."));
+        for i in 0..200 {
+            s.history.push(Entry::output(
+                "Claude",
+                format!("Unrelated example number {i}."),
+            ));
+        }
+        s.draft.text = format!(
+            "Assess the discounted price using the SILVER coupon and the case code and price from the chat message just before that coupon. Include your calculation and case code, then let @{} evaluate your answer and repeat the code and subtotal. Both replies should be one sentence. Use only this chat, no files or shell.",
+            guest.name()
+        );
+        app.submit(&ctx, false)?;
+        let task = &app.desk.session().queue[0];
+        ensure!(
+            !task.for_provider(primary).text.contains(&key)
+                && !task
+                    .guest()
+                    .unwrap()
+                    .for_provider(guest)
+                    .text
+                    .contains(&key)
+        );
+        let start = Instant::now();
+        let mut waited = false;
+        while start.elapsed() < Duration::from_secs(110) {
+            app.messages(&ctx);
+            app.dispatch(&ctx);
+            for job in app.all_jobs() {
+                let p = job.route.provider();
+                if p == guest && job.waiting_on_peer() && !waited {
+                    waited = true;
+                    println!(
+                        "{} waiting for {} after {:?}",
+                        p.name(),
+                        primary.name(),
+                        start.elapsed()
+                    );
+                }
+                if let Some(q) = job.sides[p as usize].requests.front() {
+                    bail!("Unexpected approval {} {}", p.name(), q.detail);
+                }
+            }
+            if app.all_jobs().next().is_none() && app.desk.session().queue.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let s = app.desk.session();
+        for e in s.history.iter().skip(203) {
+            println!(
+                "{} {} {:?}",
+                e.author,
+                e.body,
+                e.work.as_ref().map(|w| &w.steps)
+            );
+            if let Some(w) = &e.work {
+                for d in &w.details {
+                    println!("tool {}", d.output.chars().take(180).collect::<String>());
+                }
+            }
+        }
+        if !waited {
+            println!("Checking whether the peer answer was already ready.");
+        }
+        ensure!(
+            s.history
+                .get(204)
+                .and_then(|e| e.work.as_ref())
+                .is_some_and(|w| w
+                    .steps
+                    .iter()
+                    .any(|(fail, title)| !fail && title.contains("chat_wait"))
+                    && w.details
+                        .iter()
+                        .any(|d| d.output.contains("quoted_reply") && d.output.contains(&key))),
+            "Missing real peer delivery"
+        );
+        ensure!(s.history.len() == 205 && !s.paused && !s.interrupted);
+        for (e, p) in s.history[203..].iter().zip([primary, guest]) {
+            ensure!(
+                !e.failed && e.author == p.name() && e.body.contains(&key) && e.body.contains("75"),
+                "Missing verified reply from {}",
+                p.name()
+            );
+        }
+        if primary == Provider::Codex {
+            app.desk.session_mut().draft.text="Independently answer 12 plus 5. @Claude independently answer 7 plus 6. Both reply only with your own number. No tools needed.".into();
+            app.submit(&ctx, false)?;
+            let start = Instant::now();
+            loop {
+                app.messages(&ctx);
+                app.dispatch(&ctx);
+                ensure!(
+                    app.all_jobs().all(|job| !job.waiting_on_peer()),
+                    "Independent task waited"
+                );
+                if app.all_jobs().next().is_none() && app.desk.session().queue.is_empty() {
+                    break;
+                }
+                ensure!(start.elapsed() < Duration::from_secs(75));
+                thread::sleep(Duration::from_millis(20));
+            }
+            let s = app.desk.session();
+            ensure!(s.history.len() == 208 && !s.paused && !s.interrupted);
+            for e in &s.history[206..] {
+                println!("Independent {} {}", e.author, e.body);
+            }
+            for (p, n) in [("Claude", "13"), ("Codex", "17")] {
+                ensure!(
+                    s.history[206..]
+                        .iter()
+                        .any(|e| e.author == p && !e.failed && e.body.contains(n))
+                );
+            }
+        }
+        ensure!(fs::read_dir(root)?.next().is_none());
+        ensure!(app.save_now());
+        drop(app);
+        let (_, desk) = Store::open(dir.path().join("store"))?;
+        ensure!(desk.session().history[204].body.contains(&key));
+    }
+    Ok(())
+}

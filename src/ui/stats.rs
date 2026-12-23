@@ -247,7 +247,7 @@ impl App {
                 if refresh.clicked() {
                     action = Some(Action::Refresh);
                 }
-                segmented(
+                chrome::segments_with_hints(
                     ui,
                     &mut view.section,
                     &[
@@ -276,13 +276,20 @@ impl App {
                             .width(86.)
                             .selected_text(current)
                             .show_ui(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                ui.set_min_width(112.);
                                 for (days, name, keys) in &periods {
-                                    ui.selectable_value(&mut view.filter.days, *days, *name)
-                                        .on_hover_text(keys);
+                                    if chrome::menu_choice(ui, name, view.filter.days == *days)
+                                        .on_hover_text(keys)
+                                        .clicked()
+                                    {
+                                        view.filter.days = *days;
+                                        ui.close();
+                                    }
                                 }
                             });
                     } else {
-                        segmented(ui, &mut view.filter.days, &periods);
+                        chrome::segments_with_hints(ui, &mut view.filter.days, &periods);
                     }
                 }
             });
@@ -291,7 +298,7 @@ impl App {
             ui.horizontal(|ui| {
                 scope_menu(ui, &mut view.filter);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    segmented(ui, &mut view.filter.days, &periods);
+                    chrome::segments_with_hints(ui, &mut view.filter.days, &periods);
                 });
             });
         }
@@ -416,18 +423,17 @@ impl App {
 
     fn limits(&mut self, ui: &mut Ui, ctx: &Context) {
         let now = jiff::Timestamp::now().as_second();
-        let shown = BOTH
-            .into_iter()
-            .filter(|p| self.stats.filter.provider.is_none_or(|q| q == *p));
-        for (i, p) in shown.enumerate() {
-            if i > 0 {
-                ui.add_space(22.);
-            }
+        let provider = |ui: &mut Ui, p: Provider| {
             ui.horizontal(|ui| {
                 let (icon, tint) = Icon::route(Route::Single(p));
                 let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
                 icon.draw(ui.painter(), r.center(), 16., tint);
-                ui.label(RichText::new(p.name()).size(14.).color(colors().fg));
+                ui.label(
+                    RichText::new(p.name())
+                        .size(14.)
+                        .family(bold())
+                        .color(colors().fg),
+                );
                 if p == Provider::Codex && self.stats.quota_busy {
                     ui.label(label("Checking…"));
                 }
@@ -461,6 +467,19 @@ impl App {
                 }
                 limit_card(ui, p, w, now);
             }
+        };
+        if let Some(p) = self.stats.filter.provider {
+            provider(ui, p);
+        } else if ui.available_width() >= 660. {
+            ui.columns(2, |cols| {
+                for (col, p) in cols.iter_mut().zip(BOTH) {
+                    provider(col, p);
+                }
+            });
+        } else {
+            provider(ui, BOTH[0]);
+            ui.add_space(18.);
+            provider(ui, BOTH[1]);
         }
         ui.add_space(18.);
         ui.label(label("Latest account windows reported by each CLI on this computer. Snapshots can be stale, including after switching accounts. The mark on each bar shows where even spending would be."));
@@ -469,21 +488,42 @@ impl App {
 
     fn import_settings(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.label("The dashboard starts with initd’s own activity. You can add other local sessions for each provider.");
-        ui.label(label("A one-time scan reads up to 90 days of local JSONL transcripts, which can contain prompts and replies. Only usage counters, timestamps, model names and speed are kept in memory. Nothing is uploaded. Known initd sessions are excluded."));
+        inset().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("One-time scan · Up to 90 days");
+            ui.label("Local transcripts can contain prompts and replies. Only usage counters, timestamps, model names and speed are kept in memory.");
+            ui.label(label("Each provider scan reads up to 20,000 files, 512 MiB and 250,000 records. Known initd sessions are excluded."));
+            ui.label(label("Nothing is uploaded. Quit initd or choose Forget imported counts to clear the data."));
+        });
         for p in BOTH {
             ui.add_space(14.);
             let src = &mut self.stats.sources[p as usize];
             let mut clear = false;
             let mut scan = None;
+            let root = history::directory(p);
             limit_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (icon, tint) = Icon::route(Route::Single(p));
                     let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
                     icon.draw(ui.painter(), r.center(), 16., tint);
-                    ui.label(RichText::new(p.name()).size(14.).color(colors().fg));
+                    ui.label(
+                        RichText::new(p.name())
+                            .size(14.)
+                            .family(bold())
+                            .color(colors().fg),
+                    );
+                    if let Some(path) = &root
+                        && !src.busy
+                    {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(format!("Allow one {} scan", p.name())).clicked() {
+                                scan = Some(path.clone());
+                            }
+                        });
+                    }
                 });
-                let Some(root) = history::directory(p) else {
+                let Some(root) = root else {
                     ui.label("Cannot locate the history folder.");
                     return;
                 };
@@ -514,14 +554,9 @@ impl App {
                     Flick::busy(ui);
                     return;
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(format!("Allow one {} scan", p.name())).clicked() {
-                        scan = Some(root.clone());
-                    }
-                    if src.imported.is_some() {
-                        clear = ui.button("Forget imported counts").clicked();
-                    }
-                });
+                if src.imported.is_some() {
+                    clear = ui.button("Forget imported counts").clicked();
+                }
             });
             if clear {
                 src.imported = None;
@@ -598,67 +633,6 @@ fn slash(ui: &mut Ui) {
     ui.add_space(4.);
 }
 
-/// A row of mutually exclusive choices on one track, like T3's segmented toggles.
-fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str, String)]) {
-    let size = 13.;
-    let (pad, height, inset) = (10., 24., 2.);
-    let widths = options
-        .iter()
-        .map(|(_, text, _)| {
-            ui.painter()
-                .layout_no_wrap(text.to_string(), font(size), colors().fg)
-                .size()
-                .x
-                + 2. * pad
-        })
-        .collect::<Vec<_>>();
-    let total = widths.iter().sum::<f32>() + 2. * inset;
-    let (track, _) = ui.allocate_exact_size(vec2(total, height + 2. * inset), Sense::hover());
-    ui.painter().rect_filled(track, 8., colors().surface);
-    let mut x = track.left() + inset;
-    for ((option, text, hint), w) in options.iter().zip(widths) {
-        let r = Rect::from_min_size(pos2(x, track.top() + inset), vec2(w, height));
-        x += w;
-        let resp = ui.interact(r, egui::Id::new(("usage segment", *text)), Sense::click());
-        let selected = *value == *option;
-        if resp.clicked() {
-            *value = *option;
-        }
-        let pen = ui.painter();
-        if selected {
-            pen.rect_filled(r, 6., colors().border);
-        } else if resp.hovered() {
-            pen.rect_filled(r, 6., colors().select);
-        }
-        if resp.has_focus() {
-            pen.rect_stroke(
-                r.shrink(0.5),
-                6.,
-                Stroke::new(1.5_f32, colors().accent),
-                egui::StrokeKind::Inside,
-            );
-        }
-        pen.text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            *text,
-            font(size),
-            if selected || resp.hovered() {
-                colors().fg
-            } else {
-                colors().muted
-            },
-        );
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, *text)
-        });
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if !hint.is_empty() {
-            resp.on_hover_text(hint);
-        }
-    }
-}
-
 fn provider_menu(ui: &mut Ui, choice: &mut Option<Provider>) {
     let (text, icon) = match *choice {
         None => ("All providers", None),
@@ -668,18 +642,22 @@ fn provider_menu(ui: &mut Ui, choice: &mut Option<Provider>) {
         tinted(ui, icon, text, colors().fg, true, font(14.)),
         "Choose providers",
     );
-    egui::Popup::menu(&button).show(|ui| {
-        ui.set_min_width(150.);
-        for (value, name) in [
-            (None, "All providers"),
-            (Some(Provider::Claude), "Claude"),
-            (Some(Provider::Codex), "Codex"),
-        ] {
-            if ui.selectable_value(choice, value, name).clicked() {
-                ui.close();
+    egui::Popup::menu(&button)
+        .frame(chrome::menu_frame(ui.ctx()))
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            ui.set_width(150.);
+            for (value, name) in [
+                (None, "All providers"),
+                (Some(Provider::Claude), "Claude"),
+                (Some(Provider::Codex), "Codex"),
+            ] {
+                if chrome::menu_choice(ui, name, *choice == value).clicked() {
+                    *choice = value;
+                    ui.close();
+                }
             }
-        }
-    });
+        });
 }
 
 fn scope_menu(ui: &mut Ui, f: &mut Filter) {
@@ -697,26 +675,31 @@ fn scope_menu(ui: &mut Ui, f: &mut Filter) {
         tinted(ui, None, &text, colors().fg, true, font(14.)),
         "Choose sessions and speed",
     );
-    egui::Popup::menu(&button).show(|ui| {
-        ui.set_min_width(170.);
-        ui.label(label("Sessions"));
-        for (value, name) in [(false, "All sessions"), (true, "Current session")] {
-            if ui.selectable_value(&mut f.current, value, name).clicked() {
-                ui.close();
+    egui::Popup::menu(&button)
+        .frame(chrome::menu_frame(ui.ctx()))
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            ui.set_width(170.);
+            ui.label(label("Sessions"));
+            for (value, name) in [(false, "All sessions"), (true, "Current session")] {
+                if chrome::menu_choice(ui, name, f.current == value).clicked() {
+                    f.current = value;
+                    ui.close();
+                }
             }
-        }
-        ui.separator();
-        ui.label(label("Speed"));
-        for (value, name) in [
-            (None, "Any speed"),
-            (Some(false), "Standard"),
-            (Some(true), "Fast"),
-        ] {
-            if ui.selectable_value(&mut f.fast, value, name).clicked() {
-                ui.close();
+            chrome::menu_separator(ui);
+            ui.label(label("Speed"));
+            for (value, name) in [
+                (None, "Any speed"),
+                (Some(false), "Standard"),
+                (Some(true), "Fast"),
+            ] {
+                if chrome::menu_choice(ui, name, f.fast == value).clicked() {
+                    f.fast = value;
+                    ui.close();
+                }
             }
-        }
-    });
+        });
 }
 
 fn overview(
@@ -811,18 +794,12 @@ fn overview(
     ui.horizontal(|ui| {
         heading(ui, "Breakdown");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let mut options = vec![
-                (Breakdown::Model, "Model", String::new()),
-                (
-                    Breakdown::Day,
-                    if hourly { "Hour" } else { "Day" },
-                    String::new(),
-                ),
+            let options = [
+                (Breakdown::Model, "Model"),
+                (Breakdown::Day, if hourly { "Hour" } else { "Day" }),
+                (Breakdown::Session, "Session"),
             ];
-            if sessions {
-                options.push((Breakdown::Session, "Session", String::new()));
-            }
-            segmented(ui, breakdown, &options);
+            chrome::segments(ui, breakdown, &options[..if sessions { 3 } else { 2 }]);
         });
     });
     ui.add_space(6.);
@@ -1553,7 +1530,7 @@ fn session_table(ui: &mut Ui, r: &Report, metric: Metric, desk: &Desk) {
 fn limit_frame() -> Frame {
     Frame::new()
         .inner_margin(16)
-        .corner_radius(10)
+        .corner_radius(6)
         .stroke(Stroke::new(1_f32, colors().edge))
 }
 

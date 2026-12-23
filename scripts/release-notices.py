@@ -118,6 +118,10 @@ def render():
             raise ValueError("Review source links and SDK notices for " + key)
         ids = ", ".join(add(f) for f in notices(p))
         lines.append(f"{key} | {p['license']} | [{ids}]")
+    # Append new font terms after crate notices to keep existing text IDs stable.
+    lines.extend(["", "Interface type and icon fonts",
+                  "Inter (Latin subset, regular and medium) [" + add(LICENSES / "Inter.txt") + "]",
+                  "Lucide 0.564.0 icon subset [" + add(LICENSES / "Lucide.txt") + "]"])
     for text, n in texts.items():
         lines.extend(("", f"========== [{n}] ==========", text))
     return ("\n".join(lines) + "\n").encode()
@@ -133,6 +137,7 @@ def main():
         output.write_bytes(data)
     inputs = [ROOT / f for f in ("LICENSE", "website/assets/LICENSE.txt", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
                                  "assets/fonts/OFL.txt", "scripts/release-notices.py")]
+    inputs += sorted((ROOT / "assets/fonts").glob("*.ttf"))
     inputs += sorted(LICENSES.glob("*.txt")) + sorted((LICENSES / "supplements").glob("*.txt"))
     hashes = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " +
                      p.relative_to(ROOT).as_posix() + "\n" for p in inputs).encode()

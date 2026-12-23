@@ -840,6 +840,15 @@ fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<(
         task.order.profiles[provider as usize].freehand = false;
         let shared = plan(&task)?.with_code(Some(&service));
         assert!(shared.code.is_some() && shared.browser.is_some());
+        assert!(shared.turn.guidance.contains("initd_browser"));
+        let protected = plan(&task)?.with_shared_folders(&[1]);
+        assert!(
+            protected.turn.guidance.contains("read-only")
+                && protected.turn.guidance.contains("Switch to worktree")
+        );
+        assert!(!shared.turn.guidance.contains("Switch to worktree"));
+        assert_ne!(protected.turn.guidance, shared.turn.guidance);
+        assert_eq!(protected.turn.draft.text, task.draft.text);
         let old = Binding::from(&shared);
         service.share(false);
         assert!(old != Binding::from(&plan(&task)?.with_code(Some(&service))));
@@ -853,6 +862,44 @@ fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<(
         let entry = s.history.last().unwrap();
         assert!(!entry.failed, "{provider:?}: {}", entry.body);
         assert_eq!(entry.body, "code-and-browser");
+    }
+    Ok(())
+}
+
+#[test]
+fn guidance_distinguishes_solo_mentions_and_paired_reviews() -> Result<()> {
+    let f = Fixture::new()?;
+    for p in BOTH {
+        let peer = model::other(p);
+        let s = Session::new(vec![f.root.clone()], Route::Single(p));
+        let mut task = Pending {
+            order: s.order.clone(),
+            draft: Draft {
+                text: "Review".into(),
+                ..Draft::default()
+            },
+        };
+        let single = Prepared::from(&task, &s, &f.providers)?.with_shared_folders(&[1]);
+        let hint = single.turn.guidance;
+        assert!(hint.contains(&format!("@{}", peer.name())));
+        assert!(hint.contains("Switch to worktree"));
+        assert!(!hint.contains("session settings"));
+        assert!(!hint.contains("chat_wait"));
+
+        task.draft.group = Some((p, String::new()));
+        let mut direct = Prepared::from(&task, &s, &f.providers)?;
+        let ctx = egui::Context::default();
+        direct.coordinate(&crate::coordination::Room::default(), p, false, &ctx);
+        assert!(direct.turn.guidance.contains("Do not call chat_wait"));
+
+        task.draft.peer = Some((peer, String::new()));
+        let room = crate::coordination::Room::default();
+        for participant in [&task, &task.guest().unwrap()] {
+            let mut plan = Prepared::from(participant, &s, &f.providers)?;
+            plan.coordinate(&room, p, true, &ctx);
+            assert!(plan.turn.guidance.contains("chat_wait"));
+            assert!(!plan.turn.guidance.contains("CLI consultation"));
+        }
     }
     Ok(())
 }

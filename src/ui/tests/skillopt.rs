@@ -416,34 +416,6 @@ fn older_chat_saving_only_switches_preserves_newer_library_text() -> Result<()> 
     Ok(())
 }
 
-#[test]
-fn composed_macro_only_reaches_the_lead_and_handles_long_handwriting() -> Result<()> {
-    let (dir, mut app, _ctx) = fixture()?;
-    let folders = app.desk.session().folders.clone();
-    std::fs::write(dir.path().join("cart.rs"), "example")?;
-    let shared = &mut app.desk.skills.project_mut(&folders).shared;
-    shared.propose(SHARED.into(), "fixture", "evidence");
-    shared.accept();
-    let s = app.desk.session_mut();
-    s.order.profiles[1].steering = "x".repeat(4000);
-    for profile in &mut s.order.profiles {
-        profile.project_rules = folders.clone();
-    }
-    let s = app.desk.session();
-    let snapshot = app.desk.skills.order(s);
-    let plan = crate::workflow::Plan {
-        lead: Codex,
-        target: Claude,
-        paths: vec!["cart.rs".into()],
-        ..Default::default()
-    };
-    let flow = crate::workflow::Flow::with_profiles(s, plan, snapshot.profiles)?;
-    flow.check(&app.setup.info)?;
-    assert_eq!(flow.profiles[1].steering.matches(SHARED).count(), 1);
-    assert!(flow.profiles[0].steering.is_empty());
-    Ok(())
-}
-
 #[cfg(unix)]
 #[test]
 fn confirmed_mixed_sources_reach_only_the_selected_fixture_and_require_review() -> Result<()> {

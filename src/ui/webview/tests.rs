@@ -91,7 +91,7 @@ fn native_webview_loopback() -> anyhow::Result<()> {
     let profile = dir.path().join("WebView2");
     let history = dir.path().join("sessions.json");
     std::fs::write(&history, "untouched")?;
-    for phase in 0..3 {
+    for phase in [0, 3, 4, 1, 2] {
         if phase == 2 {
             std::fs::remove_dir_all(&profile)?;
         }
@@ -155,7 +155,12 @@ fn check_tab(
     url: &str,
     phase: u8,
 ) -> anyhow::Result<()> {
-    let mut tab = WebView::new(host.0.0 as isize, profile, egui::Context::default())?;
+    let mut tab = WebView::new(
+        host.0.0 as isize,
+        profile,
+        egui::Context::default(),
+        phase >= 3,
+    )?;
     tab.bounds(Some([0, 0, 640, 480]));
     tab.navigate(url);
 
@@ -203,7 +208,9 @@ fn check_tab(
                     ];
                     tab.execute(1, &format!("[{}]", calls.join(",")));
                     tab.screenshot(2);
-                    tab.execute(3, if phase == 0 {
+                    tab.execute(3, if phase==3 {
+                        "(()=>{const before=[document.cookie,localStorage.getItem('test')];document.cookie='qa=temp;Max-Age=3600';localStorage.setItem('test','temp');return [...before,document.cookie]})()"
+                    }else if phase == 0 {
                         "(()=>{document.cookie='qa=only;Max-Age=3600';localStorage.setItem('test','kept');return [document.cookie,localStorage.getItem('test')]})()"
                     } else { "[document.cookie,localStorage.getItem('test')]" });
                 }
@@ -215,7 +222,9 @@ fn check_tab(
                     let actual: Value = serde_json::from_str(&result.map_err(anyhow::Error::msg)?)?;
                     assert_eq!(
                         actual,
-                        if phase == 2 {
+                        if phase == 3 {
+                            json!(["", null, "qa=temp"])
+                        } else if phase == 2 || phase == 4 {
                             json!(["", null])
                         } else {
                             json!(["qa=only", "kept"])
@@ -248,4 +257,55 @@ fn check_tab(
     anyhow::bail!(
         "Timed out waiting for WebView2. Ready {ready}, source {source}, title {title}, script {script}, capture {captured}, storage {storage}, phase {phase}"
     )
+}
+
+#[test]
+#[ignore = "requires WebView2 and Windows desktop"]
+fn native_html_preview_renders_css_and_blocks_page_scripts() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let host = Window(unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("initd preview test"),
+            WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE,
+            -32000,
+            -32000,
+            640,
+            480,
+            None,
+            None,
+            None,
+            None,
+        )?
+    });
+    let page = crate::ui::dock::preview::Page::start(
+        "<!doctype html><title>Preview</title><style>h1{color:#123456}</style><h1>Proposal</h1><script>document.title='changed'</script>",
+    )?;
+    let mut tab = WebView::new(
+        host.0.0 as isize,
+        &dir.path().join("WebView2"),
+        egui::Context::default(),
+        false,
+    )?;
+    tab.bounds(Some([0, 0, 640, 480]));
+    tab.navigate(&page.url);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(25) {
+        pump_messages();
+        while let Some(event) = tab.poll() {
+            match event {
+                Event::Loading(false)=>tab.execute(9,"[document.title,document.body.innerText.trim(),getComputedStyle(document.querySelector('h1')).color]"),
+                Event::Script(9,result)=>{
+                    let actual:Value=serde_json::from_str(&result.map_err(anyhow::Error::msg)?)?;
+                    assert_eq!(actual,json!(["Preview","Proposal","rgb(18, 52, 86)"]));
+                    return close_browser(tab);
+                }
+                Event::Error(e)=>anyhow::bail!("{e}"),
+                _=>{}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    anyhow::bail!("Preview timeout")
 }
