@@ -1,14 +1,22 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/initd-dark.png">
-    <img src="docs/images/initd-light.png" width="100%" alt="initd — A (text)editor with a little more intelligence. The editor shows the code beside the agents’ conversation.">
-  </picture>
-</p>
+# initd · Group chat with Claude and Codex
+
+Bring Claude Code and Codex into one conversation about your project. Ask one to investigate, invite the other to check the answer, and follow up with either one beside your code.
+
+```text
+@Claude trace why the cart offers free shipping after a coupon.
+Then let @Codex check your explanation against the checkout tests.
+```
+
+Claude and Codex reply under their own names. Codex can wait for Claude’s answer and review it directly. For independent opinions, ask both to take a look in parallel.
+
+**Try it in the [development build](docs/manual/building.md#installers).** Connect both accounts in **Settings → Providers**, open a project and paste the example into regular chat. The 0.3.0 installers below predate coordinated mentions.
 
 <p align="center">
-  <strong>Work with Claude Code and Codex in the same chat.</strong><br>
-  Keep your code and the conversation side by side.<br>
-  Ask @Claude to make a change, then ping @Codex to check it.
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="website/assets/group-dark.png">
+    <img src="website/assets/group-light.png" width="100%" alt="An initd checkout diff beside a chat where Claude explains a shipping bug and Codex checks the discounted total.">
+  </picture><br>
+  <sub>Concept preview. Claude and Codex are supported. Antigravity and Pi are illustrative guests.</sub>
 </p>
 
 <p align="center">
@@ -32,12 +40,26 @@
 
 <p align="center">
   <a href="#feature-overview">Feature overview</a> ·
-  <a href="#claude-and-codex-in-the-same-chat">See a chat</a> ·
+  <a href="#claude-and-codex-in-the-same-chat">Try group chat</a> ·
   <a href="docs/manual/getting-started.md">Get started</a> ·
   <a href="docs/manual/building.md#installers">Build from source</a> ·
   <a href="docs/manual/README.md">Explore the manual</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
+
+## Claude and Codex in the same chat
+
+| What you want | What to type |
+| --- | --- |
+| Ask one provider directly | `@Codex Which test covers discounted orders?` |
+| Have one check the other’s work | `@Codex propose a fix, then let @Claude review it for edge cases.` |
+| Get two independent answers | `@Claude check the API. @Codex check the UI independently.` |
+
+**Check what you share.** Open **Preview prompt** to see each participant’s initial message. Each gets a short excerpt of recent chat and can look up earlier messages in this session since the last `/clear`. Only the first provider receives new attachments. Both can work in the same folders.
+
+**Follow the review.** Each reply shows who wrote it. If one provider called the other through a CLI, expand the exchange to inspect the captured request and output. Choose **Ask Claude directly** or **Ask Codex directly** to continue in the chat.
+
+[How mentions and waiting work](docs/manual/workflows.md#group-chat) · [Set up your providers](docs/manual/getting-started.md#setting-up-a-provider)
 
 ## Why was initd built?
 
@@ -47,28 +69,20 @@ I wanted to see the whole project, from the frontend and API to the changes in e
 
 Sometimes I just want to fix a typo and get on with my day. That’s why I built initd.
 
-## Claude and Codex in the same chat
-
-You want to offer free shipping on orders of €50 or more. Claude suggests calculating the fee once in the API. Codex spots a question that changes the design. Does a €55 order still qualify after a €10 coupon?
-
-You decide the discount comes first. Claude updates the cart and checkout, then tests both sides of the cutoff.
-
-![Example initd chat showing Claude’s API proposal, Codex’s coupon question and the user’s decision to apply discounts first.](website/assets/collaboration.png)
-
-Each reply carries the provider’s icon. **Ask Codex** or **Ask Claude** copies a reply into a draft for the other model. You choose what to share and when to send it.
-
 ## Feature overview
 
 ### Editing and Git
 
 | Feature | What you can do |
 | --- | --- |
-| [Native editor](docs/manual/workspace.md#a-fast-text-editor-even-on-its-own) | Edit local files, write formatted Markdown and preview it offline. No AI account required. |
+| [Native editor](docs/manual/workspace.md#a-fast-text-editor-even-on-its-own) | Edit local files or write directly in formatted Markdown. Keep the outline beside the document as you scroll. |
 | [Multi-repo sessions](docs/manual/workspace.md#multi-repo-projects) | Open the frontend, API and docs in one tab. Save the folders, tab name and color as a template. |
-| [Code intelligence](docs/manual/workspace.md#code-intelligence) | Trace callers, references and possible change impact across session folders. Keep the index local or let Claude and Codex query it. |
+| [Code intelligence](docs/manual/workspace.md#code-intelligence) | Filter the index by project folder and trace callers, references and possible change impact. Keep the index local or let Claude and Codex query it. |
 | [Git project finder](docs/manual/workspace.md#find-git-projects) | From **+ → Find Git projects**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repo, paste an HTTPS URL or find a local checkout. |
-| [Git worktrees](docs/manual/workspace.md#git-worktrees) | Tabs sharing a folder edit the same files. Turn on **Use worktree** per repository for a separate branch and checkout. Review commits before integrating them. |
+| [Git worktrees](docs/manual/workspace.md#git-worktrees) | Tabs sharing a folder edit the same files. Choose **Switch to worktree…** from the session tab menu to move work onto a separate branch and checkout. Review commits before integrating them. |
 | [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits and changed lines alongside the conversation. |
+| [HTML previews](docs/manual/workspace.md#side-panel) | Preview HTML in chat or open it in the built-in browser. Choose **Show as web page** from an HTML file. |
+| [Browser settings](docs/manual/workspace.md#side-panel) | Choose a search engine, use session-only cookies for new tabs and control agent access to the page. |
 | [Notes](docs/manual/workspace.md#side-panel) | Jot down an idea in a temporary scratchpad and add it to your draft when ready. |
 
 ### Show the agent what you mean
@@ -89,7 +103,7 @@ Each reply carries the provider’s icon. **Ask Codex** or **Ask Claude** copies
 | [Group chat](docs/manual/workflows.md#group-chat) | Start with **@Claude** or **@Codex** to get a direct reply in the same chat. Mention the other provider in your question to invite both. Check **Preview prompt** before sending. |
 | [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Choose a specific model, then **Macro**. Save reusable instructions and enable them for the current session. |
 | [Prompt preview](docs/manual/workflows.md#skillopt-and-sleep) | Open **Preview prompt** and select **Your macro**, **Learned rules** or **Shared skill** to see what each adds to your message. |
-| [Automations](docs/manual/chat.md#automations) | Write a draft, then open the **clock → New**. Choose a local time, days, folders and optional worktrees. Pause or resume runs under **Saved**. |
+| [Automations](docs/manual/chat.md#automations) | Write a draft, then open **Automations → New**. Choose a local time, days, folders and optional worktrees. Pause or resume runs under **Saved**. |
 | [Queues and background agents](docs/manual/chat.md#background-agents) | Queue a follow-up with **⌘Enter** or **Ctrl+Enter**. Open **Agents** to check progress and answer approval requests. |
 | [FreeHand](docs/manual/workflows.md#freehand) | Use the model menu to switch to a separate conversation with shorter instructions and a different tool set. A badge identifies FreeHand replies. |
 | [SkillOpt](docs/manual/workflows.md#skillopt-and-sleep) | Under **Settings → Learning**, review instructions for one model or a shared skill for the project. |
@@ -122,6 +136,10 @@ Use your existing supported Claude Code or Codex account, connect both, or use t
 - **Debugging tools.** Set breakpoints, inspect variables and step through code.
 - **Development guided by feedback.** Prioritize the problems you encounter in real projects.
 
-These are ideas for future development. [Tell me what you need](https://github.com/YlitaloJuha/initd/issues) or star the repository if you find initd useful.
-
 [Credits](docs/manual/credits.md)
+
+## Early access · Feedback wanted
+
+initd is still in development. This is an early-access build, and I’d love to hear how it works on your project. Where did the agents save you time? When did you have to step in?
+
+[Share feedback or report a bug](https://github.com/YlitaloJuha/initd/issues/new). For bugs, please include your operating system, initd version, what you expected and what happened. Remove private code and account details before posting. [Report security issues privately](SECURITY.md).
