@@ -14,13 +14,15 @@ When you use code intelligence, `code-usage.json` keeps daily counts by caller a
 
 ### Windows profile permissions
 
-When you open initd on Windows, it restricts the profile folder to your Windows account, SYSTEM and local Administrators. New files inherit these permissions. At startup initd also checks the session indexes, lock, recovery exports, history, media and workflow records, including files moved back from a backup. Older files in third-party browser caches and reader installations can have separate permissions. The app does not change the permissions on LocalAppData or your project folders.
+When you open initd on Windows, it restricts the profile folder to your Windows account, SYSTEM and local Administrators. New files inherit these permissions. At startup initd also checks the session indexes, lock, recovery exports, history, media and legacy workflow records, including files moved back from a backup. Older files in third-party browser caches and reader installations can have separate permissions. The app does not change the permissions on LocalAppData or your project folders.
 
 Back up the closed profile before upgrading. Keep projects outside that folder. Existing extra allow entries on managed records are replaced. If Windows reports a linked file, an unexpected owner or a custom access policy, initd stops before opening the profile. Check the named entry with your administrator. Avoid relaxing permissions on the whole profile. These controls do not encrypt the files or isolate them from programs running as your account.
 
 ## Privacy and removal
 
-Before sending, review the project folders, prompt preview, attachments and permissions. Prompts go to the selected CLI. Local sessions, attachment copies, legacy workflow receipts and saved output are unencrypted. Turning off detail retention affects future output. Closing a tab, clearing context and uninstalling keep earlier records.
+**Browser data.** Turn on [Session-only cookies](workspace.md#side-panel) before opening a new tab to use temporary storage. Close every temporary tab to end that session. This does not erase existing persistent cookies, chat messages or saved screenshots.
+
+Before sending, review the project folders, prompt preview, attachments and permissions. A regular prompt goes to the selected CLI. [Group chat](workflows.md#group-chat) can send the question to both accounts and lets participants retrieve earlier chat text. Clearing context keeps the local transcript, queued snapshots and the other provider’s existing thread. Local sessions, attachment copies, legacy workflow receipts and saved output are unencrypted. Turning off detail retention affects future output. Closing a tab, clearing context and uninstalling keep earlier records.
 
 The `linked` directory records [Git worktree](workspace.md#git-worktrees) ownership. Back it up with the profile. Checkouts live beside their source repositories and need separate backups. Deleting the records leaves the checkouts on disk and prevents initd from managing them.
 
@@ -28,7 +30,7 @@ To remove the local Rust profile without changing your projects:
 
 1. Finish or stop jobs, save edited files and close all embedded browser tabs. On macOS, use **Settings → About → Clear browser data** and wait for confirmation before removing the profile. WebKit stores cookies outside it. Windows WebView2 uses the WebView2 folder inside the profile.
 2. Quit initd. On Windows, WebView2 can briefly keep files open after the window closes. If Windows reports a file in use, wait for the browser to finish closing and retry. Locate the exact [local data directory](#local-data). Check for any project you intentionally stored inside it and move that project to safety first. Back up the entire closed folder if you intend to recover it.
-3. Move only that directory to Trash or Recycle Bin. This includes both session indexes, history and tool output, media, workflows and pending baselines, learned settings, private readers and local browser profile files. Relaunch to check for a blank profile. Permanently delete the moved folder only after checking the result. Review separate backups and exported files as well.
+3. Move only that directory to Trash or Recycle Bin. This includes both session indexes, history and tool output, media, any legacy workflow backups, learned settings, private readers and local browser profile files. Relaunch to check for a blank profile. Permanently delete the moved folder only after checking the result. Review separate backups and exported files as well.
 4. Sign out of provider CLIs separately. Their logs, accounts, remote retention, Git clones, shared files, exported skills and legacy Swift data are independent. Local deletion cannot retract material already sent.
 
 If startup fails, the previous checkpoint can be exported as readable, unencrypted JSON when its logs are intact. The export lists each title, folders, draft, messages and queue. It is for manual recovery and never starts tasks. Preserve the originals and see [recovery and release verification](../release.md).

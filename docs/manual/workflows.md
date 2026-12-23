@@ -1,22 +1,22 @@
 [← Manual](README.md) · [initd](../../README.md)
 
-# Reviews and automation
+# Group chat and learning
 
 [Group chat](#group-chat) · [FreeHand](#freehand) · [SkillOpt and Sleep](#skillopt-and-sleep)
 
 ## Group chat
 
-Connect both accounts in **Settings → Providers**. Select **@Claude** or **@Codex** above the composer, or start a message with the name to address one provider directly. To invite both, mention the other provider inside your question. Check the names above the message before sending.
+Group chat replaces the Local workflow panel in the [development build](building.md#installers). Connect both accounts in **Settings → Providers**. Select **@Claude** or **@Codex** above the composer, or start a message with the name to address one provider directly. To invite both, mention the other provider inside your question. Check the names above the message before sending.
 
 - With Claude selected, try “Assess this change, then let @Codex check your answer.”
 - To reverse the roles, try “@Codex explain the bug and have @Claude verify your explanation.”
 - For independent opinions, try “Propose a fix. @Codex suggest a separate approach.”
 
-Both participants start in their own threads. They can work independently or use **chat_wait** to receive the other participant’s finished reply. You can see who is waiting. The app rejects circular waits and only your messages can invite another provider. Each participant uses its own account, model, permissions and project access. Both can see the same files, so avoid overlapping edits. Use regular chat for two participants. FreeHand runs separately.
+Both participants start in their own threads. They can work independently or use **chat_wait** to receive the other participant’s finished reply. Look for **Waiting for Claude** or **Waiting for Codex**. The queue advances after both finish. **Stop** in the composer stops both active participants. The app rejects circular waits and only your messages can invite another provider. Each participant uses its own account, model, permissions and project access. Both can see the same files, so avoid overlapping edits. Use regular chat for two participants. FreeHand runs separately.
 
-**Preview prompt** shows the initial text prepared for each provider. Both receive your question. Only the first gets the attached files. Each mention includes up to four recent messages (6,600 bytes total) and up to three short excerpts of earlier user decisions or constraints, selected locally. A resumed participant skips previously shared context. A regular message without a mention stays with the selected provider.
+**Preview prompt** shows the initial text prepared for each provider. Both receive your question. Only the first gets the attached files. Each provider keeps its own conversation and any enabled macro. Each mention includes up to four recent messages (6,600 bytes total) and up to three short excerpts of earlier user decisions or constraints, selected locally. When a thread resumes, initd uses its saved position to limit repeated context. A regular message without a mention stays with the selected provider.
 
-In a mentioned turn, **chat_search** finds matching text and **chat_history** retrieves earlier messages in small pages. These tools read visible regular chat messages from this session since the last `/clear`. They exclude failed entries, FreeHand, raw tool logs, reasoning summaries and attachments. A reply can still contain text quoted from those sources. Clearing a provider resets its own thread. The other provider may retain messages it has already received.
+In a mentioned turn, **chat_search** finds matching text and **chat_history** retrieves earlier messages in small pages. These tools read visible regular chat messages from this session since the last `/clear`. They exclude failed entries, FreeHand, raw tool logs, reasoning summaries and attachments. The preview shows the initial message. Later lookups and the other participant’s reply may add text. A participant can still see text quoted in a reply. Clearing a provider resets its own thread. The other provider may retain messages it has already received.
 
 If a provider ran the other CLI, expand the exchange and choose **Ask Claude directly** or **Ask Codex directly**. This prepares a draft with the selected request and reply in place of recent messages. Review it before sending. Click the selected mention again to remove it. Each provider’s account usage and permissions apply.
 

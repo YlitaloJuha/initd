@@ -60,7 +60,8 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
 | [Paste and mark up images](docs/manual/chat.md#sending-and-reviewing) | Paste a screenshot into chat, open its thumbnail and choose **Annotate**. Circle a bug with **Marker** or highlight a detail. **Apply** saves a marked copy and leaves the original untouched. |
 | [Point to a page element](docs/manual/workspace.md#side-panel) | In the built-in browser, select an element or draw a box, add a comment and choose **Add to chat**. The draft includes the screenshot and a CSS selector when available. |
 | [Share a failed command](docs/manual/workspace.md#side-panel) | In a supported terminal, choose **Add to chat** to bring the command, exit code and recent output into your draft. |
-| [File references](docs/manual/chat.md#sending-and-reviewing) | Type `@` to find a project file. Click a reference like `cart.rs:42` in a reply to jump to that line. |
+| [File references](docs/manual/chat.md#sending-and-reviewing) | Type `@` to find a file or mention a provider. Click a reference like `cart.rs:42` in a reply to jump to that line. |
+| [Quote a selection](docs/manual/chat.md#sending-and-reviewing) | Highlight a passage and choose **Quote** to put just that text in your draft. |
 | [Chat chapters](docs/manual/chat.md#sending-and-reviewing) | Hover over a mark in the chat margin to preview an earlier exchange. Click to jump back to it. |
 | [Agent activity](docs/manual/chat.md#sending-and-reviewing) | Expand a reply’s steps to inspect tool inputs, outputs and failures. Copy the full output of a step for a follow-up. |
 
@@ -69,6 +70,10 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
 | Feature | Where to start |
 | --- | --- |
 | [Group chat](docs/manual/workflows.md#group-chat) | Start with **@Claude** or **@Codex** to get a direct reply in the same chat. Mention the other provider in your question to invite both. Check **Preview prompt** before sending. |
+| [CLI conversations](docs/manual/chat.md#sending-and-reviewing) | Open **View output** to inspect a captured exchange. Use **Ask Claude directly** or **Ask Codex directly** to follow up. |
+| [Steering](docs/manual/chat.md#sending-and-reviewing) | Use **Steer now** to correct an active single-provider turn. Queue a new message to change recipients. |
+| [Provider updates](docs/manual/chat.md#keeping-up-with-providers) | Check CLI versions, inspect update details and see which models changed. |
+| [Appearance](docs/manual/workspace.md#settings) | Pick light, dark or system mode, try JetBrains Grey and adjust text size, zoom and motion. |
 | [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Choose a specific model, then **Macro**. Save reusable instructions and enable them for the current session. |
 | [Prompt preview](docs/manual/workflows.md#skillopt-and-sleep) | Open **Preview prompt** and select **Your macro**, **Learned rules** or **Shared skill** to see what each adds to your message. |
 | [Automations](docs/manual/chat.md#automations) | Write a draft, then open **Automations → New**. Choose a local time, days, folders and optional worktrees. Pause or resume runs under **Saved**. |

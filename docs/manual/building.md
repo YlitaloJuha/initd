@@ -102,6 +102,8 @@ try {
 
 For a live steering check, use the same environment variable and replace the test filter with `signed_in_codex_steering` or `signed_in_claude_steering`. These tests check a correction, a queued follow-up, Stop, queue hold and resume in the same conversation. The `signed_in_reply_hint` filter checks that a real suggestion appears and Tab inserts it without sending. These tests use provider tokens and depend on model responses.
 
+For a two-provider check, follow the [group chat test instructions](../provider-compatibility.md#group-chat). The opt-in tests use both accounts and check direct replies, history retrieval, waiting in both directions and independent tasks.
+
 ### Signed-in background agent tests
 
 These [optional Unix tests](../../src/ui/tests/background/live.rs) use your signed-in CLI and **consume real model usage**. Run each separately. Claude uses Haiku and Codex uses GPT-6 Luna at low effort. The regular checks and `--providers` skip both tests.
