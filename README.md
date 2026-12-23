@@ -26,7 +26,7 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="website/assets/group-dark.png">
-    <img src="website/assets/group-light.png" width="100%" alt="An initd checkout diff beside a chat where Claude explains a shipping bug and Codex checks the discounted total.">
+    <img src="website/assets/group-light.png" width="100%" alt="initd showing checkout.ts beside a chat where Claude fixes the shipping rule and Codex checks three order totals.">
   </picture>
 </p>
 

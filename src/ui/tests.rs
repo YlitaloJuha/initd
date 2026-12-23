@@ -1787,7 +1787,10 @@ fn previews() -> Result<()> {
             written.insert(name.to_owned()),
             "Duplicate preview name {name}"
         );
-        let scale = if matches!(name, "demo" | "stacks-retina" | "collaboration") {
+        let scale = if matches!(
+            name,
+            "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
+        ) {
             2.
         } else {
             1.
@@ -1995,6 +1998,77 @@ fn previews() -> Result<()> {
             return draw(&mut app, "automation-picker", [970, 690]);
         }
         return draw(&mut app, "automation", [970, 690]);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("group-")) {
+        use crate::store::Scheme;
+        let root = model::normalise(dir.path())?.join("Storefront");
+        std::fs::create_dir(&root)?;
+        let file = root.join("checkout.ts");
+        std::fs::write(
+            &file,
+            r#"const FREE_FROM = 5_000;
+const DELIVERY = 499;
+
+type Cart = {
+  subtotal: number;
+  discount: number;
+};
+
+export function shipping(cart: Cart) {
+  const net = cart.subtotal - cart.discount;
+  return net >= FREE_FROM ? 0 : DELIVERY;
+}
+
+export function total(cart: Cart) {
+  return cart.subtotal
+    - cart.discount
+    + shipping(cart);
+}
+"#,
+        )?;
+        app.sidebar = false;
+        for info in &mut app.setup.info {
+            info.signed_in = true;
+            info.exe = root.join("preview-cli");
+        }
+        let s = app.desk.session_mut();
+        ctx.data_mut(|d| {
+            d.insert_persisted(
+                egui::Id::new("chat"),
+                egui::containers::panel::PanelState {
+                    rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(685., 800.)),
+                },
+            )
+        });
+        s.title = "Cart".into();
+        s.folders = vec![root];
+        s.order.route = Route::Single(Provider::Claude);
+        for (p, question, answer) in [
+            (
+                Provider::Claude,
+                "@Claude Fix free shipping when a coupon drops the total below €50.",
+                "Checkout checked the original subtotal. I changed `shipping` to use the **discounted subtotal**.",
+            ),
+            (
+                Provider::Codex,
+                "@Codex Verify the coupon case and the cutoff.",
+                "A €55 cart with a €10 coupon now pays **€4.99** for shipping. All three checks pass.\n\n| After discounts | Shipping |\n|---|---|\n| €45.00 | €4.99 |\n| €49.99 | €4.99 |\n| €50.00 | Free |",
+            ),
+        ] {
+            let mut ask = Entry::output(format!("You · {}", p.name()), question);
+            ask.input = true;
+            s.history.extend([ask, Entry::output(p.name(), answer)]);
+        }
+        s.draft.text = "@Claude Add these cases to the test suite.".into();
+        let ex = app.explorer.get_mut(&0).unwrap();
+        ex.workspace = workspace::scan(s.folders.clone());
+        ex.docs.push(Document::open(file, &s.folders)?);
+        ex.active = Some(0);
+        for (name, scheme) in [("group-dark", Scheme::Dark), ("group-light", Scheme::Light)] {
+            app.desk.appearance.scheme = scheme;
+            draw(&mut app, name, [1240, 800])?;
+        }
+        return Ok(());
     }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("collaboration") {
         chat_transcript::collaboration(&mut app, dir.path());
