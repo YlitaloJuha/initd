@@ -234,7 +234,7 @@ fn a_failed_or_stopped_commit_keeps_the_message_and_holds_up_nothing_else() -> R
     let s = app.desk.session_mut();
     s.queue.push_back(Pending::plain(s.order.clone(), "Go on"));
     let out = now(&mut app, &ctx, SIZE);
-    label_pos(&out, "Queue waiting for background work");
+    label_pos(&out, "Waiting for the commit");
     assert!(!app.ready_to_exit());
     app.dialog = Dialog::Closing;
     press(&mut app, &ctx, SIZE, "Stop the commit");

@@ -416,6 +416,7 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
 #[derive(Default)]
 pub(super) struct Hold {
     pub background: bool,
+    pub commit: bool,
     pub automations: bool,
 }
 
@@ -476,8 +477,9 @@ pub(super) fn show(
         let state = match (empty, s.paused) {
             (true, _) => "Automations paused",
             (_, true) => "Queue paused",
-            _ if hold.background && !s.staged => "Waiting for background work",
-            _ => "",
+            _ if s.staged || !hold.background => "",
+            _ if hold.commit => "Waiting for the commit",
+            _ => "Waiting for background work",
         };
         let now = jiff::Timestamp::now().as_second();
         let reset = s
