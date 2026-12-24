@@ -172,8 +172,11 @@ fn dropped_files_join_the_draft_as_from_the_paperclip() -> Result<()> {
     ]
     .map(|name| base.join(name));
 
+    chat::focus_at(&ctx, 0, 0);
+    send(&mut app, &ctx, vec![]);
     app.hide_chat = true;
-    assert!(!shows(&render(&mut app, &ctx, SIZE, 2.), DROP));
+    let t = ctx.input(|i| i.time);
+    assert!(!shows(&render(&mut app, &ctx, SIZE, t + 0.1), DROP));
     files(&mut app, &ctx, SIZE, &paths, true);
     wait_while(&mut app, &ctx, |app| app.paint.busy());
     let folder = Path::new("src").display();
