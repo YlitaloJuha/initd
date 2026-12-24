@@ -43,16 +43,29 @@ fn a_lost_conversation_continues_in_a_reviewed_draft() -> Result<()> {
         let out = settled(&mut app, &ctx, SIZE, 20.);
         let said = "can no longer open this conversation. A different account can also cause this.";
         label_pos(&out, &format!("{} {said}", p.name()));
-        app.desk.session_mut().draft.text = "My own words".into();
-        let out = settled(&mut app, &ctx, SIZE, 21.);
-        let out = click(&mut app, &ctx, SIZE, label_pos(&out, OFFER));
-        assert!(shows(&out, OFFER));
-        let s = app.desk.session_mut();
-        assert_eq!(s.draft.text, "My own words");
-        assert_eq!(s.thread(p, false).id.as_deref(), Some(id));
+        let own = [("My own words", vec![]), ("", vec![picture.clone()])];
+        for ((text, images), time) in own.into_iter().zip([21., 23.]) {
+            let own = Draft {
+                text: text.into(),
+                images,
+                ..Draft::default()
+            };
+            app.desk.session_mut().draft = own.clone();
+            let out = settled(&mut app, &ctx, SIZE, time);
+            let out = click(&mut app, &ctx, SIZE, label_pos(&out, OFFER));
+            assert!(shows(&out, OFFER));
+            let s = app.desk.session();
+            assert_eq!(s.draft, own);
+            assert_eq!(s.thread(p, false).id.as_deref(), Some(id));
+        }
 
-        s.draft.text.clear();
-        let out = settled(&mut app, &ctx, SIZE, 23.);
+        // Nor while the prompt is tried again.
+        let s = app.desk.session_mut();
+        s.interrupted = true;
+        s.draft = Draft::default();
+        assert!(!shows(&settled(&mut app, &ctx, SIZE, 25.), OFFER));
+        app.desk.session_mut().interrupted = false;
+        let out = settled(&mut app, &ctx, SIZE, 26.);
         let out = click(&mut app, &ctx, SIZE, label_pos(&out, OFFER));
         assert!(!shows(&out, OFFER));
         let s = app.desk.session_mut();
@@ -110,7 +123,12 @@ fn other_failures_never_offer_to_replace_a_conversation() -> Result<()> {
         (Provider::Codex, "other", "hello"),
     ] {
         let (_f, _dir, mut app, ctx) = stand_in()?;
-        app.desk.session_mut().thread_mut(p, false).id = Some(id.into());
+        // Not even when an earlier message met a lost conversation.
+        let mut line = Entry::output(p.name(), model::lost_conversation(p));
+        line.failed = true;
+        let s = app.desk.session_mut();
+        s.history.push(line);
+        s.thread_mut(p, false).id = Some(id.into());
         send(&mut app, &ctx, p, prompt)?;
         until(&mut app, &ctx, held);
         let out = settled(&mut app, &ctx, SIZE, 20.);
