@@ -19,6 +19,8 @@ mod windows_renderer;
 mod workspace;
 
 pub fn run() -> eframe::Result {
+    // Setting up a window takes longer than reading the profile, so do both at once.
+    let profile = std::thread::spawn(|| store::Store::open(store::Store::path()?));
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         renderer: windows_renderer::select(),
@@ -50,7 +52,7 @@ pub fn run() -> eframe::Result {
             #[cfg(target_os = "macos")]
             ui::deliver_control_tab();
             let dir = store::Store::path()?;
-            let (store, mut desk) = match store::Store::open(dir.clone()) {
+            let (store, mut desk) = match profile.join().unwrap() {
                 Ok(opened) => opened,
                 Err(error) => {
                     if dir.join("sessions.previous.json").is_file()
