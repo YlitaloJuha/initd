@@ -91,6 +91,16 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
         self.parts[i].done = true;
     }
 
+    // Claude's finished blocks name their message, not their "message:index"
+    // part. They arrive in order, and an empty one never streamed a part.
+    pub fn streamed(&self, message: &str, block: &str) -> Option<String> {
+        self.parts
+            .iter()
+            .filter(|p| !p.done && !block.is_empty())
+            .find(|p| p.id.rsplit_once(':').is_some_and(|(m, _)| m == message))
+            .map(|p| p.id.clone())
+    }
+
     // Silent retries can abandon a partial final answer without a retry event.
     pub fn reconcile(
         &mut self,

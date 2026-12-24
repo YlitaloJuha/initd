@@ -2,7 +2,7 @@ use super::*;
 mod tasks;
 use crate::usage::{Charge, Tokens};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 pub(super) const STREAM: &[&str] = &[
     "--print",
@@ -365,11 +365,9 @@ pub(super) struct Stream {
     started: bool,
     queued: bool,
     current: String,
-    parts: HashMap<String, VecDeque<String>>,
     frames: HashSet<String>,
     transcript: Transcript,
     summaries: Transcript<true>,
-    summary_parts: HashMap<String, VecDeque<String>>,
     serial: usize,
     tools: HashMap<String, PathBuf>,
     running: HashSet<String>,
@@ -395,8 +393,6 @@ impl Stream {
         self.started = false;
         self.queued = false;
         self.current.clear();
-        self.parts.clear();
-        self.summary_parts.clear();
         self.frames.clear();
         self.transcript = Transcript::default();
         self.summaries = Transcript::default();
@@ -461,8 +457,6 @@ impl Stream {
             // Older streams can identify a background wake only on its
             // result. Discard its provisional text, attachments and counters.
             self.current.clear();
-            self.parts.clear();
-            self.summary_parts.clear();
             self.transcript = Transcript::default();
             self.summaries = Transcript::default();
             self.running.clear();
@@ -559,8 +553,6 @@ impl Stream {
                     self.auth_failed = false;
                     self.transcript.retry(events);
                     self.summaries.retry(events);
-                    self.parts.clear();
-                    self.summary_parts.clear();
                     events.emit(Signal::Activity("Claude is retrying".into()));
                 }
                 "status" if v["compact_result"] == "failed" => {
@@ -583,31 +575,18 @@ impl Stream {
                     "message_start" => {
                         self.current = e["message"]["id"].as_str().unwrap_or("").into()
                     }
-                    "content_block_delta" if e["delta"]["type"] == "thinking_delta" => {
+                    "content_block_delta" => {
                         // Only the display text returned by Claude. Never ingest
                         // signatures, redacted blocks or child conversations.
                         let key = format!("{}:{}", self.current, e["index"].as_u64().unwrap_or(0));
-                        let parts = self.summary_parts.entry(self.current.clone()).or_default();
-                        if parts.back() != Some(&key) {
-                            parts.push_back(key.clone());
+                        let text = |field: &str| e["delta"][field].as_str().unwrap_or("");
+                        match e["delta"]["type"].as_str() {
+                            Some("thinking_delta") => {
+                                self.summaries.delta(&key, text("thinking"), events)
+                            }
+                            Some("text_delta") => self.transcript.delta(&key, text("text"), events),
+                            _ => {}
                         }
-                        self.summaries.delta(
-                            &key,
-                            e["delta"]["thinking"].as_str().unwrap_or(""),
-                            events,
-                        );
-                    }
-                    "content_block_delta" if e["delta"]["type"] == "text_delta" => {
-                        let key = format!("{}:{}", self.current, e["index"].as_u64().unwrap_or(0));
-                        let parts = self.parts.entry(self.current.clone()).or_default();
-                        if parts.back() != Some(&key) {
-                            parts.push_back(key.clone());
-                        }
-                        self.transcript.delta(
-                            &key,
-                            e["delta"]["text"].as_str().unwrap_or(""),
-                            events,
-                        );
                     }
                     _ => {}
                 }
@@ -715,32 +694,20 @@ impl Stream {
                     match part["type"].as_str() {
                         Some("thinking") if top => {
                             let id = msg["id"].as_str().unwrap_or("");
-                            let key = self
-                                .summary_parts
-                                .get_mut(id)
-                                .and_then(VecDeque::pop_front)
-                                .unwrap_or_else(|| {
-                                    self.serial += 1;
-                                    format!("summary:{}", self.serial)
-                                });
-                            self.summaries.complete(
-                                &key,
-                                part["thinking"].as_str().unwrap_or(""),
-                                events,
-                            );
+                            let text = part["thinking"].as_str().unwrap_or("");
+                            let key = self.summaries.streamed(id, text).unwrap_or_else(|| {
+                                self.serial += 1;
+                                format!("summary:{}", self.serial)
+                            });
+                            self.summaries.complete(&key, text, events);
                         }
                         Some("text") if top => {
                             let id = msg["id"].as_str().unwrap_or("");
-                            if let Some(key) =
-                                self.parts.get_mut(id).and_then(|parts| parts.pop_front())
-                            {
-                                self.transcript.complete(
-                                    &key,
-                                    part["text"].as_str().unwrap_or(""),
-                                    events,
-                                );
+                            let text = part["text"].as_str().unwrap_or("");
+                            if let Some(key) = self.transcript.streamed(id, text) {
+                                self.transcript.complete(&key, text, events);
                             } else {
-                                self.notice(part["text"].as_str().unwrap_or(""), events);
+                                self.notice(text, events);
                             }
                         }
                         Some("tool_use") => {
