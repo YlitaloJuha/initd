@@ -1683,6 +1683,33 @@ mod tests {
     use jiff::ToSpan;
 
     #[test]
+    fn a_limit_past_its_reset_is_read_out_like_its_chip() {
+        let ctx = Context::default();
+        configure(&ctx);
+        ctx.enable_accesskit();
+        let w = Window {
+            used: Some(40.),
+            reset: Some(1000),
+            ..Default::default()
+        };
+        let read_at = |now| {
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    limit_bar(ui, Provider::Codex, &w, w.remaining(), now);
+                });
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let bar = nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::accesskit::Role::ProgressIndicator);
+            bar.unwrap().1.label().unwrap().to_owned()
+        };
+        assert!(read_at(970).ends_with("60% left resets in <1m"));
+        let passed = read_at(1060);
+        assert!(passed.ends_with("60% left Reset due"), "{passed}");
+    }
+
+    #[test]
     fn a_clock_change_keeps_every_turn_on_its_own_day() -> anyhow::Result<()> {
         const CHILD: &str = "INITD_TEST_CLOCK_CHANGE";
         if std::env::var_os(CHILD).is_none() {
