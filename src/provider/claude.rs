@@ -176,9 +176,11 @@ fn run_rules(request: &Value) -> Option<(String, Value)> {
 }
 
 fn plan(request: &Value) -> Option<String> {
-    let text = request["input"]["plan"].as_str()?;
+    let text = request["input"]["plan"].as_str()?.replace("\r\n", "\n");
     let shown = request["tool_name"] == "ExitPlanMode" && !text.trim().is_empty();
-    shown.then(|| interaction::visible(text, &['\n', '\t']))
+    // The last three show as the spaces they are.
+    let keep = ['\n', '\t', '\u{a0}', '\u{202f}', '\u{3000}'];
+    shown.then(|| interaction::visible(&text, &keep))
 }
 
 // Its lines as they are, but a third blank one in a row and those after it are
@@ -1711,6 +1713,14 @@ mod tests {
                 "Approve plan and exit plan mode",
                 "ExitPlanMode\nallowedPrompts: []",
                 Some("# Ship\n\nit\\u{202e}."),
+            ),
+            // Written on Windows, with the spaces of a French or a Japanese text.
+            (
+                "ExitPlanMode",
+                json!({"plan":"Coût\u{202f}: 5\u{a0}000\u{3000}€\r\n\r\n```\r\nmake\r\n```\r\nNon\r."}),
+                "Approve plan and exit plan mode",
+                "ExitPlanMode",
+                Some("Coût\u{202f}: 5\u{a0}000\u{3000}€\n\n```\nmake\n```\nNon\\r."),
             ),
             // Without a plan there is nothing else to show it.
             (
