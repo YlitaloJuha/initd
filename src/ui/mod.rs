@@ -313,6 +313,8 @@ pub struct App {
     focus_request: bool,
     /// The request the keyboard is in, by session, provider and request id.
     asking: Option<(usize, Provider, u64)>,
+    /// When a request that went away gave the keyboard back.
+    returned: Option<Instant>,
     dialog_return_focus: Option<egui::Id>,
     /// Closed session tabs, and files with their session. The last goes first.
     closed: Vec<(usize, Option<PathBuf>)>,
@@ -385,6 +387,7 @@ impl App {
             focus_prompt: false,
             focus_request: false,
             asking: None,
+            returned: None,
             dialog_return_focus: None,
             closed: vec![],
             suggestions: Default::default(),

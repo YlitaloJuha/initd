@@ -452,6 +452,25 @@ fn no_key_answers_a_request_by_accident() -> Result<()> {
 }
 
 #[test]
+fn enter_for_a_request_that_just_went_away_does_not_send_the_draft() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    running(&mut app, &ctx, Provider::Claude, vec![approval(1)], 0);
+    app.desk.session_mut().draft.text = "Half a thought".into();
+    settled(&mut app, &ctx, SIZE, 0.);
+    press(&mut app, &ctx, Key::J, command());
+    app.jobs.clear();
+    render(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.05);
+    press(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.notice, "");
+    app.returned = app
+        .returned
+        .and_then(|t| t.checked_sub(Duration::from_secs(1)));
+    press(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    assert_ne!(app.notice, "", "sending needs a provider that is set up");
+    Ok(())
+}
+
+#[test]
 fn tab_has_no_hidden_stop_in_a_long_question() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();

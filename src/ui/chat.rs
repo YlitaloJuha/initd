@@ -1088,7 +1088,10 @@ impl App {
             let held = ctx.input(|i| i.key_down(Key::Enter) || i.key_down(Key::Space));
             match (waiting, self.covered()) {
                 (false, true) => self.dialog_return_focus = Some(egui::Id::new(("prompt", idx))),
-                (false, false) if !held => self.focus_prompt = true,
+                (false, false) if !held => {
+                    self.focus_prompt = true;
+                    self.returned = Some(Instant::now());
+                }
                 (true, false) => {}
                 _ => self.asking = asked,
             }
@@ -1242,7 +1245,9 @@ impl App {
             submit = !enqueue
                 && ctx.input_mut(|i| {
                     !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, Key::Enter)
-                });
+                })
+                // Pressed for a request that had just gone.
+                && self.returned.is_none_or(|t| t.elapsed() > Duration::from_millis(700));
             // egui-winit consumes the paste key press to read text. Its release
             // still arrives for image-only clipboards on both desktop platforms.
             if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
