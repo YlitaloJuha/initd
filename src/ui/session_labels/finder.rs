@@ -237,8 +237,7 @@ impl Editor {
             if self.draft.folders.contains(&path) {
                 finder.notice = "Already in this session.".into();
             } else {
-                self.draft.folders.push(path);
-                self.error.clear();
+                self.add_folder(path);
                 self.finder = None;
                 ctx.request_repaint();
                 return;
