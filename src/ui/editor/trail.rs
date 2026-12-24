@@ -160,8 +160,7 @@ impl App {
             let pages = ex.pages.entry(path.clone()).or_default();
             pages.prepare(doc.text());
             // Without a caret the text field would start at the end of the page.
-            let lost = place.view != View::Preview
-                && pages.table.is_none()
+            let lost = pages.table.is_none()
                 && TextEdit::load_state(ctx, pages.edit_id(session, path))
                     .is_none_or(|state| state.cursor.char_range().is_none());
             // Left alone, the file still has its selection and scroll position.

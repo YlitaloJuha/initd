@@ -582,7 +582,12 @@ mod trail {
     #[test]
     fn the_place_is_what_the_person_reads_not_a_caret_left_behind() -> Result<()> {
         let guide = "# Guide\n\nSome text.\n\n".repeat(80);
-        let (_dir, mut app, ctx) = opened(&[("a.rs", &code(900)), ("guide.md", &guide)])?;
+        let table = "| Tea |\n| --- |\n| 1 |\n";
+        let (_dir, mut app, ctx) = opened(&[
+            ("a.rs", &code(900)),
+            ("guide.md", &guide),
+            ("teas.md", table),
+        ])?;
         link(&mut app, &ctx, "a.rs", 1);
         let down = key_with(Key::ArrowDown, true, Modifiers::SHIFT);
         send(&mut app, &ctx, vec![down]);
@@ -616,8 +621,17 @@ mod trail {
         link(&mut app, &ctx, "guide.md", 3);
         assert!(mentions(&send(&mut app, &ctx, vec![]), "# Guide"));
         step(&mut app, &ctx, true);
-        assert!(!mentions(&send(&mut app, &ctx, vec![]), "# Guide"));
+        let out = send(&mut app, &ctx, vec![]);
+        assert!(!mentions(&out, "# Guide"));
         assert_eq!(place(&app).0, "guide.md");
+        // And the grid of a table as the grid.
+        click(&mut app, &ctx, SIZE, label_pos(&out, "teas.md"));
+        let out = send(&mut app, &ctx, vec![]);
+        click(&mut app, &ctx, SIZE, label_pos(&out, "Edit table"));
+        assert!(shows(&send(&mut app, &ctx, vec![]), "+ Row"));
+        link(&mut app, &ctx, "a.rs", 700);
+        step(&mut app, &ctx, true);
+        assert!(shows(&send(&mut app, &ctx, vec![]), "+ Row"));
         Ok(())
     }
 
