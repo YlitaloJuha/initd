@@ -268,17 +268,23 @@ fn restore(
     result
 }
 
-/// What a terminal would show, without colours and other control codes.
+/// The words that a terminal would show, without colours and other control codes.
 fn plain(text: &str) -> String {
     let mut out = String::new();
+    let text = text.replace("\r\n", "\n");
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.next() == Some('[') {
-                chars.by_ref().find(|c| ('@'..='~').contains(c));
-            }
-        } else if !c.is_control() || matches!(c, '\n' | '\t') {
-            out.push(c);
+        match c {
+            '\x1b' => match chars.next() {
+                Some('[') => drop(chars.find(|c| ('@'..='~').contains(c))),
+                // A link or a title, up to its end mark.
+                Some(']') => drop(chars.find(|c| matches!(c, '\x07' | '\\'))),
+                _ => {}
+            },
+            // Progress goes back to the start of its line.
+            '\r' => out.push('\n'),
+            c if !c.is_control() || matches!(c, '\n' | '\t') => out.push(c),
+            _ => {}
         }
     }
     out.trim().into()
@@ -410,12 +416,13 @@ mod tests {
         let (_temp, root) = repo()?;
         let index = root.join(".git/index");
         fs::write(root.join("new"), "1\n")?;
-        // Colours are left out, and nothing is cut from a long report.
-        let report = "printf '\\033[31mnew:1 bad\\033[0m\\r\\n'";
+        // Colours and links are left out, and nothing is cut from a long report.
+        let link = "\\033]8;;file:/new\\033\\\\new:1\\033]8;;\\007";
+        let report = format!("printf '7%%\\r42%%\\r\\n{link} \\033[31mbad\\033[0m\\r\\n'");
         hook(&root, &format!("{report}; seq 3000; echo last >&2; exit 1"))?;
         let error = go(&order(&root, &["new"])).unwrap_err().to_string();
         assert!(
-            error.starts_with("new:1 bad\n1\n2\n") && error.ends_with("\n3000\nlast"),
+            error.starts_with("7%\n42%\nnew:1 bad\n1\n2\n") && error.ends_with("\n3000\nlast"),
             "{error}"
         );
         assert!(
