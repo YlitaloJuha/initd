@@ -189,38 +189,19 @@ pub(crate) struct Host {
 impl Host {
     pub fn start(grant: &Grant, provider: Provider) -> Result<Self> {
         ensure!(grant.active(), "Agent access has been turned off");
-        let (listener, client_key, server_key, host) = endpoint(MODE, CONNECTION)?;
-        let live = Arc::downgrade(&host._live);
+        let shared = grant.clone();
         let grant = grant.clone();
-        thread::Builder::new()
-            .name("browser requests".into())
-            .spawn(move || {
-                while live.strong_count() > 0 && grant.active() {
-                    match listener.accept() {
-                        Ok((socket, _)) => {
-                            let _ =
-                                serve(socket, &client_key, &server_key, &grant, &live, provider);
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(60));
-                        }
-                        Err(_) => break,
-                    }
-                }
-            })?;
-        Ok(host)
+        host(
+            MODE,
+            CONNECTION,
+            Duration::from_millis(60),
+            move || shared.active(),
+            move |socket, live| serve(socket, &grant, live, provider),
+        )
     }
 }
 
-fn serve(
-    mut socket: TcpStream,
-    client_key: &Uuid,
-    server_key: &Uuid,
-    grant: &Grant,
-    live: &Weak<()>,
-    provider: Provider,
-) -> Result<()> {
-    authenticate(&mut socket, client_key, server_key)?;
+fn serve(mut socket: TcpStream, grant: &Grant, live: &Weak<()>, provider: Provider) -> Result<()> {
     let action: Action = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
     action.validate()?;
     let client = Arc::new(());
@@ -293,7 +274,13 @@ pub fn serve_if_requested() -> Option<Result<()>> {
     }
 }
 
-fn endpoint(mode: &str, connection: &str) -> Result<(TcpListener, Uuid, Uuid, Host)> {
+fn host(
+    mode: &str,
+    connection: &str,
+    poll: Duration,
+    open: impl Fn() -> bool + Send + 'static,
+    serve: impl Fn(TcpStream, &Weak<()>) -> Result<()> + Send + 'static,
+) -> Result<Host> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
@@ -315,16 +302,25 @@ fn endpoint(mode: &str, connection: &str) -> Result<(TcpListener, Uuid, Uuid, Ho
         "env":{(connection): credential}
     });
     let alive = Arc::new(());
-
-    Ok((
-        listener,
-        client_key,
-        server_key,
-        Host {
-            config,
-            _live: alive,
-        },
-    ))
+    let live = Arc::downgrade(&alive);
+    thread::Builder::new()
+        .name(format!("{mode} requests"))
+        .spawn(move || {
+            while live.strong_count() > 0 && open() {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let _ = authenticate(&mut socket, &client_key, &server_key)
+                            .and_then(|()| serve(socket, &live));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(poll),
+                    Err(_) => break,
+                }
+            }
+        })?;
+    Ok(Host {
+        config,
+        _live: alive,
+    })
 }
 
 fn authenticate(socket: &mut TcpStream, client_key: &Uuid, server_key: &Uuid) -> Result<()> {
@@ -360,34 +356,20 @@ fn request_host(
     connection: &str,
     send: impl Fn(Value, SyncSender<Answer>, Weak<()>) -> bool + Send + 'static,
 ) -> Result<Host> {
-    let (listener, client, server, host) = endpoint(mode, connection)?;
-    let live = Arc::downgrade(&host._live);
-    thread::Builder::new()
-        .name(format!("{mode} requests"))
-        .spawn(move || {
-            while live.strong_count() > 0 {
-                match listener.accept() {
-                    Ok((socket, _)) => {
-                        let _ = local_call(socket, &client, &server, &live, &send);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => break,
-                }
-            }
-        })?;
-    Ok(host)
+    host(
+        mode,
+        connection,
+        Duration::from_millis(20),
+        || true,
+        move |socket, live| local_call(socket, live, &send),
+    )
 }
 
 fn local_call(
     mut socket: TcpStream,
-    client: &Uuid,
-    server: &Uuid,
     live: &Weak<()>,
     send: &impl Fn(Value, SyncSender<Answer>, Weak<()>) -> bool,
 ) -> Result<()> {
-    authenticate(&mut socket, client, server)?;
     let params: Value = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
     let timeout = if params["name"] == "chat_wait" {
         600
