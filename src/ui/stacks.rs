@@ -124,11 +124,6 @@ impl Stacks {
             Kind::Agents => self.agents.len(),
         }
     }
-
-    fn select(&mut self, kind: Kind, n: usize) {
-        self.selection = Some((kind, n));
-        self.preview = None;
-    }
 }
 
 impl App {
@@ -302,15 +297,6 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_stack(&mut self, ctx: &Context, kind: Kind) {
-        let visible = match kind {
-            Kind::Agents => &mut self.desk.appearance.agents,
-            Kind::Files => &mut self.desk.appearance.thumbnails,
-        };
-        *visible = !*visible;
-        self.changed(ctx);
-    }
-
     pub(super) fn show_stack(&mut self, ctx: &Context, kind: Kind) {
         self.hide_chat = false;
         self.sync_stacks();
@@ -322,27 +308,20 @@ impl App {
             .into();
             return;
         }
-        let visible = match kind {
-            Kind::Agents => self.desk.appearance.agents,
-            Kind::Files => self.desk.appearance.thumbnails,
+        let (visible, n) = match kind {
+            Kind::Agents => (&mut self.desk.appearance.agents, 0),
+            Kind::Files => (&mut self.desk.appearance.thumbnails, self.stacks.focus()),
         };
-        if !visible {
-            self.toggle_stack(ctx, kind);
+        if !std::mem::replace(visible, true) {
+            self.changed(ctx);
         }
-        self.open_stack(
-            kind,
-            if kind == Kind::Files {
-                self.stacks.focus()
-            } else {
-                0
-            },
-            None,
-        );
+        self.open_stack(kind, n, None);
     }
 
     fn open_stack(&mut self, kind: Kind, n: usize, focus: Option<egui::Id>) {
         self.stacks.restore_focus = focus;
-        self.stacks.select(kind, n);
+        self.stacks.selection = Some((kind, n));
+        self.stacks.preview = None;
         self.dialog = Dialog::Stack;
     }
 }
