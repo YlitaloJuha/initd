@@ -625,8 +625,21 @@ fn preview_marker_highlight_undo_discard_and_apply_preserve_the_source() -> Resu
         assert_eq!(app.paint.editor.as_ref().unwrap().lines.len(), 1);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Undo"));
         click(&mut app, &ctx, size, label_pos(&out, "Highlight"));
-        let mark = centre + egui::vec2(80., 0.);
-        let out = click(&mut app, &ctx, size, mark);
+        let mark = centre + egui::vec2(80., 20.);
+        click(&mut app, &ctx, size, mark);
+        // Neither a stray click beside the picture nor Escape throws the mark away.
+        click(&mut app, &ctx, size, egui::pos2(4., 300.));
+        let now = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, size, now + 0.1, vec![key(Key::Escape)]);
+        let out = render(&mut app, &ctx, size, now + 0.2);
+        let picture = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.size() == egui::vec2(480., 280.) => Some(r.rect),
+                _ => None,
+            })
+            .expect("the picture at twice its size");
         assert!(label_pos(&out, "Apply").y > mark.y);
         click(&mut app, &ctx, size, label_pos(&out, finish));
         wait_while(&mut app, &ctx, |app| app.paint.busy());
@@ -639,10 +652,86 @@ fn preview_marker_highlight_undo_discard_and_apply_preserve_the_source() -> Resu
             assert_ne!(saved, &path);
             let result = media::load(saved)?;
             // Marker was undone. Only a translucent highlight remains.
-            assert!(result.pixels().any(|p| p[1] < 255));
             assert!(result.pixels().all(|p| p[1] > 150));
+            let marked = result.enumerate_pixels().filter(|(_, _, p)| p[1] < 255);
+            let (sum, n) = marked.fold((egui::Vec2::ZERO, 0.), |(sum, n), (x, y, _)| {
+                (sum + egui::vec2(x as f32, y as f32), n + 1.)
+            });
+            let at = (mark - picture.min) / 2.;
+            assert!((sum / n - at).length() < 1., "{:?} is not {at:?}", sum / n);
         }
     }
+    Ok(())
+}
+#[test]
+fn a_picture_that_loads_late_does_not_replace_a_newer_preview() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let mut paths = Vec::new();
+    for width in [30, 50] {
+        paths.push(media::store(
+            &app.store.media,
+            image::RgbaImage::new(width, 20),
+        )?);
+        app.preview(&ctx, paths[paths.len() - 1].clone(), None);
+    }
+    // Only the loads below arrive, the older picture last.
+    (app.tx, app.rx) = std::sync::mpsc::channel();
+    for path in paths.iter().rev() {
+        loaded(&mut app, &ctx, path, true)?;
+    }
+    label_pos(&settled(&mut app, &ctx, [790, 570], 0.), "50 × 20");
+    Ok(())
+}
+#[test]
+fn draft_pictures_have_a_limit_leave_one_by_one_and_finish_saving_before_sending() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1130, 890];
+    let mut images = Vec::new();
+    for shade in 0..8 {
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([shade; 4]));
+        images.push(media::store(&app.store.media, image)?);
+    }
+    app.desk.session_mut().draft.images = images.clone();
+    app.attach(&ctx, Some(images[0].clone()));
+    assert!(app.notice.starts_with("Maximum of eight") && !app.paint.busy());
+    let out = settled(&mut app, &ctx, size, 0.);
+    let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+    let mut crosses = nodes
+        .iter()
+        .filter(|(_, node)| node.label() == Some("Remove image"))
+        .filter_map(|(_, node)| node.bounds())
+        .map(|b| egui::pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5))
+        .collect::<Vec<_>>();
+    crosses.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    assert_eq!(crosses.len(), 8);
+    click(&mut app, &ctx, size, crosses[2]);
+    images.remove(2);
+    assert_eq!(app.desk.session().draft.images, images);
+    assert!(app.paint.editor.is_none());
+    app.paint.reserve(0, None);
+    app.focus_prompt = true;
+    settled(&mut app, &ctx, size, 1.);
+    frame(&mut app, &ctx, size, 1.2, vec![key(Key::Enter)]);
+    assert!(app.notice.contains("still saving"), "{}", app.notice);
+    assert_eq!(app.desk.session().draft.images, images);
+    Ok(())
+}
+#[test]
+fn pictures_load_only_from_the_session_folders_and_media() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = model::normalise(dir.path())?;
+    let [root, media, private] = ["project", "media", "private"].map(|name| base.join(name));
+    for dir in [&root, &media, &private] {
+        std::fs::create_dir(dir)?;
+        std::fs::write(dir.join("a.png"), "")?;
+    }
+    let check = |path: &Path| paint::checked_image(path, std::slice::from_ref(&root), &media);
+    for dir in [&root, &media] {
+        assert_eq!(check(&dir.join("a.png"))?, dir.join("a.png"));
+        assert!(check(&dir.join("../private/a.png")).is_err());
+    }
+    assert!(check(&private.join("a.png")).is_err());
     Ok(())
 }
 #[test]
@@ -668,18 +757,21 @@ fn failed_edit_pauses_waiting_turns_in_every_overlapping_session() -> Result<()>
             .iter()
             .all(|s| !s.paused && s.queue.len() == 1)
     );
+    app.desk.new_session(true);
+    let other = app.desk.session_mut();
+    other.folders = vec![dir.path().join("other")];
+    other.push(Pending::plain(other.order.clone(), "Check main.rs"))?;
     app.tx
         .send(Message::Saved(0, file, Err("Changed on disk".into())))
         .unwrap();
     app.messages(&ctx);
+    // Look before dispatch, which pauses a queue as well if its CLI is missing.
+    let paused = app.desk.sessions.iter().map(|s| s.paused);
+    assert_eq!(paused.collect::<Vec<_>>(), [true, true, false]);
+    app.desk.session_mut().queue.clear();
     app.dispatch(&ctx);
     assert!(app.jobs.is_empty());
-    assert!(
-        app.desk
-            .sessions
-            .iter()
-            .all(|s| s.paused && s.queue.len() == 1)
-    );
+    assert!(app.desk.sessions[..2].iter().all(|s| s.queue.len() == 1));
     assert!(app.explorer[&0].saving.is_empty());
     assert!(app.notice.contains("lib.rs"));
     Ok(())
@@ -714,6 +806,51 @@ fn reuse_index_but_isolate_drafts_and_ignore_obsolete_scans() -> Result<()> {
     assert_eq!(app.desk.session().draft.text, "Unsent");
     assert!(app.explorer[&0].docs[0].dirty());
     assert_eq!(app.explorer[&0].workspace.files, [file]);
+    Ok(())
+}
+#[test]
+fn editor_actions_save_mention_and_discard_only_the_file_on_screen() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1130, 890];
+    let root = model::normalise(dir.path())?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let paths = ["a.txt", "b.txt"].map(|name| root.join(name));
+    let ex = app.explorer.get_mut(&0).unwrap();
+    for path in &paths {
+        std::fs::write(path, "old")?;
+        let mut doc = Document::open(path.clone(), std::slice::from_ref(&root))?;
+        doc.edit(|s| s.push_str(" new"));
+        ex.docs.push(doc);
+    }
+    ex.active = Some(0);
+    let out = settled(&mut app, &ctx, size, 0.);
+    click(&mut app, &ctx, size, button_pos(&out, "Ask in Chat"));
+    assert_eq!(app.desk.session().draft.inputs(), [paths[0].clone()]);
+    let save = vec![key_with(Key::S, true, command())];
+    frame_at_scale(&mut app, &ctx, size, 1., save, 1., command());
+    wait_while(&mut app, &ctx, |app| !app.explorer[&0].saving.is_empty());
+    let saved = || {
+        paths
+            .each_ref()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+    };
+    assert_eq!(saved(), ["old new", "old"]);
+
+    app.explorer.get_mut(&0).unwrap().docs[0].edit(|s| s.clear());
+    let out = settled(&mut app, &ctx, size, 1.1);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Close file"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Keep editing"));
+    assert!(!shows(&out, "Discard") && app.explorer[&0].docs.len() == 2);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Close file"));
+    click(&mut app, &ctx, size, label_pos(&out, "Discard"));
+    let ex = &app.explorer[&0];
+    assert_eq!((ex.docs.len(), ex.active), (1, Some(0)));
+    assert_eq!(
+        (&ex.docs[0].path, ex.docs[0].text()),
+        (&paths[1], "old new")
+    );
+    assert_eq!(saved(), ["old new", "old"]);
     Ok(())
 }
 #[test]
@@ -772,15 +909,17 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
             });
             std::fs::write(chats.join(format!("{id}.jsonl")), row.to_string())?;
         }
-        let status = std::process::Command::new(std::env::current_exe()?)
+        let child = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
                 "ui::tests::a_local_scan_skips_conversations_that_a_session_has_since_cleared",
             ])
             .env(CHILD, "1")
             .env("CLAUDE_CONFIG_DIR", claude.path())
-            .status()?;
-        assert!(status.success());
+            .output()?;
+        // A run that finds no test of this name also succeeds.
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(said.contains("1 passed"), "{said}");
         return Ok(());
     }
     let (dir, mut app, ctx) = app()?;
