@@ -117,7 +117,7 @@ impl Search<'_> {
     }
 
     fn read(&mut self, dir: &Path, dirs: &[PathBuf]) {
-        let lower = self.query.to_lowercase();
+        let lower = text::lower(self.query);
         let other = |path: &Path| dirs.iter().any(|dir| dir == path);
         for (n, e) in walk(dir, other).enumerate() {
             self.found.partial |= n == ENTRIES;

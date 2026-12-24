@@ -186,7 +186,7 @@ impl App {
         let until = Instant::now() + Duration::from_millis(4);
         let p = &mut self.palette;
         let query = p.query.trim();
-        let lower = query.to_lowercase();
+        let lower = text::lower(query);
         while let Some((i, left, room)) = p.messages.last_mut() {
             if *left == 0 || *room == 0 {
                 p.messages.pop();

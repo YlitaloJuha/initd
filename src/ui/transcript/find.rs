@@ -14,7 +14,7 @@ pub(in crate::ui) struct Find {
 
 impl Find {
     fn search(&mut self, session: usize, history: &[Entry]) {
-        let query = self.bar.query.to_lowercase();
+        let query = text::lower(&self.bar.query);
         let found = |n: &usize| said(&history[*n]).is_some_and(|text| text::contains(text, &query));
         self.hits = (0..history.len()).rev().filter(found).collect();
         self.searched = (session, history.len());

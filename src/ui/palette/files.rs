@@ -100,7 +100,7 @@ impl App {
             && let Ok(found) = search.found.try_recv()
         {
             files.search = None;
-            let lower = p.query.to_lowercase();
+            let lower = text::lower(&p.query);
             let unsaved = ex.docs.iter().any(|doc| {
                 let listed = found.files.contains_key(&doc.path);
                 doc.dirty() && (listed || text::contains(doc.text(), &lower))

@@ -1,9 +1,14 @@
 //! Plain text search, ignoring case.
 use std::ops::Range;
 
-/// Whether a text has a match, much faster than finding where. `lower` is the query in lower case.
-pub fn contains(text: &str, lower: &str) -> bool {
-    !lower.is_empty() && text.to_lowercase().contains(lower)
+/// The form that is compared. Greek has another small letter for the end of a word.
+pub fn lower(text: &str) -> String {
+    text.to_lowercase().replace('ς', "σ")
+}
+
+/// Whether a text has a match, much faster than finding where. `query` is in the form of `lower`.
+pub fn contains(text: &str, query: &str) -> bool {
+    !query.is_empty() && lower(text).contains(query)
 }
 
 /// Every match as bytes in the text, ignoring case.
@@ -11,13 +16,13 @@ pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() {
         return vec![];
     }
-    let needle: String = query.chars().flat_map(char::to_lowercase).collect();
+    let needle = lower(query);
     let mut lower = String::with_capacity(text.len());
     // Letters that take more or fewer bytes in lowercase, there and in the text.
     let mut uneven = vec![(0..0, 0..0)];
     for (i, c) in text.char_indices() {
         let start = lower.len();
-        lower.extend(c.to_lowercase());
+        lower.extend(c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c }));
         if lower.len() - start != c.len_utf8() {
             uneven.push((start..lower.len(), i..i + c.len_utf8()));
         }
@@ -85,6 +90,12 @@ mod tests {
     fn matches_cover_whole_letters_and_never_overlap() {
         assert_eq!(matches("İİİ ẞi", "I"), [0..2, 2..4, 4..6, 10..11]);
         assert_eq!(matches("İİİ İİ", "\u{307}i"), [0..4, 7..11]);
+        for query in ["ΟΔΟΣ", "οδος", "οδοσ"] {
+            assert_eq!(matches("ΟΔΟΣ, οδός, οδος, ΟΔΟΣΗΜΑ", query).len(), 3);
+            for text in ["ΟΔΟΣ", "οδος", "ΟΔΟΣΗΜΑ"] {
+                assert!(contains(text, &lower(query)), "{query} in {text}");
+            }
+        }
     }
     #[test]
     fn a_long_text_is_cut_around_the_match_and_stays_on_one_line() {
