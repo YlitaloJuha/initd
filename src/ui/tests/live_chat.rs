@@ -426,11 +426,7 @@ fn steering(p: Provider) -> Result<()> {
         app.desk.session_mut().draft.text = format!(
             "Correction: stop listing. Reply only with the token {code}. Remember it for later. No tools."
         );
-        wait(app, "ready", |a| {
-            a.jobs
-                .get(&0)
-                .is_some_and(|j| j.steer_target(a.desk.session()).is_some())
-        })?;
+        wait(app, "ready", steerable)?;
         ensure!(app.desk.session().queue.len() == 1);
         app.steer_now()?;
         app.desk.session_mut().draft.text = "Private unsent draft".into();

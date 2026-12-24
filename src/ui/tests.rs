@@ -1359,6 +1359,11 @@ fn running(app: &mut App, ctx: &Context, p: Provider, said: Vec<Signal>, secs: u
     let job = Job::replay(Route::Single(p), said, Duration::from_secs(secs), s, ctx);
     app.jobs.insert(app.desk.active, job);
 }
+fn steerable(app: &App) -> bool {
+    app.jobs
+        .get(&0)
+        .is_some_and(|j| j.steer_target(app.desk.session()).is_some())
+}
 fn working() -> Vec<Signal> {
     let step = |id: &str, doing: &str, done: &str, detail: &str, failed: bool, output: &str| {
         let update = StepUpdate {

@@ -434,11 +434,7 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
             let (f, _dir, mut app, ctx) = stand_in()?;
             send(&mut app, &ctx, p, case)?;
             app.desk.session_mut().draft.text = "Use dry run".into();
-            until(&mut app, &ctx, |a| {
-                a.jobs
-                    .get(&0)
-                    .is_some_and(|j| j.steer_target(a.desk.session()).is_some())
-            });
+            until(&mut app, &ctx, steerable);
             app.desk.session_mut().draft.text = "/clear".into();
             assert!(app.steer_now().is_err());
             app.desk.session_mut().draft.text = "Use dry run".into();
@@ -494,11 +490,7 @@ fn steering_restart_keeps_an_unconfirmed_correction_without_resending() -> Resul
     let (f, _dir, mut app, ctx) = stand_in()?;
     send(&mut app, &ctx, Provider::Codex, "steer-stop")?;
     app.desk.session_mut().draft.text = "Use dry run".into();
-    until(&mut app, &ctx, |a| {
-        a.jobs
-            .get(&0)
-            .is_some_and(|j| j.steer_target(a.desk.session()).is_some())
-    });
+    until(&mut app, &ctx, steerable);
     app.steer_now()?;
     until(&mut app, &ctx, |_| f.root.join("ack").exists());
     app.ready_to_close = true;
