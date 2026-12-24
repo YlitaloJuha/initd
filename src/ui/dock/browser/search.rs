@@ -91,7 +91,7 @@ pub(super) fn destination(input: &str, engine: SearchEngine) -> Reply<String> {
             || host.eq_ignore_ascii_case("localhost")
             || host.starts_with('[')
             || (!host.is_empty()
-                && host.len() < text.len()
+                && text[host.len()..].starts_with('/')
                 && !text.contains(char::is_whitespace)));
     if address {
         url(text)
