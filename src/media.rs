@@ -163,6 +163,21 @@ mod tests {
         assert_eq!(a.render(), a.original);
         Ok(())
     }
+    // Phones store a portrait photo as landscape pixels plus an Exif flag.
+    #[test]
+    fn photos_are_attached_the_right_way_up() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("photo.jpg");
+        let mut jpeg = Cursor::new(Vec::new());
+        image::RgbImage::new(64, 32).write_to(&mut jpeg, ImageFormat::Jpeg)?;
+        let mut bytes = jpeg.into_inner();
+        // One big-endian IFD entry: orientation (0x112), short, 6 = turn right.
+        let exif = b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        bytes.splice(2..2, exif.iter().copied());
+        std::fs::write(&path, bytes)?;
+        assert_eq!(load(&path)?.dimensions(), (32, 64));
+        Ok(())
+    }
     #[cfg(windows)]
     #[test]
     #[ignore = "requires a disposable Windows clipboard seeded with initd-test-Ω or a 42×30 bitmap"]
