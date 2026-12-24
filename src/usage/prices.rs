@@ -107,7 +107,8 @@ pub fn reference(p: Provider, id: &str) -> Option<Rate> {
         fast,
     })
 }
-/// Prices one charge. A custom rate wins over the CLI's amount. Otherwise the
+/// Prices one charge. A custom rate wins over the CLI's amount, unless it
+/// lacks the Fast multiplier a Fast charge needs. Otherwise the
 /// CLI's amount is the total and a known rate only splits it by type. Cache
 /// savings compare cache reads with the same tokens billed as new input.
 pub fn estimate(custom: &Prices, p: Provider, fast: bool, c: &Charge) -> Cost {
@@ -115,7 +116,7 @@ pub fn estimate(custom: &Prices, p: Provider, fast: bool, c: &Charge) -> Cost {
     let known = c
         .usd
         .filter(|n| n.is_finite() && *n >= 0.)
-        .filter(|_| rate.is_none());
+        .filter(|_| rate.is_none_or(|r| fast && r.fast <= 0.));
     let list = c.tokens.zip(
         rate.copied()
             .or_else(|| reference(p, &c.model))
@@ -335,5 +336,23 @@ mod tests {
         ));
         assert_eq!(mix.unpriced_share(), 0.5);
         assert_eq!(Cost::default().unpriced_share(), 0.);
+    }
+
+    #[test]
+    fn an_unknown_fast_multiplier_keeps_the_reported_amount() {
+        let c = Charge {
+            model: "claude-opus-5-5".into(),
+            tokens: tokens(1_000_000, 0, 0, 0),
+            usd: Some(9.),
+        };
+        let mut custom = Prices::default();
+        let rate = Rate {
+            input: 3.,
+            ..Default::default()
+        };
+        custom[0].insert(c.model.clone(), rate);
+        let cost = |fast| estimate(&custom, Provider::Claude, fast, &c);
+        assert_eq!((cost(true).total(), cost(true).missing), (9., 0));
+        assert!(close(cost(false).total(), 3.));
     }
 }
