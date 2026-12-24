@@ -535,12 +535,7 @@ impl App {
             ui.separator();
         }
         let mut active = self.desk.open_tabs.clone();
-        for i in self
-            .jobs
-            .keys()
-            .copied()
-            .chain(self.background_jobs.keys().map(|(i, _)| *i))
-        {
+        for i in self.running_sessions() {
             if !active.contains(&i) {
                 active.push(i);
             }

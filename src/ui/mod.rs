@@ -1178,6 +1178,12 @@ impl App {
         self.learning.running_for(p) || self.all_jobs().any(|j| j.route.providers().contains(&p))
     }
 
+    // A session can appear more than once.
+    fn running_sessions(&self) -> impl Iterator<Item = usize> {
+        let background = self.background_jobs.keys().map(|(i, _)| *i);
+        self.jobs.keys().copied().chain(background)
+    }
+
     fn session_jobs(&self, index: usize) -> impl Iterator<Item = &Job> {
         self.jobs.get(&index).into_iter().chain(
             BOTH.into_iter()

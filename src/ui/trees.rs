@@ -95,8 +95,7 @@ impl App {
                     .open_tabs
                     .iter()
                     .copied()
-                    .chain(self.jobs.keys().copied())
-                    .chain(self.background_jobs.keys().map(|(i, _)| *i))
+                    .chain(self.running_sessions())
                     .any(|i| {
                         i != index
                             && self.desk.sessions[i]

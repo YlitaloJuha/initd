@@ -38,12 +38,7 @@ impl App {
                 return None;
             }
         }
-        let mut sessions = self
-            .jobs
-            .keys()
-            .copied()
-            .chain(self.background_jobs.keys().map(|(i, _)| *i))
-            .collect::<Vec<_>>();
+        let mut sessions = self.running_sessions().collect::<Vec<_>>();
         sessions.sort_unstable_by_key(|i| (*i != index, *i));
         sessions.dedup();
         for i in sessions {
