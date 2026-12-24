@@ -93,24 +93,31 @@ fn edit(text: &str, cursor: CCursorRange, key: Key, shift: bool) -> Option<(Stri
         return Some((out, cursor));
     }
 
-    // Use the parent's marker width: a child of "10. " needs four spaces.
+    // Items can be separated by blank lines. Other text after one ends the list.
+    let mut gap = false;
     let parent = text[..block.start]
         .lines()
         .rev()
-        .take_while(|line| !line.trim().is_empty())
+        .take_while(|line| {
+            let blank = line.trim().is_empty();
+            let end = gap && !blank && !line.starts_with([' ', '\t']) && prefix(line).is_none();
+            gap = blank;
+            !end
+        })
         .filter_map(prefix)
         .find(|other| {
             other.marker > 0
                 && other.quote == p.quote
                 && (other.indent < p.indent || (!shift && other.indent == p.indent))
         });
-    let step = parent.map_or(p.marker.max(2), |parent| {
-        if shift {
-            p.indent - parent.indent
-        } else {
-            parent.marker
-        }
-    });
+    // Use the parent's marker width: a child of "10. " needs four spaces. Any
+    // deeper, or without a parent, an item turns into code or plain text.
+    let step = match parent {
+        Some(parent) if shift => p.indent - parent.indent,
+        Some(parent) => (parent.indent + parent.marker).saturating_sub(p.indent),
+        None if shift => p.marker.max(2),
+        None => 0,
+    };
     let mut replacement = String::new();
     let mut caret = r.start;
     for (i, line) in text[block.clone()].split('\n').enumerate() {
