@@ -64,7 +64,7 @@ case "${1:-mac}" in
         for cpu in aarch64 x86_64; do
             target="$cpu-apple-darwin"
             cargo build --locked --release --target "$target"
-            INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols --target "$target" \
+            INITD_VERSION="$version" rustc --edition 2024 -C opt-level=s -C lto -C strip=symbols --target "$target" \
                 scripts/installer/macos.rs -o "$dest/setup-$cpu"
         done
         lipo -create "$target_dir/aarch64-apple-darwin/release/initd" \
@@ -78,7 +78,7 @@ case "${1:-mac}" in
         arch=$(uname -m)
         cargo build --locked --release
         cp "$target_dir/release/initd" "$app_bin"
-        INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols \
+        INITD_VERSION="$version" rustc --edition 2024 -C opt-level=s -C lto -C strip=symbols \
             scripts/installer/macos.rs -o "$setup_bin"
     fi
     for bundle in "$app" "$setup"; do
