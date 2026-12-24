@@ -1420,7 +1420,7 @@ mod tests {
 
     #[test]
     fn no_instructions_and_explicit_turn_sandbox() {
-        let mut t = crate::provider::tests::sample_turn(Provider::Codex);
+        let t = crate::provider::tests::sample_turn(Provider::Codex);
         let j = thread(&t, &Value::Null);
         assert!(j["params"]["config"]["windows"].is_null());
         #[cfg(windows)]
@@ -1462,9 +1462,109 @@ mod tests {
         );
         assert_eq!(req["params"]["serviceTierForTurn"], "priority");
         assert_eq!(req["params"]["summary"], "detailed");
-        t.profile.mode = "never".into();
-        t.resume = None;
-        assert_eq!(policy(&t), ("workspace-write", "never"));
+    }
+
+    #[test]
+    fn each_mode_sets_the_limits_of_the_thread_and_of_every_turn() {
+        let mut t = crate::provider::tests::sample_turn(Provider::Codex);
+        let folders = json!({"type":"workspaceWrite","writableRoots":["b"],"networkAccess":false,
+            "excludeTmpdirEnvVar":true,"excludeSlashTmp":true});
+        for (mode, sandbox, approval, turn) in [
+            ("untrusted", "workspace-write", "untrusted", folders.clone()),
+            (
+                "on-request",
+                "workspace-write",
+                "on-request",
+                folders.clone(),
+            ),
+            ("never", "workspace-write", "never", folders),
+            (
+                "read-only",
+                "read-only",
+                "never",
+                json!({"type":"readOnly","networkAccess":false}),
+            ),
+            (
+                "danger-full-access",
+                "danger-full-access",
+                "never",
+                json!({"type":"dangerFullAccess"}),
+            ),
+        ] {
+            t.profile.mode = mode.into();
+            let opened = &thread(&t, &Value::Null)["params"];
+            assert_eq!(opened["sandbox"], sandbox);
+            let sent = &start(&t, "id")["params"];
+            assert_eq!(sent["sandboxPolicy"], turn, "{mode}");
+            for params in [opened, sent] {
+                assert_eq!(params["approvalPolicy"], approval);
+                assert_eq!(params["approvalsReviewer"], "user");
+            }
+            let limits = &opened["config"]["sandbox_workspace_write"];
+            if sandbox == "workspace-write" {
+                assert_eq!(
+                    *limits,
+                    json!({"writable_roots":["b"],"exclude_slash_tmp":true,
+                        "exclude_tmpdir_env_var":true,"network_access":false})
+                );
+            } else {
+                assert!(limits.is_null());
+            }
+        }
+    }
+
+    #[test]
+    fn a_chosen_model_reaches_the_thread_and_the_turn() {
+        let mut t = crate::provider::tests::sample_turn(Provider::Codex);
+        t.fast = None;
+        let sent = |t: &Turn| {
+            let opened = &thread(t, &Value::Null)["params"];
+            let turn = &start(t, "id")["params"];
+            let config = &opened["config"];
+            json!([
+                [opened["model"], turn["model"]],
+                [config["model_reasoning_effort"], turn["effort"]],
+                config["model_auto_compact_token_limit"],
+                [opened["serviceTier"], turn["serviceTierForTurn"]]
+            ])
+        };
+        // An unset choice is left out for Codex to decide, never sent blank.
+        assert_eq!(
+            sent(&t),
+            json!([[null, null], [null, null], null, [null, "default"]])
+        );
+        t.profile.model = "m".into();
+        t.profile.effort = "high".into();
+        t.profile.compact = Some(150_000);
+        t.fast = Some("priority".into());
+        assert_eq!(
+            sent(&t),
+            json!([
+                ["m", "m"],
+                ["high", "high"],
+                150_000,
+                ["priority", "priority"]
+            ])
+        );
+    }
+
+    #[test]
+    fn long_guidance_arrives_whole_in_pieces_codex_accepts() {
+        for (note, lines) in [
+            ("Règle un.\n".repeat(1000), true),
+            (format!("a{}", "é".repeat(5000)), false),
+        ] {
+            let sent = additional_context(&note);
+            let mut pieces: Vec<_> = sent.as_object().unwrap().iter().collect();
+            pieces.sort_by_key(|(key, _)| *key);
+            let pieces: Vec<_> = pieces
+                .iter()
+                .map(|(_, piece)| piece["value"].as_str().unwrap())
+                .collect();
+            assert_eq!(pieces.concat(), note);
+            assert!(pieces.iter().all(|s| s.len() <= 4000));
+            assert!(!lines || pieces.iter().all(|s| s.ends_with('\n')));
+        }
     }
 
     #[test]
