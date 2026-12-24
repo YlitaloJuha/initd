@@ -389,23 +389,23 @@ impl Page {
                 ui.add_space(8.);
             }
             Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Heading(_)
-                | TagEnd::Item
-                | TagEnd::CodeBlock
-                | TagEnd::HtmlBlock,
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::HtmlBlock,
             ) => self.flush(ui),
+            Event::End(TagEnd::Item) => {
+                self.flush(ui);
+                self.marker.clear();
+            }
             _ => {}
         }
     }
 
     fn flush(&mut self, ui: &mut Ui) {
         let line = std::mem::take(&mut self.line);
-        let marker = std::mem::take(&mut self.marker);
         let heading = std::mem::take(&mut self.style.heading);
         if line.job.text.is_empty() && line.images.is_empty() && self.code.is_none() {
             return;
         }
+        let marker = std::mem::take(&mut self.marker);
         let depth = (self.lists.len().min(5) * 21 + self.style.quote.min(2) * 14) as i8;
         if heading != 0 && !self.headings.is_empty() {
             ui.add_space(10.);
