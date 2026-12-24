@@ -10,7 +10,7 @@ mod quote;
 mod rows;
 mod scroll;
 
-enum Action {
+pub(super) enum Action {
     #[cfg(any(windows, target_os = "macos"))]
     Browse(String),
     #[cfg(any(windows, target_os = "macos"))]
@@ -29,7 +29,7 @@ enum Action {
 impl App {
     pub(super) fn transcript(&mut self, ui: &mut Ui, ctx: &Context, margin: f32) {
         let index = self.desk.active;
-        let mut action = None;
+        let mut action = self.plan_link.take();
         let prefs = self.desk.appearance;
         let content_width = ui.available_width();
         // A right margin holds the agent list, with the thumbnails below it.
@@ -276,6 +276,18 @@ impl App {
 /// thumbnails beside it. A narrower chat keeps its agents above the composer.
 pub(super) fn beside(margin: f32) -> bool {
     margin >= 98.
+}
+
+/// A plan to approve, with the text it was made from one click away.
+pub(super) fn plan(ui: &mut Ui, text: &str, action: &mut Option<Action>) {
+    let id = ui.id().with("plan source");
+    let open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    ui.add_space(4.);
+    markdown::answer(ui, text, action, false, true);
+    details::toggle(ui, id, open, "Plain text");
+    if open {
+        details::result(ui, text, "", false, true);
+    }
 }
 
 // Secondary transcript actions use a muted label.
@@ -1214,18 +1226,22 @@ fn active_turn(
 ) {
     let p = job.route.provider();
     let live = &mut job.sides[p as usize];
-    if !live.requests.is_empty() && live.answer.is_empty() {
+    // The plan that waits for approval is shown there until then.
+    let plan = live.requests.front().and_then(|r| r.plan.as_deref());
+    let answer = plan.and_then(|plan| live.answer.strip_suffix(plan));
+    let answer = answer.unwrap_or(&live.answer);
+    if !live.requests.is_empty() && answer.is_empty() {
         return;
     }
     let details = chat::activity_expanded(ui.ctx(), session_index);
     if !details
-        && live.answer.is_empty()
+        && answer.is_empty()
         && live.summary.trim().is_empty()
         && !exchanges::has_cli(p, live)
     {
         return;
     }
-    ui.push_id(p, |ui| {
+    let toggled = ui.push_id(p, |ui| {
         ui.add_space(8.);
         Frame::new()
             .inner_margin(egui::Margin::symmetric(6, 0))
@@ -1233,22 +1249,23 @@ fn active_turn(
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| reply_author(ui, p.name(), colors().fg, live.freehand()));
                 details::summary(ui, &live.summary, action);
-                if !live.answer.is_empty() {
+                if !answer.is_empty() {
                     ui.push_id("streaming reply", |ui| {
-                        markdown::answer(ui, &live.answer, action, !live.finished, reduce_motion);
+                        markdown::answer(ui, answer, action, !live.finished, reduce_motion);
                     });
                 }
                 exchanges::live(ui, p, live, action);
                 // The live step list follows streamed text. Tool output stays opt-in.
-                if details
-                    && live.requests.is_empty()
-                    && let Some(n) = activity(ui, live, reduce_motion)
-                {
-                    scroll::keep_place(ui);
-                    live.steps[n].shown = !live.steps[n].shown;
-                }
-            });
+                (details && live.requests.is_empty())
+                    .then(|| activity(ui, live, reduce_motion))
+                    .flatten()
+            })
+            .inner
     });
+    if let Some(n) = toggled.inner {
+        scroll::keep_place(ui);
+        live.steps[n].shown = !live.steps[n].shown;
+    }
 }
 
 #[cfg(test)]

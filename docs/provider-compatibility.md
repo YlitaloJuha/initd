@@ -22,6 +22,12 @@ The most consequential problems involved associating a result or approval with t
 - [Codex](../src/provider/codex/requests.rs) receives `acceptForSession` for a plain command or for changes to listed files, which the line above the buttons names in full. `availableDecisions` must be absent or include it. The app-server schema describes the grant as the same approval cache entry for a command and the same files for a change. Command approvals in the T3 recordings do not offer it, so they show **Allow once** alone. Network access, terminal input, extra permissions, folder access and MCP confirmations have no such button.
 - The grant lives in the CLI process and ends with it. A follow-up can [reuse that process](#background-work) only with the same provider settings, so a stricter permission mode starts a new one.
 
+### Requests
+
+- `can_use_tool` for `ExitPlanMode` carries the plan as Markdown in `input.plan`. T3’s code reads the same field. None of its recordings contains such a request. Without a readable plan the whole input is shown as JSON, like that of any other tool. For `Bash` and `PowerShell` initd shows `input.command` as text and every other field below it.
+- A plan that the main conversation asks about becomes part of its reply. A subagent’s plan is shown only in the request.
+- A declined Claude request returns `behavior: "deny"` with the `message` “Request declined”, followed by what you wrote in **Tell Claude what to change**. The decisions that Codex accepts for a request have no field for a text.
+
 ### Usage limits
 
 - A turn names a limit only when the provider process running it reported that limit as used up, and only gives a time that is still ahead. If several are used up, the last one to reset counts. Otherwise the earlier general message stays. The time is rounded up to a full minute.

@@ -117,6 +117,7 @@ pub enum Reply {
     Approve,
     ApproveRun,
     Decline,
+    DeclineWith(String),
     Answers(Answers),
 }
 
@@ -124,6 +125,10 @@ pub enum Reply {
 pub struct Request {
     pub id: u64,
     pub detail: String,
+    // A plan to approve, in Markdown.
+    pub plan: Option<String>,
+    // What to do instead, where the provider passes that on.
+    pub reason: Option<String>,
     pub action: &'static str,
     // What the provider would stop asking about until its process ends.
     pub covers: Option<String>,
@@ -140,11 +145,35 @@ pub(super) fn readable(text: &str) -> bool {
             .any(|c| c.is_control() || c.escape_debug().len() > 2)
 }
 
+/// The text as it is, except that what would not show is spelled out as \u{…}.
+pub(super) fn visible(text: &str, keep: &[char]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        // escape_debug also spells out accents and vowel signs, which do show.
+        let mark = ('\u{300}'..'\u{2000}').contains(&c)
+            && !matches!(
+                c,
+                '\u{34f}' | '\u{61c}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            );
+        // Many emoji end in one of these.
+        let emoji = c == '\u{fe0f}' && out.ends_with(|c| c > '\u{2000}' && c != '\u{fe0f}');
+        let hidden = c.is_control() || !mark && !emoji && c.escape_debug().len() > 2;
+        if hidden && !keep.contains(&c) {
+            out.extend(c.escape_debug());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl Request {
     pub(super) fn approval(detail: String) -> Self {
         Self {
             id: 0,
             detail,
+            plan: None,
+            reason: None,
             action: "Allow once",
             covers: None,
             questions: vec![],
@@ -374,6 +403,29 @@ mod tests {
             assert_eq!(q.answers().unwrap(), typed, "{p:?}");
             q.select(1);
             assert_eq!(q.answers().unwrap(), then_b, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_shows_what_would_be_hidden_and_leaves_the_rest_alone() {
+        for plain in ["naïve cafe\u{301} ไม่ใช่ हिन्दी \"C:\\a\" ⚠\u{fe0f} 💬\n", ""]
+        {
+            assert_eq!(visible(plain, &['\n']), plain);
+        }
+        for (text, shown) in [
+            ("a\tb\rc\u{1b}[2K\0", r"a\tb\rc\u{1b}[2K\0"),
+            ("\u{202e}txt.exe\u{200b}", r"\u{202e}txt.exe\u{200b}"),
+            // Marks that belong to a letter and still do not show.
+            (
+                "rm\u{fe0f} -r\u{34f}\u{200c}",
+                r"rm\u{fe0f} -r\u{34f}\u{200c}",
+            ),
+            (
+                "⚠\u{fe0f}\u{fe0f}\u{e0041}\u{e0101}",
+                "⚠\u{fe0f}\\u{fe0f}\\u{e0041}\\u{e0101}",
+            ),
+        ] {
+            assert_eq!(visible(text, &[]), shown);
         }
     }
 

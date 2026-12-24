@@ -1854,12 +1854,17 @@ fn allow_for_this_run_says_what_it_covers_and_only_that_click_grants_it() -> Res
             );
             assert_eq!(shows(&out, &line), offered, "{button}");
             assert_eq!(shows(&out, "Allow for this run"), offered, "{button}");
+            // Only Claude is told why.
+            let told = mentions(&out, "what to change");
+            assert_eq!(told, p == Provider::Claude);
             click(&mut app, &ctx, size, label_pos(&out, button));
             job = app.jobs.remove(&0).unwrap();
         }
         let s = app.desk.session_mut();
         assert!(wait_for(&mut job, s, &ctx, |_| false)?);
-        assert_eq!(s.history.last().unwrap().body, "run-grant");
+        // An approved plan stays above the reply.
+        let kept = ["Run the tests.\n\nrun-grant", "run-grant"][p as usize];
+        assert_eq!(s.history.last().unwrap().body, kept);
     }
     Ok(())
 }

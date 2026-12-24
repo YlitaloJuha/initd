@@ -317,6 +317,8 @@ pub struct App {
     asking: Option<(usize, Provider, u64)>,
     /// When a request that went away gave the keyboard back.
     returned: Option<Instant>,
+    /// A link chosen in a plan that waits for approval.
+    plan_link: Option<transcript::Action>,
     dialog_return_focus: Option<egui::Id>,
     /// Closed session tabs, and files with their session. The last goes first.
     closed: Vec<(usize, Option<PathBuf>)>,
@@ -391,6 +393,7 @@ impl App {
             focus_request: false,
             asking: None,
             returned: None,
+            plan_link: None,
             dialog_return_focus: None,
             closed: vec![],
             suggestions: Default::default(),

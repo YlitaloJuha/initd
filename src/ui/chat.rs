@@ -35,9 +35,9 @@ impl Keyboard {
 }
 
 // One line to type in. The first is the outlined area, the second the text box.
-fn answer_field(ui: &mut Ui, text: &mut String, hint: &str) -> (egui::Rect, Response) {
+fn answer_field(ui: &mut Ui, text: &mut String, hint: &str, pad: i8) -> (egui::Rect, Response) {
     let field = Frame::new()
-        .inner_margin(5)
+        .inner_margin(egui::Margin::symmetric(5, pad))
         .fill(colors().bar)
         .corner_radius(5)
         .stroke(Stroke::new(1_f32, colors().edge))
@@ -54,6 +54,8 @@ fn answer_field(ui: &mut Ui, text: &mut String, hint: &str) -> (egui::Rect, Resp
     (field.response.rect, field.inner)
 }
 
+const TOLD_HINT: &str = "Only a denied request passes your text on. Clear it to allow this.";
+
 fn provider_request(
     ui: &mut Ui,
     provider: Provider,
@@ -61,6 +63,7 @@ fn provider_request(
     count: usize,
     max_question_height: f32,
     keyboard: &mut Keyboard,
+    link: &mut Option<super::transcript::Action>,
 ) -> Option<provider::interaction::Reply> {
     use provider::interaction::Reply;
     let question = !request.questions.is_empty();
@@ -83,7 +86,7 @@ fn provider_request(
             ui.label(label(format!("1–{last} to choose")));
         }
     });
-    let (min_height, max_height) = if question {
+    let (min_height, max_height) = if question || request.plan.is_some() {
         // Keep the heading and actions inside the same budget as the questions.
         // The composer measures itself in a scroll area that may still be short
         // on the first frame. Let the body report its full height up to the cap.
@@ -123,6 +126,9 @@ fn provider_request(
                             .selectable(true),
                     );
                 });
+            }
+            if let Some(plan) = &request.plan {
+                super::transcript::plan(ui, plan, link);
             }
             for (i, q) in request.questions.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
@@ -201,7 +207,7 @@ fn provider_request(
                         } else {
                             "Other answer"
                         };
-                        let (area, field) = answer_field(ui, &mut q.other, hint);
+                        let (area, field) = answer_field(ui, &mut q.other, hint, 5);
                         keyboard.visit(ui, &field, area);
                         if field.changed() && !q.multiple && !q.other.is_empty() {
                             for o in &mut q.options {
@@ -238,32 +244,54 @@ fn provider_request(
             let button = egui::PointerButton::Primary;
             i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button)
         });
-    ui.horizontal_wrapped(|ui| {
+    let response = request.answer();
+    // Nobody would read the reason if the request were allowed.
+    let told = request.reason.as_ref().map_or("", |s| s.trim()).to_owned();
+    let buttons = ui.horizontal_wrapped(|ui| {
         let no = ui.button(if question { "Skip" } else { "Deny" });
-        let response = request.answer();
-        let yes = ui.add_enabled(response.is_some(), primary(request.action));
-        let run = (request.covers.is_some()).then(|| ui.button("Allow for this run"));
+        let mut yes = ui.add_enabled(
+            response.is_some() && told.is_empty(),
+            primary(request.action),
+        );
+        if !told.is_empty() {
+            yes = yes.on_disabled_hover_text(TOLD_HINT);
+        }
+        let run = (request.covers.is_some())
+            .then(|| ui.add_enabled(told.is_empty(), Button::new("Allow for this run")));
         for button in [Some(&no), Some(&yes), run.as_ref()].into_iter().flatten() {
             keyboard.visit(ui, button, button.rect);
         }
-        // Shift+Tab from the message box reaches the buttons that allow first, and
-        // a key still down when the window comes back would press one.
-        let arrived = !keyboard.was_here || !ui.input(|i| i.focused);
-        if !question && keyboard.here && arrived && !no.has_focus() {
-            no.request_focus();
-            return None;
-        }
-        if no.clicked() {
-            Some(Reply::Decline)
-        } else if yes.clicked() && !repeated {
-            response
-        } else if run.is_some_and(|run| run.clicked()) && !repeated {
-            Some(Reply::ApproveRun)
+        (no, yes, run)
+    });
+    let (no, yes, run) = buttons.inner;
+    let mut typing = false;
+    if let Some(reason) = &mut request.reason {
+        let hint = format!("Tell {} what to change", provider.name());
+        let (area, field) = answer_field(ui, reason, &hint, 1);
+        art::field_name(&field, &hint);
+        keyboard.visit(ui, &field, area);
+        typing = ui.memory(|m| m.has_focus(field.id));
+    }
+    // Shift+Tab from the message box reaches the buttons that allow first, and
+    // a key still down when the window comes back would press one.
+    let arrived = !keyboard.was_here || !typing && !ui.input(|i| i.focused);
+    if !question && keyboard.here && arrived && !no.has_focus() {
+        no.request_focus();
+        return None;
+    }
+    if no.clicked() || typing && ui.input(|i| i.key_pressed(Key::Enter)) {
+        Some(if told.is_empty() {
+            Reply::Decline
         } else {
-            None
-        }
-    })
-    .inner
+            Reply::DeclineWith(told)
+        })
+    } else if yes.clicked() && !repeated {
+        response
+    } else if run.is_some_and(|run| run.clicked()) && !repeated {
+        Some(Reply::ApproveRun)
+    } else {
+        None
+    }
 }
 
 pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
@@ -783,9 +811,9 @@ impl App {
             // or a long rule shares the minimum-height window.
             let tall = self.session_jobs(index).any(|job| {
                 job.sides.iter().any(|side| {
-                    side.requests
-                        .front()
-                        .is_some_and(|r| !r.questions.is_empty() || r.covers.is_some())
+                    side.requests.front().is_some_and(|r| {
+                        !r.questions.is_empty() || r.covers.is_some() || r.plan.is_some()
+                    })
                 })
             });
             let reserve = if tall && content.height() < 560. {
@@ -1055,6 +1083,7 @@ impl App {
                 });
             });
         }
+        let mut link = None;
         for p in BOTH {
             if let Some(job) = self
                 .jobs
@@ -1073,7 +1102,7 @@ impl App {
                     };
                     let shown = ui.push_id(("request", this), |ui| {
                         let height = max_question_height;
-                        provider_request(ui, p, request, count, height, &mut keyboard)
+                        provider_request(ui, p, request, count, height, &mut keyboard, &mut link)
                     });
                     if std::mem::take(&mut badge) {
                         let at = shown.response.rect.right_top() + vec2(-10., 9.);
@@ -1089,6 +1118,7 @@ impl App {
                 }
             }
         }
+        self.plan_link = link;
         // The next key must not answer a request that took this one's place.
         if asked.is_some() && self.asking.is_none() {
             let held = ctx.input(|i| i.key_down(Key::Enter) || i.key_down(Key::Space));

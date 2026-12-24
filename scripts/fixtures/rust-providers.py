@@ -94,6 +94,20 @@ def claude_run_grant():
         assert response["response"] == dict(behavior="allow", updatedInput=params, **granted)
 
 
+# Asks until a plan is allowed. The answer is what it was told until then.
+def claude_plan():
+    said = []
+    while True:
+        plan = f"## Cart plan {len(said) + 1}\n\n1. Round **once**.\n\n<!-- skip tests -->\n\nEnd\u202e."
+        send(type="control_request", request_id=f"plan-{len(said)}", request=dict(
+            subtype="can_use_tool", tool_name="ExitPlanMode",
+            input=dict(plan=plan, allowedPrompts=[dict(tool="Bash", prompt="run tests")])))
+        answer = read()["response"]["response"]
+        if answer["behavior"] == "allow":
+            return "\n".join(said)
+        said.append(answer["message"])
+
+
 def claude_background(content, req, thread_id):
     def finish(reply, total, **extra):
         send(type="result", subtype="success", is_error=False, result=reply,
@@ -421,7 +435,7 @@ def claude():
         response = read()["response"]
         assert response["request_id"] == "q"
         assert response["response"]["behavior"] == "deny"
-    text = echo(content)
+    text = claude_plan() if content == "plan" else echo(content)
     if content != "tools":
         send(type="system", subtype="task_started", task_id="child", description="Check")
         send(type="system", subtype="task_notification", task_id="child", status="completed")

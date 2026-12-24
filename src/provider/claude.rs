@@ -175,6 +175,31 @@ fn run_rules(request: &Value) -> Option<(String, Value)> {
     (!shown.is_empty() && interaction::readable(&shown)).then_some((shown, Value::Array(updates)))
 }
 
+fn plan(request: &Value) -> Option<String> {
+    let text = request["input"]["plan"].as_str()?;
+    let shown = request["tool_name"] == "ExitPlanMode" && !text.trim().is_empty();
+    shown.then(|| interaction::visible(text, &['\n', '\t']))
+}
+
+// A call in full. A command reads as it was written and a plan has a place of
+// its own, so only their other fields are listed.
+fn call(tool: &str, input: &Value, plan: bool) -> Result<String> {
+    let key = if plan { "plan" } else { "command" };
+    let text = match (input[key].as_str(), input.as_object()) {
+        (Some(text), Some(fields)) if plan || matches!(tool, "Bash" | "PowerShell") => {
+            let others = fields.iter().filter(|(name, _)| *name != key);
+            let others: String = others.map(|(k, v)| format!("\n{k}: {v}")).collect();
+            if plan {
+                others
+            } else {
+                format!("\n{text}\n{others}")
+            }
+        }
+        _ => format!("\n{}", serde_json::to_string_pretty(input)?),
+    };
+    Ok(format!("{tool}{text}").trim_end().to_owned())
+}
+
 fn control(
     t: &Turn,
     v: &Value,
@@ -192,10 +217,11 @@ fn control(
     } else {
         Some(vec![])
     };
+    let plan = plan(request);
     let mut detail = if is_question {
         String::new()
     } else {
-        format!("{tool}\n{}", serde_json::to_string_pretty(&input)?)
+        call(tool, &input, plan.is_some())?
     };
     let action = match tool {
         "AskUserQuestion" => "Send answers",
@@ -235,6 +261,9 @@ fn control(
                 json!({"behavior":"allow","updatedInput":input,"updatedPermissions":rules})
             }
             _ if elicitation => json!({"action":"cancel"}),
+            Reply::DeclineWith(reason) => {
+                json!({"behavior":"deny","message":format!("Request declined: {reason}")})
+            }
             _ => json!({"behavior":"deny","message":"Request declined"}),
         };
         if tool_id.is_string() && !elicitation {
@@ -252,7 +281,9 @@ fn control(
             action,
             covers,
             questions: questions.unwrap(),
-            ..interaction::Request::approval(detail)
+            plan,
+            reason: (!is_question).then(String::new),
+            ..interaction::Request::approval(interaction::visible(&detail, &['\n']))
         },
         encode,
     )?;
@@ -461,6 +492,15 @@ impl Stream {
         self.serial += 1;
         let key = format!("notice:{}", self.serial);
         self.transcript.complete(&key, s, events);
+    }
+    // A plan stays in the conversation, whatever comes of it.
+    fn keep_plan(&mut self, v: &Value, events: &Events) {
+        if let Some(plan) = plan(&v["request"])
+            && self.tasks.request_owner(v).is_none()
+        {
+            let key = format!("plan:{}", v["request_id"]);
+            self.transcript.complete(&key, &plan, events);
+        }
     }
     fn matches_result(&self, v: &Value) -> bool {
         if self.listening {
@@ -1123,8 +1163,9 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 continue;
             }
             Some("control_request") => {
-                if let Some(response) = control(t, &v, &mut requests, events, &stream.tasks)? {
-                    pipe.send_owned(response)?;
+                match control(t, &v, &mut requests, events, &stream.tasks)? {
+                    Some(response) => pipe.send_owned(response)?,
+                    None => stream.keep_plan(&v, events),
                 }
                 continue;
             }
@@ -1610,18 +1651,44 @@ mod tests {
         let mut queue = Requests::default();
         // Echoes what Claude would read.
         let mut pipe = Pipe::spawn(&mut process::command(Path::new("/bin/cat")))?;
-        for (tool, input, action, detail) in [
+        let edit = json!({"file_path":"a\u{202e}.rs"});
+        for (tool, input, action, detail, plan) in [
             (
                 "Bash",
-                json!({"command":"make"}),
+                json!({"command":"make \\\n\tall\u{1b}\u{202e}\n","description":"Build\nit","timeout":9}),
                 "Allow once",
-                "Agent · Review\nBash\n{\n  \"command\": \"make\"\n}",
+                "Bash\nmake \\\n\\tall\\u{1b}\\u{202e}\n\n\ndescription: \"Build\\nit\"\ntimeout: 9",
+                None,
+            ),
+            // A command that is no text is shown as it came.
+            (
+                "Bash",
+                json!({"command":["make"]}),
+                "Allow once",
+                "Bash\n{\n  \"command\": [\n    \"make\"\n  ]\n}",
+                None,
+            ),
+            (
+                "Edit",
+                edit,
+                "Allow once",
+                "Edit\n{\n  \"file_path\": \"a\\u{202e}.rs\"\n}",
+                None,
             ),
             (
                 "ExitPlanMode",
-                json!({"plan":"Ship it."}),
+                json!({"plan":"# Ship\n\nit\u{202e}.","allowedPrompts":[]}),
                 "Approve plan and exit plan mode",
-                "Agent · Review\nExitPlanMode\n{\n  \"plan\": \"Ship it.\"\n}",
+                "ExitPlanMode\nallowedPrompts: []",
+                Some("# Ship\n\nit\\u{202e}."),
+            ),
+            // Without a plan there is nothing else to show it.
+            (
+                "ExitPlanMode",
+                json!({"plan":" "}),
+                "Approve plan and exit plan mode",
+                "ExitPlanMode\n{\n  \"plan\": \" \"\n}",
+                None,
             ),
         ] {
             let v = json!({"type":"control_request","request_id":"r","request":{"input":input,
@@ -1635,11 +1702,17 @@ mod tests {
                     Reply::Decline,
                     json!({"behavior":"deny","message":"Request declined"}),
                 ),
+                (
+                    Reply::DeclineWith("Use make 4".into()),
+                    json!({"behavior":"deny","message":"Request declined: Use make 4"}),
+                ),
             ] {
                 expected["toolUseID"] = json!("call");
                 assert!(control(&t, &v, &mut queue, &events, &tasks)?.is_none());
                 let request = shown.take().unwrap();
-                assert_eq!((request.action, request.detail.as_str()), (action, detail));
+                let detail = format!("Agent · Review\n{detail}");
+                assert_eq!((request.action, &request.detail), (action, &detail));
+                assert_eq!(request.plan.as_deref(), plan);
                 request.respond(reply);
                 let sent = loop {
                     if let Some(v) = queue.poll(&mut pipe, &events)? {

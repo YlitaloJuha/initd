@@ -14,7 +14,7 @@ fn control() -> Modifiers {
 }
 
 // Press a key, let go, and draw the frame after it.
-fn press(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) -> egui::FullOutput {
+pub(super) fn press(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) -> egui::FullOutput {
     let t = ctx.input(|i| i.time);
     for (n, pressed) in [(1., true), (2., false)] {
         let event = vec![key_with(k, pressed, mods)];
@@ -23,7 +23,7 @@ fn press(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) -> egui::FullOut
     render(app, ctx, SIZE, t + 0.15)
 }
 
-fn write(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
+pub(super) fn write(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
     let t = ctx.input(|i| i.time);
     frame(app, ctx, SIZE, t + 0.05, typed(text))
 }
@@ -215,7 +215,7 @@ fn a_terminal_and_the_side_panel_keep_their_own_keys() -> Result<()> {
 }
 
 // Press a key and read which control has the focus after it.
-fn focus(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) -> String {
+pub(super) fn focus(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) -> String {
     let out = press(app, ctx, k, mods);
     let tree = out.platform_output.accesskit_update.unwrap();
     let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
@@ -290,7 +290,7 @@ fn questions_and_approvals_are_answered_without_the_mouse() -> Result<()> {
             }
             until(&mut app, &ctx, |app| app.jobs.is_empty());
             let s = app.desk.session();
-            assert_eq!(s.history.last().unwrap().body, prompt);
+            assert!(s.history.last().unwrap().body.ends_with(prompt));
             assert_eq!(s.draft.text, "Later");
             assert!(s.queue.is_empty());
         }
@@ -514,6 +514,15 @@ fn leaving_the_window_does_not_leave_the_keyboard_in_a_request() -> Result<()> {
     assert_eq!(focus(&mut app, &ctx, Key::Tab, none), "Allow once");
     other_window(&mut app);
     assert_eq!(focus(&mut app, &ctx, Key::F20, none), "Deny");
+    // A sentence that was being typed goes on.
+    requests(&mut app)[0].reason = Some(String::new());
+    for _ in 0..3 {
+        press(&mut app, &ctx, Key::Tab, none);
+    }
+    write(&mut app, &ctx, "Not ");
+    other_window(&mut app);
+    write(&mut app, &ctx, "yet");
+    assert_eq!(requests(&mut app)[0].reason.as_deref(), Some("Not yet"));
     // Withdrawn while the user was there.
     other_window(&mut app);
     requests(&mut app).pop_front();

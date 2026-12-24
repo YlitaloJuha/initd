@@ -24,12 +24,14 @@ fn offered(out: &egui::FullOutput) -> bool {
 }
 
 #[cfg(unix)]
-mod limits {
+mod cli {
     use super::{
         super::background::{idle, send, stand_in, until},
+        super::keys::{focus, write},
         *,
     };
     use crate::engine::tests::Fixture;
+    use egui::Modifiers;
     use serde_json::json;
 
     // What the stand-in says about its 5-hour limit from now on.
@@ -147,6 +149,84 @@ mod limits {
         assert!(app.desk.session().paused);
         Ok(())
     }
+
+    #[test]
+    fn a_plan_is_read_and_sent_back_with_a_reason_and_both_stay() -> Result<()> {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        ctx.enable_accesskit();
+        app.sidebar = false;
+        send(&mut app, &ctx, Provider::Claude, "plan")?;
+        let asked = |app: &App| app.jobs.get(&0).is_some_and(Job::waiting_on_user);
+        until(&mut app, &ctx, asked);
+        let out = settled(&mut app, &ctx, SIZE, 1.);
+        // Formatted, once, with all that formatting would hide.
+        assert_eq!(count(&out, "Cart plan 1"), 1);
+        for text in ["Round once.", "<!-- skip tests -->", "End\\u{202e}."] {
+            assert!(mentions(&out, text), "{text}");
+        }
+        assert!(mentions(
+            &out,
+            r#"allowedPrompts: [{"prompt":"run tests","tool":"Bash"}]"#
+        ));
+        assert!(!mentions(&out, "**once**"));
+        let out = click(&mut app, &ctx, SIZE, label_pos(&out, "Plain text"));
+        assert!(mentions(&out, "**once**"));
+
+        let hint = "Tell Claude what to change";
+        assert_eq!(focus(&mut app, &ctx, Key::J, command()), "Deny");
+        focus(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+        assert_eq!(focus(&mut app, &ctx, Key::Tab, Modifiers::NONE), hint);
+        write(&mut app, &ctx, "Keep 1 test");
+        // Nothing allows it while the text would be lost.
+        let out = settled(&mut app, &ctx, SIZE, 9.);
+        click(
+            &mut app,
+            &ctx,
+            SIZE,
+            label_pos(&out, "Approve plan and exit plan mode"),
+        );
+        assert!(asked(&app));
+        let out = settled(&mut app, &ctx, SIZE, 10.);
+        click(&mut app, &ctx, SIZE, label_pos(&out, "Keep 1 test"));
+        assert_eq!(
+            focus(&mut app, &ctx, Key::Enter, Modifiers::NONE),
+            "Message"
+        );
+        until(&mut app, &ctx, |a| {
+            asked(a) && a.jobs[&0].sides[0].answer.contains("plan 2")
+        });
+        // The first plan is in the conversation, the second only in its request.
+        let out = settled(&mut app, &ctx, SIZE, 11.);
+        for title in ["Cart plan 1", "Cart plan 2"] {
+            assert_eq!(count(&out, title), 1, "{title}");
+        }
+        // A click goes where it points, and coming back by key starts on Deny.
+        click(&mut app, &ctx, SIZE, label_pos(&out, hint));
+        write(&mut app, &ctx, "2");
+        let reason = |app: &App| app.jobs[&0].sides[0].requests[0].reason.clone();
+        assert_eq!(reason(&app).as_deref(), Some("2"));
+        focus(&mut app, &ctx, Key::Backspace, Modifiers::NONE);
+        focus(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        let mut back = (0..9).map(|_| focus(&mut app, &ctx, Key::Tab, Modifiers::SHIFT));
+        let stops = [hint, "Deny", "Approve plan and exit plan mode"];
+        let reached = back.find(|name| stops.contains(&name.as_str()));
+        assert_eq!(reached.as_deref(), Some("Deny"));
+        let out = settled(&mut app, &ctx, SIZE, 30.);
+        click(
+            &mut app,
+            &ctx,
+            SIZE,
+            label_pos(&out, "Approve plan and exit plan mode"),
+        );
+        until(&mut app, &ctx, idle);
+        let body = &app.desk.session().history[1].body;
+        assert_eq!(body.matches("## Cart plan").count(), 2, "{body}");
+        assert!(
+            body.ends_with("\n\nRequest declined: Keep 1 test"),
+            "{body}"
+        );
+        Ok(())
+    }
 }
 
 #[test]
@@ -254,14 +334,20 @@ fn both(app: &mut App, draw: &mut Draw, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn previews(draw: &mut Draw) -> Result<()> {
-    let (_dir, mut app, _) = app()?;
+fn app_at_work() -> Result<(tempfile::TempDir, App, Context)> {
+    let (dir, mut app, ctx) = app()?;
     app.sidebar = false;
     let s = app.desk.session_mut();
     s.title = "Shipping rules".into();
     s.folders = vec!["shop".into()];
     let prompt = "Check the shipping rules and fix the totals.";
     s.history.push(asked("You  ·  Claude", prompt));
+    Ok((dir, app, ctx))
+}
+
+pub(super) fn previews(draw: &mut Draw) -> Result<()> {
+    let (_dir, mut app, _) = app_at_work()?;
+    let s = app.desk.session_mut();
     let at = soon(1) / 60 * 60;
     let when = model::at_time(at).unwrap();
     let text = format!("Claude reached its 5-hour limit. It resets {when}.");
@@ -273,5 +359,46 @@ pub(super) fn previews(draw: &mut Draw) -> Result<()> {
     both(&mut app, draw, "resume")?;
     let s = app.desk.session_mut();
     (s.reset, s.armed) = (Some(at + 86400), true);
-    both(&mut app, draw, "resume-armed")
+    both(&mut app, draw, "resume-armed")?;
+
+    let steps = "\n2. Change `subtotal > threshold` to `subtotal >= threshold`.";
+    let plan = format!(
+        "## Free shipping at the exact threshold\n\nThe limit is meant to be **inclusive**.\n\n1. Add a test for a subtotal of exactly 5000 cents.{steps}\n\n| File | Change |\n| --- | --- |\n| `shipping.rs` | one comparison |\n| `CHANGELOG.md` | one line |\n\n```rust\nassert_eq!(shipping(5_000), 0);\n```\n\n<!-- The tests can wait. -->\n\n{}",
+        "Nothing else in the cart changes, and the coupon code keeps its own rounding. ".repeat(6)
+    );
+    let ask = |detail: &str, action, covers: Option<&str>, plan, reason: &str| {
+        let mut ask = provider::interaction::Request::questionnaire(vec![]);
+        (ask.detail, ask.action) = (detail.into(), action);
+        (ask.covers, ask.plan) = (covers.map(Into::into), plan);
+        ask.reason = Some(reason.into());
+        Signal::Ask(ask)
+    };
+    let rules = "ExitPlanMode\nallowedPrompts: [{\"prompt\":\"run the tests\",\"tool\":\"Bash\"}]";
+    let bash = "Bash\ncd shop && for f in cart shipping totals; do\n  cargo test --locked \"$f\" \\\n    -- --nocapture\ndone\n\ndescription: \"Run the tests of three modules\"\ntimeout: 120000";
+    let told = "Only the shipping tests, please, and leave the coupon tests for a later run.";
+    let (_dir, mut app, ctx) = app_at_work()?;
+    for (name, asked) in [
+        (
+            "plan",
+            ask(
+                rules,
+                "Approve plan and exit plan mode",
+                None,
+                Some(plan),
+                "",
+            ),
+        ),
+        (
+            "command",
+            ask(bash, "Allow once", Some("Bash(cargo test:*)"), None, ""),
+        ),
+        (
+            "declining",
+            ask(bash, "Allow once", Some("Bash(cargo test:*)"), None, told),
+        ),
+    ] {
+        running(&mut app, &ctx, Provider::Claude, vec![asked], 42);
+        both(&mut app, draw, name)?;
+    }
+    Ok(())
 }
