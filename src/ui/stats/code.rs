@@ -508,15 +508,21 @@ mod tests {
             row.sources[2].modes = [6, 0, 0, 2];
             row.sources[2].unavailable = 1;
             row.builds = 2;
+            row.updated = Some(i64::from(day));
         }
-        let all = Report::new(&h, 400, 0, Source::All);
-        assert_eq!(all.total.total(), 75);
-        assert_eq!(all.daily.len(), 5);
-        assert!(all.buckets.len() <= 60);
-        assert_eq!(all.buckets.into_iter().map(sum).sum::<u64>(), 75);
-        assert_eq!(all.builds, 10);
+        // After a flight west, the latest lookups can be dated tomorrow.
+        for today in [400, 399] {
+            let all = Report::new(&h, today, 0, Source::All);
+            assert_eq!(all.total.total(), 75);
+            assert_eq!(all.sources.map(|c| c.total()), [15, 20, 40]);
+            assert_eq!(all.daily.len(), 5);
+            assert!(all.buckets.len() <= 60);
+            assert_eq!(all.buckets.into_iter().map(sum).sum::<u64>(), 75);
+            assert_eq!((all.builds, all.updated), (10, Some(400)));
+        }
         let agents = Report::new(&h, 400, 7, Source::Agents);
         assert_eq!(agents.total.modes, [12, 6, 0, 6]);
+        assert_eq!(agents.sources.map(|c| c.total()), [0, 8, 16]);
         assert_eq!(agents.total.unavailable, 2);
         assert_eq!(agents.daily.len(), 2);
         assert_eq!(agents.builds, 4);

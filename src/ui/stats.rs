@@ -1631,7 +1631,236 @@ fn limit_bar(ui: &mut Ui, p: Provider, w: &Window, remaining: Option<f64>, now: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
     use jiff::ToSpan;
+
+    // The Usage dialog on its own, read back as the text it draws.
+    struct Screen {
+        app: App,
+        ctx: Context,
+        _dir: tempfile::TempDir,
+    }
+    impl Screen {
+        fn open(section: Section, records: Vec<usage::Record>) -> Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let (store, desk) = Store::open(dir.path().into())?;
+            let mut app = App::new(store, desk);
+            app.stats.section = section;
+            app.desk.session_mut().ledger.records = records;
+            let ctx = Context::default();
+            configure(&ctx);
+            Ok(Self {
+                app,
+                ctx,
+                _dir: dir,
+            })
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 1400.))),
+                time: Some(self.ctx.input(|i| i.time) + 0.3),
+                events,
+                ..Default::default()
+            };
+            let out = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| self.app.usage(ui, ctx));
+            });
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => {
+                        let at = t.galley.rect.translate(t.pos.to_vec2()).center();
+                        Some((t.galley.text().to_owned(), at))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+        // The second frame has the sizes measured in the first.
+        fn texts(&mut self) -> Vec<String> {
+            self.frame(vec![]);
+            self.frame(vec![]).into_iter().map(|t| t.0).collect()
+        }
+        fn shows(&mut self, text: &str) -> bool {
+            self.texts().iter().any(|t| t == text)
+        }
+        // The figure drawn under or beside a caption.
+        fn figure(&mut self, caption: &str) -> String {
+            let texts = self.texts();
+            let i = texts.iter().rposition(|t| t == caption).expect(caption);
+            texts[i + 1].clone()
+        }
+        fn press(&mut self, caption: &str) {
+            self.frame(vec![]);
+            let texts = self.frame(vec![]);
+            let at = texts.iter().rfind(|t| t.0 == caption).expect(caption).1;
+            for pressed in [true, false] {
+                self.frame(vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+    }
+
+    fn record(p: Provider, model: &str, input: Option<u64>) -> usage::Record {
+        usage::Record {
+            at: jiff::Timestamp::now().as_second() - 60,
+            provider: p,
+            fast: false,
+            freehand: false,
+            background: false,
+            ms: 0,
+            failed: false,
+            charges: vec![usage::Charge {
+                model: model.into(),
+                tokens: input.map(|input| usage::Tokens {
+                    input,
+                    ..Default::default()
+                }),
+                usd: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_custom_rate_applies_once_saved_and_until_the_default_is_restored() -> Result<()> {
+        const MODEL: &str = "gpt-6.3-astra";
+        let row = record(Provider::Codex, MODEL, Some(1_100_000));
+        let mut screen = Screen::open(Section::Cost, vec![row])?;
+        assert!(screen.shows("$8.80"));
+        let edit = |screen: &mut Screen, input, fast| {
+            screen.press(MODEL);
+            let rate = &mut screen.app.stats.editing.as_mut().unwrap().2;
+            assert_eq!((rate.input, rate.fast), (8., 2.));
+            (rate.input, rate.output, rate.fast) = (input, 0., fast);
+        };
+        // No price at all, or Fast below the standard price, is a slip.
+        for (input, fast) in [(0., 2.), (3., 0.5)] {
+            edit(&mut screen, input, fast);
+            screen.press("Save rate");
+            screen.press("Cancel");
+        }
+        edit(&mut screen, 3., 2.);
+        screen.press("Cancel");
+        assert!(screen.app.desk.prices[1].is_empty() && screen.app.save_at.is_none());
+        edit(&mut screen, 3., 0.);
+        screen.press("Save rate");
+        assert!(screen.shows("$3.30") && !screen.shows("$8.80"));
+        assert!(screen.app.save_at.take().is_some());
+        assert_eq!(screen.app.desk.prices[1][MODEL].input, 3.);
+        screen.press(MODEL);
+        assert_eq!(screen.app.stats.editing.as_ref().unwrap().2.input, 3.);
+        screen.press("Use default");
+        assert!(screen.shows("$8.80") && !screen.shows("$3.30"));
+        assert!(screen.app.save_at.is_some() && screen.app.desk.prices[1].is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn usage_follows_the_session_filter_and_the_latest_scan() -> Result<()> {
+        let row = |n| record(Provider::Claude, "sample", Some(n));
+        let mut screen = Screen::open(Section::Tokens, vec![row(10)])?;
+        screen.app.desk.new_session(false);
+        screen.app.desk.session_mut().ledger.records = vec![row(20), row(20)];
+        assert_eq!(screen.figure("Processed tokens"), "50");
+        screen.app.stats.sources[0].busy = true;
+        let mut found = history::Imported::default();
+        found.rows = vec![row(100); 3];
+        found.sessions = vec![0, 0, 1];
+        screen.app.stats.finish_import(Provider::Claude, Ok(found));
+        assert!(!screen.app.stats.sources[0].busy);
+        assert_eq!(screen.figure("Processed tokens"), "350");
+        assert_eq!(screen.figure("initd turns"), "3");
+        assert_eq!(screen.figure("Imported"), "3");
+        // Neither session includes the scan, nor the other's turns.
+        screen.app.stats.filter.current = true;
+        assert_eq!(screen.figure("Processed tokens"), "40");
+        screen.app.desk.active = 0;
+        assert_eq!(screen.figure("Processed tokens"), "10");
+        screen.app.stats.filter.current = false;
+        // A failed scan says so and leaves the last good one in place.
+        let failed = Err("No local transcript directory".into());
+        screen.app.stats.finish_import(Provider::Claude, failed);
+        assert_eq!(screen.figure("Processed tokens"), "350");
+        screen.app.stats.section = Section::History;
+        assert!(screen.shows("No local transcript directory"));
+        screen.press("Forget imported counts");
+        screen.app.stats.section = Section::Tokens;
+        assert_eq!(screen.figure("Processed tokens"), "50");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_prices_and_counters_are_not_shown_as_zero() -> Result<()> {
+        let rows = vec![
+            record(Provider::Claude, "", None),
+            record(Provider::Codex, "gpt-next", Some(700)),
+            record(Provider::Codex, "gpt-next", None),
+        ];
+        let mut screen = Screen::open(Section::Cost, rows)?;
+        for (section, claude, codex, note) in [
+            (Section::Cost, "Unpriced", "Unpriced", "Partial total"),
+            (Section::Tokens, "—", "700", "2 model records lack"),
+        ] {
+            screen.app.stats.section = section;
+            let texts = screen.texts();
+            // The session count comes between a provider and its figure.
+            let figure =
+                |p: Provider| &texts[texts.iter().position(|t| t == p.name()).unwrap() + 2];
+            assert_eq!(
+                [Provider::Claude, Provider::Codex].map(figure),
+                [claude, codex]
+            );
+            assert!(texts.iter().any(|t| t.starts_with(note)), "{note}");
+        }
+        // Only a named model can have a rate.
+        screen.app.stats.section = Section::Cost;
+        screen.press("Unreported");
+        assert!(screen.app.stats.editing.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn limits_show_the_newest_reading_and_nothing_past_its_reset() -> Result<()> {
+        let now = jiff::Timestamp::now().as_second();
+        let window = |label: &str, used, seen, reset| Window {
+            label: label.into(),
+            used: Some(used),
+            reset: Some(now + reset),
+            seen: now + seen,
+            ..Default::default()
+        };
+        let mut screen = Screen::open(Section::Limits, vec![])?;
+        let desk = &mut screen.app.desk;
+        desk.session_mut().ledger.limits[1] = vec![window("5 h", 20., -90, 3600)];
+        desk.new_session(false);
+        desk.session_mut().ledger.limits[1] = vec![window("5 h", 35., -30, 3600)];
+        let weekly = window("Weekly", 90., -60, -10);
+        screen.app.stats.quota_busy = true;
+        assert!(screen.shows("Checking…"));
+        screen.app.stats.finish_quota(Ok(vec![weekly]));
+        for offline in [false, true] {
+            assert!(!screen.shows("Checking…"));
+            assert_eq!(screen.figure("5 h"), "65%");
+            assert_eq!(screen.figure("Weekly"), "—");
+            assert!(screen.shows("Reset time passed · waiting for a fresh reading"));
+            assert_eq!(screen.shows("The CLI is offline"), offline);
+            screen.app.stats.quota_busy = true;
+            let failed = Err("The CLI is offline".into());
+            screen.app.stats.finish_quota(failed);
+        }
+        // Signed out, there is no CLI to ask.
+        let ctx = screen.ctx.clone();
+        screen.app.usage_refresh(&ctx);
+        assert!(!screen.app.stats.quota_busy);
+        Ok(())
+    }
 
     #[test]
     fn a_limit_past_its_reset_is_read_out_like_its_chip() {
