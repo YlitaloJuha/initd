@@ -182,7 +182,14 @@ fn read(s: &Session, params: &Value) -> Answer {
             let Some(pos) = e.body.to_lowercase().find(q) else {
                 continue;
             };
-            cut(&e.body, pos.saturating_sub(120)).len()
+            // A letter can take more or fewer bytes in lowercase.
+            let mut lower = 0;
+            let found = e.body.char_indices().find(|(_, c)| {
+                lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                lower > pos
+            });
+            let at = found.map_or(0, |(i, _)| i);
+            cut(&e.body, at.saturating_sub(120)).len()
         } else if id != 0 {
             offset
         } else {
@@ -417,5 +424,14 @@ mod tests {
                 assert_eq!(late.try_recv().unwrap(), answer);
             }
         }
+    }
+
+    #[test]
+    fn search_finds_text_after_letters_that_change_length_in_lowercase() {
+        let mut s = Session::new(vec![], Route::Single(Claude));
+        let body = format!("{} NEEDLE here", "İ".repeat(400));
+        s.history.push(Entry::output("Claude", body));
+        let params = json!({"name":"chat_search","arguments":{"query":"needle"}});
+        assert!(read(&s, &params).unwrap().contains("NEEDLE here"));
     }
 }
