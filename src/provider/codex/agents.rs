@@ -152,7 +152,7 @@ impl Stream {
         {
             child.turn = turn_id.map(str::to_owned);
         }
-        for item in p["turn"]["items"].as_array().into_iter().flatten() {
+        for item in list(&p["turn"]["items"]) {
             self.receive(
                 "item/completed",
                 &json!({"threadId":thread,"turnId":turn_id,"item":item}),
@@ -205,12 +205,7 @@ impl Stream {
                 }
             }
             "collabAgentToolCall" => {
-                for sub in item["receiverThreadIds"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
+                for sub in list(&item["receiverThreadIds"]).filter_map(Value::as_str) {
                     if previous.is_some() && !self.owns_child(sub, previous) {
                         continue;
                     }

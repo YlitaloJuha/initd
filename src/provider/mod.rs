@@ -117,10 +117,7 @@ fn discover(
                     let catalog = &v["response"]["response"];
                     models = claude::models(catalog);
                     commands.extend(
-                        catalog["commands"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
+                        list(&catalog["commands"])
                             .filter_map(|c| c["name"].as_str().or_else(|| c.as_str()))
                             .map(str::to_owned),
                     );
@@ -265,6 +262,11 @@ pub struct StepUpdate {
     pub detail: String,
     // Whether it failed, and what it printed.
     pub result: Option<(bool, String)>,
+}
+
+// The entries of a JSON array. A missing or malformed one has none.
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
 }
 
 // Keep textual tool results intact, including whitespace. Binary resources

@@ -6,17 +6,11 @@ use std::collections::{HashMap, HashSet};
 pub(super) const SERVER: &[&str] = &["app-server", "--listen", "stdio://"];
 
 pub(super) fn models(v: &Value) -> Vec<Model> {
-    v["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    list(&v["data"])
         .filter(|m| m["hidden"] != true)
         .filter_map(|m| {
             let id = m["model"].as_str().filter(|id| !id.trim().is_empty())?;
-            let tiers = m["serviceTiers"].as_array();
-            let fast = tiers
-                .into_iter()
-                .flatten()
+            let fast = list(&m["serviceTiers"])
                 .find(|t| {
                     t["id"] == "priority"
                         || t["id"] == "fast"
@@ -47,10 +41,7 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
                             .is_some_and(|a| a.iter().any(|e| e["reasoningEffort"] == *s))
                     })
                     .map(str::to_owned),
-                efforts: m["supportedReasoningEfforts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                efforts: list(&m["supportedReasoningEfforts"])
                     .filter_map(|i| i["reasoningEffort"].as_str().map(str::to_owned))
                     .collect(),
                 fast: fast.map(str::to_owned),
@@ -112,11 +103,8 @@ pub fn skills(info: &Installation, root: &Path) -> Result<Vec<String>> {
 }
 
 fn skill_names(result: &Value) -> Vec<String> {
-    result["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|group| group["skills"].as_array().into_iter().flatten())
+    list(&result["data"])
+        .flat_map(|group| list(&group["skills"]))
         .filter(|s| s["enabled"] != false)
         .filter_map(|s| s["name"].as_str().map(str::to_owned))
         .collect()
@@ -525,12 +513,10 @@ impl Stream {
             "turn/completed" if turn_id.is_some() => {
                 events.flush();
                 let t = &p["turn"];
-                let items = t["items"].as_array().into_iter().flatten();
-                let reported = items
-                    .clone()
+                let reported = list(&t["items"])
                     .filter_map(|item| item["id"].as_str())
                     .collect();
-                for item in items {
+                for item in list(&t["items"]) {
                     if item["type"] == "agentMessage"
                         && item["phase"] != "commentary"
                         && item["delivery"] != "async"
@@ -552,7 +538,7 @@ impl Stream {
                         .unwrap_or("Codex stopped before completing the turn")
                 );
                 // Some servers only include the final message in turn.items.
-                for item in t["items"].as_array().into_iter().flatten() {
+                for item in list(&t["items"]) {
                     if item["id"]
                         .as_str()
                         .is_some_and(|id| self.done.contains(&(thread.to_owned(), id.to_owned())))
@@ -584,12 +570,7 @@ impl Stream {
                 let run = &p["run"];
                 if let Some(key) = run["id"].as_str().filter(|k| !k.is_empty()) {
                     let mut warning = String::new();
-                    for entry in run["entries"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|e| e["kind"] == "warning")
-                    {
+                    for entry in list(&run["entries"]).filter(|e| e["kind"] == "warning") {
                         if warning.len() >= 1024 {
                             break;
                         }
@@ -740,9 +721,7 @@ impl Stream {
                     "reasoning" if root && completed => {
                         // Only the public summary. The adjacent content array
                         // and reasoning/textDelta are not display summaries.
-                        for (index, part) in
-                            item["summary"].as_array().into_iter().flatten().enumerate()
-                        {
+                        for (index, part) in list(&item["summary"]).enumerate() {
                             if let Some(text) = part.as_str() {
                                 self.summaries
                                     .complete(&format!("{id}:{index}"), text, events);
@@ -753,7 +732,7 @@ impl Stream {
                         self.transcript
                             .complete(id, item["text"].as_str().unwrap_or(""), events);
                         if item["delivery"] == "async" {
-                            for q in item["questions"].as_array().into_iter().flatten().take(16) {
+                            for q in list(&item["questions"]).take(16) {
                                 if let Ok(q) =
                                     serde_json::from_value::<crate::model::FollowUp>(q.clone())
                                     && !q.title.trim().is_empty()
@@ -773,17 +752,11 @@ impl Stream {
                         );
                     }
                     "fileChange" if completed && item["status"] == "completed" => {
-                        for file in
-                            item["changes"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|f| {
-                                    f["kind"]["move_path"]
-                                        .as_str()
-                                        .or_else(|| f["path"].as_str())
-                                })
-                        {
+                        for file in list(&item["changes"]).filter_map(|f| {
+                            f["kind"]["move_path"]
+                                .as_str()
+                                .or_else(|| f["path"].as_str())
+                        }) {
                             if let Some(report) = self.attachment(thread) {
                                 if report.files.len() < 500 {
                                     report.files.push(file.into());
@@ -871,10 +844,7 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
             text("command").to_owned(),
         ),
         "fileChange" => {
-            let paths: Vec<&str> = item["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let paths: Vec<&str> = list(&item["changes"])
                 .filter_map(|change| change["path"].as_str())
                 .collect();
             let mut names: Vec<String> = paths
@@ -928,10 +898,7 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
         let failed = matches!(text("status"), "failed" | "declined")
             || item["exitCode"].as_i64().is_some_and(|code| code != 0);
         let mut output = match text("type") {
-            "fileChange" => item["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            "fileChange" => list(&item["changes"])
                 .filter_map(|change| change["diff"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n"),

@@ -38,19 +38,13 @@ fn model_label(m: &Value, id: &str) -> String {
 }
 
 pub(super) fn models(v: &Value) -> Vec<Model> {
-    v["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    list(&v["models"])
         .filter_map(|m| {
             let id = m["value"].as_str().filter(|id| !id.trim().is_empty())?;
             Some(Model {
                 id: id.into(),
                 name: model_label(m, id),
-                efforts: m["supportedEffortLevels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                efforts: list(&m["supportedEffortLevels"])
                     .filter_map(|x| x.as_str().map(str::to_owned))
                     .collect(),
                 fast: (m["supportsFastMode"] == true).then(|| "fastMode".into()),
@@ -351,10 +345,7 @@ fn check_result(v: &Value, events: &Events) -> Result<()> {
         ensure!(flag.is_boolean(), "Invalid Claude result flag");
     }
     if v["is_error"] == true || v["subtype"] != "success" {
-        let detail = v["errors"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let detail = list(&v["errors"])
             .filter_map(Value::as_str)
             .find(|s| !s.starts_with("[ede_diagnostic]"))
             .or_else(|| v["result"].as_str().filter(|s| !s.is_empty()))
@@ -622,7 +613,7 @@ impl Stream {
                 }
             }
             "user" => {
-                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                for block in list(&v["message"]["content"]) {
                     if block["type"] != "tool_result" {
                         continue;
                     }
@@ -720,7 +711,7 @@ impl Stream {
                     self.usage.used = Some(used);
                     events.emit(Signal::Usage(self.usage.clone()));
                 }
-                for part in msg["content"].as_array().into_iter().flatten() {
+                for part in list(&msg["content"]) {
                     match part["type"].as_str() {
                         Some("thinking") if top => {
                             let id = msg["id"].as_str().unwrap_or("");

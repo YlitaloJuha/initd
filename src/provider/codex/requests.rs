@@ -3,10 +3,7 @@ use super::*;
 // A request id identifies the callback. An item id identifies the change
 // underneath it. One command can ask several times with different ids.
 pub(super) fn files(item: &Value) -> Vec<String> {
-    item["changes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    list(&item["changes"])
         .filter_map(|c| {
             let path = c["path"].as_str()?;
             let kind = &c["kind"];
