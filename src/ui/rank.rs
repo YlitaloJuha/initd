@@ -59,15 +59,17 @@ fn tier(name: &str, lower: &str, query: &str) -> Option<u8> {
     } else if !lower.contains(query) {
         return None;
     }
-    // Capitals start words too. They are gone from the lower case, where letters can also be
-    // longer or shorter than in the name.
+    // Capitals start words too, as U and C do in UICart. They are gone from the lower case,
+    // where letters can also be longer or shorter than in the name.
     let mut last = ' ';
     let word = name.char_indices().any(|(i, c)| {
         let apart = last.is_whitespace() || last.is_ascii_punctuation();
-        let start = apart || c.is_uppercase() && !last.is_uppercase();
+        let next = name[i..].chars().nth(1);
+        let capital =
+            c.is_uppercase() && (!last.is_uppercase() || next.is_some_and(char::is_lowercase));
         last = c;
         let mut rest = name[i..].chars().flat_map(char::to_lowercase);
-        start && query.chars().all(|c| rest.next() == Some(c))
+        (apart || capital) && query.chars().all(|c| rest.next() == Some(c))
     });
     Some(if word { WORD } else { 3 })
 }
@@ -100,6 +102,7 @@ mod tests {
             "cartography.md",
             "app/cart_view.rs",
             "add-cart.ts",
+            "src/UICart.ts",
             "src/AddCart.ts",
             "src/old_cart.ts",
             "descartes.txt",
