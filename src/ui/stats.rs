@@ -136,7 +136,8 @@ enum Action {
 impl App {
     pub(super) fn usage(&mut self, ui: &mut Ui, ctx: &Context) {
         let view = &mut self.stats;
-        if view.editing.is_none() {
+        // The rate editor is only on screen, and typed into, under Cost.
+        if view.editing.is_none() || view.section != Section::Cost {
             ctx.input_mut(|input| {
                 for (key, section) in [
                     (Key::C, Section::Cost),
