@@ -165,6 +165,41 @@ fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
 }
 
 #[test]
+fn explore_button_and_status_bar_keep_the_cursor_after_the_editor_loses_focus() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1150, 770];
+    let root = model::normalise(dir.path())?;
+    let path = root.join("example.rs");
+    std::fs::write(&path, "fn checkout() {\n    calculate();\n}\n")?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs
+        .push(Document::open(path.clone(), std::slice::from_ref(&root))?);
+    ex.active = Some(0);
+    ex.code.service = Some(crate::intelligence::Service::start(
+        vec![root],
+        ctx.clone(),
+    )?);
+    ex.jump = Some(crate::locations::Location {
+        path,
+        line: 2,
+        column: 7,
+    });
+    app.hide_chat = true;
+    for t in [0.1, 0.2] {
+        render(&mut app, &ctx, size, t);
+    }
+    let out = render(&mut app, &ctx, size, 0.3);
+    label_pos(&out, "Ln 2, Col 7");
+    click(&mut app, &ctx, size, button_pos(&out, "Explore"));
+    assert!(app.dialog == Dialog::Code);
+    label_pos(&ready(&mut app, &ctx), "calculate");
+    assert_eq!(app.explorer[&0].line, (2, 7));
+    Ok(())
+}
+
+#[test]
 fn composer_index_button_opens_controls_without_starting_an_index() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
