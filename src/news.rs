@@ -27,13 +27,16 @@ pub struct Item {
     #[serde(default)]
     pub note: String,
 }
+fn names_desktop(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    ["desktop", "codex app", "chatgpt app"]
+        .iter()
+        .any(|name| text.contains(name))
+}
 impl Item {
     pub fn desktop(&self) -> bool {
-        let title = self.title.to_ascii_lowercase();
         self.desktop_mention
-            || title.contains("desktop")
-            || title.contains("codex app")
-            || title.contains("chatgpt app")
+            || names_desktop(&self.title)
             || self.url.contains("-desktop")
             || self.summary.to_ascii_lowercase().contains("desktop")
     }
@@ -321,12 +324,7 @@ fn parse(p: Provider, feed: &str) -> Result<Vec<Item>> {
         // Desktop feed entries often all have the same title. Only retain a
         // short plain-text excerpt. Never render remote markup or fetch its media.
         let body = field(item, "content:encoded").filter(|s| s.starts_with('#'));
-        let desktop_mention = body.is_some_and(|s| {
-            let content = s.to_ascii_lowercase();
-            content.contains("desktop")
-                || content.contains("codex app")
-                || content.contains("chatgpt app")
-        });
+        let desktop_mention = body.is_some_and(names_desktop);
         let summary = body
             .map(|s| {
                 s.lines()
