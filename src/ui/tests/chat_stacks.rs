@@ -1,5 +1,5 @@
 use super::*;
-use crate::{model::Subsession, provider::Signal, store::Scheme};
+use crate::{model::Subsession, store::Scheme};
 
 pub(super) fn example(app: &mut App, ctx: &Context, root: &Path) -> Result<()> {
     let root = root.join("initd");
@@ -65,24 +65,16 @@ pub(super) fn example(app: &mut App, ctx: &Context, root: &Path) -> Result<()> {
     }
     s.history.push(reply);
     let p = Provider::Claude;
-    let job = Job::replay(
-        Route::Single(p),
-        vec![
-            (p, Signal::Activity("Reviewing".into())),
-            (
-                p,
-                Signal::Agent {
-                    id: "a".into(),
-                    description: "Layout".into(),
-                    status: "running".into(),
-                },
-            ),
-        ],
-        Duration::from_secs(12),
-        s,
-        ctx,
-    );
-    app.jobs.insert(0, job);
+    let said = vec![
+        Signal::Activity("Reviewing".into()),
+        Signal::Agent {
+            id: "a".into(),
+            description: "Layout".into(),
+            status: "running".into(),
+        },
+    ];
+    running(app, ctx, p, said, 12);
+    let s = app.desk.session_mut();
     s.subsessions.push_back(Subsession {
         provider: Provider::Codex,
         id: "b".into(),
@@ -177,8 +169,7 @@ fn the_viewer_stays_on_a_draft_image_when_the_agent_adds_one() -> Result<()> {
     let s = app.desk.session_mut();
     s.folders = vec![dir.path().to_owned()];
     s.draft.images.push(dir.path().join("sketch.png"));
-    let job = Job::replay(Route::Single(p), vec![], Duration::from_secs(5), s, &ctx);
-    app.jobs.insert(0, job);
+    running(&mut app, &ctx, p, vec![], 5);
     app.show_stack(&ctx, stacks::Kind::Files);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);

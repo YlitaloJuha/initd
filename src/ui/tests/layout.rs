@@ -222,7 +222,6 @@ fn folders_fit_then_resize_and_reset() -> Result<()> {
 
 #[test]
 fn current_step_follows_the_stream_and_steer_failure_restores_order() -> Result<()> {
-    use crate::provider::{Signal, StepUpdate};
     for p in BOTH {
         let (dir, mut app, ctx) = app()?;
         let s = app.desk.session_mut();
@@ -233,25 +232,16 @@ fn current_step_follows_the_stream_and_steer_failure_restores_order() -> Result<
         s.history.push(input);
         let reply = "Checking the project files.";
         let tool = "Using ToolSearch";
-        let job = Job::replay(
-            s.order.route,
-            vec![
-                (p, Signal::Delta(reply.into())),
-                (
-                    p,
-                    Signal::Step(StepUpdate {
-                        id: "one".into(),
-                        doing: tool.into(),
-                        ..Default::default()
-                    }),
-                ),
-                (p, Signal::SteerReady("test".into())),
-            ],
-            Duration::from_secs(8),
-            s,
-            &ctx,
-        );
-        app.jobs.insert(0, job);
+        let said = vec![
+            Signal::Delta(reply.into()),
+            Signal::Step(StepUpdate {
+                id: "one".into(),
+                doing: tool.into(),
+                ..Default::default()
+            }),
+            Signal::SteerReady("test".into()),
+        ];
+        running(&mut app, &ctx, p, said, 8);
         let size = [1100, 900];
         render(&mut app, &ctx, size, 0.);
         let out = render(&mut app, &ctx, size, 0.2);
@@ -330,24 +320,13 @@ fn visible_agent_arc_rotates_and_honours_reduced_motion() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     app.tab = Tab::Agents;
     app.sidebar = true;
-    let s = app.desk.session_mut();
-    let p = Provider::Claude;
-    s.folders = vec![dir.path().to_owned()];
-    let job = Job::replay(
-        Route::Single(p),
-        vec![(
-            p,
-            crate::provider::Signal::Agent {
-                id: "a".into(),
-                description: "Validate".into(),
-                status: "running".into(),
-            },
-        )],
-        Duration::from_secs(4),
-        s,
-        &ctx,
-    );
-    app.jobs.insert(0, job);
+    app.desk.session_mut().folders = vec![dir.path().to_owned()];
+    let agent = Signal::Agent {
+        id: "a".into(),
+        description: "Validate".into(),
+        status: "running".into(),
+    };
+    running(&mut app, &ctx, Provider::Claude, vec![agent], 4);
     let arc = |out: egui::FullOutput| {
         out.shapes.into_iter().find_map(|s| match s.shape {
             egui::Shape::Path(path)

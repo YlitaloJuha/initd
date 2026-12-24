@@ -17,6 +17,7 @@ mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
 mod skillopt;
+use crate::provider::{Signal, StepUpdate};
 use egui::{
     ColorImage, TextureId,
     epaint::{ImageData, Primitive},
@@ -798,7 +799,7 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
     s.folders = vec![dir.path().to_owned()];
     for id in ["cleared", "current"] {
         s.clear_context(&s.order.clone());
-        let said = vec![(p, crate::provider::Signal::Thread(id.into()))];
+        let said = vec![(p, Signal::Thread(id.into()))];
         Job::replay(Route::Single(p), said, Duration::ZERO, s, &ctx).end(p, s, &ctx);
     }
     app.store.save(&mut app.desk)?;
@@ -1356,8 +1357,7 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
             ..Default::default()
         },
     });
-    let job = Job::replay(s.order.route, working(p), Duration::from_secs(5), s, &ctx);
-    app.jobs.insert(0, job);
+    running(&mut app, &ctx, p, working(), 5);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     assert!(shows(&out, "1 waiting"));
@@ -1377,8 +1377,14 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
 
 // What a provider says during a turn: four steps, one of them failed, and
 // then it waits for the model.
-fn working(p: Provider) -> Vec<(Provider, crate::provider::Signal)> {
-    use crate::provider::{Signal, StepUpdate};
+// Give the active session a turn that began `secs` ago and has said this much.
+fn running(app: &mut App, ctx: &Context, p: Provider, said: Vec<Signal>, secs: u64) {
+    let said = said.into_iter().map(|signal| (p, signal)).collect();
+    let s = app.desk.session_mut();
+    let job = Job::replay(Route::Single(p), said, Duration::from_secs(secs), s, ctx);
+    app.jobs.insert(app.desk.active, job);
+}
+fn working() -> Vec<Signal> {
     let step = |id: &str, doing: &str, done: &str, detail: &str, failed: bool, output: &str| {
         let update = StepUpdate {
             id: id.into(),
@@ -1392,7 +1398,7 @@ fn working(p: Provider) -> Vec<(Provider, crate::provider::Signal)> {
             result: Some((failed, output.into())),
             ..Default::default()
         };
-        [(p, Signal::Step(update)), (p, Signal::Step(result))]
+        [Signal::Step(update), Signal::Step(result)]
     };
     let failure = "test cart::free_shipping_boundary ... FAILED\n\nassertion `left == right` failed\n  left: 499\n right: 0";
     let mut said = [
@@ -1411,7 +1417,7 @@ fn working(p: Provider) -> Vec<(Provider, crate::provider::Signal)> {
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    said.push((p, Signal::Activity("Requesting the next response".into())));
+    said.push(Signal::Activity("Requesting the next response".into()));
     said
 }
 
@@ -1420,16 +1426,13 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
     for p in BOTH {
         let (dir, mut app, ctx) = app()?;
         let size = [790, 570];
-        let route = Route::Single(p);
         let s = app.desk.session_mut();
         s.folders = vec![dir.path().to_owned()];
-        s.order.route = route;
-        let age = Duration::from_secs(72);
+        s.order.route = Route::Single(p);
         let mut prompt = Entry::output(format!("You · {}", p.name()), "Check cart totals");
         prompt.input = true;
         s.history.push(prompt);
-        let job = Job::replay(route, working(p), age, s, &ctx);
-        app.jobs.insert(0, job);
+        running(&mut app, &ctx, p, working(), 72);
         render(&mut app, &ctx, size, 0.);
         let out = render(&mut app, &ctx, size, 0.1);
         let at = |out: &egui::FullOutput, text: &str| label_pos(out, text).y;
@@ -1485,8 +1488,7 @@ fn the_send_button_stops_a_running_turn() -> Result<()> {
     let s = app.desk.session_mut();
     s.folders = vec![dir.path().to_owned()];
     s.order.route = Route::Single(p);
-    let job = Job::replay(s.order.route, working(p), Duration::from_secs(5), s, &ctx);
-    app.jobs.insert(0, job);
+    running(&mut app, &ctx, p, working(), 5);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     // The status line keeps no Stop of its own.
@@ -1538,11 +1540,9 @@ fn questionnaire(app: &mut App, ctx: &Context, p: Provider) {
         "question": "Which delivery zones should qualify for free shipping when the order reaches the new threshold, including any discounts applied at checkout?",
         "options": options
     }])).unwrap();
-    let s = app.desk.session_mut();
-    s.order.route = Route::Single(p);
-    let ask = provider::Signal::Ask(Request::questionnaire(questions));
-    let job = Job::replay(s.order.route, vec![(p, ask)], Duration::ZERO, s, ctx);
-    app.jobs.insert(0, job);
+    app.desk.session_mut().order.route = Route::Single(p);
+    let ask = Signal::Ask(Request::questionnaire(questions));
+    running(app, ctx, p, vec![ask], 0);
 }
 
 #[test]
@@ -2299,7 +2299,6 @@ export function total(cart: Cart) {
     draw(&mut app, "provider-setup", [790, 570])?;
     app.dialog = Dialog::None;
     if std::env::var_os("INITD_CHAT_PREVIEW").is_some() {
-        use crate::provider::{Signal, StepUpdate};
         chat_transcript::example(&mut app, dir.path());
         let s = app.desk.session_mut();
         let p = Provider::Claude;
@@ -2314,14 +2313,7 @@ export function total(cart: Cart) {
             detail: "cargo test cart".into(),
             result: None,
         });
-        let job = Job::replay(
-            s.order.route,
-            vec![(p, step)],
-            Duration::from_secs(12),
-            s,
-            &ctx,
-        );
-        app.jobs.insert(0, job);
+        running(&mut app, &ctx, p, vec![step], 12);
         draw(&mut app, "polish", [1130, 890])?;
         draw(&mut app, "polish-small", [790, 570])?;
         app.desk.appearance.scheme = crate::store::Scheme::Light;
@@ -2638,10 +2630,9 @@ export function total(cart: Cart) {
         ask.input = true;
         s.history.push(ask);
         let p = Provider::Claude;
-        let age = Duration::from_secs(72);
-        let mut job = Job::replay(Route::Single(p), working(p), age, s, &ctx);
+        running(&mut chat, &ctx, p, working(), 72);
+        let job = chat.jobs.get_mut(&chat.desk.active).unwrap();
         job.sides[p as usize].steps[2].shown = true;
-        chat.jobs.insert(chat.desk.active, job);
         draw(&mut chat, "activity", [1300, 960])?;
         draw(&mut chat, "activity-small", [790, 570])?;
         chat.jobs.clear();

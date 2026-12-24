@@ -10,14 +10,7 @@ fn rejected_login_affects_only_its_provider_and_can_be_refreshed() -> Result<()>
         info.signed_in = true;
     }
     let p = Provider::Claude;
-    let job = Job::replay(
-        Route::Single(p),
-        vec![(p, provider::Signal::SignInRequired)],
-        Duration::ZERO,
-        app.desk.session_mut(),
-        &ctx,
-    );
-    app.jobs.insert(0, job);
+    running(&mut app, &ctx, p, vec![Signal::SignInRequired], 0);
     app.dispatch(&ctx);
     assert!(!app.setup.info[p as usize].signed_in);
     assert!(app.setup.info[Provider::Codex as usize].signed_in);

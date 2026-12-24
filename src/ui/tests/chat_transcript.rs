@@ -385,13 +385,9 @@ fn expanded_activity_stays_in_view_below_a_long_streaming_reply() -> Result<()> 
     let p = Provider::Claude;
     s.order.route = Route::Single(p);
     s.history.push(prompt("Check the cart", p));
-    let mut signals = working(p);
-    signals.push((
-        p,
-        crate::provider::Signal::Delta("More details.\n\n".repeat(45)),
-    ));
-    let job = Job::replay(s.order.route, signals, Duration::from_secs(8), s, &ctx);
-    app.jobs.insert(0, job);
+    let mut signals = working();
+    signals.push(Signal::Delta("More details.\n\n".repeat(45)));
+    running(&mut app, &ctx, p, signals, 8);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     let step = label_pos(&out, "Ran the cart tests");
@@ -427,7 +423,6 @@ fn folded_prompts_expand_without_changing_the_original() -> Result<()> {
 
 #[test]
 fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Result<()> {
-    use crate::provider::{Signal, StepUpdate};
     let (dir, mut app, ctx) = app()?;
     let size = [1130, 890];
     let p = Provider::Codex;
@@ -437,21 +432,17 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
     s.history.push(prompt("Run the tests", p));
     let full = format!("{}last page", "a".repeat(8192));
     let signals = vec![
-        (p, Signal::SummaryDelta("Checked the failing case.".into())),
-        (
-            p,
-            Signal::Step(StepUpdate {
-                id: "1".into(),
-                doing: "Testing".into(),
-                done: "Ran tests".into(),
-                detail: "cargo test".into(),
-                result: Some((true, full.clone())),
-            }),
-        ),
-        (p, Signal::Delta("One test failed.".into())),
+        Signal::SummaryDelta("Checked the failing case.".into()),
+        Signal::Step(StepUpdate {
+            id: "1".into(),
+            doing: "Testing".into(),
+            done: "Ran tests".into(),
+            detail: "cargo test".into(),
+            result: Some((true, full.clone())),
+        }),
+        Signal::Delta("One test failed.".into()),
     ];
-    let job = Job::replay(s.order.route, signals, Duration::from_secs(8), s, &ctx);
-    app.jobs.insert(0, job);
+    running(&mut app, &ctx, p, signals, 8);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Reasoning summary"));
@@ -605,16 +596,8 @@ fn flick_uses_spare_space_after_a_reply_and_yields_to_work() -> Result<()> {
     let draft = render(&mut app, &ctx, size, 0.2);
     awake(&draft);
     assert_eq!(label_pos(&draft, "Tests passed."), reply);
-    let s = app.desk.session_mut();
-    s.draft.text.clear();
-    let job = Job::replay(
-        Route::Single(p),
-        working(p),
-        Duration::from_secs(2),
-        s,
-        &ctx,
-    );
-    app.jobs.insert(0, job);
+    app.desk.session_mut().draft.text.clear();
+    running(&mut app, &ctx, p, working(), 2);
     let working = render(&mut app, &ctx, size, 0.3);
     awake(&working);
     assert!(
@@ -818,7 +801,6 @@ fn a_caret_in_chat_does_not_offer_or_insert_a_quote() -> Result<()> {
 
 #[test]
 fn live_steps_hold_the_reply_in_place_and_animate_unless_disabled() -> Result<()> {
-    use crate::provider::{Signal, StepUpdate};
     for reduce in [true, false] {
         let (dir, mut app, ctx) = app()?;
         app.desk.appearance.reduce_motion = reduce;
@@ -830,24 +812,17 @@ fn live_steps_hold_the_reply_in_place_and_animate_unless_disabled() -> Result<()
         s.history.push(prompt("Test", p));
         let mut baseline = None;
         for count in [0, 1, 6, 9, 80] {
-            let s = app.desk.session_mut();
-            let mut steps = vec![(p, Signal::Delta("Progress here".into()))];
+            let mut steps = vec![Signal::Delta("Progress here".into())];
             for i in 1..=count {
-                steps.push((
-                    p,
-                    Signal::Step(StepUpdate {
-                        id: i.to_string(),
-                        doing: format!("Working on {i}"),
-                        done: format!("Finished {i}"),
-                        detail: format!("Details for {i}"),
-                        ..Default::default()
-                    }),
-                ));
+                steps.push(Signal::Step(StepUpdate {
+                    id: i.to_string(),
+                    doing: format!("Working on {i}"),
+                    done: format!("Finished {i}"),
+                    detail: format!("Details for {i}"),
+                    ..Default::default()
+                }));
             }
-            app.jobs.insert(
-                0,
-                Job::replay(s.order.route, steps, Duration::from_secs(8), s, &ctx),
-            );
+            running(&mut app, &ctx, p, steps, 8);
             let t = ctx.input(|i| i.time);
             render(&mut app, &ctx, size, t + 0.1);
             let early = render(&mut app, &ctx, size, t + 0.14);
