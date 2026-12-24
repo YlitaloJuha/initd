@@ -103,6 +103,17 @@ fn anchor(value: &str) -> Option<(usize, usize)> {
     }
 }
 
+// path:line[:column]. Search tools put the matched text right after the last
+// colon, so take the first number and ignore whatever follows.
+fn numbered(word: &str) -> Option<(&str, usize, usize)> {
+    word.match_indices(':').find_map(|(i, _)| {
+        let mut parts = word[i + 1..].split(':').map(str::parse);
+        let line = parts.next()?.ok()?;
+        let column = parts.next().and_then(Result::ok).unwrap_or(1);
+        Some((&word[..i], line, column))
+    })
+}
+
 pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
     let mut hits = vec![];
     for (token, markdown) in text.lines().flat_map(words).take(12_000) {
@@ -113,20 +124,10 @@ pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
             && let Some((line, col)) = anchor(suffix)
         {
             (file, line, col)
+        } else if let Some(found) = numbered(word) {
+            found
         } else {
-            let Some((head, last)) = word.rsplit_once(':') else {
-                continue;
-            };
-            let Ok(value) = last.parse::<usize>() else {
-                continue;
-            };
-            if let Some((name, n)) = head.rsplit_once(':')
-                && let Ok(n) = n.parse::<usize>()
-            {
-                (name, n, value)
-            } else {
-                (head, value, 1)
-            }
+            continue;
         };
         if file.len() > 1024
             || file.contains("://")
