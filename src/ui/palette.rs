@@ -18,8 +18,8 @@ enum Target {
     ProviderUpdates,
     New,
     Prompt,
-    Find,
-    /// Find in this chat, and whether the shortcut goes there.
+    /// Find in the open file or in this chat, and whether the shortcut goes there.
+    Find(bool),
     FindChat(bool),
     FindFiles,
 }
@@ -28,8 +28,7 @@ impl Target {
     fn presentation(&self) -> (Icon, Option<&'static str>) {
         match self {
             Self::Prompt => (Icon::Chat, Some("L")),
-            Self::Find => (Icon::Search, Some("F")),
-            Self::FindChat(key) => (Icon::Search, key.then_some("F")),
+            Self::Find(key) | Self::FindChat(key) => (Icon::Search, key.then_some("F")),
             Self::FindFiles => (Icon::Search, Some("Shift+F")),
             Self::New => (Icon::Add, Some("N")),
             Self::Panel(Tab::Files) => (Icon::Folder, Some("1")),
@@ -90,11 +89,14 @@ impl App {
         let query = rank::query(query);
         let mut found = vec![];
         let ex = &self.explorer[&self.desk.active];
+        let file = ex.active.is_some() && !self.hide_editor;
+        #[cfg(any(windows, target_os = "macos"))]
+        let file = self.dock.layout(false, file, self.hide_chat).1;
         for (name, target) in [
             ("Message", Target::Prompt),
             ("New session", Target::New),
-            ("Find in file", Target::Find),
-            ("Find in this chat", Target::FindChat(ex.active.is_none())),
+            ("Find in file", Target::Find(file)),
+            ("Find in this chat", Target::FindChat(!file)),
             ("Find in files · Text in the project", Target::FindFiles),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
@@ -139,7 +141,7 @@ impl App {
             ("Open notes", Target::Side(dock::Launch::Notes)),
         ] {
             if let Some(tier) = title(name, &query)
-                && (ex.active.is_some() || !matches!(target, Target::Find))
+                && (ex.active.is_some() || !matches!(target, Target::Find(_)))
             {
                 // An action leads once a word of its name is typed.
                 found.push(((tier > WORD, tier, 0, 0), name.to_owned(), target));
@@ -428,7 +430,7 @@ impl App {
                     self.dialog = Dialog::Setup;
                 }
                 Target::New => self.open_session_setup(),
-                Target::Find => {
+                Target::Find(_) => {
                     self.show_editor();
                     self.find_in_file();
                 }

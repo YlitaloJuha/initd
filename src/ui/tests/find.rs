@@ -142,9 +142,15 @@ fn find_waits_behind_dialogs_and_menus_and_opens_from_the_palette() -> Result<()
     assert!(closed(&out));
     send(&mut app, &ctx, vec![key(Key::Escape)]);
 
-    app.open_palette();
-    send(&mut app, &ctx, vec![]);
-    send(&mut app, &ctx, typed("find in"));
+    // Search shows the key beside the find that it opens now.
+    for (hidden, name) in [(false, "Find in file"), (true, "Find in this chat")] {
+        app.hide_editor = hidden;
+        app.open_palette();
+        send(&mut app, &ctx, vec![]);
+        let out = send(&mut app, &ctx, typed("find in"));
+        let [key, row] = [&*shortcut("F"), name].map(|text| label_pos(&out, text));
+        assert!((key.y - row.y).abs() < 5., "{key} {row}");
+    }
     label_pos(&send(&mut app, &ctx, vec![key(Key::Enter)]), "Find in file");
     label_pos(&send(&mut app, &ctx, typed("one")), "1 / 2");
     // Without a file only the chat is left.
