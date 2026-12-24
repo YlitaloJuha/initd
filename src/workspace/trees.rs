@@ -67,7 +67,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         .trim_end_matches(['\r', '\n'])
         .to_owned())
 }
-fn root(p: &Path) -> Result<()> {
+pub(super) fn root(p: &Path) -> Result<()> {
     ensure!(
         normalise(p)? == p
             && normalise(Path::new(&git(p, &["rev-parse", "--show-toplevel"])?))? == p,
@@ -86,27 +86,33 @@ fn branch(p: &Path) -> Result<String> {
 fn head(p: &Path) -> Result<String> {
     git(p, &["rev-parse", "--verify", "HEAD^{commit}"]).context("Commit the initial project first")
 }
-fn admin(p: &Path) -> Result<PathBuf> {
+pub(super) fn admin(p: &Path) -> Result<PathBuf> {
     normalise(Path::new(&git(p, &["rev-parse", "--absolute-git-dir"])?))
+}
+/// What was begun in a checkout and still waits for the person, given its Git folder.
+pub(super) fn unfinished(dir: &Path) -> Result<Option<&'static str>> {
+    for (name, what) in [
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("sequencer", "cherry-pick or revert"),
+        ("BISECT_LOG", "bisect"),
+    ] {
+        if dir.join(name).try_exists()? {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
 }
 fn clean(p: &Path, remove: bool) -> Result<()> {
     let dir = admin(p)?;
-    for name in [
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "sequencer",
-        "BISECT_LOG",
-        "index.lock",
-    ] {
-        ensure!(
-            !dir.join(name).try_exists()?,
-            "Finish the current Git operation in {}",
-            p.display()
-        );
-    }
+    ensure!(
+        unfinished(&dir)?.is_none() && !dir.join("index.lock").try_exists()?,
+        "Finish the current Git operation in {}",
+        p.display()
+    );
     ensure!(
         git(
             p,
