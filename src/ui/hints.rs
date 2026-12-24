@@ -203,13 +203,14 @@ pub(super) fn status(ui: &mut Ui, closed: bool, back: bool) {
             legend(ui, "B", if current.writing { "Bold" } else { "Sidebar" });
         }
         legend(ui, "F", "Find");
-        if room > 880. {
+        let back = back && current.workspace && room > 810.;
+        if room > if back { 960. } else { 880. } {
             legend(ui, "Shift+F", "Find in files");
         }
         if closed && room > 720. {
             legend(ui, "Shift+T", "Reopen");
         }
-        if back && current.workspace && room > 810. {
+        if back {
             legend(ui, BACK, "Back");
         }
         #[cfg(any(windows, target_os = "macos"))]
