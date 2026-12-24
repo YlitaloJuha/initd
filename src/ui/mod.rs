@@ -1650,10 +1650,12 @@ impl App {
         self.dock.finish(
             ctx,
             &self.desk.session().id,
-            self.dialog != Dialog::None
-                || self.paint.editor.is_some()
-                || egui::Popup::is_any_open(ctx),
+            self.covered() || egui::Popup::is_any_open(ctx),
         );
+    }
+    /// Whether a dialog or the image viewer is in front of the window.
+    fn covered(&self) -> bool {
+        self.dialog != Dialog::None || self.paint.editor.is_some()
     }
     fn ready_to_exit(&self) -> bool {
         !self.learning.running()

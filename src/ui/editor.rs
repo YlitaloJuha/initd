@@ -444,9 +444,7 @@ impl App {
 
     pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool) {
         self.request_lines(ui.ctx());
-        let free = self.dialog == Dialog::None
-            && self.paint.editor.is_none()
-            && !egui::Popup::is_any_open(ui.ctx());
+        let free = !self.covered() && !egui::Popup::is_any_open(ui.ctx());
         #[cfg(any(windows, target_os = "macos"))]
         let free = free && !terminal::focused(ui.ctx());
         // A search in the terminal is drawn first and takes the key itself.

@@ -985,7 +985,7 @@ impl App {
             ui.label(label("Queue waiting for background work"));
         }
         let session_id = egui::Id::new(("prompt", idx));
-        let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
+        let keys = !self.covered();
         let active_job = self.jobs.get(&idx).filter(|job| turn_line(job).is_some());
         let queue = queue::show(
             ui,

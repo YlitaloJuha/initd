@@ -376,7 +376,7 @@ impl Dock {
             let mut body = part.new_child(egui::UiBuilder::new().id_salt(id).max_rect(bounds));
             body.set_clip_rect(bounds.intersect(part.clip_rect()));
             body.spacing_mut().item_spacing = vec2(5., 5.);
-            if app.dialog != Dialog::None || app.paint.editor.is_some() {
+            if app.covered() {
                 body.disable();
             }
             let ui = &mut body;

@@ -2,7 +2,7 @@ use super::*;
 
 impl App {
     pub(super) fn frame(&mut self, ctx: &Context) {
-        let keys = self.dialog == Dialog::None && self.paint.editor.is_none();
+        let keys = !self.covered();
         #[cfg(any(windows, target_os = "macos"))]
         if keys {
             self.dock.shortcuts(ctx, &mut self.dialog);
@@ -66,12 +66,7 @@ impl App {
         if self.focus_prompt {
             self.hide_chat = false;
         }
-        hints::begin(
-            ctx,
-            self.dialog == Dialog::None && self.paint.editor.is_none(),
-            keys,
-            writing,
-        );
+        hints::begin(ctx, !self.covered(), keys, writing);
         frame_glow(ctx, &self.desk);
         self.session_tabs(ctx);
         self.status(ctx);
