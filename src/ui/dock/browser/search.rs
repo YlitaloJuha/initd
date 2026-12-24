@@ -121,6 +121,7 @@ mod tests {
             }
             for address in [
                 "example.org",
+                "localhost",
                 "localhost:8100",
                 "127.0.0.1:8000",
                 "[::1]:8000",
@@ -138,6 +139,11 @@ mod tests {
                 "data:text/plain,x",
                 "about:blank",
                 "bad\nline",
+                "/etc/hosts",
+                "~/notes",
+                "./notes",
+                "../notes",
+                "src\\main.rs",
             ] {
                 assert!(destination(bad, engine).is_err(), "{bad}");
             }

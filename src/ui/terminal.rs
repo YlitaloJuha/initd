@@ -993,22 +993,35 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
+            let out = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
             });
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let click = |pos| {
+            [true, false].map(|pressed| {
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            })
         };
         draw(vec![]);
-        let pos = egui::pos2(105., 95.);
-        for pressed in [true, false] {
-            draw(vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: egui::PointerButton::Primary,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
+        for events in click(egui::pos2(105., 95.)) {
+            draw(events);
         }
         assert!(focused(&ctx));
         let interrupt = if cfg!(target_os = "macos") {
@@ -1028,9 +1041,27 @@ mod tests {
         assert_eq!(typed.try_recv().unwrap(), b"demo\x03");
         draw(vec![Event::Paste("single line\n".into())]);
         assert_eq!(typed.try_recv().unwrap(), b"single line");
-        draw(vec![Event::Paste("one\ntwo".into())]);
-        assert!(typed.try_recv().is_err());
-        assert_eq!(tab.paste.as_deref(), Some("one\ntwo"));
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (choice, sent) in [("Cancel", ""), ("Paste", "one\rtwo")] {
+            draw(vec![Event::Paste("one\ntwo\n".into()), enter.clone()]);
+            let shown = draw(vec![Event::Text("y".into()), enter.clone()]);
+            assert!(shown.contains_key("Pasting 2 lines may run commands immediately."));
+            assert!(typed.try_recv().is_err(), "nothing runs before the choice");
+            for events in click(shown[choice]) {
+                draw(events);
+            }
+            assert_eq!(
+                typed.try_iter().collect::<Vec<_>>().concat(),
+                sent.as_bytes()
+            );
+            assert!(focused(&ctx) && !draw(vec![]).contains_key(choice));
+        }
     }
 
     #[test]

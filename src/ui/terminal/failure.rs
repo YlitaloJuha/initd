@@ -197,7 +197,8 @@ mod tests {
         );
         let report = &p.callbacks().tracker.failure.as_ref().unwrap().report;
         assert!(report.contains("last part") && report.ends_with("last line"));
-        assert!(report.len() <= MAX_CHARS + 250);
+        let (_, log) = report.split_once("    $ build").unwrap();
+        assert_eq!(log.replace("\n    ", "\n").len(), 1 + MAX_CHARS);
     }
 
     #[cfg(target_os = "macos")]
@@ -205,18 +206,19 @@ mod tests {
     fn interactive_zsh_preserves_startup_files_and_captures_exit_status() -> Result<()> {
         let mut p = parser();
         let home = tempfile::tempdir()?;
+        let config = tempfile::tempdir()?;
         std::fs::write(
-            home.path().join(".zshenv"),
+            config.path().join(".zshenv"),
             "export INITD_TEST=profile-loaded\n",
         )?;
-        std::fs::write(home.path().join(".zshrc"), "PS1='test-shell> '\n")?;
+        std::fs::write(config.path().join(".zshrc"), "PS1='test-shell> '\n")?;
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.env_clear();
         cmd.env("SHELL", "/bin/zsh");
         cmd.env("PATH", "/usr/bin:/bin");
         cmd.env("TERM", "xterm-256color");
         cmd.env("HOME", home.path());
-        cmd.env("ZDOTDIR", home.path());
+        cmd.env("ZDOTDIR", config.path());
         cmd.cwd(home.path());
         let _dir = configure(&mut cmd, &p.callbacks().tracker.tag)?.unwrap();
         let pair = portable_pty::native_pty_system().openpty(PtySize {

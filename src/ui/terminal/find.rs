@@ -192,6 +192,47 @@ mod tests {
     }
 
     #[test]
+    fn matches_span_tabs_and_wraps_and_mark_only_their_own_cells() {
+        let mut p = vt100::Parser::new(4, 12, 4);
+        p.process(b"older\r\nold\r\nid\tname\r\nlong-file-name.rs");
+        let s = p.screen_mut();
+        assert_eq!(
+            search(s, "id      name"),
+            [Hit { start: 12, end: 23 }],
+            "a tab leaves cells without text"
+        );
+        assert!(search(s, "idname").is_empty());
+        let find = Find {
+            hits: search(s, "name"),
+            current: 1,
+            ..Default::default()
+        };
+        for down in [0, 1] {
+            s.set_scrollback(usize::from(down));
+            let mut mark = find.highlights(s);
+            let marked: Vec<_> = (0..4)
+                .flat_map(|r| (0..12).map(move |c| (r, c)))
+                .filter_map(|at| mark(at).map(|current| (at, current)))
+                .collect();
+            let expected: Vec<_> = [
+                (1, 8, false),
+                (1, 9, false),
+                (1, 10, false),
+                (1, 11, false),
+                (2, 10, true),
+                (2, 11, true),
+                (3, 0, true),
+                (3, 1, true),
+            ]
+            .into_iter()
+            .map(|(r, c, current)| ((r + down, c), current))
+            .filter(|((r, _), _)| *r < 4)
+            .collect();
+            assert_eq!(marked, expected);
+        }
+    }
+
+    #[test]
     fn find_keys_stay_out_of_shell_and_wrap_across_scrollback() {
         let ctx = Context::default();
         configure(&ctx);
@@ -200,27 +241,43 @@ mod tests {
         let text = format!("First HIT\r\n{}last hit", "row\r\n".repeat(14));
         failure::feed(&mut parser.lock().unwrap(), text.as_bytes());
         let mut time = 0.;
-        let mut render = |events| {
-            time += 0.2;
-            let out = ctx.run(
-                egui::RawInput {
-                    time: Some(time),
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460., 250.))),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
-                },
-            );
-            assert!(
-                !out.platform_output
-                    .commands
-                    .iter()
-                    .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
-            );
-            tab.find.as_ref().map(|f| (f.current, f.hits.len()))
+        // Draws as many frames as the panel asks for, then reads the match count on screen.
+        let mut after = |wait: f64, mut events: Vec<Event>| {
+            time += wait;
+            for _ in 0..10 {
+                time += 0.01;
+                let out = ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460., 250.))),
+                        events: std::mem::take(&mut events),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
+                    },
+                );
+                assert!(
+                    !out.platform_output
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+                );
+                if out.viewport_output[&egui::ViewportId::ROOT].repaint_delay > Duration::ZERO {
+                    return out.shapes.iter().find_map(|s| match &s.shape {
+                        egui::Shape::Text(t)
+                            if t.galley.text().contains(" / ")
+                                || t.galley.text() == "No results" =>
+                        {
+                            Some(t.galley.text().to_owned())
+                        }
+                        _ => None,
+                    });
+                }
+            }
+            panic!("The terminal never stopped repainting");
         };
+        let mut render = |events| after(0.2, events);
         let key = |key, modifiers| Event::Key {
             key,
             modifiers,
@@ -243,20 +300,29 @@ mod tests {
         }
         assert!(focused(&ctx));
         render(vec![key(Key::F, egui::Modifiers::COMMAND)]);
-        assert_eq!(render(vec![Event::Text("hit".into())]), Some((1, 2)));
+        let shown = |text: &str| Some(text.to_owned());
+        assert_eq!(render(vec![Event::Text("hit".into())]), shown("2 / 2"));
         assert_eq!(
             render(vec![key(Key::Enter, egui::Modifiers::NONE)]),
-            Some((0, 2))
+            shown("1 / 2")
         );
         assert!(parser.lock().unwrap().screen().scrollback() > 0);
         assert_eq!(
             render(vec![key(Key::Enter, egui::Modifiers::SHIFT)]),
-            Some((1, 2))
+            shown("2 / 2")
         );
         assert_eq!(parser.lock().unwrap().screen().scrollback(), 0);
         failure::feed(&mut parser.lock().unwrap(), b" hit");
-        assert_eq!(render(vec![]), Some((2, 3)));
-        assert_eq!(render(vec![Event::Text("xyz".into())]), Some((0, 0)));
+        assert_eq!(render(vec![]), shown("3 / 3"));
+        failure::feed(&mut parser.lock().unwrap(), b" hit");
+        assert_eq!(
+            after(0., vec![]),
+            shown("3 / 3"),
+            "bursts are searched once"
+        );
+        let mut render = |events| after(0.2, events);
+        assert_eq!(render(vec![]), shown("4 / 4"));
+        assert_eq!(render(vec![Event::Text("xyz".into())]), shown("No results"));
         assert_eq!(render(vec![key(Key::Escape, egui::Modifiers::NONE)]), None);
         assert!(focused(&ctx));
         assert!(typed.try_recv().is_err());
