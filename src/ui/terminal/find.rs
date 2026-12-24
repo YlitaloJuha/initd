@@ -4,9 +4,9 @@ use crate::ui::find::Bar;
 
 // Linear cell offsets relative to the live screen. Negative offsets are history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Hit {
-    start: i32,
-    end: i32,
+pub(super) struct Hit {
+    pub start: i32,
+    pub end: i32,
 }
 
 #[derive(Default)]
@@ -87,14 +87,14 @@ impl Find {
 
 /// Text joined across soft wraps, with the cells that show each byte of it.
 #[derive(Default)]
-struct Line {
-    text: String,
-    cells: Vec<Hit>,
+pub(super) struct Line {
+    pub text: String,
+    pub cells: Vec<Hit>,
 }
 
 impl Line {
     /// Add a visible row.
-    fn add(&mut self, screen: &vt100::Screen, r: u16, lower: bool) {
+    pub fn add(&mut self, screen: &vt100::Screen, r: u16, lower: bool) {
         let cols = screen.size().1;
         let base = (i32::from(r) - screen.scrollback() as i32) * i32::from(cols);
         let mut gap = 0;
@@ -272,7 +272,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
+                        egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, &[]));
                     },
                 );
                 assert!(

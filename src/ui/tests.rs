@@ -15,6 +15,7 @@ mod commits;
 mod compose;
 mod find;
 mod find_text;
+mod jump;
 mod keys;
 mod layout;
 mod live_chat;
@@ -2260,7 +2261,7 @@ fn previews() -> Result<()> {
         let activity = name.starts_with("code-activity");
         for pass in 0.. {
             time += 0.12;
-            let modifiers = if name.starts_with("shortcuts") {
+            let modifiers = if ["shortcuts", "links"].iter().any(|n| name.starts_with(n)) {
                 command()
             } else {
                 egui::Modifiers::NONE
@@ -2307,6 +2308,10 @@ fn previews() -> Result<()> {
             if activity && pass == 2 {
                 marker = Some(label_pos(&out, "Index activity"));
             }
+            #[cfg(any(windows, target_os = "macos"))]
+            if name.starts_with("links") && pass == 2 {
+                marker = Some(jump::links::at(&out, "://"));
+            }
             if name == "find-write" && pass == 2 {
                 marker = Some(label_pos(&out, "Write"));
             }
@@ -2344,7 +2349,7 @@ fn previews() -> Result<()> {
             if pass < 3
                 || ((activity
                     || name == "automation-picker"
-                    || ["find", "lines", "recall"]
+                    || ["find", "lines", "links", "recall"]
                         .iter()
                         .any(|n| name.starts_with(n)))
                     && pass < 8)
@@ -2651,6 +2656,10 @@ export function total(cart: Cart) {
             }
         }
         return Ok(());
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("links-")) {
+        return jump::links::shots(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("find-")) {
         use crate::store::Scheme::{Dark, Light};

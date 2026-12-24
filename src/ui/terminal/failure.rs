@@ -11,6 +11,8 @@ pub(super) struct Tracker {
     pub tag: String,
     current: Option<Output>,
     pub failure: Option<Failure>,
+    /// Where this shell has shown a prompt. The current folder is last.
+    pub folders: Vec<PathBuf>,
 }
 struct Output {
     command: String,
@@ -42,11 +44,20 @@ impl Tracker {
         let Ok(value) = std::str::from_utf8(value) else {
             return;
         };
+        let text = || value.replace("%3B", ";").replace("%25", "%");
         match *kind {
+            b"folder" => {
+                let folder = PathBuf::from(text());
+                self.folders.retain(|f| *f != folder);
+                if self.folders.len() == 20 {
+                    self.folders.remove(0);
+                }
+                self.folders.push(folder);
+            }
             b"begin" => {
                 self.failure = None;
                 self.current = None;
-                let command = value.replace("%3B", ";").replace("%25", "%");
+                let command = text();
                 if !command.trim().is_empty()
                     && command.chars().count() <= 2048
                     && !command.contains(char::is_control)
@@ -219,7 +230,9 @@ mod tests {
         cmd.env("TERM", "xterm-256color");
         cmd.env("HOME", home.path());
         cmd.env("ZDOTDIR", config.path());
-        cmd.cwd(home.path());
+        let folder = home.path().join("a; 100%3B");
+        std::fs::create_dir(&folder)?;
+        cmd.cwd(&folder);
         let _dir = configure(&mut cmd, &p.callbacks().tracker.tag)?.unwrap();
         let pair = portable_pty::native_pty_system().openpty(PtySize {
             rows: 24,
@@ -260,6 +273,10 @@ mod tests {
         assert_eq!(
             p.callbacks().tracker.failure.as_ref().unwrap().report,
             "Terminal · Exit 17\n    $ echo $INITD_TEST; (exit 17)\n    profile-loaded"
+        );
+        assert_eq!(
+            p.callbacks().tracker.folders,
+            [crate::model::normalise(&folder)?]
         );
         Ok(())
     }

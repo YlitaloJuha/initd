@@ -17,6 +17,8 @@ if (Test-Path Function:\PSConsoleHostReadLine) {
         $ok = $?
         $code = if ($ok) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }
         [Console]::Write("$([char]27)]1337;initd;__TAG__;end;$code$([char]7)")
+        $dir = $PWD.ProviderPath.Replace('%','%25').Replace(';','%3B')
+        [Console]::Write("$([char]27)]1337;initd;__TAG__;folder;$dir$([char]7)")
         & $global:InitdPrompt
     }
 }

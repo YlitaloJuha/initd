@@ -7,6 +7,8 @@ mod find;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) mod html;
 mod markdown;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) use markdown::{Target, links};
 mod quote;
 mod rows;
 mod scroll;

@@ -112,6 +112,14 @@ impl Dock {
     }
 
     #[cfg(test)]
+    pub(super) fn print(&self, text: &str) {
+        let tool = self.panes[0].tabs.last().unwrap();
+        let Kind::Terminal(tab) = &tool.kind else {
+            panic!("no terminal");
+        };
+        terminal::print(tab, text);
+    }
+    #[cfg(test)]
     pub(super) fn failed_terminal(&mut self) -> std::sync::mpsc::Receiver<Vec<u8>> {
         let (tab, typed) = terminal::fixture(true);
         self.open = true;
@@ -393,8 +401,17 @@ impl Dock {
                     n == self.selected,
                 ),
                 Kind::Terminal(t) => {
-                    if let Some(text) = t.show(ui) {
-                        app.add_to_draft(ui.ctx(), &text);
+                    use {terminal::Request, transcript::Target};
+                    match t.show(ui, &app.desk.session().folders) {
+                        Some(Request::Draft(text)) => app.add_to_draft(ui.ctx(), &text),
+                        Some(Request::Open(Target::Line(loc))) => {
+                            app.open_at(ui.ctx(), loc.path.clone(), Some(loc));
+                        }
+                        Some(Request::Open(Target::Web(url))) => {
+                            self.pending = Some((Launch::Browser, url));
+                            ui.ctx().request_repaint();
+                        }
+                        Some(Request::Open(Target::File(_))) | None => {}
                     }
                     None
                 }

@@ -10,8 +10,8 @@ use egui::{
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use std::{ops::Range, sync::Arc};
 
-#[derive(Clone, Debug)]
-enum Target {
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::ui) enum Target {
     #[cfg(any(windows, target_os = "macos"))]
     Web(String),
     Line(Location),
@@ -75,7 +75,7 @@ fn tokens(mut text: &str, mono: bool) -> impl Iterator<Item = &str> {
 
 /// The files and addresses in plain text, with the bytes that name them. The
 /// punctuation around them belongs to the sentence.
-fn links(text: &str, mono: bool) -> impl Iterator<Item = (Range<usize>, Target)> {
+pub(in crate::ui) fn links(text: &str, mono: bool) -> impl Iterator<Item = (Range<usize>, Target)> {
     let mut scanned = 0;
     tokens(text, mono).filter_map(move |token| {
         let start = scanned;
@@ -163,7 +163,7 @@ impl Target {
         }
     }
 
-    fn hint(&self) -> String {
+    pub(in crate::ui) fn hint(&self) -> String {
         match self {
             #[cfg(any(windows, target_os = "macos"))]
             Self::Web(url) => url.clone(),

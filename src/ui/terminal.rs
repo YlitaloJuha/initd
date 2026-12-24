@@ -1,6 +1,8 @@
-//! Each tab owns its PTY. Only an explicit Add to chat puts output in a draft.
+//! Each tab owns its PTY. Only an explicit Add to chat puts output in a draft,
+//! and only a click with the shortcut key follows a link.
 mod failure;
 mod find;
+mod links;
 mod toolbar;
 use super::*;
 use egui::{Align2, Event, FontId, Id, Rect, Sense, Vec2, vec2};
@@ -26,6 +28,8 @@ pub(super) struct Terminal {
     selection: Option<Selection>,
     selected: String,
     copied_until: f64,
+    /// On show under the pointer. It stays the same while the button is down.
+    link: Option<links::Link>,
     find: Option<find::Find>,
     paste: Option<String>,
     wheel: f32,
@@ -268,6 +272,12 @@ fn own_tree(child: &dyn portable_pty::Child) -> Result<std::os::windows::io::Own
     }
 }
 
+/// What a click in the panel asks of the window.
+pub(super) enum Request {
+    Draft(String),
+    Open(super::transcript::Target),
+}
+
 pub(super) fn focused(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<Id>(Id::new("focused terminal")))
         .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
@@ -281,6 +291,7 @@ impl Terminal {
             selection: None,
             selected: String::new(),
             copied_until: 0.,
+            link: None,
             find: None,
             paste: None,
             wheel: 0.,
@@ -288,7 +299,7 @@ impl Terminal {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<String> {
+    pub(super) fn show(&mut self, ui: &mut Ui, roots: &[PathBuf]) -> Option<Request> {
         let mut report = None;
         let mut add_selection = false;
         if let Some(shell) = self.shell.as_mut()
@@ -333,7 +344,7 @@ impl Terminal {
             }
             Action::Copy => copy = true,
             Action::AddSelection => add_selection = true,
-            Action::Report(text) => report = Some(text),
+            Action::Report(text) => report = Some(Request::Draft(text)),
             Action::Paste => {
                 approved_paste = self.paste.take();
                 focus = true;
@@ -399,6 +410,16 @@ impl Terminal {
         }
         let mut parser = shell.screen.lock().unwrap();
         let generation = parser.callbacks().generation;
+        // Never look for links before the key is down.
+        let bases = (response.hovered() && ui.input(|i| i.modifiers.command_only())).then(|| {
+            let visited = &parser.callbacks().tracker.folders;
+            if visited.is_empty() {
+                // This shell does not say where it is.
+                [std::slice::from_ref(&self.cwd), roots].concat()
+            } else {
+                visited.clone()
+            }
+        });
         let screen = parser.screen_mut();
         if let Some(find) = &mut self.find {
             let previous = screen.scrollback();
@@ -440,8 +461,35 @@ impl Terminal {
         };
         let primary = egui::PointerButton::Primary;
         let released = response.drag_stopped_by(primary);
+        let dragged = response.dragged_by(primary) || released;
+        let cells = Rect::from_min_size(rect.min, vec2(f32::from(cols), f32::from(rows)) * cell);
+        let found = bases.as_ref().and_then(|bases| {
+            let pos = response.hover_pos().filter(|p| cells.contains(*p))?;
+            links::at(screen, at(pos), bases, roots)
+        });
+        // Open only what was on show when the button went down, whatever has been
+        // printed under the pointer since.
+        let shown = self.link.take().filter(|_| bases.is_some() && !dragged);
+        let clicked = response.clicked_by(primary);
+        self.link = if ui.input(|i| i.pointer.button_pressed(primary)) {
+            shown.filter(|s| found.as_ref().is_some_and(|f| f.target == s.target))
+        } else if clicked || response.is_pointer_button_down_on() {
+            shown
+        } else {
+            found.clone()
+        };
+        if let Some(link) = &self.link {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let pointer = egui::PopupAnchor::Pointer;
+            egui::Tooltip::always_open(ui.ctx().clone(), response.layer_id, response.id, pointer)
+                .gap(12.)
+                .show(|ui| ui.label(link.target.hint()));
+        }
+        let underline = found.filter(|f| self.link.as_ref().is_some_and(|l| l.target == f.target));
         let mut auto_copy = false;
-        if response.clicked_by(primary) {
+        if clicked && let Some(link) = &self.link {
+            report = Some(Request::Open(link.target.clone()));
+        } else if clicked {
             self.selection = None;
             self.selected.clear();
             if response.double_clicked_by(primary)
@@ -453,9 +501,7 @@ impl Terminal {
                 self.selection = Some(((r, 0), (r, cols - 1)));
                 auto_copy = true;
             }
-        } else if (response.dragged_by(primary) || released)
-            && let Some(pos) = response.interact_pointer_pos()
-        {
+        } else if dragged && let Some(pos) = response.interact_pointer_pos() {
             let start = ui
                 .input(|i| i.pointer.press_origin())
                 .map(at)
@@ -522,10 +568,10 @@ impl Terminal {
             (start, end)
         });
         if add_selection && selection.is_some() && !self.selected.is_empty() {
-            report = Some(format!(
+            report = Some(Request::Draft(format!(
                 "Terminal selection\n    {}",
                 self.selected.replace('\n', "\n    ")
-            ));
+            )));
             self.selection = None;
         }
         if copy || auto_copy {
@@ -567,6 +613,7 @@ impl Terminal {
             Marks {
                 selection,
                 find: self.find.as_ref(),
+                link: underline.map(|link| link.cells),
             },
             active && shell.exit.is_none(),
         );
@@ -692,6 +739,7 @@ fn ansi(color: vt100::Color, default: Color32) -> Color32 {
 struct Marks<'a> {
     selection: Option<Selection>,
     find: Option<&'a find::Find>,
+    link: Option<find::Hit>,
 }
 
 fn draw(
@@ -758,6 +806,19 @@ fn draw(
             }
         }
     }
+    if let Some(link) = marks.link {
+        let (cols, top) = (i32::from(cols), screen.scrollback() as i32);
+        for r in 0..i32::from(rows) {
+            let first = (r - top) * cols;
+            let from = link.start.max(first) - first;
+            let to = link.end.min(first + cols - 1) - first + 1;
+            if from < to {
+                let x = |c: i32| rect.left() + c as f32 * size.x;
+                let y = rect.top() + (r + 1) as f32 * size.y - 1.;
+                p.hline(x(from)..=x(to), y, Stroke::new(1_f32, colors().fg));
+            }
+        }
+    }
     if active && !screen.hide_cursor() && screen.scrollback() == 0 {
         let (r, c) = screen.cursor_position();
         p.rect_filled(
@@ -772,7 +833,9 @@ fn draw(
 pub(super) fn fixture(failed: bool) -> (Terminal, Receiver<Vec<u8>>) {
     let mut tab = Terminal::new(Path::new("."));
     let (input, typed) = mpsc::sync_channel(4);
-    let (resize, _sizes) = mpsc::sync_channel(1);
+    let (resize, sizes) = mpsc::sync_channel(1);
+    // The panel takes a size only while someone listens.
+    std::mem::forget(sizes);
     let (_done, finished) = mpsc::channel();
     let mut parser = vt100::Parser::new_with_callbacks(8, 48, 20, Replies::new(input.clone()));
     if failed {
@@ -792,6 +855,14 @@ pub(super) fn fixture(failed: bool) -> (Terminal, Receiver<Vec<u8>>) {
         exit: None,
     });
     (tab, typed)
+}
+
+/// Output from the shell. "{tag}" stands for the mark of its own reports.
+#[cfg(test)]
+pub(super) fn print(tab: &Terminal, text: &str) {
+    let mut parser = tab.shell.as_ref().unwrap().screen.lock().unwrap();
+    let text = text.replace("{tag}", &parser.callbacks().tracker.tag);
+    failure::feed(&mut parser, text.as_bytes());
 }
 
 #[cfg(test)]
@@ -828,9 +899,7 @@ mod tests {
         let ctx = Context::default();
         configure(&ctx);
         let (mut tab, typed) = fixture(false);
-        let shell = tab.shell.as_mut().unwrap();
-        let (tx, _rx) = mpsc::sync_channel(2);
-        shell.resize = tx;
+        let shell = tab.shell.as_ref().unwrap();
         shell
             .screen
             .lock()
@@ -847,7 +916,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
+                    egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, &[]));
                 },
             )
         };
@@ -919,9 +988,7 @@ mod tests {
         let ctx = Context::default();
         configure(&ctx);
         let (mut tab, _typed) = fixture(false);
-        let shell = tab.shell.as_mut().unwrap();
-        let (tx, _rx) = mpsc::sync_channel(2);
-        shell.resize = tx;
+        let shell = tab.shell.as_ref().unwrap();
         let screen = shell.screen.clone();
         let feed = |text: &str| failure::feed(&mut screen.lock().unwrap(), text.as_bytes());
         feed("\r\n\r\n\r\nerror: missing file\r\n");
@@ -936,7 +1003,7 @@ mod tests {
                 ..Default::default()
             };
             let out = ctx.run(raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| report = tab.show(ui));
+                egui::CentralPanel::default().show(ctx, |ui| report = tab.show(ui, &[]));
             });
             (out, report)
         };
@@ -975,7 +1042,9 @@ mod tests {
         );
         let add = find(&out, "Add to chat").unwrap();
         draw(button(add, true));
-        let report = draw(button(add, false)).1.unwrap();
+        let Some(Request::Draft(report)) = draw(button(add, false)).1 else {
+            panic!("no text for the draft");
+        };
         assert_eq!(
             report.trim_end(),
             "Terminal selection\n    error: missing file"
@@ -994,7 +1063,7 @@ mod tests {
                 ..Default::default()
             };
             let out = ctx.run(raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| tab.show(ui));
+                egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, &[]));
             });
             out.shapes
                 .into_iter()
