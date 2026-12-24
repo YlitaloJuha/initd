@@ -525,5 +525,12 @@ fn digits_choose_only_where_they_are_offered() -> Result<()> {
     .concat();
     frame(&mut app, &ctx, SIZE, t + 0.1, events);
     assert!(requests(&mut app)[0].questions[0].answers().is_none());
+    for hint in ["1–3", "1–3", "1–3", "", "1–2", "1–2", "", ""] {
+        let t = ctx.input(|i| i.time);
+        let out = settled(&mut app, &ctx, SIZE, t + 0.05);
+        let shown = texts(&out).find_map(|t| t.galley.text().strip_suffix(" to choose"));
+        assert_eq!(shown.unwrap_or_default(), hint);
+        press(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+    }
     Ok(())
 }

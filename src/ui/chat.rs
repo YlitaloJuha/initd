@@ -49,6 +49,8 @@ fn provider_request(
     } else {
         "requests permission"
     };
+    // The last number that chose an option in the frame before.
+    let offered = ui.id().with("offered");
     let header = ui.horizontal_wrapped(|ui| {
         ui.colored_label(colors().warn, format!("{} {title}", provider.name()));
         if request.questions.len() > 1 {
@@ -57,11 +59,8 @@ fn provider_request(
         if count > 1 {
             ui.label(label(format!("1 of {count}")));
         }
-        let options = request.questions.iter().map(|q| q.options.len()).max();
-        if keyboard.was_here
-            && let Some(n) = options.filter(|&n| n > 1)
-        {
-            ui.label(label(format!("1–{} to choose", n.min(9))));
+        if let Some(last) = ui.data_mut(|d| d.remove_temp::<usize>(offered)) {
+            ui.label(label(format!("1–{last} to choose")));
         }
     });
     let (min_height, max_height) = if question {
@@ -160,6 +159,10 @@ fn provider_request(
                     }
                     // A digit from the frame of the shortcut was typed before it.
                     if keyboard.was_here && choices.iter().any(Response::has_focus) {
+                        if choices.len() > 1 {
+                            let last = choices.len().min(9);
+                            ui.data_mut(|d| d.insert_temp(offered, last));
+                        }
                         for (n, r) in choices.iter().enumerate().take(9) {
                             let key = Key::from_name(&(n + 1).to_string()).unwrap();
                             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
