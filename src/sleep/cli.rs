@@ -193,16 +193,56 @@ fn stalled_cli_is_reaped_on_timeout_and_cancellation() {
 }
 
 #[test]
-fn sleep_preserves_chat_environment_exclusions() -> Result<()> {
+#[cfg(unix)]
+fn only_one_complete_successful_reply_is_accepted() {
+    use serde_json::json;
+    let ask = |key: &str, value: Value, exit: &str| {
+        let mut reply = json!({
+            "type":"result", "is_error":false, "subtype":"success", "num_turns":1,
+            "stop_reason":"end_turn", "result":"analysis"
+        });
+        reply[key] = value;
+        let mut cmd = process::command(std::path::Path::new("/bin/sh"));
+        cmd.args([
+            "-c",
+            r#"cat > /dev/null; printf '%s\n' "$REPLY"; exit "$EXIT""#,
+        ])
+        .env("REPLY", reply.to_string())
+        .env("EXIT", exit);
+        claude(&mut cmd, "fixture", "", &AtomicBool::new(false), TIMEOUT)
+    };
+    assert_eq!(ask("type", json!("result"), "0").unwrap(), "analysis");
+    for (key, value, exit) in [
+        ("type", json!("assistant"), "0"),
+        ("is_error", json!(true), "0"),
+        ("subtype", json!("error_during_execution"), "0"),
+        ("num_turns", json!(2), "0"),
+        ("stop_reason", json!("max_tokens"), "0"),
+        ("type", json!("result"), "1"),
+    ] {
+        let error = ask(key, value, exit).unwrap_err().to_string();
+        assert!(error.starts_with("Claude analysis failed"), "{key}");
+    }
+}
+
+#[test]
+fn api_keys_in_the_shell_never_reach_chat_or_sleep() -> Result<()> {
     for provider in ["claude", "codex"] {
         let chat = crate::provider::cli(std::path::Path::new(provider));
+        let excluded = |key: &str| {
+            chat.get_envs()
+                .any(|(name, value)| name == key && value.is_none())
+        };
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+        ] {
+            assert!(excluded(key), "{provider} must exclude {key}");
+        }
         for key in inherited_keys(provider)? {
-            assert!(
-                !chat
-                    .get_envs()
-                    .any(|(name, value)| name == key && value.is_none()),
-                "{provider} must exclude {key}"
-            );
+            assert!(!excluded(key), "{provider} Sleep must exclude {key}");
         }
     }
     Ok(())
