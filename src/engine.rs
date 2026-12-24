@@ -662,13 +662,11 @@ impl Job {
                 Event::Failed(msg) => {
                     if self.phase == Phase::Active {
                         s.unconfirmed_steer();
-                    }
-                    if self.phase != Phase::Active {
+                        s.finish(false);
+                        s.note(msg, true);
+                    } else {
                         self.finish_background(s, self.route.provider(), Some(msg));
-                        return true;
                     }
-                    s.finish(false);
-                    s.note(msg, true);
                     return true;
                 }
             }
