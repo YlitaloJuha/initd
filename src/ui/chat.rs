@@ -381,16 +381,13 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
     } else {
         super::transcript::pulse(job, live)
     };
+    let peer = format!("Waiting for {}", model::other(p).name());
     let status = if job.stopping() {
         "Stopping…"
     } else if waiting {
         "Waiting for you"
     } else if job.waiting_on_peer() {
-        if p == Provider::Claude {
-            "Waiting for Codex"
-        } else {
-            "Waiting for Claude"
-        }
+        &peer
     } else if stalled {
         "No recent activity"
     } else if let Some(step) = live.steps.iter().rfind(|s| s.open()) {

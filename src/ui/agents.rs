@@ -143,22 +143,17 @@ impl App {
                 };
                 let live = &job.sides[p as usize];
                 let waiting = !live.requests.is_empty();
+                let peer = format!("Waiting for {}", model::other(p).name());
                 let state = if job.stopping() {
                     "Stopping…"
                 } else if waiting {
                     "Needs you"
+                } else if job.waiting_on_peer() {
+                    &peer
+                } else if job.paired {
+                    "Working"
                 } else {
-                    if job.waiting_on_peer() {
-                        if p == Provider::Claude {
-                            "Waiting for Codex"
-                        } else {
-                            "Waiting for Claude"
-                        }
-                    } else if job.paired {
-                        "Working"
-                    } else {
-                        "Background"
-                    }
+                    "Background"
                 };
                 let name = format!("{} · {state}", p.name());
                 let button = Button::new(RichText::new(name).color(if waiting {
@@ -285,16 +280,13 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
     let live = &job.sides[p as usize];
     let waiting = !live.requests.is_empty();
     let c = colors();
+    let peer = format!("Waiting for {}", model::other(p).name());
     let text = if job.stopping() {
         "Stopping…"
     } else if waiting {
         "Waiting for you"
     } else if job.waiting_on_peer() {
-        if p == Provider::Claude {
-            "Waiting for Codex"
-        } else {
-            "Waiting for Claude"
-        }
+        &peer
     } else if job.background() {
         "In background"
     } else {
