@@ -558,26 +558,87 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_that_expands_past_the_limit_makes_the_scan_partial() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        // Each four-byte block stands for 128 KiB of one repeated byte.
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38];
+        for _ in 0..=MAX_BYTES >> 17 {
+            frame.extend([0x02, 0x00, 0x10, b'x']);
+        }
+        frame.extend([0x01, 0x00, 0x00]);
+        std::fs::write(d.path().join("rollout-large.jsonl.zst"), frame)?;
+        let now = jiff::Timestamp::now().as_second();
+        assert!(scan(Provider::Codex, d.path(), &HashSet::new(), now)?.limited);
+        Ok(())
+    }
+
+    #[test]
     fn fork_baseline_and_identified_records_are_not_counted_twice() -> Result<()> {
-        let mut r = Rollout::default();
-        let count = |n| json!({"type":"token_count","info":{"total_token_usage":{"input_tokens":n,"output_tokens":0}}});
-        r.identify(&json!({"forked_from_id":"parent","id":"child"}), Some(1000))?;
-        r.identify(&json!({"id":"parent"}), Some(1001))?;
-        assert_eq!(r.session, "child");
-        assert!(r.usage("event_msg", &count(800), 1002).is_none());
-        assert_eq!(r.usage("event_msg", &count(850), 3000).unwrap().0.input, 50);
-        let request = json!({"response_id":"reply","usage":{"input_tokens":7,"output_tokens":2}});
-        assert_eq!(
-            r.usage("token_usage_record", &request, 4000)
-                .unwrap()
-                .0
-                .total(),
-            9
-        );
-        assert!(r.usage("token_usage_record", &request, 4001).is_none());
-        assert!(r.usage("event_msg", &count(900), 4002).is_none());
-        r.per_request = false;
-        assert_eq!(r.usage("event_msg", &count(910), 5000).unwrap().0.input, 10);
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("rollout-child.jsonl");
+        let now = "2026-12-16T12:01:00Z"
+            .parse::<jiff::Timestamp>()?
+            .as_second();
+        let event = |ms: u32, kind: &str, payload: Value| {
+            let at = format!("2026-12-16T12:00:{:02}.{:03}Z", ms / 1000, ms % 1000);
+            json!({"type":kind,"timestamp":at,"payload":payload}).to_string()
+        };
+        let count =
+            |ms, info: Value| event(ms, "event_msg", json!({"type":"token_count","info":info}));
+        let total = |ms, input: u64, output: u64| {
+            count(
+                ms,
+                json!({"total_token_usage":{"input_tokens":input,"output_tokens":output}}),
+            )
+        };
+        let last = |ms, n: u64| {
+            count(
+                ms,
+                json!({"last_token_usage":{"input_tokens":n,"output_tokens":0}}),
+            )
+        };
+        let request = |ms, id: &str, input: u64, output: u64| {
+            event(
+                ms,
+                "token_usage_record",
+                json!({
+                    "response_id":id,"usage":{"input_tokens":input,"output_tokens":output}
+                }),
+            )
+        };
+        let turn = |ms| event(ms, "turn_context", json!({"model":"demo"}));
+        let forked = [
+            event(
+                1000,
+                "session_meta",
+                json!({"forked_from_id":"parent","id":"child"}),
+            ),
+            event(1001, "session_meta", json!({"id":"parent"})),
+        ];
+        let used = |lines: &[String]| -> Result<Vec<u64>> {
+            std::fs::write(&path, [&forked, lines].concat().join("\n"))?;
+            // The parent can be a conversation that initd has already counted.
+            let ours = HashSet::from(["parent".to_owned()]);
+            let rows = scan(Provider::Codex, d.path(), &ours, now)?.rows;
+            Ok(rows
+                .iter()
+                .map(|r| r.charges[0].tokens.unwrap().total())
+                .collect())
+        };
+        let counted = used(&[
+            total(1002, 800, 0),
+            turn(3000),
+            total(3001, 850, 0),
+            request(4000, "a", 7, 2),
+            request(4001, "a", 7, 2),
+            total(4002, 900, 2),
+            request(5000, "b", 4, 1),
+            turn(6000),
+            total(6001, 914, 3),
+        ])?;
+        assert_eq!(counted, [50, 9, 5, 10]);
+        // Older transcripts have no totals, only the latest request.
+        assert_eq!(used(&[last(1002, 5), last(3000, 5), last(4000, 6)])?, [6]);
         Ok(())
     }
 
@@ -622,6 +683,7 @@ mod tests {
         let charges = &result.rows[0].charges;
         assert_eq!(charges.len(), 2);
         assert_eq!(charges[0].usd, Some(0.002));
+        assert_eq!(charges[1].usd, None);
         assert_eq!(charges[0].tokens.unwrap().reasoning, 3);
         assert_eq!(charges[1].model, "advisor");
         assert_eq!(

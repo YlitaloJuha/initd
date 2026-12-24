@@ -503,14 +503,21 @@ mod tests {
         row.at += 1;
         row.freehand = true;
         row.background = true;
+        row.fast = true;
+        row.failed = true;
         r.add(&prices, &row, Origin::Session(0));
         row.at = 90_000;
         row.freehand = false;
         row.background = false;
+        row.fast = false;
+        row.failed = false;
+        // Transcripts have no duration, which must not shorten the mean turn.
+        row.ms = 0;
         r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
-        assert_eq!(r.background, 1);
-        assert_eq!(r.freehand, 1);
+        assert_eq!((r.background, r.freehand, r.fast, r.failures), (1, 1, 1, 1));
+        assert_eq!((r.ms, r.measured_ms), (20, 1));
         assert_eq!(r.total.requests, 2);
+        assert_eq!((r.total.measured, r.total.missing), (2, 2));
         assert_eq!(r.total.hit_rate(), Some(20.));
         assert_eq!(r.total.tokens.total(), 224);
         assert_eq!(r.total.cost.total(), 0.5);
@@ -519,23 +526,28 @@ mod tests {
         assert_eq!(r.imported, 1);
         assert_eq!(r.buckets[0][1].requests, 1);
         assert_eq!(r.buckets[23][1].requests, 1);
+        let count = |filter| {
+            let mut r = Report::new(filter, &at(2 * DAY, 0));
+            r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
+            r.total.requests
+        };
+        let all = Filter::default();
+        assert_eq!(count(all), 1);
         for f in [
             Filter {
                 provider: Some(Provider::Claude),
-                ..Default::default()
+                ..all
             },
             Filter {
                 current: true,
-                ..Default::default()
+                ..all
             },
             Filter {
                 fast: Some(true),
-                ..Default::default()
+                ..all
             },
         ] {
-            let mut r = Report::new(f, &at(2 * DAY, 0));
-            r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
-            assert_eq!(r.total.requests, 0);
+            assert_eq!(count(f), 0);
         }
     }
 
@@ -620,26 +632,37 @@ mod tests {
     }
     #[test]
     fn breakdown_by_model_ranks_by_the_chosen_figure() {
-        let r = week();
+        let mut r = week();
+        // Few tokens at a high price.
+        r.add(
+            &Prices::default(),
+            &record(Provider::Codex, 9 * DAY, "gpt-b", input(50), Some(5.)),
+            Origin::Session(1),
+        );
         let names = |metric| {
             r.ranked_models(metric)
                 .into_iter()
                 .map(|((_, m), _)| m.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(Metric::Tokens), ["claude-a", "gpt-a", "claude-b"]);
-        assert_eq!(names(Metric::Cost), ["claude-a", "gpt-a", "claude-b"]);
         assert_eq!(
-            r.ranked_providers(Metric::Cost),
+            names(Metric::Tokens),
+            ["claude-a", "gpt-a", "claude-b", "gpt-b"]
+        );
+        assert_eq!(
+            names(Metric::Cost),
+            ["gpt-b", "claude-a", "gpt-a", "claude-b"]
+        );
+        assert_eq!(
+            r.ranked_providers(Metric::Tokens),
             [Provider::Claude, Provider::Codex]
         );
-        let mut r = r;
-        r.providers[1].cost.reported = 10.;
         assert_eq!(
             r.ranked_providers(Metric::Cost),
             [Provider::Codex, Provider::Claude]
         );
         assert_eq!(r.ranked_sessions(Metric::Tokens)[0].0, 0);
+        assert_eq!(r.ranked_sessions(Metric::Cost)[0].0, 1);
     }
     #[test]
     fn breakdown_by_day_lists_active_days_newest_first() {
@@ -768,5 +791,24 @@ mod tests {
         let rising = monotone_tangents(&[(0., 0.), (1., 1.), (2., 2.)]);
         assert_eq!(rising, [1., 1., 1.]);
         assert!(monotone_tangents(&[(0., 1.)]) == [0.]);
+        // A slow day next to a busy one, both ways round.
+        for points in [
+            [(0., 0.), (1., 1.), (2., 10.)],
+            [(0., 10.), (1., 1.), (2., 0.)],
+        ] {
+            let t = monotone_tangents(&points);
+            for (i, day) in points.windows(2).enumerate() {
+                let (from, to) = (day[0].1, day[1].1);
+                for step in 1..20 {
+                    let (s, u) = (step as f32 / 20., 1. - step as f32 / 20.);
+                    let (c1, c2) = (from + t[i] / 3., to - t[i + 1] / 3.);
+                    let y = u * u * u * from
+                        + 3. * u * u * s * c1
+                        + 3. * u * s * s * c2
+                        + s * s * s * to;
+                    assert!((y - from) * (y - to) <= 1e-4, "{y} between {from} and {to}");
+                }
+            }
+        }
     }
 }

@@ -449,17 +449,18 @@ mod tests {
             tokens: Some(tokens(n)),
             usd: None,
         };
-        // A ledger saved by an earlier release has only regular totals.
-        let mut ledger: Ledger = serde_json::from_value(json!({
-            "codex_total": tokens(100), "claude_totals": [charge(100)], "limits": [[], []]
-        }))
-        .unwrap();
-        for (freehand, resumed, total, delta) in [
-            (true, false, 500, 500),
-            (false, true, 110, 10),
-            (true, true, 522, 22),
-        ] {
-            for p in [Provider::Claude, Provider::Codex] {
+        // Most sessions use one provider, so each has to be saved without the other.
+        for p in crate::model::BOTH {
+            // A ledger saved by an earlier release has only regular totals.
+            let mut ledger: Ledger = serde_json::from_value(json!({
+                "codex_total": tokens(100), "claude_totals": [charge(100)], "limits": [[], []]
+            }))
+            .unwrap();
+            for (freehand, resumed, total, delta) in [
+                (true, false, 500, 500),
+                (false, true, 110, 10),
+                (true, true, 522, 22),
+            ] {
                 let mut m = Meter {
                     freehand,
                     resumed,
@@ -485,8 +486,8 @@ mod tests {
                     serde_json::from_value::<Record>(saved).unwrap().freehand,
                     freehand
                 );
+                ledger = serde_json::from_value(serde_json::to_value(&ledger).unwrap()).unwrap();
             }
-            ledger = serde_json::from_value(serde_json::to_value(&ledger).unwrap()).unwrap();
         }
     }
 
@@ -585,6 +586,89 @@ mod tests {
         assert_eq!(old[0].tokens.unwrap().input, 300);
     }
     #[test]
+    fn a_resumed_claude_turn_is_charged_by_model_or_from_its_own_counters() {
+        let input = |input| Tokens {
+            input,
+            ..Default::default()
+        };
+        let row = |model: &str, n: Option<u64>, usd| Charge {
+            model: model.into(),
+            tokens: n.map(input),
+            usd,
+        };
+        let mut saved = Baseline::default();
+        let mut turn = |totals: Vec<Charge>, usd| {
+            let report = ClaudeReport {
+                restored: true,
+                totals,
+                turn: Some(input(4)),
+                usd: Some(usd),
+            };
+            let charges = report.charges(&mut saved, "main");
+            charges
+                .into_iter()
+                .map(|c| (c.model, c.tokens.unwrap().input, c.usd))
+                .collect::<Vec<_>>()
+        };
+        let main = |n, usd| ("main".to_owned(), n, usd);
+        let own_counters = [main(4, None)];
+        let idle = || row("idle", Some(20), None);
+        let first = vec![row("main", Some(100), Some(1.)), idle()];
+        assert_eq!(turn(first, 1.), own_counters);
+        // A model that did nothing adds no charge, and a new one is not lost.
+        let helper = || row("helper", Some(5), Some(0.25));
+        let next = vec![row("main", Some(130), Some(1.5)), idle(), helper()];
+        assert_eq!(
+            turn(next, 1.75),
+            [main(30, Some(0.5)), ("helper".into(), 5, Some(0.25))]
+        );
+        // The CLI's own total can start over. That is unknown, never a refund.
+        let cheaper = vec![row("main", Some(140), Some(0.1)), idle(), helper()];
+        assert_eq!(turn(cheaper, 0.35), [main(10, None)]);
+        // A model gone from the totals means they no longer continue the old ones.
+        assert_eq!(turn(vec![row("main", Some(150), None)], 2.), own_counters);
+        // With one model, the session total is that model's cost.
+        let only = vec![row("main", Some(160), None)];
+        assert_eq!(turn(only, 2.25), [main(10, Some(0.25))]);
+        let uncounted = vec![row("main", None, Some(2.5))];
+        assert_eq!(turn(uncounted, 2.5), own_counters);
+    }
+    #[test]
+    fn an_unseen_interruption_only_breaks_its_own_providers_totals() {
+        let mut ledger = Ledger::default();
+        let claude = |ledger: &mut Ledger, total| {
+            let input = |input| {
+                Some(Tokens {
+                    input,
+                    ..Default::default()
+                })
+            };
+            let mut meter = Meter {
+                claude: Some(ClaudeReport {
+                    restored: true,
+                    totals: vec![Charge {
+                        model: "main".into(),
+                        tokens: input(total),
+                        usd: None,
+                    }],
+                    turn: input(4),
+                    usd: None,
+                }),
+                ..Default::default()
+            };
+            meter.finish(Provider::Claude, ledger, 1, false);
+            ledger.records.last().unwrap().charges[0]
+                .tokens
+                .unwrap()
+                .input
+        };
+        claude(&mut ledger, 100);
+        Meter::default().finish(Provider::Codex, &mut ledger, 1, true);
+        assert_eq!(claude(&mut ledger, 110), 10);
+        Meter::default().finish(Provider::Claude, &mut ledger, 1, true);
+        assert_eq!(claude(&mut ledger, 200), 4);
+    }
+    #[test]
     fn rate_limit_units_and_stale_snapshots() {
         let mut windows = codex_windows(
             &json!({"primary":{"usedPercent":35,"resetsAt":111,"windowDurationMins":300},"secondary":{"usedPercent":40,"windowDurationMins":10080}}),
@@ -597,6 +681,13 @@ mod tests {
         merge_windows(&mut windows, old);
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].used, Some(35.));
+        let newer = codex_windows(
+            &json!({"primary":{"usedPercent":60,"windowDurationMins":300}}),
+            51,
+        );
+        merge_windows(&mut windows, newer);
+        let used = windows.iter().map(|w| w.used.unwrap()).collect::<Vec<_>>();
+        assert_eq!(used, [60., 40.]);
         let claude = claude_windows(
             &json!({"utilization":0.45,"rateLimitType":"five_hour","resetsAt":90}),
             80,

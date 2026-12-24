@@ -945,7 +945,7 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
         let claude = tempfile::tempdir()?;
         let chats = claude.path().join("projects/demo");
         std::fs::create_dir_all(&chats)?;
-        for id in ["cleared", "current", "terminal"] {
+        for id in ["cleared", "current", "freehand", "terminal"] {
             let row = serde_json::json!({
                 "type":"assistant","sessionId":id,"timestamp":jiff::Timestamp::now().to_string(),
                 "message":{"id":id,"model":"example","usage":{"input_tokens":40,"output_tokens":2}}
@@ -974,6 +974,7 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
         let said = vec![(p, Signal::Thread(id.into()))];
         Job::replay(Route::Single(p), said, Duration::ZERO, s, &ctx).end(p, s, &ctx);
     }
+    s.thread_mut(p, true).id = Some("freehand".into());
     app.store.save(&mut app.desk)?;
     let mut app = restart(app)?;
     app.dialog = Dialog::Stats;
