@@ -1,6 +1,7 @@
 mod chooser;
 mod queue;
 use super::*;
+use crate::model::{format_token_limit, token_count};
 use egui::{FontId, Response, vec2};
 pub(super) use queue::{editing_queue, queue_focused};
 
@@ -254,23 +255,6 @@ fn context_button(ui: &mut Ui, u: &model::Usage, expanded: bool) -> Response {
     }
     art::named(resp, "Context use and compaction")
 }
-fn token_count(n: u64) -> String {
-    if n < 1_000 {
-        return n.to_string();
-    }
-    // Round the readout before choosing the unit so 999,950 displays as 1M.
-    let step = if n >= 1_000_000 { 10_000. } else { 100. };
-    format_token_limit((n as f64 / step).round() * step)
-}
-
-fn format_token_limit(n: f64) -> String {
-    if n >= 1_000_000. {
-        format!("{}M", n / 1_000_000.)
-    } else {
-        format!("{}K", n / 1_000.)
-    }
-}
-
 fn context_counts(u: &model::Usage, display: fn(u64) -> String) -> String {
     format!(
         "{} / {} tokens",

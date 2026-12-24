@@ -1,21 +1,9 @@
 //! Window frame, branch indicator and tool strips.
 use super::*;
 mod segments;
+pub(super) use crate::model::short;
 use egui::{Align, FontId, Layout, Rect, Response, Sense, vec2};
 pub(super) use segments::{segments, segments_with_hints};
-
-pub(super) fn short(text: &str, limit: usize) -> String {
-    if text.chars().count() > limit {
-        format!(
-            "{}…",
-            text.chars()
-                .take(limit.saturating_sub(1))
-                .collect::<String>()
-        )
-    } else {
-        text.to_owned()
-    }
-}
 
 pub(super) fn line(p: &egui::Painter, rect: Rect, text: &str, font: FontId, color: Color32) {
     if rect.width() < 5. {

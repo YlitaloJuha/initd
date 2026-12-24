@@ -660,6 +660,36 @@ pub fn span(secs: u64) -> String {
     }
 }
 
+pub fn short(text: &str, limit: usize) -> String {
+    if text.chars().count() > limit {
+        format!(
+            "{}…",
+            text.chars()
+                .take(limit.saturating_sub(1))
+                .collect::<String>()
+        )
+    } else {
+        text.to_owned()
+    }
+}
+
+pub fn token_count(n: u64) -> String {
+    if n < 1_000 {
+        return n.to_string();
+    }
+    // Round the readout before choosing the unit so 999,950 displays as 1M.
+    let step = if n >= 1_000_000 { 10_000. } else { 100. };
+    format_token_limit((n as f64 / step).round() * step)
+}
+
+pub fn format_token_limit(n: f64) -> String {
+    if n >= 1_000_000. {
+        format!("{}M", n / 1_000_000.)
+    } else {
+        format!("{}K", n / 1_000.)
+    }
+}
+
 pub fn count(n: usize, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")

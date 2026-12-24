@@ -298,11 +298,7 @@ fn file_name(path: &str) -> String {
 // A command or pattern as a few words on one line.
 pub(crate) fn brief(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() > 72 {
-        format!("{}…", line.chars().take(71).collect::<String>())
-    } else {
-        line
-    }
+    crate::model::short(&line, 72)
 }
 
 #[derive(Debug)]
