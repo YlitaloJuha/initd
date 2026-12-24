@@ -712,6 +712,14 @@ mod trail {
         step(&mut app, &ctx, false);
         send(&mut app, &ctx, typed("here"));
         assert!(app.explorer[&0].docs[1].text().contains("\nherelet row60"));
+        // Quitting asks about that file and leads to it.
+        link(&mut app, &ctx, "a.rs", 250);
+        app.dialog = Dialog::Closing;
+        let review = label_pos(&send(&mut app, &ctx, vec![]), "Review");
+        click(&mut app, &ctx, SIZE, review);
+        assert_eq!(place(&app).0, "b.rs");
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("a.rs", 250));
         Ok(())
     }
 }

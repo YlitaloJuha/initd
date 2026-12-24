@@ -637,6 +637,7 @@ impl App {
                         }
                         // Select the unsaved buffer directly, including files moved on disk.
                         let ex = self.explorer.get_mut(&i).unwrap();
+                        ex.leave(ctx, i, n, None);
                         ex.active = Some(n);
                         ex.close_dirty = None;
                         self.show_editor();
