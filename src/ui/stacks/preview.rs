@@ -1,14 +1,9 @@
 use super::*;
 
-enum Content {
-    Picture(egui::TextureHandle),
-    Text(String),
-}
-
 pub(super) struct Preview {
     path: PathBuf,
-    rx: Receiver<Reply<Content>>,
-    ready: Option<Reply<Content>>,
+    rx: Receiver<Reply<egui::TextureHandle>>,
+    ready: Option<Reply<egui::TextureHandle>>,
 }
 
 impl Preview {
@@ -17,34 +12,21 @@ impl Preview {
         let file = path.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let load = || -> Result<Content> {
-                if paint::is_image(&file) {
-                    let safe = paint::checked_image(&file, &folders, &media)?;
-                    let image = media::load(&safe)?;
-                    let image = if image.width() > 2400 || image.height() > 1600 {
-                        image::DynamicImage::ImageRgba8(image)
-                            .thumbnail(2400, 1600)
-                            .into_rgba8()
-                    } else {
-                        image
-                    };
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [image.width() as usize, image.height() as usize],
-                        image.as_raw(),
-                    );
-                    Ok(Content::Picture(ctx.load_texture(
-                        "Stack preview",
-                        image,
-                        egui::TextureOptions::LINEAR,
-                    )))
+            let load = || -> Result<_> {
+                let safe = paint::checked_image(&file, &folders, &media)?;
+                let image = media::load(&safe)?;
+                let image = if image.width() > 2400 || image.height() > 1600 {
+                    image::DynamicImage::ImageRgba8(image)
+                        .thumbnail(2400, 1600)
+                        .into_rgba8()
                 } else {
-                    ensure!(
-                        folders.iter().any(|r| file.starts_with(r)),
-                        "Outside the session folders"
-                    );
-                    let doc = Document::open(file, &folders)?;
-                    Ok(Content::Text(chrome::short(doc.text(), 24_000)))
-                }
+                    image
+                };
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                );
+                Ok(ctx.load_texture("Stack preview", image, egui::TextureOptions::LINEAR))
             };
             let _ = tx.send(load().map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
@@ -56,7 +38,7 @@ impl Preview {
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui, code_size: u8) {
+    fn draw(&mut self, ui: &mut Ui) {
         if self.ready.is_none() {
             self.ready = self.rx.try_recv().ok();
         }
@@ -75,20 +57,11 @@ impl Preview {
                 ui.colored_label(colors().warn, "Preview unavailable");
                 ui.add(egui::Label::new(label(e)).wrap());
             }
-            Some(Ok(Content::Picture(tex))) => {
+            Some(Ok(tex)) => {
                 let size = tex.size_vec2();
                 let scale = (area.width() / size.x).min(area.height() / size.y).min(2.);
                 egui::Image::new(tex)
                     .paint_at(ui, Rect::from_center_size(area.center(), size * scale));
-            }
-            Some(Ok(Content::Text(body))) => {
-                ScrollArea::both().id_salt(&self.path).show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(body).monospace().size(code_size as f32))
-                            .extend()
-                            .selectable(true),
-                    );
-                });
             }
         }
     }
@@ -172,7 +145,7 @@ impl App {
                     if let Some(preview) = &mut self.stacks.preview
                         && preview.path == *path
                     {
-                        preview.draw(&mut view, self.desk.appearance.code_size);
+                        preview.draw(&mut view);
                     }
                     if strip {
                         // Only request thumbnails for the visible window around the selection.
@@ -200,9 +173,8 @@ impl App {
                                     ),
                                     egui::StrokeKind::Inside,
                                 );
-                                if paint::is_image(&file.path)
-                                    && let Ok(Some(tex)) =
-                                        self.paint.thumbnail(&file.path, ctx, &self.tx)
+                                if let Ok(Some(tex)) =
+                                    self.paint.thumbnail(&file.path, ctx, &self.tx)
                                 {
                                     let size = tex.size_vec2();
                                     let bounds = r.shrink(4.).size() / size;
@@ -231,13 +203,7 @@ impl App {
                         }
                         let draft = item.source == Source::Draft
                             && self.desk.session().draft.images.contains(path);
-                        let text = if draft {
-                            "Annotate"
-                        } else if paint::is_image(path) {
-                            "Open image"
-                        } else {
-                            "Open in editor"
-                        };
+                        let text = if draft { "Annotate" } else { "Open image" };
                         open = ui.button(text).clicked();
                     });
                 } else {

@@ -27,7 +27,7 @@ pub(super) struct Item {
 }
 impl Item {
     fn name(&self, media: &Path) -> String {
-        if self.path.starts_with(media) && paint::is_image(&self.path) {
+        if self.path.starts_with(media) {
             "Image".into()
         } else {
             file_name(&self.path)
