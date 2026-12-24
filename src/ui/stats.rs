@@ -615,9 +615,8 @@ fn time_label(t: i64, format: &str) -> String {
 fn figure(s: &Sum, metric: Metric) -> String {
     match metric {
         Metric::Cost if s.unpriced() => "Unpriced".into(),
-        Metric::Cost => usd(s.cost.total()),
         Metric::Tokens if s.measured == 0 && s.missing > 0 => "—".into(),
-        Metric::Tokens => compact(s.tokens.total() as f64),
+        _ => format(metric, s.amount(metric)),
     }
 }
 fn format(metric: Metric, v: f64) -> String {
@@ -823,13 +822,9 @@ fn overview(
 
 fn summary_column(ui: &mut Ui, r: &Report, metric: Metric) {
     let t = &r.total;
-    let big = match metric {
-        Metric::Cost => usd(t.cost.total()),
-        Metric::Tokens => compact(t.tokens.total() as f64),
-    };
     ui.add(
         egui::Label::new(
-            RichText::new(big)
+            RichText::new(format(metric, t.amount(metric)))
                 .size(36.)
                 .family(bold())
                 .color(colors().fg),
