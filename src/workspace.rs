@@ -746,6 +746,33 @@ else:
         );
         Ok(())
     }
+    // Finder and Cocoa apps store decomposed names. Git reports them composed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn changes_match_names_with_decomposed_accents() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let root = normalise(temp.path())?;
+        let run = |args: &[&str]| fixture_git(&root, args);
+        run(&["init", "-q"])?;
+        run(&["config", "core.precomposeunicode", "true"])?;
+        let name = "Po\u{308}yta\u{308}/muistio\u{308}.md";
+        let [file, link] = [name, "a\u{308}"].map(|n| root.join(n));
+        fs::create_dir(file.parent().unwrap())?;
+        fs::write(&file, "one\n")?;
+        symlink("elsewhere", &link)?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+        fs::write(&file, "two\n")?;
+        fs::remove_file(&link)?;
+        symlink(name, &link)?;
+        let changes = status(&root)?.2;
+        assert_eq!(changes.count, 2);
+        assert_eq!(changes.status(Path::new(name)), Some("M"));
+        fs::remove_file(&file)?;
+        assert_eq!(status(&root)?.2.count, 2);
+        Ok(())
+    }
     #[test]
     fn git_tree_groups_files_by_directory_and_counts_descendants() {
         let mut tree = ChangeTree::default();
