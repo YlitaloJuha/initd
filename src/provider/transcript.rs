@@ -1,10 +1,11 @@
 //! A stream can restart midway through a message. Keep the final snapshot
 //! authoritative without resending the whole answer on each token.
 use super::{Events, Signal};
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 #[derive(Default)]
 struct Part {
+    id: String,
     text: String,
     done: bool,
 }
@@ -12,7 +13,6 @@ struct Part {
 #[derive(Default)]
 pub(super) struct Transcript<const SUMMARY: bool = false> {
     parts: Vec<Part>,
-    index: HashMap<String, usize>,
 }
 
 impl<const SUMMARY: bool> Transcript<SUMMARY> {
@@ -21,13 +21,14 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
     }
 
     fn position(&mut self, id: &str) -> usize {
-        if let Some(i) = self.index.get(id) {
-            return *i;
+        if let Some(i) = self.parts.iter().rposition(|p| p.id == id) {
+            return i;
         }
-        let i = self.parts.len();
-        self.index.insert(id.into(), i);
-        self.parts.push(Part::default());
-        i
+        self.parts.push(Part {
+            id: id.into(),
+            ..Part::default()
+        });
+        self.parts.len() - 1
     }
 
     fn publish(&self, events: &Events) {
@@ -93,25 +94,23 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
     // Silent retries can abandon a partial final answer without a retry event.
     pub fn reconcile(
         &mut self,
-        candidates: &std::collections::HashSet<String>,
-        reported: &std::collections::HashSet<&str>,
+        candidates: &HashSet<String>,
+        reported: &HashSet<&str>,
         events: &Events,
     ) {
-        let latest = candidates
+        let latest = self
+            .parts
             .iter()
-            .filter_map(|id| self.index.get(id))
-            .copied()
-            .filter(|&i| !self.parts[i].text.trim().is_empty())
-            .max();
+            .rposition(|p| candidates.contains(&p.id) && !p.text.trim().is_empty());
         let mut changed = false;
-        for id in candidates {
-            if let Some(&i) = self.index.get(id)
-                && !self.parts[i].done
+        for (i, part) in self.parts.iter_mut().enumerate() {
+            if candidates.contains(&part.id)
+                && !part.done
                 && Some(i) != latest
-                && !reported.contains(id.as_str())
+                && !reported.contains(part.id.as_str())
             {
-                changed |= !self.parts[i].text.is_empty();
-                self.parts[i].text.clear();
+                changed |= !part.text.is_empty();
+                part.text.clear();
             }
         }
         if changed {
@@ -123,22 +122,6 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
         // A retry can reuse a previous item id or allocate a new one.
         // Retain completed commentary in either case.
         if self.parts.iter().any(|p| !p.done) {
-            let mut indices = vec![None; self.parts.len()];
-            let mut next = 0;
-            for (i, p) in self.parts.iter().enumerate() {
-                if p.done {
-                    indices[i] = Some(next);
-                    next += 1;
-                }
-            }
-            self.index.retain(|_, i| {
-                if let Some(n) = indices[*i] {
-                    *i = n;
-                    true
-                } else {
-                    false
-                }
-            });
             self.parts.retain(|p| p.done);
             self.publish(events);
         }
