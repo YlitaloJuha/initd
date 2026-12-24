@@ -900,6 +900,74 @@ mod tests {
     }
 
     #[test]
+    fn output_that_scrolls_the_screen_leaves_the_selected_text_alone() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let (mut tab, _typed) = fixture(false);
+        let shell = tab.shell.as_mut().unwrap();
+        let (tx, _rx) = mpsc::sync_channel(2);
+        shell.resize = tx;
+        let screen = shell.screen.clone();
+        let feed = |text: &str| failure::feed(&mut screen.lock().unwrap(), text.as_bytes());
+        feed("\r\n\r\n\r\nerror: missing file\r\n");
+        let mut time = 0.;
+        let mut draw = |events| {
+            time += 0.05;
+            let mut report = None;
+            let raw = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(512., 220.))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| report = tab.show(ui));
+            });
+            (out, report)
+        };
+        let find = |out: &egui::FullOutput, text: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let button = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let row = find(&draw(vec![]).0, "m").unwrap();
+        for pressed in [true, false, true, false] {
+            draw(button(row, pressed));
+        }
+        feed("two\r\nmore\r\nlines\r\nof\r\nbuild\r\noutput");
+        let out = draw(vec![]).0;
+        let text = find(&out, "m").unwrap();
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                if r.fill == colors().text_select && r.rect.contains(text))),
+            "the highlight stayed behind"
+        );
+        let add = find(&out, "Add to chat").unwrap();
+        draw(button(add, true));
+        let report = draw(button(add, false)).1.unwrap();
+        assert_eq!(
+            report.trim_end(),
+            "Terminal selection\n    error: missing file"
+        );
+    }
+
+    #[test]
     fn focused_panel_keeps_keyboard_input_local() {
         let ctx = Context::default();
         configure(&ctx);
