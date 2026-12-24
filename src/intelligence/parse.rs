@@ -6,9 +6,9 @@ use tree_sitter::{Node, ParseOptions, Parser};
 pub(super) fn language(path: &Path) -> Option<tree_sitter::Language> {
     Some(match path.extension()?.to_str()? {
         "rs" => tree_sitter_rust::LANGUAGE.into(),
-        "js" | "jsx" | "mjs" | "cjs" => tree_sitter_javascript::LANGUAGE.into(),
         "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        // The TSX grammar also reads JavaScript, so one large table serves both.
+        "tsx" | "js" | "jsx" | "mjs" | "cjs" => tree_sitter_typescript::LANGUAGE_TSX.into(),
         "py" | "pyi" => tree_sitter_python::LANGUAGE.into(),
         "go" => tree_sitter_go::LANGUAGE.into(),
         _ => return None,
