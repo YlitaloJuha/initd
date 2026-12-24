@@ -81,6 +81,17 @@ pub(crate) fn editing_queue(ctx: &Context, s: &mut Session) -> bool {
     false
 }
 
+fn attached(draft: &Draft) -> String {
+    let mut text = String::new();
+    if !draft.images.is_empty() {
+        text = format!(" · {}", model::count(draft.images.len(), "image"));
+    }
+    if !draft.markdown.is_empty() {
+        text.push_str(" · MarkItDown");
+    }
+    text
+}
+
 enum Action {
     Edit(usize),
     Remove(usize),
@@ -137,15 +148,7 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                     }
                     let mut to = p.order.route.name().to_owned();
                     if let Some((q,_))=&p.draft.peer {to.push_str(&format!(" + {}",q.name()));}
-                    if !p.draft.images.is_empty() {
-                        to.push_str(&format!(
-                            " · {}",
-                            model::count(p.draft.images.len(), "image")
-                        ));
-                    }
-                    if !p.draft.markdown.is_empty() {
-                        to.push_str(" · MarkItDown");
-                    }
+                    to.push_str(&attached(&p.draft));
                     let to = paint.layout_no_wrap(to, FontId::proportional(12.), colors().muted);
                     let mut line = target.shrink2(vec2(12., 0.));
                     line.min.x += to.size().x + 10.;
@@ -225,16 +228,8 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
         });
     }
     let p = &edit.original;
-    let mut title = format!("Editing queued prompt · {}", p.order.route.name());
-    if !p.draft.images.is_empty() {
-        title.push_str(&format!(
-            " · {}",
-            model::count(p.draft.images.len(), "image")
-        ));
-    }
-    if !p.draft.markdown.is_empty() {
-        title.push_str(" · MarkItDown");
-    }
+    let name = p.order.route.name();
+    let title = format!("Editing queued prompt · {name}{}", attached(&p.draft));
     Frame::new()
         .fill(colors().bar)
         .stroke(Stroke::new(1_f32, colors().border))
