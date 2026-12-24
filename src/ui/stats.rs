@@ -1305,10 +1305,7 @@ fn model_table(ui: &mut Ui, r: &Report, metric: Metric) -> Option<(Provider, Str
     }
     table_head(ui, "Model", &columns, true);
     let rows = r.ranked_models(metric);
-    let peak = rows
-        .iter()
-        .map(|(_, s)| s.amount(metric))
-        .fold(0., f64::max);
+    let peak = rows.first().map_or(0., |(_, s)| s.amount(metric));
     let room = ui.available_width() - 46. - columns.iter().map(|c| c.1).sum::<f32>();
     let mut edit = None;
     for (i, ((p, model), s)) in rows.into_iter().enumerate() {
@@ -1439,10 +1436,7 @@ fn session_table(ui: &mut Ui, r: &Report, metric: Metric, desk: &Desk) {
     let columns = [("Cost", 96.), ("Share", 72.), ("Tokens", 80.)];
     table_head(ui, "Session", &columns, true);
     let rows = r.ranked_sessions(metric);
-    let peak = rows
-        .iter()
-        .map(|(_, s)| s.amount(metric))
-        .fold(0., f64::max);
+    let peak = rows.first().map_or(0., |(_, s)| s.amount(metric));
     let room = ui.available_width() - 30. - columns.iter().map(|c| c.1).sum::<f32>();
     for (i, (index, s)) in rows.into_iter().enumerate() {
         let Some(session) = desk.sessions.get(index) else {
