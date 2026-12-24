@@ -363,9 +363,10 @@ fn quote(
     roots: &[PathBuf],
 ) -> Result<String> {
     let mut name = model::name_in(&doc.path, roots)?;
-    // A folder such as example.com needs an explicit path to read as a file.
-    if crate::locations::address_or_version(&name) {
-        name.insert_str(0, "./");
+    // Names such as example.com/a.js or [id].ts read as a file only in full.
+    let link = crate::locations::find(&format!("`{name}#L1`"), None).pop();
+    if link.is_none_or(|l| l.path != Path::new(&name)) {
+        name = doc.path.display().to_string();
     }
     let start = pages.range().start;
     let page = &doc.text()[pages.range()];

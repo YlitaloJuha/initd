@@ -86,16 +86,32 @@ fn selected_lines_collect_in_the_draft_with_their_place_in_the_file() -> Result<
 #[test]
 fn a_very_long_selection_leaves_only_its_lines() -> Result<()> {
     let text = format!("{}\nlast\n", "x".repeat(20_000));
-    let (_dir, mut app, ctx) = opened(&[("v1.2/a b.min.js", &text)])?;
+    let (_dir, mut app, ctx) = opened(&[("a b.min.js", &text)])?;
     ctx.enable_accesskit();
     go_to(&mut app, &ctx, 0, 1);
     let out = send(&mut app, &ctx, vec![key_with(Key::A, true, command())]);
     click(&mut app, &ctx, SIZE, button_pos(&out, "Ask in Chat"));
-    let name = Path::new("v1.2").join("a b.min.js");
-    assert_eq!(draft(&app), format!("`./{}#L1-L2`\n", name.display()));
-    let link = crate::locations::find(draft(&app), None).remove(0);
-    let opened = app.session_file(link.path)?;
-    assert_eq!(model::normalise(&opened)?, app.explorer[&0].docs[0].path);
+    assert_eq!(draft(&app), "`a b.min.js#L1-L2`\n");
+    Ok(())
+}
+
+#[test]
+fn unusual_names_still_link_to_the_selected_line() -> Result<()> {
+    let names = ["shop/[id].ts", "example.com/src/cart.ts"];
+    let (_dir, mut app, ctx) = opened(&names.map(|name| (name, "one\ntwo\n")))?;
+    ctx.enable_accesskit();
+    let base = app.desk.session().folders[0].clone();
+    app.desk.session_mut().folders = vec![base.join("shop"), base.join("example.com")];
+    for (n, name) in names.iter().enumerate() {
+        app.desk.session_mut().draft = Draft::default();
+        go_to(&mut app, &ctx, n, 2);
+        select_down(&mut app, &ctx, 1);
+        let out = render(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.1);
+        click(&mut app, &ctx, SIZE, button_pos(&out, "Ask in Chat"));
+        let link = crate::locations::find(draft(&app), None).remove(0);
+        let opened = app.session_file(link.path)?;
+        assert_eq!((opened, link.line), (base.join(name), 2));
+    }
     Ok(())
 }
 
