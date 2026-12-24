@@ -107,6 +107,26 @@ fn scans_obey_ignores_size_deletion_cancellation_and_worktree_scope() -> Result<
     Ok(())
 }
 
+// Dotfiles kept in a home repository commonly use a "*" ignore rule.
+#[test]
+fn ignore_rules_stop_at_the_repository_like_git() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = crate::model::normalise(dir.path())?;
+    let repo = home.join("app");
+    let src = repo.join("src");
+    fs::create_dir_all(repo.join(".git"))?;
+    fs::create_dir(&src)?;
+    fs::write(home.join(".gitignore"), "*\n")?;
+    fs::write(repo.join(".gitignore"), "generated.rs\n")?;
+    for file in ["main.rs", "generated.rs"] {
+        fs::write(src.join(file), "fn run() {}")?;
+    }
+    for root in [repo, src] {
+        assert_eq!(scan(&[root], None).file_count(), 1);
+    }
+    Ok(())
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn grants_are_revocable_bounded_and_do_not_return_source_or_absolute_paths() -> Result<()> {
