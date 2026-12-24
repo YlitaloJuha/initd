@@ -36,7 +36,8 @@ pub(super) fn send(app: &mut App, ctx: &Context, events: Vec<egui::Event>) -> eg
 }
 
 fn find(app: &mut App, ctx: &Context) -> egui::FullOutput {
-    send(app, ctx, vec![key_with(Key::F, true, command())])
+    let events = [true, false].map(|down| key_with(Key::F, down, command()));
+    send(app, ctx, events.into())
 }
 
 // The text under the mark of the current match, as far as it is on screen.

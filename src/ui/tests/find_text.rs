@@ -80,7 +80,14 @@ fn find_in_chat_goes_up_from_the_newest_message_to_ones_not_loaded() -> Result<(
     ctx.enable_accesskit();
     app.focus_prompt = true;
     send(&mut app, &ctx, vec![]);
-    send(&mut app, &ctx, typed("draft"));
+    // On Windows, AltGr is Ctrl and Alt, and with F it types a bracket on some keyboards.
+    let alt_gr = egui::Modifiers {
+        ctrl: true,
+        alt: true,
+        ..command()
+    };
+    press(&mut app, &ctx, Key::F, alt_gr);
+    send(&mut app, &ctx, typed("draft["));
     label_pos(
         &press(&mut app, &ctx, Key::F, command()),
         "Find in this chat",
@@ -121,7 +128,7 @@ fn find_in_chat_goes_up_from_the_newest_message_to_ones_not_loaded() -> Result<(
     // The message that was found stays where it is.
     label_pos(&out, "Do we ship to the Åland Islands?");
     send(&mut app, &ctx, typed(" kept"));
-    assert_eq!(app.desk.session().draft.text, "draft kept");
+    assert_eq!(app.desk.session().draft.text, "draft[ kept");
     Ok(())
 }
 
