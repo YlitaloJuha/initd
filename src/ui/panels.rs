@@ -1005,7 +1005,7 @@ impl Tree<'_> {
                 default_open || self.selected.is_some_and(|p| p.starts_with(path))
             });
         let active = self.selected == Some(path);
-        let deleted = matches!(state, Some("D" | "DD" | "MD" | "AD"));
+        let deleted = state.is_some_and(history::deleted);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.), egui::Sense::hover());
         let mut target = r;
         let mut show_add = false;
@@ -1038,12 +1038,8 @@ impl Tree<'_> {
             let repo = self.ws.repo_for(path);
 
             let ink = match state {
-                _ if folder => colors().fg,
-                _ if deleted => colors().red,
-                Some("??" | "A") => colors().good,
-
-                Some("•") | None => colors().fg,
-                _ => colors().warn,
+                Some(state) if !folder && state != "•" => history::status_ink(state),
+                _ => colors().fg,
             };
             if folder {
                 (if expanded { Icon::Down } else { Icon::Right }).draw(

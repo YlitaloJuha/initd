@@ -1,4 +1,5 @@
 //! Git history is independent of the working tree and its scroll position.
+mod files;
 mod graph;
 mod inspection;
 use super::*;
@@ -274,6 +275,18 @@ impl View {
             self.fetch(ui.ctx(), self.limit.saturating_add(PAGE));
         }
         inspect
+    }
+}
+
+pub(super) fn deleted(status: &str) -> bool {
+    matches!(status, "D" | "DD" | "MD" | "AD")
+}
+
+pub(super) fn status_ink(status: &str) -> Color32 {
+    match status {
+        _ if deleted(status) => colors().red,
+        "??" | "A" => colors().good,
+        _ => colors().warn,
     }
 }
 
