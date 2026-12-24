@@ -1,6 +1,6 @@
 use super::*;
 use egui::text_selection::text_cursor_state::byte_index_from_char_index;
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 const COMMON: &[(&str, &str)] = &[
     ("/clear", "Clear provider context"),
@@ -148,17 +148,17 @@ fn claude_names(roots: &[PathBuf]) -> Vec<String> {
     names
 }
 
-fn reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
+fn display<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<Cow<'a, str>> {
     let (n, relative) = roots
         .iter()
         .enumerate()
         .find_map(|(i, r)| path.strip_prefix(r).ok().map(|p| (i, p)))?;
-    let display = if n == 0 { relative } else { path }
-        .to_string_lossy()
-        .replace('\\', "/");
-    if display.contains(['\n', '\r', '"']) {
-        return None;
-    }
+    let display = rank::shown(if n == 0 { relative } else { path });
+    (!display.contains(['\n', '\r', '"'])).then_some(display)
+}
+
+fn reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
+    let display = display(path, roots)?;
     Some(
         if display.contains(char::is_whitespace)
             || model::addressed(&format!("@{display}")).is_some()
@@ -229,7 +229,6 @@ impl Suggestions {
         self.rows.clear();
         let q = t.query.to_lowercase();
         if let Some(path_query) = q.strip_prefix('@') {
-            let filter = path_query.trim_start_matches('"');
             if !path_query.starts_with('"') {
                 for p in BOTH {
                     let value = format!("@{}", p.name());
@@ -242,25 +241,17 @@ impl Suggestions {
                     }
                 }
             }
-            let first = self.rows.len();
-            for path in &ws.files {
-                let Some(value) = reference(path, roots) else {
-                    continue;
-                };
-                let name = value.to_lowercase();
-                // A path typed in full leads, so Enter keeps it.
-                let exact = name == q;
-                if exact || self.rows.len() < 60 && name.contains(filter) {
-                    let at = if exact { first } else { self.rows.len() };
-                    self.rows.insert(
-                        at,
-                        Item {
-                            value,
-                            hint: "File".into(),
-                            file: Some(path.clone()),
-                        },
-                    );
-                }
+            let query = rank::query(path_query.trim_matches('"'));
+            let files = ws.files.iter().filter_map(|path| {
+                let name = display(path, roots)?;
+                Some((rank::rank(&name, &query)?, path))
+            });
+            for (_, path) in rank::best(files, 60 - self.rows.len()) {
+                self.rows.extend(reference(path, roots).map(|value| Item {
+                    value,
+                    hint: "File".into(),
+                    file: Some(path.clone()),
+                }));
             }
         } else {
             let mut add = |value: &str, hint: &str| {
@@ -664,6 +655,42 @@ mod tests {
         menu(&mut list, &ctx, &mut s, &ex, None);
         s.draft.text = "Read @no".into();
         assert!(shown(&menu(&mut list, &ctx, &mut s, &ex, None).0));
+    }
+    #[test]
+    fn at_lists_providers_then_the_closest_files_and_keeps_a_path_typed_in_full() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let route = Route::Single(Provider::Codex);
+        let mut s = model::Session::new(vec!["/shop".into(), "/web".into()], route);
+        let mut ex = Explorer::default();
+        let files = (0..80).map(|n| format!("/shop/clients/{n}.csv"));
+        let last = [
+            "/web/cl.rs",
+            "/shop/src/cl.rs",
+            "/shop/cl.rs",
+            "/shop/a \"b\" cl",
+        ];
+        let files = files.chain(last.map(String::from));
+        ex.workspace.files = files.map(PathBuf::from).collect();
+        let mut list = Suggestions::default();
+        s.draft.text = "@cl".into();
+        let (rows, _) = menu(&mut list, &ctx, &mut s, &ex, None);
+        let rows: Vec<_> = rows.iter().filter(|t| t.starts_with('@')).collect();
+        let best = [
+            "@Claude",
+            "@cl.rs",
+            "@src/cl.rs",
+            "@/web/cl.rs",
+            "@clients/0.csv",
+        ];
+        assert_eq!(rows[..5], best);
+        // Enter then sends the prompt instead of replacing what it names.
+        for path in ["@cl.rs", "@src/cl.rs", "@/web/cl.rs"] {
+            s.draft.text = path.into();
+            let (rows, _) = menu(&mut list, &ctx, &mut s, &ex, None);
+            assert_eq!(rows.iter().find(|t| t.starts_with('@')).unwrap(), path);
+            assert!(!menu(&mut list, &ctx, &mut s, &ex, Some(Key::Enter)).1);
+        }
     }
     #[test]
     fn an_empty_skill_list_says_whether_codex_is_still_looking() {

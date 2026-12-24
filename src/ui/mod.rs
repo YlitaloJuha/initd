@@ -25,6 +25,7 @@ mod panels;
 mod preferences;
 mod prompt_preview;
 mod provider_status;
+mod rank;
 mod session_labels;
 mod session_tabs;
 mod skillopt;

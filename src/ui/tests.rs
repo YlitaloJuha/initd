@@ -16,6 +16,7 @@ mod live_chat;
 mod onboarding;
 mod preferences;
 mod prompt_preview;
+mod search;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
@@ -2246,6 +2247,8 @@ fn previews() -> Result<()> {
                 hover(egui::pos2(x, 18.))
             } else if name.starts_with("find") && matches!(pass, 1 | 2) {
                 [typed("shipping"), vec![key(Key::Enter)]][pass - 1].clone()
+            } else if name.starts_with("search") && pass == 1 {
+                typed(["ship", "@ship"][usize::from(name.contains("mention"))])
             } else if let Some(at) = marker {
                 let mut events = hover(at);
                 if (activity || matches!(name, "automation-picker" | "find-write"))
@@ -2577,6 +2580,28 @@ export function total(cart: Cart) {
             app.explorer.get_mut(&0).unwrap().active = Some(file);
             app.find_in_file();
             draw(&mut app, name, size)?;
+        }
+        return Ok(());
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("search-")) {
+        use crate::store::Scheme::{Dark, Light};
+        search::shipping(&mut app, &model::normalise(dir.path())?.join("Storefront"))?;
+        for (name, scheme, size) in [
+            ("dark", Dark, [1240, 800]),
+            ("light", Light, [1240, 800]),
+            ("small", Dark, [790, 570]),
+        ] {
+            app.desk.appearance.scheme = scheme;
+            app.open_palette();
+            draw(&mut app, &format!("search-{name}"), size)?;
+            app.dialog = Dialog::None;
+            app.desk.session_mut().draft = Draft::default();
+            app.focus_prompt = true;
+            draw(&mut app, &format!("search-mention-{name}"), size)?;
+            app.dock.launch(dock::Launch::New);
+            draw(&mut app, &format!("search-panel-{name}"), size)?;
+            app.dock = Default::default();
         }
         return Ok(());
     }

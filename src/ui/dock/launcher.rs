@@ -18,6 +18,9 @@ pub(super) struct Launcher {
     query: String,
     focus: bool,
     selected: usize,
+    hits: Vec<Hit>,
+    // The text and the state of the file list that the hits belong to.
+    searched: Option<(String, u64, bool)>,
 }
 
 impl Launcher {
@@ -26,6 +29,8 @@ impl Launcher {
             query: String::new(),
             focus: true,
             selected: 0,
+            hits: vec![],
+            searched: None,
         }
     }
 
@@ -52,7 +57,7 @@ impl Launcher {
                     .iter()
                     .find_map(|r| path.strip_prefix(r).ok().map(|p| (r, p)))
                 {
-                    let mut name = rel.to_string_lossy().replace('\\', "/");
+                    let mut name = rank::shown(rel).into_owned();
                     if roots.len() > 1 {
                         name = format!("{}/{name}", file_name(root));
                     }
@@ -186,28 +191,28 @@ impl Launcher {
         edit: &egui::Response,
         enter: bool,
     ) -> Option<Action> {
-        let text = self.query.trim();
-        let query = text.to_lowercase();
-        let ws = &app.explorer[&app.desk.active].workspace;
-        let mut hits = ws
-            .files
-            .iter()
-            .filter_map(|path| {
+        let ex = &app.explorer[&app.desk.active];
+        let search = (self.query.trim().to_owned(), ex.generation, ex.loading);
+        if self.searched.as_ref() != Some(&search) {
+            let query = rank::query(&search.0);
+            let ws = &ex.workspace;
+            let files = ws.files.iter().filter_map(|path| {
                 let relative = ws.roots.iter().find_map(|r| path.strip_prefix(r).ok())?;
-                let name = relative.to_string_lossy().replace('\\', "/");
-                name.to_lowercase()
-                    .contains(&query)
-                    .then(|| Hit::File(name, path.clone()))
-            })
-            .take(8)
-            .collect::<Vec<_>>();
-        if let Ok(url) = browser::url(text) {
-            if text.contains("://") {
-                hits.insert(0, Hit::Browser(url));
-            } else {
-                hits.push(Hit::Browser(url));
+                let name = rank::shown(relative);
+                Some((rank::rank(&name, &query)?, (name, path)))
+            });
+            self.hits = rank::best(files, 8)
+                .into_iter()
+                .map(|(_, (name, path))| Hit::File(name.into_owned(), path.clone()))
+                .collect();
+            if let Ok(url) = browser::url(&search.0) {
+                let first = search.0.contains("://");
+                let at = if first { 0 } else { self.hits.len() };
+                self.hits.insert(at, Hit::Browser(url));
             }
-        } else if hits.is_empty() {
+            self.searched = Some(search);
+        }
+        if self.hits.is_empty() {
             ui.add_space(8.);
             ui.label(label("No matching files. Enter an HTTP or HTTPS address."));
             if enter {
@@ -215,7 +220,7 @@ impl Launcher {
             }
             return None;
         }
-        let count = hits.len();
+        let count = self.hits.len();
         self.selected = self.selected.min(count - 1);
         let focused = edit.has_focus();
         let (down, up) = ui.input(|i| {
@@ -245,7 +250,7 @@ impl Launcher {
                     .max_height(rows * ROW_HEIGHT)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for (i, hit) in hits.iter().enumerate() {
+                        for (i, hit) in self.hits.iter().enumerate() {
                             let row = hit.row(ui, self.selected == i);
                             if row.clicked() {
                                 chosen = Some(i);
@@ -256,7 +261,9 @@ impl Launcher {
                         }
                     });
             });
-        match hits.swap_remove(chosen?) {
+        let chosen = chosen?;
+        self.searched = None;
+        match self.hits.swap_remove(chosen) {
             Hit::File(_, path) => {
                 self.query.clear();
                 app.open_file(ui.ctx(), path);

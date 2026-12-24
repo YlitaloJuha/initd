@@ -1,4 +1,5 @@
 use super::*;
+use rank::{WORD, best, rank, shown};
 
 #[derive(Clone)]
 enum Target {
@@ -70,10 +71,9 @@ impl App {
     }
 
     fn search(&self, query: &str) -> Vec<(String, Target)> {
-        let q = query.to_lowercase();
-        let mut results = vec![];
+        let query = rank::query(query);
+        let mut found = vec![];
         let ex = &self.explorer[&self.desk.active];
-        let matches = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
         for (name, target) in [
             ("Message", Target::Prompt),
             ("New session", Target::New),
@@ -120,38 +120,35 @@ impl App {
             #[cfg(any(windows, target_os = "macos"))]
             ("Open notes", Target::Side(dock::Launch::Notes)),
         ] {
-            if matches(name) && (ex.active.is_some() || !matches!(target, Target::Find)) {
-                results.push((name.to_owned(), target));
+            if let Some((tier, _)) = rank(name, &query)
+                && (ex.active.is_some() || !matches!(target, Target::Find))
+            {
+                // An action leads once a word of its name is typed.
+                found.push(((tier > WORD, tier, 0, 0), name.to_owned(), target));
             }
         }
-        for (i, s) in self
-            .desk
-            .sessions
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, s)| matches(s.name()))
-            .take(15)
-        {
-            results.push((format!("Session   /   {}", s.name()), Target::Session(i)));
+        // Equally close sessions keep the latest first, and precede files.
+        let sessions = self.desk.sessions.iter().enumerate().rev();
+        let sessions = sessions.filter_map(|(i, s)| Some((rank(s.name(), &query)?.0, (i, s))));
+        for (tier, (i, s)) in best(sessions, 15) {
+            let name = format!("Session   /   {}", s.name());
+            found.push(((true, tier, 1, 0), name, Target::Session(i)));
         }
         let ws = &ex.workspace;
-        for path in &ws.files {
-            let display = ws
-                .roots
-                .iter()
-                .filter(|r| path.starts_with(r))
-                .find_map(|r| r.parent().and_then(|p| path.strip_prefix(p).ok()))
-                .unwrap_or(path)
-                .to_string_lossy();
-            if matches(&display) {
-                results.push((display.into_owned(), Target::File(path.clone())));
-                if results.len() >= 75 {
-                    break;
-                }
-            }
+        let files = ws.files.iter().filter_map(|path| {
+            let mut roots = ws.roots.iter().filter(|r| path.starts_with(r));
+            let name = roots.find_map(|r| r.parent().and_then(|p| path.strip_prefix(p).ok()));
+            let name = shown(name.unwrap_or(path));
+            Some((rank(&name, &query)?, (name, path)))
+        });
+        for ((tier, length), (name, path)) in best(files, 75) {
+            let target = Target::File(path.clone());
+            found.push(((true, tier, 2, length), name.into_owned(), target));
         }
-        results
+        found.sort_by_key(|(rank, ..)| *rank);
+        found.truncate(75);
+        let row = |(_, name, target)| (name, target);
+        found.into_iter().map(row).collect()
     }
     pub(super) fn palette(&mut self, ui: &mut Ui, ctx: &Context) {
         Frame::new()
