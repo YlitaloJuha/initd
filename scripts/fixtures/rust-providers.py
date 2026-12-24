@@ -73,6 +73,11 @@ def claude_interaction(content):
         assert result["updatedInput"]["questions"][0]["multiSelect"]
 
 
+# What the provider says about its limits, by default that there is room.
+def limits(default=()):
+    return json.loads(Path("limits.json").read_text()) if Path("limits.json").exists() else default
+
+
 def claude_run_grant():
     cargo = dict(type="addRules", behavior="allow", destination="localSettings",
                  rules=[dict(toolName="Bash", ruleContent="cargo test:*", note="unknown")])
@@ -115,7 +120,9 @@ def claude_background(content, req, thread_id):
              status="completed", summary="Totals verified.")
     if content in ("bg-siblings", "bg-task-cancel"):
         start("sibling", "Review the discount rules")
-    if content == "bg-parent-failed":
+    if content == "bg-parent-failed" or limits():
+        for info in limits():
+            send(type="rate_limit_event", rate_limit_info=info)
         finish("", 1, user_message_uuid=req["uuid"], terminal_reason="api_error", api_error_status=429)
     else:
         finish("Started the review.", 1, user_message_uuid=req["uuid"])
@@ -369,6 +376,12 @@ def claude():
              result="stale")
         send(type="result", subtype="success", user_message_uuids=["another"], result="wrong")
         send(type="assistant", parent_tool_use_id="child", message=dict(content=[dict(type="text", text="child")]))
+    for info in limits([dict(rateLimitType="five_hour", utilization=.4, resetsAt=2000000000)]):
+        send(type="rate_limit_event", rate_limit_info=info)
+    if content == "limit":
+        send(type="result", subtype="success", is_error=True, terminal_reason="api_error",
+             api_error_status=429, result="You've hit your limit")
+        return
     if content == "api-failure":
         send(type="result", subtype="success", is_error=False, terminal_reason="api_error",
              api_error_status=529, result="Overloaded")
@@ -401,7 +414,6 @@ def claude():
             send(type="result", subtype="success", is_error=False, num_turns=0, result="",
                  local_command="compact", user_message_uuid=req["uuid"])
             return
-    send(type="rate_limit_event", rate_limit_info=dict(rateLimitType="five_hour", utilization=.4,resetsAt=2000000000))
     if content == "permission":
         send(type="control_request", request_id="q", request=dict(
             subtype="can_use_tool", tool_name="Bash" if freehand else "Edit",
@@ -825,6 +837,8 @@ def codex():
     for server in reported_servers():
         if "threadId" in server:
             send(method="mcpServer/startupStatus/updated", params=server)
+    for snapshot in limits():
+        send(method="account/rateLimits/updated", params=dict(rateLimits=snapshot))
     if content.startswith("hook-"):
         why = "Authorization: Bearer private" if content == "hook-private" else (
             "\x1b[1mSave a checkpoint first.\x1b[0m\n    at check (hook.js:3)")
@@ -898,6 +912,10 @@ def codex():
     if content == "api-failure":
         send(method="error", params=dict(**info, willRetry=False, error=dict(message="Usage limit reached")))
         send(method="turn/completed", params=dict(**info, turn=dict(status="failed", id="turn")))
+        return
+    if content == "limit":
+        error = dict(codexErrorInfo="usageLimitExceeded", message="Upgrade at https://chatgpt.com/explore/plus")
+        send(method="turn/completed", params=dict(threadId=thread_id, turn=dict(status="failed", id="turn", error=error)))
         return
     if content == "private-error":
         send(method="turn/completed", params=dict(**info, turn=dict(

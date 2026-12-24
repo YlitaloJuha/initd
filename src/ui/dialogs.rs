@@ -593,7 +593,7 @@ impl App {
                             job.stop();
                             let s = &mut self.desk.sessions[*index];
                             if !s.queue.is_empty() {
-                                s.paused = true;
+                                s.hold();
                             }
                         }
                         ctx.request_repaint();

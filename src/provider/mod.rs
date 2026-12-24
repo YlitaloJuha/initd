@@ -349,6 +349,8 @@ pub enum Signal {
         last: Option<crate::usage::Tokens>,
     },
     Limits(Vec<crate::usage::Window>),
+    // The turn fails because of one of these.
+    LimitReached,
     Delta(String),
     Replace(String),
     // Provider-published summaries have a separate stream from the answer.

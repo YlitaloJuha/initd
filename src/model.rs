@@ -638,6 +638,16 @@ pub fn sent_time(sent: DateTime, now: DateTime) -> String {
     }
 }
 
+/// "at 14:05", or "on 24 Dec at 14:05" when that is not today.
+pub fn at_time(seconds: i64) -> Option<String> {
+    let now = jiff::ZonedDateTime::now().datetime();
+    let text = sent_time(local_time(seconds)?, now);
+    Some(match text.rsplit_once(' ') {
+        Some((day, time)) => format!("on {day} at {time}"),
+        None => format!("at {text}"),
+    })
+}
+
 // Keep the compact step index readable by older versions. The optional
 // details follow the same order and are absent from legacy transcripts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -765,6 +775,12 @@ pub struct Session {
     // MCP servers this chat already mentioned, by provider and state.
     #[serde(skip)]
     pub(crate) servers: HashSet<(Provider, &'static str, String)>,
+    // When the limit that paused the queue resets, and whether the user wants
+    // the waiting prompts to continue then. A restart forgets both.
+    #[serde(skip)]
+    pub(crate) reset: Option<i64>,
+    #[serde(skip)]
+    pub(crate) armed: bool,
     pub order: Order,
     pub threads: [Thread; 2],
     // Provider sessions may retain the original system instructions on resume.
@@ -828,6 +844,8 @@ impl Session {
             unread: None,
             told: 0,
             servers: HashSet::new(),
+            reset: None,
+            armed: false,
             order: Order::new(route),
             threads: Default::default(),
             freehand_threads: Default::default(),
@@ -887,10 +905,23 @@ impl Session {
         ensure!(!self.must_wait(), "Earlier prompts are still waiting");
         self.push(p)?;
         self.queue.rotate_right(1);
-        self.staged = false;
         // Only a paused queue with nothing left in it gets here.
-        self.paused = false;
+        self.release();
         Ok(())
+    }
+
+    /// Let the waiting prompts run, in order.
+    pub fn release(&mut self) {
+        self.staged = false;
+        self.paused = false;
+        self.reset = None;
+        self.armed = false;
+    }
+
+    /// Keep them until the user says otherwise.
+    pub fn hold(&mut self) {
+        self.paused = true;
+        self.armed = false;
     }
 
     pub(crate) fn unconfirmed_steer(&mut self) {
@@ -916,7 +947,7 @@ impl Session {
     pub fn finish(&mut self, ok: bool) {
         self.interrupted = false;
         if !ok {
-            self.paused = true;
+            self.hold();
         }
     }
     pub fn note(&mut self, text: impl Into<String>, failed: bool) {
@@ -994,6 +1025,7 @@ impl Session {
     pub fn clear_context(&mut self, order: &Order) {
         let route = order.route;
         self.forget(route.provider(), order.freehand());
+        self.armed = false;
         let mut note = Entry::output("initd", format!("{}{CLEAR_NOTE}", route.name()));
         note.freehand = order.freehand();
         self.history.push(note);

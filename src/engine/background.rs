@@ -196,6 +196,16 @@ impl Live {
         line
     }
 
+    // Name the limit behind an error and say when it resets, where that is known.
+    fn explain(&mut self, p: Provider, error: Option<String>) -> (Option<String>, Option<i64>) {
+        let now = jiff::Timestamp::now().as_second();
+        let limited = std::mem::take(&mut self.limited) && error.is_some();
+        match crate::usage::limit_reached(p, &self.limits, now).filter(|_| limited) {
+            Some((text, reset)) => (Some(text), reset),
+            None => (error, None),
+        }
+    }
+
     fn begin_meter(&mut self) {
         let last = std::mem::take(&mut self.meter);
         self.meter.model = last.model;
@@ -262,6 +272,7 @@ impl Job {
         let failed = error.is_some() || self.stopping();
         let worked = self.started.elapsed();
         let live = &mut self.sides[p as usize];
+        let (error, reset) = live.explain(p, error);
         live.meter
             .finish(p, &mut s.ledger, worked.as_millis() as u64, failed);
         live.finished = !keep;
@@ -282,6 +293,7 @@ impl Job {
         }
         s.history.push(line);
         s.finish(!failed);
+        s.reset = s.reset.max(reset);
     }
 
     pub(super) fn finish_background(
@@ -291,11 +303,13 @@ impl Job {
         error: Option<String>,
     ) {
         let stopped = self.stopping();
+        s.armed &= !stopped;
         self.restore_unsent(
             s,
             &format!("{} stopped before receiving the prompt.", p.name()),
         );
         let live = &mut self.sides[p as usize];
+        let (error, reset) = live.explain(p, error);
         live.finished = true;
         live.settle_agents(if stopped {
             "stopped"
@@ -329,13 +343,15 @@ impl Job {
                     .front()
                     .is_some_and(|next| next.order.route.provider() == p)
             {
-                s.paused = true;
+                s.hold();
+                s.reset = s.reset.max(reset);
             }
         }
     }
 
     pub(super) fn finish_wake(&mut self, s: &mut Session, p: Provider, error: Option<String>) {
         let live = &mut self.sides[p as usize];
+        let (error, _) = live.explain(p, error);
         let failed = error.is_some();
         if live.meter.measured() {
             // A notification turn has no user-visible start time. Do not

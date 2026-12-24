@@ -55,6 +55,9 @@ impl Step {
 pub struct Live {
     pub sign_in_required: bool,
     meter: crate::usage::Meter,
+    // What this process reported, and whether one of them stops the turn.
+    limits: Vec<crate::usage::Window>,
+    limited: bool,
     // Summaries and tool results are never part of a reply's message body.
     pub summary: String,
     pub steps: Vec<Step>,
@@ -569,8 +572,10 @@ impl Job {
                         }
                         Signal::ClaudeUsage(report) => live.meter.claude = Some(report),
                         Signal::Limits(windows) => {
-                            crate::usage::merge_windows(&mut s.ledger.limits[i], windows)
+                            crate::usage::merge_windows(&mut live.limits, windows.clone());
+                            crate::usage::merge_windows(&mut s.ledger.limits[i], windows);
                         }
+                        Signal::LimitReached => live.limited = true,
                         Signal::Thread(id) => {
                             if let Some(binding) = &mut self.binding {
                                 binding.thread = Some(id.clone());
@@ -590,6 +595,7 @@ impl Job {
                         Signal::Activity(a) => live.activity = a,
                         Signal::BackgroundResult => {
                             live.activity = "Waiting for your turn".into();
+                            live.limited = false;
                             live.answer.clear();
                             live.files.clear();
                             live.locations.clear();

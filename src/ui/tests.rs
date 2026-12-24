@@ -27,6 +27,7 @@ mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
 mod skillopt;
+mod turns;
 use crate::provider::{Signal, StepUpdate};
 use egui::{
     ColorImage, TextureId,
@@ -2425,6 +2426,9 @@ fn previews() -> Result<()> {
         draw(&mut app, "code-activity-light", size)?;
         return Ok(());
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("turns")) {
+        return turns::previews(&mut draw);
+    }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;
         return draw(&mut app, "learning", [790, 570]);
@@ -3303,6 +3307,7 @@ export function total(cart: Cart) {
             seen: now,
             state: "".into(),
             minutes: Some(minutes),
+            spent: false,
         };
         app.desk.session_mut().ledger.limits[p as usize] = vec![
             window("5 h", 21. + p as usize as f64 * 30., 300, 6350),

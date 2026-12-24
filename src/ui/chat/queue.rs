@@ -479,6 +479,11 @@ pub(super) fn show(
             _ if hold.background && !s.staged => "Waiting for background work",
             _ => "",
         };
+        let now = jiff::Timestamp::now().as_second();
+        let reset = s
+            .reset
+            .filter(|at| !empty && s.paused && (s.armed || *at > now))
+            .and_then(model::at_time);
         let action = tray().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.;
@@ -490,10 +495,24 @@ pub(super) fn show(
                     } else {
                         colors().muted
                     };
+                    if let Some(time) = reset {
+                        if s.armed {
+                            ui.label(label(format!("Queue resumes {time}")))
+                                .on_hover_text("Keep initd open. The prompts then run in order.");
+                            s.armed = !ui.button("Cancel").clicked();
+                        } else {
+                            ui.label(label(state).color(ink));
+                            s.armed = ui
+                                .button(format!("Resume {time}"))
+                                .on_hover_text("Run the waiting prompts once the limit resets")
+                                .clicked();
+                        }
+                        return;
+                    }
                     ui.label(label(state).color(ink));
                     let hint = "Let the automations of this chat run again";
                     if empty && ui.button("Resume").on_hover_text(hint).clicked() {
-                        s.paused = false;
+                        s.release();
                         changed = true;
                     }
                 });
@@ -507,12 +526,12 @@ pub(super) fn show(
                 if s.queue.is_empty() {
                     s.staged = false;
                 }
+                s.armed = false;
                 changed = true;
             }
             Some(Action::Send(index)) => {
                 reorder(s, index, 0);
-                s.paused = false;
-                s.staged = false;
+                s.release();
                 changed = true;
             }
             Some(Action::Move(from, to)) => {
@@ -531,6 +550,7 @@ pub(super) fn show(
     // The message box covers the lower edge.
     ui.add_space(-ui.spacing().item_spacing.y - 1.);
     let active = editing.is_some();
+    s.armed &= !active;
     if active {
         ui.data_mut(|d| d.insert_temp(key, editing));
     }

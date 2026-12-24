@@ -613,6 +613,9 @@ impl Stream {
                     }
                 }
                 self.transcript.reconcile(&self.drafts, &reported, events);
+                if t["error"]["codexErrorInfo"] == "usageLimitExceeded" {
+                    events.emit(Signal::LimitReached);
+                }
                 ensure!(
                     t["status"] == "completed",
                     "{}",

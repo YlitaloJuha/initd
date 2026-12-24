@@ -871,10 +871,10 @@ impl App {
                                 // can start on the old revision.
                                 for s in &mut self.desk.sessions {
                                     if !s.queue.is_empty()
-                                        && !s.paused
+                                        && (!s.paused || s.armed)
                                         && s.folders.iter().any(|r| path.starts_with(r))
                                     {
-                                        s.paused = true;
+                                        s.hold();
                                         s.note(format!("Queue paused · {message}"), true);
                                     }
                                 }
@@ -1597,11 +1597,25 @@ impl App {
                 self.save_now();
             }
         }
-        let wake = if self.desk.schedules.iter().any(|a| a.enabled) {
+        let mut wake = if self.desk.schedules.iter().any(|a| a.enabled) {
             Duration::from_secs((60 - now.timestamp().as_second().rem_euclid(60)) as u64)
         } else {
             Duration::from_secs(60)
         };
+        // Go by the clock on the wall, which also moves on while the computer sleeps.
+        let mut resumed = false;
+        for s in self.desk.sessions.iter_mut().filter(|s| s.armed) {
+            let left = s.reset.map_or(60, |at| at - now.timestamp().as_second());
+            if left > 0 {
+                wake = wake.min(Duration::from_secs(left as u64));
+            } else {
+                s.release();
+                resumed = true;
+            }
+        }
+        if resumed {
+            self.changed(ctx);
+        }
         ctx.request_repaint_after(
             wake.min(
                 self.setup

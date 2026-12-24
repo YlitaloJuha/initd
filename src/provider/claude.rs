@@ -357,12 +357,16 @@ fn check_result(v: &Value, events: &Events) -> Result<()> {
             return expired_login(events);
         }
         (_, Some(403)) => bail!("Claude denied access. Check the account and model in Providers."),
-        (_, Some(429)) => bail!("Claude reached a usage limit. Check Usage before retrying."),
+        (_, Some(429)) => {
+            events.emit(Signal::LimitReached);
+            bail!("Claude reached a usage limit. Check Usage before retrying.")
+        }
         (_, Some(529)) => bail!("Claude is busy. Try again later."),
         ("prompt_too_long" | "rapid_refill_breaker", _) => {
             bail!("Claude ran out of context. Try /compact or a new session.")
         }
         ("blocking_limit", _) => {
+            events.emit(Signal::LimitReached);
             bail!("Claude reached a limit. Check Usage and the context meter.")
         }
         ("image_error", _) => bail!("Claude could not process an image."),

@@ -22,6 +22,13 @@ The most consequential problems involved associating a result or approval with t
 - [Codex](../src/provider/codex/requests.rs) receives `acceptForSession` for a plain command or for changes to listed files, which the line above the buttons names in full. `availableDecisions` must be absent or include it. The app-server schema describes the grant as the same approval cache entry for a command and the same files for a change. Command approvals in the T3 recordings do not offer it, so they show **Allow once** alone. Network access, terminal input, extra permissions, folder access and MCP confirmations have no such button.
 - The grant lives in the CLI process and ends with it. A follow-up can [reuse that process](#background-work) only with the same provider settings, so a stricter permission mode starts a new one.
 
+### Usage limits
+
+- A turn names a limit only when the provider process running it reported that limit as used up, and only gives a time that is still ahead. If several are used up, the last one to reset counts. Otherwise the earlier general message stays. The time is rounded up to a full minute.
+- Claude reports a `rate_limit_event` with `status`, `rateLimitType`, `resetsAt` in seconds and `overageStatus` or `isUsingOverage`. T3’s recordings confirm these fields for `allowed`. `rejected` comes from its code alone. A rejected window does not count while extra usage is allowed. The turn itself fails with `api_error_status` 429, or with `terminal_reason: "blocking_limit"`. T3’s `usage_limit` recording has a 429 without any reset time.
+- Codex reports `account/rateLimits/updated` with `usedPercent`, `windowDurationMins` and `resetsAt` for a `primary` and a `secondary` window, which recordings confirm. At 100 percent a window is used up. Only the general `codex` limit counts. `usageLimitExceeded` in `codexErrorInfo` appears in the app-server schema and T3’s code, not in a recording.
+- **Resume at** a reset time belongs to one pause of one queue and lasts until initd quits. It follows the system clock, so it also takes effect after the computer slept past the time. It sends only prompts that never started. See the [queue](../src/ui/chat/queue.rs) and the [timer](../src/ui/mod.rs).
+
 ### Lost conversations
 
 - initd offers a new conversation only for the exact error about the conversation it tried to resume. For Claude this is `No conversation found with session ID`, in the `errors` of a `result` or on stderr. For Codex it is a `thread/resume` error with `no rollout found for thread id` or `session … is archived`. These texts come from T3’s code and tests. None of its recordings contains them. Every other error keeps the saved conversation, including `already has an active writer`.
@@ -75,7 +82,7 @@ The [provider runtime](../src/provider/runtime.rs) keeps a CLI connected while i
 
 ## Boundaries and next checks
 
-- **Retries and routing.** initd tracks provider retries. It does not submit another paid turn, select a substitute model, take over a busy conversation or start another provider automatically. Check the conversation before retrying an interrupted operation. The CLI may already have applied work.
+- **Retries and routing.** initd tracks provider retries. It never repeats a failed turn, selects a substitute model, takes over a busy conversation or starts another provider by itself. After a failure the queue starts another paid turn only when the user resumes it, at once or at the time a [usage limit resets](#usage-limits). Check the conversation before retrying an interrupted operation. The CLI may already have applied work.
 - **Interactive features.** Use the provider terminal for full-screen menus such as `/plugins`. Secret questions, URL handoffs and MCP forms with fields are declined. Plain confirmations can be reviewed. Windows discovery skips shell wrappers without a recognised native executable.
 - **Usage.** Counts are estimates when logs omit IDs or counters. A close burst of inherited events in a Codex fork is treated as copied history. Missing rate data can leave costs unpriced. Batching reduces local UI messages. The CLIs control internet requests.
 - **Runtime validation.** The isolated probes check protocol support without submitting prompts. The [signed-in tests](manual/building.md#signed-in-background-agent-tests) require explicit opt-in and use real model turns. Real Codex permission requests, CLI upgrades and running the packaged GUI in a Windows ARM VM remain manual checks.

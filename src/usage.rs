@@ -113,6 +113,9 @@ pub struct Window {
     /// Length of the window in minutes, when the provider names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<i64>,
+    /// Used up, so that work waits for the reset. Says nothing after a restart.
+    #[serde(skip)]
+    pub spent: bool,
 }
 
 /// How spending compares with the share of the window that has passed.
@@ -192,6 +195,8 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
         .as_str()
         .or_else(|| snapshot["limitId"].as_str())
         .unwrap_or("Codex");
+    // Other limits belong to a model, which need not be the one in use.
+    let general = matches!(snapshot["limitId"].as_str(), None | Some("codex"));
     ["primary", "secondary"]
         .into_iter()
         .filter_map(|key| {
@@ -214,6 +219,7 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
                 seen: now,
                 state: String::new(),
                 minutes,
+                spent: general && used >= 100.,
             })
         })
         .collect()
@@ -231,6 +237,12 @@ pub fn claude_windows(v: &Value, now: i64) -> Vec<Window> {
             kind.starts_with("seven_day").then_some(10080),
         ),
     };
+    // Extra usage lets work go on past the limit.
+    let extra = v["isUsingOverage"] == true
+        || matches!(
+            v["overageStatus"].as_str(),
+            Some("allowed" | "allowed_warning")
+        );
     vec![Window {
         label,
         used: v["utilization"]
@@ -241,7 +253,33 @@ pub fn claude_windows(v: &Value, now: i64) -> Vec<Window> {
         reset: v["resetsAt"].as_i64(),
         seen: now,
         minutes,
+        spent: v["status"] == "rejected" && minutes.is_some() && !extra,
     }]
+}
+
+/// The limit that stopped a turn, in words, and when work can go on. `None`
+/// when the provider did not report one.
+pub fn limit_reached(p: Provider, limits: &[Window], now: i64) -> Option<(String, Option<i64>)> {
+    let spent = limits.iter().filter(|w| w.spent);
+    // The last one to reset is the one to wait for.
+    let last = spent
+        .filter(|w| w.reset.is_none_or(|at| at > now))
+        .max_by_key(|w| w.reset.unwrap_or(i64::MAX))?;
+    let title = last.label.rsplit(" · ").next().unwrap_or_default();
+    let name = match title.rsplit_once(' ') {
+        Some((n, "h")) => format!("{n}-hour"),
+        Some((n, "days")) => format!("{n}-day"),
+        Some(("seven day", model)) => format!("weekly {}", crate::model::effort_name(model)),
+        Some(("seven day overage", _)) => "weekly model".into(),
+        _ => title.to_lowercase(),
+    };
+    let text = format!("{} reached its {name} limit.", p.name());
+    // To the next full minute, so that work never goes on before the time shown.
+    let at = last.reset.map(|at| at.saturating_add(59) / 60 * 60);
+    Some(match at.and_then(crate::model::at_time) {
+        Some(time) => (format!("{text} It resets {time}."), at),
+        None => (format!("{text} Check Usage before retrying."), None),
+    })
 }
 
 pub fn merge_windows(dest: &mut Vec<Window>, incoming: impl IntoIterator<Item = Window>) {
@@ -694,6 +732,66 @@ mod tests {
         );
         assert_eq!(claude[0].used, Some(45.));
         assert_eq!(claude[0].reset, Some(90));
+    }
+    #[test]
+    fn a_limit_is_named_only_from_what_the_provider_said_about_it() {
+        let now = jiff::Timestamp::now().as_second() / 60 * 60;
+        let (soon, later) = (now + 90, now + 6 * 86400);
+        let claude = |reports: &[Value]| {
+            let mut limits = vec![];
+            for report in reports {
+                merge_windows(&mut limits, claude_windows(report, now));
+            }
+            limit_reached(Provider::Claude, &limits, now)
+        };
+        let codex = |snapshot| {
+            let limits = codex_windows(&snapshot, now);
+            limit_reached(Provider::Codex, &limits, now)
+        };
+        let hit = |kind, at: Value| json!({"status":"rejected","rateLimitType":kind,"resetsAt":at});
+        let known = |name: &str, at: i64| {
+            let when = crate::model::at_time(at).unwrap();
+            Some((format!("{name} limit. It resets {when}."), Some(at)))
+        };
+        let unknown = |name: &str| {
+            let text = format!("Claude reached its {name} limit. Check Usage before retrying.");
+            Some((text, None))
+        };
+        assert!(crate::model::at_time(now).unwrap().starts_with("at "));
+        assert!(crate::model::at_time(later).unwrap().starts_with("on "));
+        // The clock shows whole minutes, so the next one is the first that is right.
+        let five = hit("five_hour", json!(soon));
+        let hour = known("Claude reached its 5-hour", now + 120);
+        assert_eq!(claude(std::slice::from_ref(&five)), hour);
+        let week = hit("seven_day_opus", json!(later));
+        let opus = known("Claude reached its weekly Opus", later);
+        assert_eq!(claude(&[week.clone(), five.clone()]), opus);
+        for at in [Value::Null, json!(now * 1000)] {
+            let said = claude(&[hit("seven_day", at), five.clone()]);
+            assert_eq!(said, unknown("weekly"));
+        }
+        let [mut paid, mut using] = [five.clone(), five.clone()];
+        paid["overageStatus"] = json!("allowed");
+        using["isUsingOverage"] = json!(true);
+        let ok = json!({"status":"allowed","rateLimitType":"five_hour","resetsAt":soon});
+        let past = hit("five_hour", json!(now));
+        let overage = hit("overage", json!(later));
+        for quiet in [paid, using, past, overage, ok.clone(), json!({})] {
+            assert_eq!(claude(&[quiet]), None);
+        }
+        assert_eq!(claude(&[five, ok]), None);
+
+        let window =
+            |used, mins, at| json!({"usedPercent":used,"windowDurationMins":mins,"resetsAt":at});
+        let snapshot = |first, second| json!({"limitId":"codex","primary":window(first, 300, soon),"secondary":window(second, 10080, later)});
+        let both = known("Codex reached its weekly", later);
+        assert_eq!(codex(snapshot(100, 100)), both);
+        let hour = known("Codex reached its 5-hour", now + 120);
+        assert_eq!(codex(snapshot(100, 99)), hour);
+        assert_eq!(codex(snapshot(99, 99)), None);
+        let mut other = snapshot(100, 100);
+        other["limitId"] = json!("codex_other");
+        assert_eq!(codex(other), None);
     }
     #[test]
     fn window_lengths_come_from_the_provider_report() {
