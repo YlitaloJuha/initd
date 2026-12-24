@@ -24,6 +24,7 @@ pub(super) struct Terminal {
     cwd: PathBuf,
     shell: Option<Shell>,
     selection: Option<Selection>,
+    selected: String,
     copied_until: f64,
     find: Option<find::Find>,
     paste: Option<String>,
@@ -278,6 +279,7 @@ impl Terminal {
             cwd: cwd.to_owned(),
             shell: None,
             selection: None,
+            selected: String::new(),
             copied_until: 0.,
             find: None,
             paste: None,
@@ -412,6 +414,15 @@ impl Terminal {
         self.selection = self
             .selection
             .filter(|&(a, b)| a.0 < rows && b.0 < rows && a.1 < cols && b.1 < cols);
+        // Output scrolls the selected text up the screen. Move the highlight with it.
+        if !self.selected.is_empty()
+            && let Some((a, b)) = self.selection
+            && let Some(moved) = (0..=a.0)
+                .map(|up| ((a.0 - up, a.1), (b.0 - up, b.1)))
+                .find(|(a, b)| screen.contents_between(a.0, a.1, b.0, b.1 + 1) == self.selected)
+        {
+            self.selection = Some(moved);
+        }
         if response.hovered() {
             self.wheel += ui.input(|i| i.raw_scroll_delta.y) / cell.y;
             let lines = self.wheel.trunc() as isize;
@@ -432,6 +443,7 @@ impl Terminal {
         let mut auto_copy = false;
         if response.clicked_by(primary) {
             self.selection = None;
+            self.selected.clear();
             if response.double_clicked_by(primary)
                 && let Some(pos) = response.interact_pointer_pos()
                 && rect.contains(pos)
@@ -450,6 +462,7 @@ impl Terminal {
                 .or_else(|| self.selection.map(|s| s.0))
                 .unwrap_or_else(|| at(pos));
             self.selection = Some((start, at(pos)));
+            self.selected.clear();
             auto_copy = released;
         }
         if active && !searching && self.paste.is_none() && !focus {
@@ -508,22 +521,24 @@ impl Terminal {
             }
             (start, end)
         });
-        if add_selection && let Some(((r, c), (rr, cc))) = selection {
-            let text = screen.contents_between(r, c, rr, cc + 1);
-            if !text.trim().is_empty() {
-                report = Some(format!(
-                    "Terminal selection\n    {}",
-                    text.replace('\n', "\n    ")
-                ));
-                self.selection = None;
-            }
+        if add_selection && selection.is_some() && !self.selected.is_empty() {
+            report = Some(format!(
+                "Terminal selection\n    {}",
+                self.selected.replace('\n', "\n    ")
+            ));
+            self.selection = None;
         }
         if copy || auto_copy {
             let text = match selection {
+                Some(_) if !self.selected.is_empty() => self.selected.clone(),
                 Some(((r, c), (rr, cc))) => screen.contents_between(r, c, rr, cc + 1),
                 None => screen.contents(),
             };
             if !text.trim().is_empty() {
+                if auto_copy {
+                    self.selection = selection;
+                    self.selected.clone_from(&text);
+                }
                 ui.ctx().copy_text(text);
                 self.copied_until = ui.input(|i| i.time) + 1.2;
                 ui.ctx().request_repaint_after(Duration::from_millis(1200));
