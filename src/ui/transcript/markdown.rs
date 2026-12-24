@@ -919,7 +919,8 @@ mod tests {
 
     #[test]
     fn addresses_and_versions_are_plain_text_even_next_to_real_file_links() {
-        let text = "`127.0.0.1:3000` example.com:8080 `v1.2.3:9` [source](src/a%20b.rs#L12-L14)";
+        let text = "`127.0.0.1:3000` example.com:8080 example.com/docs/index.html `v1.2.3:9` \
+                    [source](src/a%20b.rs#L12-L14)";
         let reply = Builder::parse(text, 15, 13);
         let line = prose(&reply.blocks[0]);
         assert_eq!(line.links.len(), 1);
@@ -1014,10 +1015,20 @@ mod tests {
 
     #[test]
     fn very_large_responses_remain_selectable_without_unbounded_widget_counts() {
-        let huge = "€ **raw text**\n".repeat(34_000);
-        let reply = Builder::parse(&huge, 15, 13);
-        assert_eq!(reply.blocks.len(), 1);
-        assert_eq!(prose(&reply.blocks[0]).job.text, huge);
+        // Too much text, although it parses into few events.
+        let long = format!("€ **raw text** {}", "word ".repeat(110_000));
+        // Little text, although the rows leave out thousands of cells.
+        let sparse = format!(
+            "{0}\n{1}\n{2}",
+            "|a".repeat(300),
+            "|-".repeat(300),
+            "|1\n".repeat(200)
+        );
+        for source in [long, sparse] {
+            let reply = Builder::parse(&source, 15, 13);
+            assert_eq!(reply.blocks.len(), 1);
+            assert_eq!(prose(&reply.blocks[0]).job.text, source);
+        }
     }
 
     #[test]
