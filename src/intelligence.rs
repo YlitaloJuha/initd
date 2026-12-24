@@ -175,8 +175,11 @@ impl Index {
                 index.partial += 1;
                 continue;
             }
+            // Rules of plain folders count too, but without this flag the
+            // walker also applies rules from outside the repository.
+            let in_repo = root.ancestors().any(|dir| dir.join(".git").exists());
             let walker = ignore::WalkBuilder::new(root)
-                .require_git(false)
+                .require_git(in_repo)
                 .follow_links(false)
                 .max_depth(Some(40))
                 .sort_by_file_name(|a, b| a.cmp(b))
