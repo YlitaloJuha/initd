@@ -43,7 +43,8 @@ impl Review {
             ui.label(label("This repository is no longer open."));
             return None;
         };
-        if self.version != ex.generation && !ex.loading && self.files.reread() {
+        let listed = !ex.loading && repo.error.is_none();
+        if self.version != ex.generation && listed && self.files.reread() {
             self.version = ex.generation;
             self.changes = repo.changes.list();
             draft.keep(&self.changes);

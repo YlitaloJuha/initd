@@ -97,6 +97,18 @@ fn only_the_chosen_files_are_committed_and_only_by_the_button() -> Result<()> {
     app.refresh(&ctx, 0);
     let out = wait_for(&mut app, &ctx, "Changed files   4");
     label_pos(&out, "Commit 2 files");
+    press(&mut app, &ctx, SIZE, "TODO");
+
+    // Git failing to list the changes does not undo the choice.
+    wait_for(&mut app, &ctx, "+Tea bags");
+    let (head, aside) = (shop.join(".git/HEAD"), shop.join(".git/HEAD.aside"));
+    fs::rename(&head, &aside)?;
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    assert_eq!(count(&now(&mut app, &ctx, SIZE), "Commit 2 files"), 0);
+    fs::rename(&aside, &head)?;
+    app.refresh(&ctx, 0);
+    wait_for(&mut app, &ctx, "Commit 2 files");
     Ok(())
 }
 
