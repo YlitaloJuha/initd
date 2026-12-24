@@ -277,14 +277,19 @@ fn current_step_follows_the_stream_and_steer_failure_restores_order() -> Result<
 }
 
 #[test]
-fn unrestricted_prompt_stays_compact_and_cancel_keeps_permissions() -> Result<()> {
+fn unrestricted_prompt_stays_compact_and_only_allow_changes_this_provider() -> Result<()> {
     for scheme in [crate::store::Scheme::Dark, crate::store::Scheme::Light] {
         for p in BOTH {
             let (_dir, mut app, ctx) = app()?;
             app.desk.appearance.scheme = scheme;
-            let old = app.desk.session().order.profiles[p as usize].mode.clone();
+            let modes = |app: &App| {
+                let order = &app.desk.session().order;
+                BOTH.map(|q| order.profiles[q as usize].mode.clone())
+            };
+            let mut expected = modes(&app);
+            let full = p.modes().last().unwrap().0;
             for size in [[790, 570], [1150, 1440]] {
-                app.dialog = Dialog::Unsafe(p, p.modes().last().unwrap().0.into());
+                app.dialog = Dialog::Unsafe(p, full.into());
                 let t = ctx.input(|i| i.time);
                 let out = settled(&mut app, &ctx, size, t + 0.1);
                 let rect = ctx
@@ -298,8 +303,20 @@ fn unrestricted_prompt_stays_compact_and_cancel_keeps_permissions() -> Result<()
                 assert!((allow.y - cancel.y).abs() < 2. && rect.bottom() - cancel.y < 48.);
                 click(&mut app, &ctx, size, cancel);
                 assert!(app.dialog == Dialog::None);
-                assert_eq!(app.desk.session().order.profiles[p as usize].mode, old);
+                assert_eq!(modes(&app), expected);
             }
+            app.dialog = Dialog::Unsafe(p, full.into());
+            let size = [790, 570];
+            let out = settled(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+            click(
+                &mut app,
+                &ctx,
+                size,
+                label_pos(&out, "Allow in this session"),
+            );
+            assert!(app.dialog == Dialog::None);
+            expected[p as usize] = full.into();
+            assert_eq!(modes(&app), expected);
         }
     }
     Ok(())
