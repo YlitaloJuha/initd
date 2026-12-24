@@ -238,6 +238,10 @@ impl<'a> Background<'a> {
     }
 
     pub(super) fn body<'b>(&self, entry: &'b Entry) -> &'b str {
+        if !entry.exchanges.is_empty() {
+            let answer = entry.body.rsplit_once("\n\nWorkflow ");
+            return answer.map_or(&entry.body, |(answer, _)| answer);
+        }
         if entry.author.starts_with("Claude · Codex CLI · ")
             && entry.work.as_ref().is_some_and(|w| {
                 w.details

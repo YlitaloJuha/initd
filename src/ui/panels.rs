@@ -104,6 +104,14 @@ impl App {
             }
             self.dock.layout(sidebar, editor, self.hide_chat)
         };
+        // A search in the terminal is drawn first and takes the key itself.
+        if self.free(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+            if editor {
+                self.find_in_file();
+            } else {
+                self.find_in_chat();
+            }
+        }
         if sidebar {
             let max_sidebar = if editor && !self.hide_chat {
                 (ctx.available_rect().width() - 670.).clamp(210., 410.)

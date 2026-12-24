@@ -3,6 +3,7 @@ use crate::{locations::Location, model::Session};
 mod chapters;
 mod details;
 mod exchanges;
+mod find;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) mod html;
 mod markdown;
@@ -10,6 +11,7 @@ mod quote;
 mod rows;
 mod scroll;
 pub(super) mod todos;
+pub(super) use find::Find;
 
 pub(super) enum Action {
     #[cfg(any(windows, target_os = "macos"))]
@@ -64,6 +66,7 @@ impl App {
         );
         viewport.set_clip_rect(area.intersect(ui.clip_rect()));
         let jump = self.stacks.jump.take();
+        let mark = self.chat_find.as_ref().and_then(|find| find.current);
         let mut anchors = scroll::Anchors::new(&viewport);
         let entries = self.desk.session().history.len();
         // An empty chat starts at the greeting, even when setup needs to scroll.
@@ -120,6 +123,7 @@ impl App {
                     &mut action,
                     jump,
                     prefs,
+                    mark,
                     &mut anchors,
                 );
                 if let Some(job) = self.jobs.get_mut(&index) {
@@ -291,6 +295,12 @@ pub(super) fn plan(ui: &mut Ui, text: &str, action: &mut Option<Action>) {
     }
 }
 
+/// The text of a message, without tool output and what the providers told each other.
+pub(super) fn said(entry: &Entry) -> Option<&str> {
+    let shown = entry.cleared_providers().is_none();
+    shown.then(|| exchanges::Background::default().body(entry))
+}
+
 // Secondary transcript actions use a muted label.
 fn quiet(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(Button::new(label(text)))
@@ -364,6 +374,7 @@ fn history(
     action: &mut Option<Action>,
     jump: Option<usize>,
     prefs: crate::store::Appearance,
+    mark: Option<usize>,
     anchors: &mut scroll::Anchors,
 ) -> Option<usize> {
     let anchor = ui.clip_rect().top() + ui.clip_rect().height() * 0.4;
@@ -385,6 +396,7 @@ fn history(
     let background = exchanges::Background::collect(&s.history[start..]);
     let mut rows = rows::Rows::begin(ui, prefs, background.answered());
     for (n, entry) in visible {
+        let under = (mark == Some(n)).then(|| ui.painter().add(egui::Shape::Noop));
         let row = rows
             // Lay out only what is near the view.
             .show(ui, n, entry, |ui| {
@@ -435,6 +447,14 @@ fn history(
                 }
             });
         anchors.row(n, row);
+        if let Some(under) = under {
+            let mut area = row.with_min_x(row.left() - 6.);
+            let fill = mix(colors().canvas, colors().accent, 0.05);
+            let fill = egui::Shape::rect_filled(area, 0., fill);
+            area.set_width(3.);
+            let edge = egui::Shape::rect_filled(area, 0., colors().accent);
+            ui.painter().set(under, vec![fill, edge]);
+        }
         if row.top() <= anchor || reading.is_none() {
             reading = Some(n);
         }
@@ -590,9 +610,7 @@ fn reply(
                 if entry.failed {
                     ui.add(egui::Label::new(&entry.body).wrap().selectable(true));
                 } else {
-                    let text = if !entry.exchanges.is_empty() {
-                        entry.body.rsplit_once("\n\nWorkflow ").map_or(entry.body.as_str(),|(answer,_)| answer)
-                    } else { background.body(entry) };
+                    let text = background.body(entry);
                     linked = Some(markdown::answer(ui, text, action, false, reduce_motion));
                 }
             }

@@ -64,7 +64,7 @@ Use the same modifier with the keys below.
 | --- | --- |
 | K | Search files, sessions and actions |
 | Enter | Queue the current prompt in the composer |
-| F | Find in the open file, or in the terminal when it has focus |
+| F | Find in the open file, in the terminal when it has focus, or in the chat when no file is open |
 | L | Focus the active browser address bar or the main prompt |
 | J | Go to the question or approval waiting in this chat. [Answer it from the keyboard](chat.md) |
 | O | Show Files and choose session folders |

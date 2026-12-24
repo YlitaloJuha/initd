@@ -806,6 +806,7 @@ impl App {
         content.max.y -= 9.;
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
             ui.set_min_size(ui.available_size());
+            self.chat_find_bar(ui);
             if BOTH
                 .iter()
                 .any(|p| self.background_jobs.contains_key(&(index, *p)))

@@ -14,6 +14,8 @@ enum Target {
     New,
     Prompt,
     Find,
+    /// Find in this chat, and whether the shortcut goes there.
+    FindChat(bool),
 }
 
 impl Target {
@@ -21,6 +23,7 @@ impl Target {
         match self {
             Self::Prompt => (Icon::Chat, Some("L")),
             Self::Find => (Icon::Search, Some("F")),
+            Self::FindChat(key) => (Icon::Search, key.then_some("F")),
             Self::New => (Icon::Add, Some("N")),
             Self::Panel(Tab::Files) => (Icon::Folder, Some("1")),
             Self::Panel(Tab::Changes) => (Icon::Branch, Some("2")),
@@ -78,6 +81,7 @@ impl App {
             ("Message", Target::Prompt),
             ("New session", Target::New),
             ("Find in file", Target::Find),
+            ("Find in this chat", Target::FindChat(ex.active.is_none())),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
             ("Sessions", Target::Panel(Tab::Sessions)),
@@ -292,6 +296,7 @@ impl App {
                     self.show_editor();
                     self.find_in_file();
                 }
+                Target::FindChat(_) => self.find_in_chat(),
                 Target::Prompt => {
                     self.hide_chat = false;
                     self.focus_prompt = true;

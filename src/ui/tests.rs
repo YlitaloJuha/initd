@@ -14,6 +14,7 @@ mod code;
 mod commits;
 mod compose;
 mod find;
+mod find_text;
 mod keys;
 mod layout;
 mod live_chat;
@@ -358,8 +359,10 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     assert!(app.desk.session().history.is_empty());
     assert!(!shows(&out, "Search everywhere"));
     // The second icon on the left rail opens the same palette as Ctrl+K.
-    let out = click(&mut app, &ctx, size, egui::pos2(20., 90.));
+    click(&mut app, &ctx, size, egui::pos2(20., 90.));
     assert!(app.dialog == Dialog::Palette);
+    let now = ctx.input(|i| i.time) + 0.1;
+    let out = frame(&mut app, &ctx, size, now, typed("usage"));
     click(
         &mut app,
         &ctx,
@@ -2272,6 +2275,10 @@ fn previews() -> Result<()> {
                 vec![key(Key::ArrowUp)]
             } else if name.starts_with("find") && matches!(pass, 1 | 2) {
                 [typed("shipping"), vec![key(Key::Enter)]][pass - 1].clone()
+            } else if name.starts_with("text-") && pass == 1 {
+                typed("ship")
+            } else if name == "text-chat-light" && pass == 2 {
+                vec![key(Key::Enter)]
             } else if name.starts_with("search") && pass == 1 {
                 typed(["ship", "@ship"][usize::from(name.contains("mention"))])
             } else if let Some(at) = marker {
@@ -2696,6 +2703,9 @@ export function total(cart: Cart) {
             app.dock = Default::default();
         }
         return Ok(());
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("text-")) {
+        return find_text::shots(&mut app, dir.path(), &mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("lines-")) {
         use crate::store::Scheme::{Dark, Light};

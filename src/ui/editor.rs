@@ -8,7 +8,7 @@ use egui::{
 use std::borrow::Cow;
 mod find;
 pub(super) mod markdown;
-pub(super) use find::Find;
+pub(super) use find::{Find, select};
 pub(super) use markdown::Images;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -444,13 +444,7 @@ impl App {
 
     pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool, mut close: bool) {
         self.request_lines(ui.ctx());
-        let free = !self.covered() && !egui::Popup::is_any_open(ui.ctx());
-        #[cfg(any(windows, target_os = "macos"))]
-        let free = free && !terminal::focused(ui.ctx());
-        // A search in the terminal is drawn first and takes the key itself.
-        if free && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-            self.find_in_file();
-        }
+        let free = self.free(ui.ctx());
         #[cfg(any(windows, target_os = "macos"))]
         let side = self.dock.open;
         #[cfg(not(any(windows, target_os = "macos")))]

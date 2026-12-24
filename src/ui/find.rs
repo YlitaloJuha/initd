@@ -1,4 +1,4 @@
-//! The search bar shared by the terminal and the open file. Each keeps its own matches.
+//! The search bar shared by the terminal, the open file and the chat. Each keeps its own matches.
 use super::*;
 use egui::{Id, vec2};
 
@@ -7,6 +7,8 @@ pub(super) struct Bar {
     pub query: String,
     pub edited: bool,
     pub step: i32,
+    /// The next match is further up.
+    pub up: bool,
 }
 
 impl Bar {
@@ -84,10 +86,12 @@ impl Bar {
         self.edited = edit.changed();
         ui.add_sized(vec2(room, 22.), egui::Label::new(count_text));
         ui.spacing_mut().button_padding.x = 4.;
-        for (glyph, name, step) in [
-            ("↑", "Previous match · Shift+Enter", -1),
-            ("↓", "Next match · Enter", 1),
-        ] {
+        for (glyph, up) in [("↑", true), ("↓", false)] {
+            let (name, step) = if up == self.up {
+                ("Next match · Enter", 1)
+            } else {
+                ("Previous match · Shift+Enter", -1)
+            };
             let button = ui.add_enabled(count > 0, Button::new(glyph).min_size(vec2(24., 24.)));
             if art::named(button, name).clicked() {
                 self.step = step;

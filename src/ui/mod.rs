@@ -303,6 +303,7 @@ pub struct App {
     paint: paint::Images,
     markdown_images: editor::Images,
     stacks: stacks::Stacks,
+    chat_find: Option<transcript::Find>,
     notice: String,
     /// Where the main chat's composer was drawn this frame, for the notice
     /// popover. Empty while the composer is hidden.
@@ -383,6 +384,7 @@ impl App {
             paint: Default::default(),
             markdown_images: Default::default(),
             stacks: Default::default(),
+            chat_find: None,
             notice: String::new(),
             composer_area: None,
             save_at: None,
@@ -1708,6 +1710,14 @@ impl App {
     /// Whether a dialog or the image viewer is in front of the window.
     fn covered(&self) -> bool {
         self.dialog != Dialog::None || self.paint.editor.is_some()
+    }
+    /// Whether a search key belongs to the window, not to a dialog, a menu or a terminal.
+    fn free(&self, ctx: &Context) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        if terminal::focused(ctx) {
+            return false;
+        }
+        !self.covered() && !egui::Popup::is_any_open(ctx)
     }
     fn ready_to_exit(&self) -> bool {
         !self.learning.running()

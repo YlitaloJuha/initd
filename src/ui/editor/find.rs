@@ -27,7 +27,7 @@ pub(super) fn selected(ctx: &Context, id: egui::Id) -> Range<usize> {
         .map_or(0..0, |r| r.as_sorted_char_range())
 }
 
-pub(super) fn select(ctx: &Context, id: egui::Id, range: Range<usize>) {
+pub(in crate::ui) fn select(ctx: &Context, id: egui::Id, range: Range<usize>) {
     let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
     let range = CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end));
     state.cursor.set_char_range(Some(range));

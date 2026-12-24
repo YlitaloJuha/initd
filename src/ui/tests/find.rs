@@ -134,21 +134,25 @@ fn find_waits_behind_dialogs_and_menus_and_opens_from_the_palette() -> Result<()
     loaded(&mut app, &ctx, &image, true)?;
     assert!(closed(&find(&mut app, &ctx)));
     app.paint.editor = None;
+    // A hidden file leaves the key to the chat.
     app.hide_editor = true;
-    assert!(closed(&find(&mut app, &ctx)));
-    let held = frame_at_scale(&mut app, &ctx, SIZE, 9., vec![], 1., command());
-    assert!(!shows(&held, "F"));
+    let out = find(&mut app, &ctx);
+    label_pos(&out, "Find in this chat");
+    assert!(closed(&out));
+    send(&mut app, &ctx, vec![key(Key::Escape)]);
 
     app.open_palette();
     send(&mut app, &ctx, vec![]);
     send(&mut app, &ctx, typed("find in"));
     label_pos(&send(&mut app, &ctx, vec![key(Key::Enter)]), "Find in file");
     label_pos(&send(&mut app, &ctx, typed("one")), "1 / 2");
-    // Without a file there is nothing to find.
+    // Without a file only the chat is left.
     app.explorer.get_mut(&0).unwrap().active = None;
     app.open_palette();
     send(&mut app, &ctx, vec![]);
-    label_pos(&send(&mut app, &ctx, typed("find in")), "No matches");
+    let out = send(&mut app, &ctx, typed("find in"));
+    label_pos(&out, "Find in this chat");
+    assert!(closed(&out));
     Ok(())
 }
 
