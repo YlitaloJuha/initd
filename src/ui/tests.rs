@@ -1620,7 +1620,11 @@ fn allow_for_this_run_says_what_it_covers_and_only_that_click_grants_it() -> Res
             "Bash(cargo test:*)",
             "Approve plan and exit plan mode",
         ),
-        (Provider::Codex, "this exact command", "Allow once"),
+        (
+            Provider::Codex,
+            "the exact command cargo test --locked",
+            "Allow once",
+        ),
     ] {
         let (_dir, mut app, ctx) = app()?;
         let s = app.desk.session_mut();

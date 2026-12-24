@@ -95,10 +95,13 @@ impl Stream {
                     if params["grantRoot"].is_string() {
                         action = "Allow folder access";
                     }
-                    if params["grantRoot"].is_null()
-                        && files.is_some_and(|paths| interaction::readable(&paths.join(", ")))
+                    if let Some(files) = files
+                        && params["grantRoot"].is_null()
                     {
-                        covers = Some("later changes to these files");
+                        // Each entry starts with an action such as "update".
+                        let paths = files.iter().filter_map(|s| Some(s.split_once(' ')?.1));
+                        let paths = paths.collect::<Vec<_>>().join(", ");
+                        covers = Some(format!("later changes to {paths}"));
                     }
                 } else {
                     let command = params["command"].as_str().filter(|s| !s.trim().is_empty());
@@ -107,7 +110,7 @@ impl Stream {
                         || params["kind"].is_object();
                     // Input to a running terminal or extra access is more than
                     // the command shown here.
-                    if command.is_some_and(interaction::readable)
+                    if let Some(command) = command
                         && (params["kind"].is_null() || params["kind"] == "command")
                         && [
                             "approvalId",
@@ -117,13 +120,14 @@ impl Stream {
                         .iter()
                         .all(|key| params[key].is_null())
                     {
-                        covers = Some("this exact command");
+                        covers = Some(format!("the exact command {command}"));
                     }
                 }
                 let offered = &params["availableDecisions"];
-                if !offered.is_null() && !list(offered).any(|d| d == "acceptForSession") {
-                    covers = None;
-                }
+                covers = covers.filter(|text| {
+                    interaction::readable(text)
+                        && (offered.is_null() || list(offered).any(|d| d == "acceptForSession"))
+                });
                 detail.push_str(&info(
                     params,
                     &[
@@ -232,7 +236,7 @@ impl Stream {
             events,
             (target, &v["id"]),
             detail.trim().to_owned(),
-            (action, covers.map(str::to_owned)),
+            (action, covers),
             questions,
             wire,
         )?;
@@ -249,7 +253,10 @@ mod tests {
         let task = crate::provider::tests::sample_turn(Provider::Codex);
         let paths = |path: &str| {
             HashMap::from([
-                ("edit".to_owned(), vec![path.to_owned()]),
+                (
+                    "edit".to_owned(),
+                    vec![path.to_owned(), "add tax.rs → vat.rs".to_owned()],
+                ),
                 ("empty".to_owned(), vec![]),
             ])
         };
@@ -258,7 +265,9 @@ mod tests {
             turn: Some("t".into()),
             ..Default::default()
         };
-        stream.changes.insert("a".into(), paths("update cart.rs"));
+        stream
+            .changes
+            .insert("a".into(), paths("update C:\\shop\\cart.rs"));
         let covers = |stream: &Stream, method: &str, more: Value| -> Result<Option<String>> {
             let seen = std::cell::RefCell::new(None);
             let record = |s| {
@@ -283,7 +292,7 @@ mod tests {
         for offered in [json!({}), listed] {
             assert_eq!(
                 covers(&stream, "commandExecution", offered)?.as_deref(),
-                Some("this exact command")
+                Some("the exact command cargo test")
             );
         }
         for special in [
@@ -299,7 +308,7 @@ mod tests {
         }
         assert_eq!(
             covers(&stream, "fileChange", json!({}))?.as_deref(),
-            Some("later changes to these files")
+            Some("later changes to C:\\shop\\cart.rs, tax.rs → vat.rs")
         );
         for special in [
             json!({"grantRoot":"/"}),
