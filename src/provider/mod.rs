@@ -319,6 +319,15 @@ pub(crate) fn brief(text: &str) -> String {
     crate::model::short(&line, 72)
 }
 
+const SIGNED_OUT: &str = "MCP sign-in needed";
+const NOT_STARTED: &str = "MCP did not start";
+
+// What a server or hook said about a failure, if it can be shown.
+fn reason(text: &str) -> Option<String> {
+    let text = process::failure_detail(text);
+    (!text.is_empty() && text != process::HIDDEN).then(|| crate::model::short(&text, 200))
+}
+
 #[derive(Debug)]
 pub enum Signal {
     // Offer only after successful final output. The UI releases the job before
@@ -352,6 +361,12 @@ pub enum Signal {
     FollowUp(crate::model::FollowUp),
     Activity(String),
     Notice(String),
+    // MCP servers this turn has to do without, and what to do about it.
+    Servers {
+        state: &'static str,
+        names: Vec<String>,
+        advice: String,
+    },
     Detached(Option<String>),
     Foreground,
     Rejected(String),

@@ -307,6 +307,59 @@ pub(super) struct Stream {
     listening: bool,
     failure: Option<String>,
 }
+// A hook's own words, without the colours it writes for a terminal.
+fn hook_text(run: &Value, kind: &str) -> String {
+    let mut text = String::new();
+    for entry in list(&run["entries"]).filter(|e| e["kind"] == kind) {
+        let mut chars = entry["text"].as_str().unwrap_or("").chars();
+        while text.len() < 1024
+            && let Some(c) = chars.next()
+        {
+            if c == '\u{1b}' {
+                match chars.next() {
+                    Some('[') => {
+                        chars.find(|ch| ('@'..='~').contains(ch));
+                    }
+                    Some(']') => {
+                        chars.find(|ch| matches!(ch, '\u{7}' | '\u{1b}'));
+                    }
+                    _ => {}
+                }
+            } else if c == '\n' || !c.is_control() {
+                text.push(c);
+            }
+        }
+        text.push('\n');
+    }
+    text.trim().into()
+}
+
+fn server_failed(name: &str, p: &Value, events: &Events) {
+    let error = p["error"].as_str().unwrap_or("");
+    // Only an expired sign-in has a reason of its own.
+    let signed_out =
+        p["failureReason"] == "reauthenticationRequired" || error.contains("mcp login");
+    let (state, advice) = if signed_out {
+        let advice = format!(". Run codex mcp login {name} in a terminal.");
+        (SIGNED_OUT, advice)
+    } else {
+        // The cause comes last, after the layers it went through.
+        let first = error.lines().next().unwrap_or("");
+        let cause = ["failed to start", "MCP startup failed", "] error"]
+            .iter()
+            .fold(first, |s, layer| s.rsplit_once(layer).map_or(s, |x| x.1))
+            .trim_matches([':', ' ', '{', '.']);
+        let why = reason(cause).map_or(String::new(), |why| format!(" · {why}"));
+        let advice = format!("{why}. Run codex in a terminal and use /mcp.");
+        (NOT_STARTED, advice)
+    };
+    events.emit(Signal::Servers {
+        state,
+        names: vec![name.into()],
+        advice,
+    });
+}
+
 fn error_detail(error: &Value) -> Option<String> {
     let message = error["message"]
         .as_str()
@@ -424,6 +477,18 @@ impl Stream {
         events: &Events,
         queue: &mut Requests,
     ) -> Result<bool> {
+        if method == "mcpServer/startupStatus/updated" {
+            // Belongs to no turn and can precede the thread itself. Older
+            // versions leave out the thread.
+            let thread = p["threadId"].as_str().unwrap_or(&self.root);
+            if p["status"] == "failed"
+                && (self.root.is_empty() || thread == self.root)
+                && let Some(name) = p["name"].as_str()
+            {
+                server_failed(&brief(name), p, events);
+            }
+            return Ok(false);
+        }
         if self.root.is_empty() {
             return Ok(false);
         }
@@ -582,38 +647,25 @@ impl Stream {
             "hook/completed" if root && turn_id == active => {
                 let run = &p["run"];
                 if let Some(key) = run["id"].as_str().filter(|k| !k.is_empty()) {
-                    let mut warning = String::new();
-                    for entry in list(&run["entries"]).filter(|e| e["kind"] == "warning") {
-                        if warning.len() >= 1024 {
-                            break;
-                        }
-                        let mut chars = entry["text"].as_str().unwrap_or("").chars();
-                        while let Some(c) = chars.next() {
-                            if c == '\u{1b}' {
-                                match chars.next() {
-                                    Some('[') => {
-                                        chars.find(|ch| ('@'..='~').contains(ch));
-                                    }
-                                    Some(']') => {
-                                        chars.find(|ch| matches!(ch, '\u{7}' | '\u{1b}'));
-                                    }
-                                    _ => {}
-                                }
-                            } else if !c.is_control() {
-                                warning.push(c);
-                            }
-                            if warning.len() >= 1024 {
-                                break;
-                            }
-                        }
-                        warning.push(' ');
+                    let warning = hook_text(run, "warning").replace('\n', " ");
+                    let mut said = vec![];
+                    if !warning.is_empty() {
+                        said.push(format!("Codex hook warning · {warning}"));
                     }
-                    // The id names the hook, which can fire again in a turn.
-                    if !warning.trim().is_empty() && self.hooks.insert(format!("{key} {warning}")) {
-                        events.emit(Signal::Notice(format!(
-                            "Codex hook warning · {}",
-                            warning.trim()
-                        )));
+                    if run["status"] == "stopped" {
+                        said.push(match reason(&hook_text(run, "stop")) {
+                            Some(why) => format!("Codex hook stopped the turn · {why}"),
+                            None => {
+                                "Codex hook stopped the turn. It gave no reason that can be shown."
+                                    .into()
+                            }
+                        });
+                    }
+                    for text in said {
+                        // The id names the hook, which can fire again in a turn.
+                        if self.hooks.insert(format!("{key} {text}")) {
+                            events.emit(Signal::Notice(text));
+                        }
                     }
                 }
             }

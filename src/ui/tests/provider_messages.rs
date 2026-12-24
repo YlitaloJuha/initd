@@ -291,5 +291,31 @@ pub(super) fn shots(app: &mut App, root: &std::path::Path, draw: Draw) -> Result
     );
     line.failed = true;
     s.history.push(line);
-    draw(app, "notices-compacted", [1100, 720])
+    draw(app, "notices-compacted", [1100, 720])?;
+
+    let s = app.desk.session_mut();
+    s.paused = false;
+    s.history.truncate(3);
+    let long = "Save a current task checkpoint before compaction. Write what is done, what is left and which files are open to notes/checkpoint.md, then ask for the next step so that nothing is lost when the context is s…";
+    for line in [
+        "MCP sign-in needed · claude.ai Google Drive, claude.ai Gmail. Run claude in a terminal and use /mcp.".into(),
+        "MCP did not start · codex_apps · unexpected server response: HTTP 401. Run codex in a terminal and use /mcp.".into(),
+        "MCP sign-in needed · linear. Run codex mcp login linear in a terminal.".into(),
+        format!("Codex hook stopped the turn · {long}"),
+    ] {
+        s.note(line, false);
+    }
+    s.history.push(Entry::output(
+        "Claude",
+        "Shipping is now free on orders of **€50 or more**.",
+    ));
+    for (name, scheme, size) in [
+        ("notices-servers-dark", Dark, [1100, 720]),
+        ("notices-servers-light", Light, [1100, 720]),
+        ("notices-servers-small", Light, [500, 700]),
+    ] {
+        app.desk.appearance.scheme = scheme;
+        draw(app, name, size)?;
+    }
+    Ok(())
 }

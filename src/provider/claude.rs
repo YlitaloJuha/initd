@@ -541,6 +541,15 @@ impl Stream {
                             "Claude Auto is unavailable for this turn. Claude will ask before proceeding.".into()
                         ));
                     }
+                    for (status, state) in [("needs-auth", SIGNED_OUT), ("failed", NOT_STARTED)] {
+                        let servers = list(&v["mcp_servers"]).filter(|s| s["status"] == status);
+                        let names = servers.filter_map(|s| s["name"].as_str()).map(brief);
+                        events.emit(Signal::Servers {
+                            state,
+                            names: names.collect(),
+                            advice: ". Run claude in a terminal and use /mcp.".into(),
+                        });
+                    }
                     self.version = v["claude_code_version"].as_str().unwrap_or_default().into();
                     if let Some(model) = v["model"].as_str() {
                         self.model = model.into();

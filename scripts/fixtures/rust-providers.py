@@ -37,6 +37,10 @@ def hold():
 CHAT_TOOLS = ["chat_history", "chat_search", "chat_wait"]
 
 
+def reported_servers():
+    return json.loads(Path("servers").read_text()) if Path("servers").exists() else []
+
+
 def echo(prompt):
     if prompt == "stop":
         time.sleep(45)
@@ -319,7 +323,8 @@ def claude():
         while not Path("join").exists():
             assert time.monotonic() < deadline
             time.sleep(0.01)
-    send(type="system", subtype="init", session_id=thread_id, claude_code_version="2.1.332")
+    send(type="system", subtype="init", session_id=thread_id, claude_code_version="2.1.332",
+         mcp_servers=reported_servers())
     if content.startswith("bg-"):
         return claude_background(content, req, thread_id)
     if content.startswith("steer-"):
@@ -768,6 +773,10 @@ def codex():
         assert chat["tool_timeout_sec"] == 610
     expected_thread = "codex-freehand" if freehand else "codex-thread"
     thread_id = args.get("threadId", expected_thread)
+    # Servers start on their own time, before the thread is known or after.
+    for server in reported_servers():
+        if "threadId" not in server:
+            send(method="mcpServer/startupStatus/updated", params=server)
     send(id=3, result=dict(thread=dict(id=thread_id), model="fixture-codex",cwd=str(Path.cwd()), approvalPolicy=args["approvalPolicy"],
          sandbox=dict(type="workspaceWrite", networkAccess=False,
                       writableRoots=args.get("config",{}).get("sandbox_workspace_write",{}).get("writable_roots",[]),
@@ -813,6 +822,17 @@ def codex():
     else:
         send(id=4, result={"turn": {"id": "turn"}})
     info = dict(threadId=thread_id, turnId="turn")
+    for server in reported_servers():
+        if "threadId" in server:
+            send(method="mcpServer/startupStatus/updated", params=server)
+    if content.startswith("hook-"):
+        why = "Authorization: Bearer private" if content == "hook-private" else (
+            "\x1b[1mSave a checkpoint first.\x1b[0m\n    at check (hook.js:3)")
+        send(method="hook/completed", params=dict(**info, run=dict(
+            id="pre-compact:0", eventName="preCompact", status="stopped",
+            entries=[dict(kind="warning", text="Two files\nchanged"), dict(kind="stop", text=why)])))
+        send(method="turn/completed", params=dict(**info, turn=dict(status="interrupted", id="turn")))
+        return
     if Path("compaction").exists():
         kind = Path("compaction").read_text()
         if kind != "old":

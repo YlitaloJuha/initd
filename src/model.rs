@@ -12,7 +12,7 @@ pub fn schedule_day(date: jiff::civil::Date) -> i32 {
 }
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -748,6 +748,9 @@ pub struct Session {
     pub(crate) unread: Option<bool>,
     #[serde(skip)]
     pub(crate) told: usize,
+    // MCP servers this chat already mentioned, by provider and state.
+    #[serde(skip)]
+    pub(crate) servers: HashSet<(Provider, &'static str, String)>,
     pub order: Order,
     pub threads: [Thread; 2],
     // Provider sessions may retain the original system instructions on resume.
@@ -810,6 +813,7 @@ impl Session {
             suggestion: None,
             unread: None,
             told: 0,
+            servers: HashSet::new(),
             order: Order::new(route),
             threads: Default::default(),
             freehand_threads: Default::default(),

@@ -33,6 +33,13 @@ The most consequential problems involved associating a result or approval with t
 - Claude reports `system/status` with `status: "compacting"`, then `compact_result`, and a `compact_boundary` with `pre_tokens` and `post_tokens` in `compact_metadata`. T3’s recordings `claude_compact_after_peer_turn` and `claude_compact_after_resume_wake` confirm these fields for a success. `compact_result: "failed"` with `compact_error` comes from T3’s code alone. The `result` of a failed `/compact` still says `success`, so initd fails the turn itself. A failed automatic compaction adds a line and the turn continues.
 - **Compact first** assumes that Claude’s prompt cache lasts an hour. The CLI does not report when it expires.
 
+### MCP servers and hooks
+
+- Claude lists `mcp_servers` with a `name` and `status` in every `system/init`. T3’s recording `thread_fork_native_fork_local_rollback` confirms `connected` and `needs-auth`. `failed` comes from T3’s code.
+- Codex sends `mcpServer/startupStatus/updated` with `name`, `status` and `error`. T3’s recordings confirm `starting`, `ready`, `failed` and `cancelled`. Older ones have no `threadId` or `failureReason`. The recorded failures leave `failureReason` empty. Its value `reauthenticationRequired` comes from the generated schema, and the advice to run `codex mcp login` in the error text from T3’s code. The event has no turn, so initd reads it before a turn starts and ignores other threads.
+- A Codex `hook/completed` with `run.status: "stopped"` carries its reason in an entry of kind `stop`. This comes from the schema and T3’s tests. No recording contains a hook.
+- initd leaves out the servers it adds itself. It shows the cause of a failure without the transport details, and only if it contains nothing private.
+
 ### FreeHand compatibility
 
 - [Claude](../src/provider/claude.rs) uses `--system-prompt` and `--system-prompt-snapshot off` on new and resumed FreeHand turns. These turns use `--tools Bash` with strict MCP configuration. An unsupported CLI can reject these arguments.

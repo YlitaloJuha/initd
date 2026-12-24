@@ -603,6 +603,20 @@ impl Job {
                             live.questions.clear();
                         }
                         Signal::Notice(text) => s.note(text, false),
+                        Signal::Servers {
+                            state,
+                            mut names,
+                            advice,
+                        } => {
+                            // initd adds servers of its own to a turn.
+                            names.retain(|name| {
+                                !name.starts_with("initd_")
+                                    && s.servers.insert((p, state, name.clone()))
+                            });
+                            if !names.is_empty() {
+                                s.note(format!("{state} · {}{advice}", names.join(", ")), false);
+                            }
+                        }
                         Signal::Delta(text) => {
                             live.activity = "Responding".into();
                             live.answer.push_str(&text);

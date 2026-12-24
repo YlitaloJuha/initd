@@ -506,6 +506,106 @@ fn compaction_is_one_line_and_a_failed_request_holds_the_queue() -> Result<()> {
     Ok(())
 }
 
+fn remarks(s: &Session) -> Vec<&str> {
+    let own = s
+        .history
+        .iter()
+        .filter(|e| e.author == "initd" && !e.failed);
+    own.map(|e| e.body.as_str()).collect()
+}
+
+#[test]
+fn a_missing_mcp_server_is_mentioned_once_in_each_chat() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let long = "MCP client for `codex_apps` failed to start: MCP startup failed: handshaking with MCP server failed: Send message error Transport [rmcp::transport::worker::WorkerTransport<HttpClientWorker>] error: unexpected server response: HTTP 401: {\n  \"error\": {}\n}";
+    let private = "MCP client for `private` failed to start: Authorization: Bearer private";
+    let claude = serde_json::json!([
+        {"name":"claude.ai Google Drive","status":"needs-auth"},
+        {"name":"github","status":"failed"},
+        {"name":"claude.ai Gmail","status":"needs-auth"},
+        {"name":"docs","status":"connected"},
+        {"name":"slow","status":"pending"},
+        {"name":"initd_browser","status":"failed"},
+    ]);
+    let codex = serde_json::json!([
+        {"name":"codex_apps","status":"starting","error":null},
+        {"name":"codex_apps","status":"failed","error":long},
+        {"name":"old","status":"cancelled","error":null},
+        {"name":"initd_code","status":"failed","error":"x"},
+        {"threadId":"codex-thread","name":"private","status":"failed","error":private},
+        {"threadId":"child","name":"elsewhere","status":"failed","error":"x"},
+        {"threadId":"codex-thread","name":"linear","status":"failed",
+            "error":"The linear MCP server is not logged in. Run `codex mcp login linear`."},
+        {"threadId":"codex-thread","name":"notion","status":"failed","error":"Expired",
+            "failureReason":"reauthenticationRequired"},
+    ]);
+    let use_mcp = "Run claude in a terminal and use /mcp.";
+    let drives = "claude.ai Google Drive, claude.ai Gmail";
+    for (p, mut servers, expected) in [
+        (
+            Provider::Claude,
+            claude,
+            vec![
+                format!("MCP sign-in needed · {drives}. {use_mcp}"),
+                format!("MCP did not start · github. {use_mcp}"),
+            ],
+        ),
+        (
+            Provider::Codex,
+            codex,
+            vec![
+                "MCP did not start · codex_apps · unexpected server response: HTTP 401. Run codex in a terminal and use /mcp.".into(),
+                "MCP did not start · private. Run codex in a terminal and use /mcp.".into(),
+                "MCP sign-in needed · linear. Run codex mcp login linear in a terminal.".into(),
+                "MCP sign-in needed · notion. Run codex mcp login notion in a terminal.".into(),
+            ],
+        ),
+    ] {
+        let route = Route::Single(p);
+        for _chat in 0..2 {
+            let mut s = Session::new(vec![f.root.clone()], route);
+            for _turn in 0..2 {
+                fs::write(f.root.join("servers"), servers.to_string())?;
+                let mut job = f.launch(&mut s, route, "hello", &ctx)?;
+                assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+                assert_eq!(s.history.last().unwrap().body, "hello");
+                assert_eq!(remarks(&s), expected);
+            }
+            // The same server with another problem is news.
+            let before = servers.clone();
+            servers[1] = serde_json::json!({"name":servers[1]["name"],"error":"mcp login",
+                "status": if p == Provider::Claude { "needs-auth" } else { "failed" }});
+            fs::write(f.root.join("servers"), servers.to_string())?;
+            let mut job = f.launch(&mut s, route, "hello", &ctx)?;
+            assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+            assert_eq!(remarks(&s).len(), expected.len() + 1);
+            servers = before;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hook_that_stops_the_turn_says_why() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let route = Route::Single(Provider::Codex);
+    for (prompt, said) in [
+        ("hook-stop", " · Save a checkpoint first."),
+        ("hook-private", ". It gave no reason that can be shown."),
+    ] {
+        let mut s = Session::new(vec![f.root.clone()], route);
+        let mut job = f.launch(&mut s, route, prompt, &ctx)?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(s.paused && s.history.last().unwrap().failed);
+        let stopped = format!("Codex hook stopped the turn{said}");
+        let warning = "Codex hook warning · Two files changed";
+        assert_eq!(remarks(&s), [warning, stopped.as_str()]);
+    }
+    Ok(())
+}
+
 #[test]
 fn mismatched_claude_resume_keeps_the_original_session_and_pauses() -> Result<()> {
     let f = Fixture::new()?;
