@@ -264,6 +264,37 @@ mod cli {
 }
 
 #[test]
+fn a_tap_or_a_long_press_leaves_the_caret_in_the_reason() -> Result<()> {
+    let hint = "Tell Claude what to change";
+    for held in [None, Some(1.5)] {
+        let (_dir, mut app, ctx) = app()?;
+        let mut ask = provider::interaction::Request::questionnaire(vec![]);
+        ask.reason = Some(String::new());
+        running(&mut app, &ctx, Provider::Claude, vec![Signal::Ask(ask)], 0);
+        let at = label_pos(&settled(&mut app, &ctx, SIZE, 0.), hint);
+        let mut events = vec![egui::Event::PointerMoved(at), primary(at, true)];
+        if let Some(secs) = held {
+            frame(&mut app, &ctx, SIZE, 1., std::mem::take(&mut events));
+            render(&mut app, &ctx, SIZE, secs);
+        }
+        events.push(primary(at, false));
+        frame(&mut app, &ctx, SIZE, 2., events);
+        render(&mut app, &ctx, SIZE, 2.1);
+        // A space would press a button that has the focus.
+        let space = [
+            vec![key_with(Key::Space, true, egui::Modifiers::NONE)],
+            typed("a b"),
+        ];
+        frame(&mut app, &ctx, SIZE, 2.2, space.concat());
+        render(&mut app, &ctx, SIZE, 2.3);
+        let requests = &app.jobs[&0].sides[0].requests;
+        let reason = requests.front().map(|r| r.reason.as_deref());
+        assert_eq!(reason, Some(Some("a b")), "{held:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn what_holds_a_turn_up_is_named_before_its_list() -> Result<()> {
     use model::Stage::{Current, Done, Left};
     let list = |stages: [model::Stage; 2]| {

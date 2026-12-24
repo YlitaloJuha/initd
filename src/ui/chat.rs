@@ -264,17 +264,18 @@ fn provider_request(
         (no, yes, run)
     });
     let (no, yes, run) = buttons.inner;
-    let mut typing = false;
+    let (mut typing, mut pointed) = (false, false);
     if let Some(reason) = &mut request.reason {
         let hint = format!("Tell {} what to change", provider.name());
         let (area, field) = answer_field(ui, reason, &hint, 1);
         art::field_name(&field, &hint);
         keyboard.visit(ui, &field, area);
         typing = ui.memory(|m| m.has_focus(field.id));
+        pointed = field.clicked() || field.is_pointer_button_down_on();
     }
     // Shift+Tab from the message box reaches the buttons that allow first, and
     // a key still down when the window comes back would press one.
-    let arrived = !keyboard.was_here || !typing && !ui.input(|i| i.focused);
+    let arrived = !keyboard.was_here && !pointed || !typing && !ui.input(|i| i.focused);
     if !question && keyboard.here && arrived && !no.has_focus() {
         no.request_focus();
         return None;
