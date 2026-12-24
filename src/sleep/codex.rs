@@ -188,12 +188,20 @@ mod tests {
     use crate::process::command;
     use std::path::Path;
 
-    fn fixture(version: &str, isolated: bool, model: &str) -> Result<String> {
+    fn confirmed() -> Value {
+        json!({
+            "isolatedDynamicTools":true, "model":"fixture", "modelProvider":"openai",
+            "approvalPolicy":"never", "sandbox":{"type":"readOnly","networkAccess":false},
+            "thread":{"id":"root","ephemeral":true,"environments":[]}
+        })
+    }
+
+    // `event` arrives after the final answer and before the turn completes.
+    fn fixture(version: &str, thread: Value, event: &str) -> Result<String> {
         let dir = tempfile::tempdir()?;
         let mut cmd = command(Path::new("/bin/sh"));
         cmd.current_dir(dir.path()).env_clear()
-            .env("VERSION", version).env("MODEL", model)
-            .env("ISOLATION", if isolated { r#""isolatedDynamicTools":true,"# } else { "" })
+            .env("VERSION", version).env("THREAD", thread.to_string()).env("EVENT", event)
             .args(["-ec", r#"
                 test "$1" = app-server
                 read_frame() {
@@ -202,13 +210,14 @@ mod tests {
                     case "$line" in *sample-text*) test "$1" = turn/start ;; esac
                 }
                 read_frame initialize
+                case "$line" in *'"experimentalApi":true'*) ;; *) exit 1 ;; esac
                 printf '{"id":1,"result":{"userAgent":"initd/%s (macOS)"}}\n' "$VERSION"
                 read_frame initialized
                 read_frame thread/start
-                for key in '"isolatedDynamicTools":true' '"dynamicTools":[]' '"ephemeral":true' '"environments":[]' '"model":"fixture"'; do
+                for key in '"isolatedDynamicTools":true' '"dynamicTools":[]' '"ephemeral":true' '"environments":[]' '"model":"fixture"' '"allowProviderModelFallback":false'; do
                     case "$line" in *"$key"*) ;; *) exit 1 ;; esac
                 done
-                printf '{"id":2,"result":{%s"model":"%s","modelProvider":"openai","approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false},"thread":{"id":"root","ephemeral":true,"environments":[]}}}\n' "$ISOLATION" "$MODEL"
+                printf '{"id":2,"result":%s}\n' "$THREAD"
                 read_frame turn/start
                 case "$line" in *sample-text*) ;; *) exit 1 ;; esac
                 echo '{"id":3,"result":{"turn":{"id":"t"}}}'
@@ -216,6 +225,7 @@ mod tests {
                 echo '{"method":"item/completed","params":{"threadId":"other","turnId":"t","item":{"type":"agentMessage","text":"wrong thread"}}}'
                 echo '{"method":"item/completed","params":{"threadId":"root","turnId":"old","item":{"type":"agentMessage","text":"wrong turn"}}}'
                 echo '{"method":"item/completed","params":{"threadId":"root","turnId":"t","item":{"type":"agentMessage","phase":"commentary","text":"wrong phase"}}}'
+                printf '%s\n' "$EVENT"
                 echo '{"method":"turn/completed","params":{"threadId":"root","turn":{"id":"t","status":"completed"}}}'
             "#, "fixture"]);
         call(
@@ -223,26 +233,58 @@ mod tests {
             "fixture",
             "sample-text",
             &AtomicBool::new(false),
-            Duration::from_secs(3),
+            Duration::from_secs(10),
         )
     }
 
     #[test]
     fn only_a_confirmed_isolated_thread_receives_the_prompt() {
-        assert_eq!(fixture("0.179.0-alpha.5.1", true, "fixture").unwrap(), "ok");
-        for (version, isolation) in [("0.177.4", true), ("0.179.0", false)] {
-            assert_eq!(
-                fixture(version, isolation, "fixture")
-                    .unwrap_err()
-                    .to_string(),
-                ISOLATION
-            );
+        assert_eq!(fixture("0.179.0-alpha.5.1", confirmed(), "").unwrap(), "ok");
+        let old = fixture("0.177.4", confirmed(), "").unwrap_err();
+        assert_eq!(old.to_string(), ISOLATION);
+        for (field, value, reason) in [
+            ("/isolatedDynamicTools", Value::Null, ISOLATION),
+            ("/thread/ephemeral", json!(false), ISOLATION),
+            ("/thread/environments", json!(["local"]), ISOLATION),
+            ("/sandbox/type", json!("workspaceWrite"), ISOLATION),
+            ("/sandbox/networkAccess", json!(true), ISOLATION),
+            ("/approvalPolicy", json!("on-request"), ISOLATION),
+            ("/model", json!("fallback"), "requested model"),
+            ("/modelProvider", json!("other"), "model and provider"),
+        ] {
+            let mut thread = confirmed();
+            *thread.pointer_mut(field).unwrap() = value;
+            let error = fixture("0.179.0", thread, "").unwrap_err();
+            assert!(error.to_string().contains(reason), "{field}: {error}");
         }
-        assert!(
-            fixture("0.179.0", true, "fallback")
-                .unwrap_err()
-                .to_string()
-                .contains("model")
-        );
+    }
+
+    #[test]
+    fn a_tool_call_request_reroute_or_error_discards_the_answer() {
+        for (event, reason) in [
+            (
+                r#"{"method":"item/completed","params":{"threadId":"root","turnId":"t","item":{"type":"commandExecution"}}}"#,
+                "Unexpected item",
+            ),
+            (
+                r#"{"id":1,"method":"item/commandExecution/requestApproval","params":{"threadId":"root"}}"#,
+                "server request",
+            ),
+            (
+                r#"{"method":"model/rerouted","params":{"threadId":"root","toModel":"other"}}"#,
+                "changed the requested model",
+            ),
+            (
+                r#"{"method":"error","params":{"threadId":"root","error":{"message":"private"}}}"#,
+                FAILURE,
+            ),
+            (
+                r#"{"method":"turn/completed","params":{"threadId":"root","turn":{"id":"t","status":"failed"}}}"#,
+                FAILURE,
+            ),
+        ] {
+            let error = fixture("0.179.0", confirmed(), event).unwrap_err();
+            assert!(error.to_string().contains(reason), "{event}: {error}");
+        }
     }
 }
