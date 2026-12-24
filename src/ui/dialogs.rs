@@ -627,12 +627,8 @@ impl App {
                         let ex = self.explorer.get_mut(&i).unwrap();
                         ex.active = Some(n);
                         ex.close_dirty = None;
-                        self.hide_editor = false;
+                        self.show_editor();
                         self.focus_prompt = false;
-                        #[cfg(any(windows, target_os = "macos"))]
-                        if !self.hide_chat && !self.dock.fits(655.) {
-                            self.dock.toggle();
-                        }
                         ctx.request_repaint();
                         return;
                     }

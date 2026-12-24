@@ -506,6 +506,13 @@ impl App {
         self.desk.news.checked = jiff::Timestamp::now().as_second();
         self.changed(ctx);
     }
+    fn show_editor(&mut self) {
+        self.hide_editor = false;
+        #[cfg(any(windows, target_os = "macos"))]
+        if !self.hide_chat && !self.dock.fits(655.) {
+            self.dock.toggle();
+        }
+    }
     fn refresh(&mut self, ctx: &Context, i: usize) {
         // A background provider can finish while a different session is open
         // on the same folders. Only the visible tree needs to be rescanned.
@@ -902,11 +909,7 @@ impl App {
                             {
                                 explorer.repo = n;
                             }
-                            self.hide_editor = false;
-                            #[cfg(any(windows, target_os = "macos"))]
-                            if !self.hide_chat && !self.dock.fits(655.) {
-                                self.dock.toggle();
-                            }
+                            self.show_editor();
                         }
                     }
                     Err(e) => self.notice = e,
