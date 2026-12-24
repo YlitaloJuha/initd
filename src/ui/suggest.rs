@@ -242,19 +242,24 @@ impl Suggestions {
                     }
                 }
             }
+            let first = self.rows.len();
             for path in &ws.files {
                 let Some(value) = reference(path, roots) else {
                     continue;
                 };
-                if value.to_lowercase().contains(filter) {
-                    self.rows.push(Item {
-                        value,
-                        hint: "File".into(),
-                        file: Some(path.clone()),
-                    });
-                    if self.rows.len() >= 60 {
-                        break;
-                    }
+                let name = value.to_lowercase();
+                // A path typed in full leads, so Enter keeps it.
+                let exact = name == q;
+                if exact || self.rows.len() < 60 && name.contains(filter) {
+                    let at = if exact { first } else { self.rows.len() };
+                    self.rows.insert(
+                        at,
+                        Item {
+                            value,
+                            hint: "File".into(),
+                            file: Some(path.clone()),
+                        },
+                    );
                 }
             }
         } else {
