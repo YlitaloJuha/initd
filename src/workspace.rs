@@ -755,10 +755,16 @@ else:
             "\u{feff}one\r\ntwo\r\nthree\r\nfour\r\n"
         );
         fs::write(&f, "one\ntwo\r\n")?;
-        let mut mixed = Document::open(f.clone(), &[root])?;
+        let mut mixed = Document::open(f.clone(), std::slice::from_ref(&root))?;
         mixed.edit(|s| s.push_str("three"));
         mixed.save()?;
         assert_eq!(fs::read_to_string(&f)?, "one\ntwo\r\nthree");
+        // A Windows text-mode write turns CRLF into CR CR LF.
+        fs::write(&f, "one\r\r\ntwo\r\r\n")?;
+        let mut doubled = Document::open(f.clone(), std::slice::from_ref(&root))?;
+        doubled.edit(|s| s.push_str("three"));
+        doubled.save()?;
+        assert_eq!(fs::read_to_string(&f)?, "one\r\r\ntwo\r\r\nthree");
         Ok(())
     }
     #[test]
