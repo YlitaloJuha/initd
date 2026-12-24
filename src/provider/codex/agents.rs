@@ -134,6 +134,7 @@ impl Stream {
                 events.emit(Signal::Target(Target {
                     id: thread.into(),
                     run: tid.into(),
+                    command: false,
                 }));
             }
         }

@@ -461,6 +461,15 @@ impl Job {
     pub fn waiting_on_user(&self) -> bool {
         self.sides.iter().any(|side| !side.requests.is_empty())
     }
+    /// Whether an agent is getting on with it. It is not while it waits for a person, or once
+    /// only shell commands are left in the background.
+    pub fn working(&self) -> bool {
+        let live = &self.sides[self.route.provider() as usize];
+        let quiet = live.steps.is_empty() && live.answer.is_empty() && live.summary.is_empty();
+        let commands = !live.targets.is_empty() && live.targets.values().all(|t| t.command);
+        let left = self.background() && commands && quiet;
+        !(left || self.waiting_on_user() || self.waiting_on_peer())
+    }
     pub fn drain(&mut self, s: &mut Session, ctx: &egui::Context) -> bool {
         if let Some(inbox) = &mut self.inbox {
             inbox.serve(s);

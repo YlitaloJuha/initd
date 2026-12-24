@@ -5,6 +5,8 @@ mod accessibility;
 #[cfg(unix)]
 mod alerts;
 #[cfg(unix)]
+mod awake;
+#[cfg(unix)]
 mod background;
 mod chat_stacks;
 mod chat_transcript;
@@ -2273,6 +2275,10 @@ fn previews() -> Result<()> {
             if name == "freehand-tooltip" {
                 marker = (pass == 2).then(|| label_pos(&out, "FreeHand on"));
             }
+            #[cfg(any(windows, target_os = "macos"))]
+            if name.starts_with("tabs-setting") && pass == 2 {
+                marker = Some(label_pos(&out, "Keep the computer awake while agents work"));
+            }
             if name.starts_with("chapters") && marker.is_none() {
                 marker = chat_transcript::chapter_marks(&out).get(3).copied();
             }
@@ -2297,7 +2303,10 @@ fn previews() -> Result<()> {
             if pass < 3
                 || ((activity || name == "automation-picker" || name.starts_with("find"))
                     && pass < 8)
-                || ((name == "freehand-tooltip" || name.starts_with("tabs-hover")) && pass < 12)
+                || ((name == "freehand-tooltip"
+                    || name.starts_with("tabs-hover")
+                    || name.starts_with("tabs-setting"))
+                    && pass < 12)
             {
                 continue;
             }

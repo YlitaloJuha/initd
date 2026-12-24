@@ -886,6 +886,16 @@ impl App {
             },
         )
         .on_hover_text("Only while you work in another app.");
+        if cfg!(any(windows, target_os = "macos")) {
+            preferences::setting_switch(
+                ui,
+                &mut prefs.keep_awake,
+                "Keep the computer awake while agents work",
+            )
+            .on_hover_text(
+                "The screen can still turn off. Closing the lid still puts the computer to sleep.",
+            );
+        }
         if changed || before != *prefs {
             self.changed(ctx);
         }

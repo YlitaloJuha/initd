@@ -8,6 +8,8 @@ pub(crate) struct Target {
     pub id: String,
     // Task IDs can be reused. A stale Stop must not cancel a later run.
     pub run: String,
+    // A shell command rather than an agent. It may be a server that never ends.
+    pub command: bool,
 }
 
 #[derive(Default, Debug)]
@@ -239,6 +241,7 @@ mod tests {
         let target = Target {
             id: "agent".into(),
             run: "1".into(),
+            command: false,
         };
         let (send, commands) = mpsc::channel();
         let mut runtime = Runtime::new(commands);

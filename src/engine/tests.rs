@@ -1067,6 +1067,7 @@ fn a_waiting_participant_gets_the_finished_reply_and_does_not_see_it_twice() -> 
             let wait = serde_json::json!({"name":"chat_wait"});
             grant.0.send((wait, tx, Arc::downgrade(&open)))?;
             assert!(!guest.drain(&mut s, &ctx) && guest.waiting_on_peer());
+            assert!(first.working() && !guest.working());
             assert!(reply.try_recv().is_err());
 
             first.tx.send(Event::Finished(p, error))?;
@@ -1293,6 +1294,46 @@ fn background_reports_are_never_lost_or_repeated() {
     job.stop();
     assert!(job.end(p, &mut s, &ctx) && s.paused);
     assert_eq!(s.history.last().unwrap().body, "Stopped.");
+}
+
+#[test]
+fn a_command_left_running_is_no_work_but_what_the_provider_adds_is() {
+    let ctx = egui::Context::default();
+    let target = |id: &str, command| {
+        Signal::Target(Target {
+            id: id.into(),
+            run: "1".into(),
+            command,
+        })
+    };
+    for p in BOTH {
+        let mut s = Session::new(vec![], Route::Single(p));
+        let mut job = replay(p, vec![target("server", true)], &mut s, &ctx);
+        assert!(job.working());
+        let mut works_after = |signal| {
+            job.tx.send(Event::Stream(p, signal)).unwrap();
+            job.drain(&mut s, &ctx);
+            job.working()
+        };
+        assert!(!works_after(Signal::Detached(None)));
+        assert!(works_after(target("agent", false)));
+        assert!(!works_after(Signal::Agent {
+            id: "agent".into(),
+            description: String::new(),
+            status: "completed".into(),
+        }));
+        for reply in [
+            Signal::Delta("The agent is done.".into()),
+            Signal::SummaryDelta("Reading its report.".into()),
+            Signal::ToolDelta {
+                id: "tests".into(),
+                text: "3 passed".into(),
+            },
+        ] {
+            assert!(works_after(reply));
+            assert!(!works_after(Signal::Wake(None)));
+        }
+    }
 }
 
 #[test]

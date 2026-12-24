@@ -9,6 +9,7 @@ mod palette;
 mod trees;
 use art::{Flick, Icon};
 mod automation;
+mod awake;
 mod dialogs;
 #[cfg(any(windows, target_os = "macos"))]
 mod dock;
@@ -303,6 +304,7 @@ pub struct App {
     composer_area: Option<egui::Rect>,
     save_at: Option<Instant>,
     tick: i64,
+    awake: awake::Awake,
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
@@ -370,6 +372,7 @@ impl App {
             composer_area: None,
             save_at: None,
             tick: 0,
+            awake: Default::default(),
             ready_to_close: false,
             show_history: HashMap::new(),
             focus_prompt: false,
@@ -1712,6 +1715,8 @@ impl eframe::App for App {
             }
         }
         self.render(ctx);
+        let awake = self.stay_awake();
+        self.awake.set(awake);
     }
 }
 impl Drop for App {

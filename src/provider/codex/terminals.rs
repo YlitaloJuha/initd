@@ -314,6 +314,7 @@ impl Terminals {
                 let target = Target {
                     id,
                     run: process.clone(),
+                    command: true,
                 };
                 c.process = Some(process.clone());
                 match c.stop {

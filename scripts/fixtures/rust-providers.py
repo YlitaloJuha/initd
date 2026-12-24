@@ -93,8 +93,9 @@ def claude_background(content, req, thread_id):
                                  "outputTokens":2*total, "costUSD":0.01*total}}, **extra)
 
     def start(child, name):
+        kind = "local_bash" if content == "bg-server" else "local_agent"
         send(type="system", subtype="task_started", task_id=child, run_id="run-" + child,
-             tool_use_id="tool-" + child, description=name, task_type="local_agent", is_backgrounded=True)
+             tool_use_id="tool-" + child, description=name, task_type=kind, is_backgrounded=True)
 
     if content == "bg-snapshot":
         send(type="system", subtype="background_tasks_changed",
@@ -116,7 +117,7 @@ def claude_background(content, req, thread_id):
         finish("Started the review.", 1, user_message_uuid=req["uuid"])
     if content == "bg-disconnect":
         return
-    if content == "bg-stay":
+    if content in ("bg-stay", "bg-server"):
         stop = read()
         assert stop["request"]["subtype"] == "interrupt"
         Path("stopped").write_text("Claude")

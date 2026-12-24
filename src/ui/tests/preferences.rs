@@ -245,6 +245,8 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
         } else {
             "Taskbar alert when a chat finishes or needs you"
         },
+        #[cfg(any(windows, target_os = "macos"))]
+        "Keep the computer awake while agents work",
     ] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
     }
@@ -270,15 +272,18 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
     let prefs = app.desk.appearance;
     assert!(prefs.reduce_motion && !prefs.thumbnails && !prefs.agents && !prefs.keep_details);
     assert!(!prefs.alerts);
+    assert_eq!(prefs.keep_awake, !cfg!(any(windows, target_os = "macos")));
     assert_eq!(prefs.width, 1160);
     assert!(app.save_now());
     let desk = saved(app)?;
     assert!(desk.appearance == prefs);
-    // Alerts are on for a profile from before the switch.
+    // Both are on for a profile from before the switches.
     let mut old = serde_json::to_value(prefs)?;
-    old.as_object_mut().unwrap().remove("alerts");
+    for name in ["alerts", "keep_awake"] {
+        old.as_object_mut().unwrap().remove(name).unwrap();
+    }
     let old = serde_json::from_value::<crate::store::Appearance>(old)?;
-    assert!(old.alerts && old.width == 1160);
+    assert!(old.alerts && old.keep_awake && old.width == 1160);
     Ok(())
 }
 

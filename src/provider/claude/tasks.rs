@@ -12,6 +12,7 @@ struct Task {
     explicit: bool,
     detached: bool,
     codex_cli: Option<String>,
+    command: bool,
     done: bool,
     notified: bool,
     report: Report,
@@ -136,17 +137,17 @@ impl Tasks {
         events: &Events,
     ) {
         let result = &value["tool_use_result"];
-        let id = if result["status"] == "async_launched" {
-            result["agentId"].as_str()
+        let (id, kind) = if result["status"] == "async_launched" {
+            (result["agentId"].as_str(), "local_agent")
         } else {
-            result["backgroundTaskId"].as_str()
+            (result["backgroundTaskId"].as_str(), "local_bash")
         };
         if let Some(id) = id.filter(|id| !id.is_empty())
             && !self.by_tool.contains_key(tool)
         {
             self.event(
                 &json!({"subtype":"task_started","task_id":id,"tool_use_id":tool,
-                "is_backgrounded":true}),
+                "task_type":kind,"is_backgrounded":true}),
                 runs,
                 events,
             );
@@ -230,6 +231,9 @@ impl Tasks {
         if let Some(run) = native {
             task.native_run = Some(run.to_owned());
         }
+        if let Some(kind) = v["task_type"].as_str() {
+            task.command = kind == "local_bash";
+        }
         let tool = v["tool_use_id"].as_str();
         let hint = tool.and_then(|call| self.hints.remove(call));
         let hinted = hint.is_some();
@@ -296,6 +300,8 @@ impl Tasks {
             events.emit(Signal::Target(Target {
                 id: id.into(),
                 run: task.key.clone(),
+                // Claude starts the Codex CLI through its shell.
+                command: task.command && task.codex_cli.is_none(),
             }));
         }
         if sub == "task_notification" {
@@ -491,6 +497,31 @@ mod tests {
             assert!(!stream.tasks.live());
             // It said nothing. The place it found is still worth a report.
             assert_eq!(reports.take()[0].locations[0].line, 12);
+        }
+    }
+
+    #[test]
+    fn a_shell_is_a_command_unless_it_runs_codex() {
+        let cancelled = AtomicBool::new(false);
+        let agent = json!({"status":"async_launched","agentId":"a"});
+        let shell = json!({"backgroundTaskId":"a"});
+        for (launch, input, command) in [
+            (&agent, "", false),
+            (&shell, "npm run dev", true),
+            (&shell, "codex exec 'Review the cart'", false),
+        ] {
+            let last = std::cell::RefCell::new(None);
+            let record = |signal| {
+                if let Signal::Target(target) = signal {
+                    last.replace(Some(target));
+                }
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut tasks = Tasks::default();
+            tasks.hint("call", "Bash", &json!({"command":input}));
+            let result = json!({"tool_use_result":launch});
+            tasks.launched(&result, "call", &mut HashSet::new(), &events);
+            assert_eq!(last.take().unwrap().command, command, "{input}");
         }
     }
 
