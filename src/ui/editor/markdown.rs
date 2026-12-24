@@ -778,6 +778,21 @@ mod tests {
     }
 
     #[test]
+    fn copied_code_leaves_out_the_line_break_before_its_fence() -> Result<()> {
+        // With it, a terminal could run a pasted command at once.
+        let (_dir, _, mut app, ctx) = setup("```sh\nmake clean\n```")?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let out = tap(&ctx, &mut app, find(&out, "Copy"), 270.);
+        let copied = out.platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(copied, Some("make clean"));
+        Ok(())
+    }
+
+    #[test]
     fn wide_markdown_keeps_headings_beside_preview_and_write() -> Result<()> {
         let (_dir, path, mut app, ctx) = setup("# Cart totals\n\n## Checkout\n\nBody text")?;
         let draw = |app: &mut App| render(&ctx, app, vec![], 1050.);
