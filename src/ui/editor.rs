@@ -316,12 +316,7 @@ impl Pages {
             let start = self.edges[self.index];
             self.edges.clear();
             self.prepare(text);
-            let index = self
-                .edges
-                .partition_point(|&i| i <= start)
-                .saturating_sub(1)
-                .min(self.edges.len() - 2);
-            self.select(text, index);
+            self.select_byte(text, start);
         }
     }
     fn controls(&mut self, ui: &mut Ui, text: &str) {
