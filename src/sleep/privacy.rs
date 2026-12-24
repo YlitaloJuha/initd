@@ -62,10 +62,13 @@ fn unsafe_text(text: &str) -> bool {
 
 fn identifying(word: &str) -> bool {
     let token = word.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != ':');
+    // A final colon belongs to "fe80::" but not to "10.0.0.5:".
+    let host = token.split(']').next().unwrap_or(token);
     word.contains(['@', '\\', '/'])
         || word.to_ascii_lowercase().contains("www.")
-        || token.parse::<std::net::IpAddr>().is_ok()
-        || token.parse::<std::net::SocketAddr>().is_ok()
+        || [host, host.trim_matches(':')].iter().any(|h| {
+            h.parse::<std::net::IpAddr>().is_ok() || h.parse::<std::net::SocketAddr>().is_ok()
+        })
 }
 
 pub(super) fn excerpt(text: &str, max_chars: usize) -> Option<String> {
