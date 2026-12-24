@@ -16,11 +16,7 @@ pub(super) fn reply_url(token: &str) -> Option<url::Url> {
         return None;
     }
     let url = url::Url::parse(token).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
+    webview::allowed(&url).then_some(url)
 }
 
 #[derive(Default)]
