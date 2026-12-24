@@ -211,15 +211,27 @@ fn every_repository_of_a_new_chat_is_set_up() -> Result<()> {
         worktrees: vec![first.clone(), second.clone()],
         ..Default::default()
     };
-    app.create_worktrees(&ctx, both, String::new());
-    wait_while(&mut app, &ctx, |app| app.trees.busy);
-    let trees = app.desk.session().folders.clone();
+    let isolate = |app: &mut App| {
+        app.create_worktrees(&ctx, both.clone(), String::new());
+        wait_while(app, &ctx, |app| app.trees.busy);
+        app.desk.session().folders.clone()
+    };
+    let trees = isolate(&mut app);
     label_pos(&now(&mut app, &ctx, SIZE), "echo 1 > ran");
     press(&mut app, &ctx, SIZE, "Run");
     for (tree, said) in trees.iter().zip(["1\n", "2\n"]) {
         assert_eq!(wait_for_file(&mut app, &ctx, &tree.join("ran")), said);
     }
     assert!(!first.join("ran").exists() && !second.join("ran").exists());
+
+    // Closing the first question is a no to that one only.
+    let trees = isolate(&mut app);
+    label_pos(&now(&mut app, &ctx, SIZE), "echo 1 > ran");
+    let t = ctx.input(|i| i.time) + 0.1;
+    frame(&mut app, &ctx, SIZE, t, vec![key(Key::Escape)]);
+    assert!(app.dialog == Dialog::None);
+    assert_eq!(wait_for_file(&mut app, &ctx, &trees[1].join("ran")), "2\n");
+    assert!(!trees[0].join("ran").exists());
     Ok(())
 }
 

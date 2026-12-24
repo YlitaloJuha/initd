@@ -210,6 +210,11 @@ impl App {
                 self.dialog = Dialog::None;
                 self.commit = None;
                 self.review = None;
+                #[cfg(any(windows, target_os = "macos"))]
+                if let Dialog::SetUp(folders, _) = dialog {
+                    // A no to this worktree says nothing about the others.
+                    self.set_up(ctx, folders[1..].to_vec());
+                }
             }
             ctx.request_repaint();
         } else if self.dialog == Dialog::None {
