@@ -722,6 +722,26 @@ else:
         Ok(())
     }
     #[test]
+    fn untracking_a_file_counts_as_one_change() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |args: &[&str]| fixture_git(root, args);
+        run(&["init", "-q"])?;
+        fs::create_dir(root.join("config"))?;
+        fs::write(root.join("config/local"), "x")?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+        // Git lists the staged deletion and the untracked file separately.
+        run(&["rm", "-q", "--cached", "config/local"])?;
+        let changes = status(root)?.2;
+        assert_eq!(changes.status(Path::new("config/local")), Some("??"));
+        assert_eq!(
+            (changes.count, changes.dirs[Path::new("config")].count),
+            (1, 1)
+        );
+        Ok(())
+    }
+    #[test]
     fn git_tree_groups_files_by_directory_and_counts_descendants() {
         let mut tree = ChangeTree::default();
         for name in [
