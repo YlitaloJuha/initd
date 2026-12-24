@@ -42,13 +42,6 @@ impl Item {
     }
 }
 
-/// The running job an agent belongs to, so its Stop reaches the right one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Owner {
-    Active,
-    Background(Provider),
-}
-
 pub(super) struct Agent {
     provider: Provider,
     id: Option<String>,
@@ -57,7 +50,6 @@ pub(super) struct Agent {
     recent: bool,
     history: Option<usize>,
     waiting: bool,
-    owner: Option<Owner>,
     age: Option<Duration>,
     stoppable: bool,
 }
@@ -194,17 +186,11 @@ impl App {
             }
         });
         deck.agents.clear();
-        let jobs = self
-            .jobs
-            .get(&idx)
-            .map(|job| (Owner::Active, job))
-            .into_iter()
-            .chain(BOTH.into_iter().filter_map(|p| {
-                self.background_jobs
-                    .get(&(idx, p))
-                    .map(|job| (Owner::Background(p), job))
-            }));
-        for (owner, job) in jobs {
+        let jobs = self.jobs.get(&idx).into_iter().chain(
+            BOTH.into_iter()
+                .filter_map(|p| self.background_jobs.get(&(idx, p))),
+        );
+        for job in jobs {
             let can_stop = !job.stopping();
             let p = job.route.provider();
             let live = &job.sides[p as usize];
@@ -229,7 +215,6 @@ impl App {
                 recent: false,
                 history: None,
                 waiting,
-                owner: Some(owner),
                 age: Some(job.elapsed()),
                 stoppable: can_stop,
             });
@@ -243,7 +228,6 @@ impl App {
                     recent: false,
                     history: None,
                     waiting: false,
-                    owner: Some(owner),
                     age: live.since.get(id).filter(|_| active).map(Instant::elapsed),
                     stoppable: can_stop && active && live.targets.contains_key(id),
                 });
@@ -278,7 +262,6 @@ impl App {
                     recent: true,
                     history: Some(entry),
                     waiting: false,
-                    owner: None,
                     age: None,
                     stoppable: false,
                 });
@@ -303,7 +286,6 @@ impl App {
                     recent: true,
                     history: None,
                     waiting: false,
-                    owner: None,
                     age: None,
                     stoppable: false,
                 });

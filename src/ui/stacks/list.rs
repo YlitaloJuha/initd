@@ -60,8 +60,7 @@ impl App {
             .jobs
             .get(&self.desk.active)
             .and_then(crate::ui::chat::turn_line);
-        let repeats =
-            |a: &Agent| a.id.is_none() && a.owner == Some(Owner::Active) && own == Some(a.provider);
+        let repeats = |a: &Agent| a.id.is_none() && own == Some(a.provider);
         let (finished, running): (Vec<usize>, Vec<usize>) = (0..count)
             .filter(|&n| !repeats(&agents[n]))
             .partition(|&n| agents[n].finished());
@@ -165,14 +164,12 @@ impl App {
     }
 
     fn stop_listed_agent(&mut self, n: usize) {
-        let idx = self.desk.active;
         let agent = &self.stacks.agents[n];
-        let job = match agent.owner {
-            Some(Owner::Active) => self.jobs.get(&idx),
-            Some(Owner::Background(p)) => self.background_jobs.get(&(idx, p)),
-            None => None,
-        };
-        let Some(job) = job else {
+        // A session never has two running jobs for one provider.
+        let Some(job) = self
+            .session_jobs(self.desk.active)
+            .find(|j| j.route.provider() == agent.provider)
+        else {
             return;
         };
         let result = match &agent.id {
