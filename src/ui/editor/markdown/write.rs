@@ -512,6 +512,25 @@ mod tests {
     }
 
     #[test]
+    fn block_actions_skip_blank_lines_and_never_double_a_marker() {
+        for (before, prefix, after) in [
+            ("- Tea\n\n- Milk", "- ", "Tea\n\nMilk"),
+            ("- Tea\nMilk", "- ", "- Tea\n- Milk"),
+            ("Tea\n\nMilk", "1. ", "1. Tea\n\n2. Milk"),
+            ("1. Tea\nMilk", "1. ", "1. Tea\n2. Milk"),
+            ("# Tea\n\nMilk", "# ", "# Tea\n\n# Milk"),
+            ("> Tea\nMilk", "> ", "> Tea\n> Milk"),
+            ("Tea\n\nMilk", "> ", "> Tea\n> \n> Milk"),
+            ("> Tea\n>\n> Milk", "> ", "Tea\n\nMilk"),
+        ] {
+            let mut text = before.to_owned();
+            let cursor = selection(&text, 0..text.len());
+            apply(&mut text, cursor, Action::Prefix(prefix));
+            assert_eq!(text, after, "{prefix:?} on {before:?}");
+        }
+    }
+
+    #[test]
     fn inline_actions_keep_selection_across_unicode_and_nested_marks() {
         let mut text = String::from("a 🌲語 z");
         let cursor = selection(&text, 2..text.len() - 2);
