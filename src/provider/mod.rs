@@ -213,14 +213,6 @@ impl Turn {
         (!note.is_empty()).then_some(note)
     }
 
-    fn freehand(&self) -> bool {
-        self.profile.freehand
-    }
-
-    fn disable_external_tools(&self) -> bool {
-        self.profile.freehand
-    }
-
     pub(crate) fn run(
         &self,
         cancel: &AtomicBool,
@@ -238,27 +230,18 @@ impl Turn {
         #[cfg(any(windows, target_os = "macos"))]
         let runtime = {
             let mut runtime = runtime;
-            if !self.disable_external_tools()
-                && let Some(grant) = chat
-            {
-                runtime
-                    .servers
-                    .push(("initd_chat", crate::browser_tools::chat_host(grant)?));
-            }
-            if !self.disable_external_tools()
-                && let Some(grant) = browser
-            {
-                runtime.servers.push((
-                    "initd_browser",
-                    crate::browser_tools::Host::start(grant, self.provider)?,
-                ));
-            }
-            if !self.disable_external_tools()
-                && let Some(grant) = code
-            {
-                runtime
-                    .servers
-                    .push(("initd_code", crate::browser_tools::code_host(grant)?));
+            if !self.profile.freehand {
+                use crate::browser_tools::{Host, chat_host, code_host};
+                if let Some(grant) = chat {
+                    runtime.servers.push(("initd_chat", chat_host(grant)?));
+                }
+                if let Some(grant) = browser {
+                    let host = Host::start(grant, self.provider)?;
+                    runtime.servers.push(("initd_browser", host));
+                }
+                if let Some(grant) = code {
+                    runtime.servers.push(("initd_code", code_host(grant)?));
+                }
             }
             runtime
         };

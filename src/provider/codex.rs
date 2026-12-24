@@ -214,7 +214,7 @@ fn thread(t: &Turn, config: &Value) -> Value {
     if let Some(instructions) = t.profile.freehand_instructions() {
         params["baseInstructions"] = json!(instructions);
     }
-    if t.disable_external_tools() {
+    if t.profile.freehand {
         params["config"]["web_search"] = json!("disabled");
         if let Some(servers) = config["mcp_servers"].as_object() {
             for name in servers.keys() {
@@ -290,7 +290,7 @@ fn start(t: &Turn, id: &str) -> Value {
     if let Some(note) = t.application_context() {
         params["additionalContext"] = additional_context(&note);
     }
-    if !t.freehand() {
+    if !t.profile.freehand {
         #[cfg(windows)]
         if mentions_delegation(&t.draft.text) {
             params["additionalContext"]["initd-native-agents"] = json!({
@@ -1009,12 +1009,12 @@ fn configure(t: &Turn, cmd: &mut Command) {
     if isolated {
         cmd.args(["--disable", "hooks"]);
     }
-    if isolated || t.freehand() {
+    if isolated || t.profile.freehand {
         for feature in ["apps", "plugins", "computer_use", "in_app_browser"] {
             cmd.args(["--disable", feature]);
         }
     }
-    if t.freehand() {
+    if t.profile.freehand {
         for feature in [
             "multi_agent",
             "multi_agent_v2",
@@ -1065,7 +1065,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         .map(|(name, host)| (*name, host.config.clone()))
         .collect();
     let load = |config: Option<&Value>| {
-        if config.is_none() && t.disable_external_tools() {
+        if config.is_none() && t.profile.freehand {
             return request(2, "config/read", json!({"cwd":t.folders[0]}));
         }
         let request = thread(t, config.unwrap_or(&Value::Null));

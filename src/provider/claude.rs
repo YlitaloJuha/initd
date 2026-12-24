@@ -67,7 +67,7 @@ fn configure(t: &Turn, cmd: &mut Command) {
     if t.suggest {
         cmd.args(["--prompt-suggestions", "true"]);
     }
-    if t.freehand() {
+    if t.profile.freehand {
         cmd.args(["--strict-mcp-config", "--tools", "Bash"]);
     }
     #[cfg(test)]
