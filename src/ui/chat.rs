@@ -239,11 +239,7 @@ fn provider_request(
         ui.add(egui::Label::new(line).wrap());
     }
     // A double-click must not also allow the request that takes its place.
-    let repeated = !question
-        && ui.input(|i| {
-            let button = egui::PointerButton::Primary;
-            i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button)
-        });
+    let repeated = !question && repeated(ui);
     let response = request.answer();
     // Nobody would read the reason if the request were allowed.
     let told = request.reason.as_ref().map_or("", |s| s.trim()).to_owned();

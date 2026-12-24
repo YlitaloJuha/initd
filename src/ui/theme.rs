@@ -754,6 +754,11 @@ pub(super) fn danger(text: &str) -> ActionButton {
         fill: Color32::from_rgb(170, 34, 49),
     }
 }
+/// Whether this is the second click of a double-click, or the third.
+pub(super) fn repeated(ui: &Ui) -> bool {
+    let button = egui::PointerButton::Primary;
+    ui.input(|i| i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button))
+}
 pub(super) fn section(ui: &mut Ui, heading: &str) {
     ui.add_space(5.);
     ui.label(
