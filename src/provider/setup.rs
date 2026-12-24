@@ -83,7 +83,7 @@ impl Environment {
             "Could not download the {} installer. Check your connection and try again.",
             p.name()
         );
-        let expected = installer::digest(p, cfg!(windows));
+        let expected = installer::digest(p);
         #[cfg(test)]
         let fixture_hash;
         #[cfg(test)]

@@ -35,8 +35,8 @@ pub(crate) fn source(p: Provider, windows: bool) -> &'static str {
 }
 
 // Bootstrap hashes are reviewed release inputs. Never learn them at runtime.
-pub(super) fn digest(p: Provider, windows: bool) -> &'static str {
-    match (p, windows) {
+pub(super) fn digest(p: Provider) -> &'static str {
+    match (p, cfg!(windows)) {
         (Provider::Claude, false) => {
             "2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44"
         }
@@ -277,32 +277,18 @@ mod tests {
             b"# Claude",
         ] {
             fs::write(&file, body)?;
-            assert!(
-                verify_download(
-                    Provider::Codex,
-                    dir.path(),
-                    digest(Provider::Codex, cfg!(windows))
-                )
-                .is_err()
-            );
+            assert!(verify_download(Provider::Codex, dir.path(), digest(Provider::Codex)).is_err());
         }
         fs::write(&file, "# codex")?;
         fs::OpenOptions::new()
             .write(true)
             .open(&file)?
             .set_len(MAX_SCRIPT + 1)?;
-        assert!(
-            verify_download(
-                Provider::Codex,
-                dir.path(),
-                digest(Provider::Codex, cfg!(windows))
-            )
-            .is_err()
-        );
+        assert!(verify_download(Provider::Codex, dir.path(), digest(Provider::Codex)).is_err());
         for p in BOTH {
             let [_, mut run] = commands(p, dir.path())?;
             fs::write(&file, format!("echo {}-fixture", p.cli()))?;
-            assert!(verify_download(p, dir.path(), digest(p, cfg!(windows))).is_err());
+            assert!(verify_download(p, dir.path(), digest(p)).is_err());
             let expected = hash(format!("echo {}-fixture", p.cli()).as_bytes());
             verify_download(p, dir.path(), &expected)?;
             let timeout = if crate::process::hosted_windows_arm64() {
