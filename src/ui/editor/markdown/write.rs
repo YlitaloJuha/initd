@@ -186,23 +186,36 @@ fn selection(text: &str, range: Range<usize>) -> CCursorRange {
 fn prefix_lines(text: &mut String, r: Range<usize>, prefix: &str) -> CCursorRange {
     let block = lines(text, r.clone());
     let original = &text[block.clone()];
-    let marker_len = |rest: &str| {
-        if prefix == "- [ ] " && (rest.starts_with("- [x] ") || rest.starts_with("- [X] ")) {
-            return Some(prefix.len());
-        }
-        if prefix == "1. " {
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            if (1..=9).contains(&digits) && rest[digits..].starts_with(". ") {
-                return Some(digits + 2);
-            }
-        }
+    // The marker this button replaces, and whether it is the button's own.
+    let marker = |rest: &str| -> Option<(bool, usize)> {
         if prefix == "> " {
             // An empty line in a quote often has no space after its marker.
             let body = rest.strip_prefix('>')?;
-            return Some(1 + usize::from(body.starts_with(' ')));
+            return Some((true, 1 + usize::from(body.starts_with(' '))));
         }
-        rest.starts_with(prefix).then_some(prefix.len())
+        if prefix.starts_with('#') {
+            let hashes = rest.len() - rest.trim_start_matches('#').len();
+            let heading = (1..=6).contains(&hashes) && rest[hashes..].starts_with(' ');
+            return heading.then(|| (rest.starts_with(prefix), hashes + 1));
+        }
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (kind, len) = if rest.starts_with(['-', '*', '+']) && rest[1..].starts_with(' ') {
+            let mut boxes = ["[ ] ", "[x] ", "[X] "].iter();
+            if boxes.any(|b| rest[2..].starts_with(b)) {
+                ("- [ ] ", 6)
+            } else {
+                ("- ", 2)
+            }
+        } else if (1..=9).contains(&digits)
+            && (rest[digits..].starts_with(". ") || rest[digits..].starts_with(") "))
+        {
+            ("1. ", digits + 2)
+        } else {
+            return None;
+        };
+        Some((kind == prefix, len))
     };
+    let own = |rest: &str| marker(rest).is_some_and(|(own, _)| own);
     // Blank lines separate items and paragraphs. Only a quote runs through them.
     let blank = |line: &str| line.trim().is_empty();
     let skip = !original.split('\n').all(blank);
@@ -210,7 +223,7 @@ fn prefix_lines(text: &mut String, r: Range<usize>, prefix: &str) -> CCursorRang
         && original
             .split('\n')
             .filter(|line| !blank(line))
-            .all(|line| marker_len(line.trim_start_matches([' ', '\t'])).is_some());
+            .all(|line| own(line.trim_start_matches([' ', '\t'])));
     let mut replacement = String::new();
     let mut caret = r.start;
     let mut number = 0;
@@ -226,25 +239,12 @@ fn prefix_lines(text: &mut String, r: Range<usize>, prefix: &str) -> CCursorRang
         let rest = line.trim_start_matches([' ', '\t']);
         let indent = line.len() - rest.len();
         replacement.push_str(&line[..indent]);
-        let old = if remove {
-            marker_len(rest).unwrap()
-        } else if prefix == "- [ ] " && rest.starts_with("- ") {
-            // Convert an existing bullet. Leave task state intact in a mixed selection.
-            if marker_len(rest).is_some() {
-                replacement.push_str(rest);
-                continue;
-            }
-            2
-        } else if prefix.starts_with('#') {
-            let hashes = rest.len() - rest.trim_start_matches('#').len();
-            if (1..=6).contains(&hashes) && rest[hashes..].starts_with(' ') {
-                hashes + 1
-            } else {
-                0
-            }
-        } else {
-            marker_len(rest).unwrap_or(0)
-        };
+        if !remove && prefix == "- [ ] " && own(rest) {
+            // Leave task state intact in a mixed selection.
+            replacement.push_str(rest);
+            continue;
+        }
+        let old = marker(rest).map_or(0, |(_, len)| len);
         if !remove {
             if prefix == "1. " {
                 replacement.push_str(&format!("{number}. "));
