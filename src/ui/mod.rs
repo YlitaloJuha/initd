@@ -1182,6 +1182,14 @@ impl App {
     pub(super) fn prompt_must_wait(&self) -> bool {
         self.jobs.contains_key(&self.desk.active) || self.desk.session().must_wait()
     }
+    fn prepare(&self, i: usize, pending: &Pending) -> Result<Prepared> {
+        let s = &self.desk.sessions[i];
+        let ex = self.explorer.get(&i);
+        Ok(Prepared::from(pending, s, &self.setup.info)?
+            .with_shared_folders(&self.shared_roots(i).collect::<Vec<_>>())
+            .with_code(ex.and_then(|ex| ex.code.service.as_ref())))
+    }
+
     fn waiting_for_background(&self, i: usize) -> bool {
         let s = &self.desk.sessions[i];
         let Some(next) = s.queue.front() else {
@@ -1203,15 +1211,8 @@ impl App {
         }
         job.is_some_and(|job| {
             !job.sides[p as usize].requests.is_empty()
-                || Prepared::from(next, s, &self.setup.info)
-                    .map(|p| {
-                        p.with_shared_folders(&self.shared_roots(i).collect::<Vec<_>>())
-                            .with_code(
-                                self.explorer
-                                    .get(&i)
-                                    .and_then(|ex| ex.code.service.as_ref()),
-                            )
-                    })
+                || self
+                    .prepare(i, next)
                     .is_ok_and(|plan| !job.compatible(&plan))
         })
     }
@@ -1303,7 +1304,6 @@ impl App {
             if self.desk.sessions[i].queue.is_empty() {
                 continue;
             }
-            let shared = self.shared_roots(i).collect::<Vec<_>>();
             let s = &mut self.desk.sessions[i];
             // An edit is local until saved. If the preceding turn finishes
             // meanwhile, persist a hold before dispatch can take the row.
@@ -1362,13 +1362,10 @@ impl App {
             let Some(pending) = s.take_turn() else {
                 continue;
             };
-            let mut prepared = match Prepared::from(&pending, s, &self.setup.info) {
-                Ok(prepared) => prepared.with_shared_folders(&shared).with_code(
-                    self.explorer
-                        .get(&i)
-                        .and_then(|ex| ex.code.service.as_ref()),
-                ),
+            let mut prepared = match self.prepare(i, &pending) {
+                Ok(prepared) => prepared,
                 Err(e) => {
+                    let s = &mut self.desk.sessions[i];
                     s.finish(false);
                     s.queue.push_front(pending);
                     s.note(e.to_string(), true);
@@ -1382,17 +1379,15 @@ impl App {
             if let Some(guest) = pending.guest() {
                 let q = guest.order.primary();
                 if self.setup.updating[q as usize] || self.setup.checking[q as usize] {
+                    let s = &mut self.desk.sessions[i];
                     s.finish(true);
                     s.queue.push_front(pending);
                     continue;
                 }
-                let mut plan = match Prepared::from(&guest, s, &self.setup.info) {
-                    Ok(plan) => plan.with_shared_folders(&shared).with_code(
-                        self.explorer
-                            .get(&i)
-                            .and_then(|ex| ex.code.service.as_ref()),
-                    ),
+                let mut plan = match self.prepare(i, &guest) {
+                    Ok(plan) => plan,
                     Err(e) => {
+                        let s = &mut self.desk.sessions[i];
                         s.finish(false);
                         s.queue.push_front(pending);
                         s.note(e.to_string(), true);
@@ -1406,13 +1401,12 @@ impl App {
             if pending.draft.group.is_some() && !pending.order.freehand() {
                 prepared.coordinate(&room, primary, guest_plan.is_some(), ctx);
             }
+            let s = &mut self.desk.sessions[i];
             if guest_plan.is_none()
                 && self.desk.appearance.reply_suggestions
                 && s.queue.is_empty()
                 && !self.desk.schedules.iter().any(|a| a.session == s.id)
-                && !self
-                    .background_jobs
-                    .contains_key(&(i, pending.order.primary()))
+                && !self.background_jobs.contains_key(&(i, primary))
             {
                 prepared.enable_suggestions();
             }
@@ -1450,10 +1444,9 @@ impl App {
                 s.finish(false);
                 continue;
             }
-            let p = pending.order.primary();
-            let job = if let Some(mut job) = self.background_jobs.remove(&(i, p)) {
+            let job = if let Some(mut job) = self.background_jobs.remove(&(i, primary)) {
                 if let Err(e) = job.follow_up(prepared, &pending) {
-                    self.background_jobs.insert((i, p), job);
+                    self.background_jobs.insert((i, primary), job);
                     let s = &mut self.desk.sessions[i];
                     s.finish(false);
                     s.queue.push_front(pending);
