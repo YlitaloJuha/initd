@@ -175,6 +175,30 @@ fn preview_session_files_and_agents() -> Result<()> {
 }
 
 #[test]
+fn the_viewer_stays_on_a_draft_image_when_the_agent_adds_one() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1440, 900];
+    let p = Provider::Claude;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.draft.images.push(dir.path().join("sketch.png"));
+    let job = Job::replay(Route::Single(p), vec![], Duration::from_secs(5), s, &ctx);
+    app.jobs.insert(0, job);
+    app.show_stack(&ctx, stacks::Kind::Files);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    label_pos(&out, "sketch.png");
+    label_pos(&out, "Annotate");
+    let live = &mut app.jobs.get_mut(&0).unwrap().sides[p as usize];
+    live.files.push(dir.path().join("chart.png"));
+    let out = render(&mut app, &ctx, size, 0.2);
+    label_pos(&out, "sketch.png");
+    label_pos(&out, "Annotate");
+    label_pos(&out, "2 / 2");
+    Ok(())
+}
+
+#[test]
 fn light_and_dark_are_per_context_and_saved() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     app.desk.appearance.scheme = Scheme::Light;
