@@ -526,4 +526,25 @@ mod tests {
         );
         assert!(reference(Path::new("elsewhere/file.rs"), &roots).is_none());
     }
+    #[test]
+    fn a_long_non_english_skill_can_opt_out_of_the_menu() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        // Pad by a byte at a time so a character straddles the header limit.
+        for pad in 0..3 {
+            let skill = dir
+                .path()
+                .join(format!(".claude/skills/initd-hidden-{pad}"));
+            std::fs::create_dir_all(&skill)?;
+            let text = format!(
+                "---\nname: hidden\nuser-invocable: false\n---\n{}{}",
+                "-".repeat(pad),
+                "説明".repeat(2000)
+            );
+            std::fs::write(skill.join("SKILL.md"), text)?;
+        }
+        let mut names = claude_names(&[dir.path().to_owned()]);
+        names.retain(|n| n.starts_with("initd-hidden"));
+        assert!(names.is_empty(), "{names:?}");
+        Ok(())
+    }
 }
