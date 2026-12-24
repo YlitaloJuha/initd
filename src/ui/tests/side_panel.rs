@@ -5,13 +5,7 @@ fn shortcut_badges_launch_the_tools_they_label() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
     let press = |app: &mut App, time: f64, key: Key| {
-        let event = egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: command(),
-        };
+        let event = key_with(key, true, command());
         frame_at_scale(app, &ctx, size, time, vec![event], 1., command())
     };
     press(&mut app, 0., Key::T);
@@ -100,7 +94,7 @@ fn launcher_clears_search_and_opens_all_actions() -> Result<()> {
         0.6,
         vec![egui::Event::Text("some text".into())],
     );
-    let out = frame(&mut app, &ctx, size, 0.7, vec![launcher_key(Key::Escape)]);
+    let out = frame(&mut app, &ctx, size, 0.7, vec![key(Key::Escape)]);
     label_pos(&out, "Browser");
     click(
         &mut app,
@@ -110,16 +104,6 @@ fn launcher_clears_search_and_opens_all_actions() -> Result<()> {
     );
     assert!(app.dialog == Dialog::Palette);
     Ok(())
-}
-
-fn launcher_key(key: Key) -> egui::Event {
-    egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    }
 }
 
 #[test]
@@ -146,14 +130,8 @@ fn launcher_opens_the_keyboard_selection_instead_of_the_first_match() -> Result<
         vec![egui::Event::Text("cart".into())],
     );
     label_pos(&out, "tests");
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.3,
-        vec![launcher_key(Key::ArrowDown)],
-    );
-    frame(&mut app, &ctx, size, 0.4, vec![launcher_key(Key::Enter)]);
+    frame(&mut app, &ctx, size, 0.3, vec![key(Key::ArrowDown)]);
+    frame(&mut app, &ctx, size, 0.4, vec![key(Key::Enter)]);
     assert!(!app.dock.open);
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.explorer[&0].docs.is_empty() {
@@ -182,13 +160,7 @@ fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()
             &ctx,
             size,
             t + 0.1,
-            vec![egui::Event::Key {
-                key: Key::W,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: command(),
-            }],
+            vec![key_with(Key::W, true, command())],
             1.,
             command(),
         );
@@ -209,19 +181,7 @@ fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()
     let out = click(&mut app, &ctx, size, x);
     label_pos(&out, "Discard this note?");
     label_pos(&out, "1 line · 14 characters");
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        1.,
-        vec![egui::Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-    );
+    frame(&mut app, &ctx, size, 1., vec![key(Key::Escape)]);
     assert!(app.dialog == Dialog::None);
     label_pos(&render(&mut app, &ctx, size, 1.1), "Keep this note");
     let out = close(&mut app);
@@ -487,13 +447,7 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     assert!(app.desk.session_cookies);
     click(&mut app, &ctx, size, label_pos(&out, "DuckDuckGo"));
     assert_eq!(app.desk.search_engine, SearchEngine::DuckDuckGo);
-    let focus = egui::Event::Key {
-        key: Key::L,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: command(),
-    };
+    let focus = key_with(Key::L, true, command());
     frame_at_scale(&mut app, &ctx, size, 1., vec![focus], 1., command());
     frame(
         &mut app,

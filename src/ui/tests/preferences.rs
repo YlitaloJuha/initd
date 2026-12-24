@@ -19,13 +19,7 @@ fn enter(app: &mut App, ctx: &Context, text: &str, modifiers: egui::Modifiers) {
     let time = ctx.input(|i| i.time);
     app.desk.session_mut().draft.text = text.into();
     for (i, pressed) in [true, false].into_iter().enumerate() {
-        let key = egui::Event::Key {
-            key: Key::Enter,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers,
-        };
+        let key = key_with(Key::Enter, pressed, modifiers);
         frame_at_scale(
             app,
             ctx,
@@ -161,13 +155,7 @@ fn interface_scale_follows_the_zoom_shortcuts_and_is_saved() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [1240, 800];
     let press = |app: &mut App, key: Key, time: f64| {
-        let event = |pressed| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: command(),
-        };
+        let event = |pressed| key_with(key, pressed, command());
         let events = vec![event(true), event(false)];
         frame_at_scale(app, &ctx, size, time, events, 1., command());
     };

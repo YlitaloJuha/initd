@@ -530,19 +530,7 @@ fn accept_hint(app: &mut App, ctx: &Context, text: &str) {
     assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(text) && t.galley.text().contains("Tab"))));
     assert!(app.desk.session().draft.text.is_empty());
     let before = app.desk.session().history.len();
-    frame(
-        app,
-        ctx,
-        size,
-        0.2,
-        vec![egui::Event::Key {
-            key: Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-    );
+    frame(app, ctx, size, 0.2, vec![key(Key::Tab)]);
     assert_eq!(app.desk.session().draft.text, text);
     assert_eq!(app.desk.session().history.len(), before);
     assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
@@ -552,16 +540,7 @@ fn accept_hint(app: &mut App, ctx: &Context, text: &str) {
 fn typing_or_escape_dismisses_a_reply_hint() -> Result<()> {
     for (event, expected) in [
         (egui::Event::Text("My reply".into()), "My reply"),
-        (
-            egui::Event::Key {
-                key: Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            },
-            "",
-        ),
+        (key(Key::Escape), ""),
     ] {
         let (dir, mut app, ctx) = app()?;
         app.desk.appearance.reply_suggestions = true;

@@ -49,13 +49,7 @@ fn keyboard_dialog_dismissal_returns_to_message() -> Result<()> {
     let mut press = |key, modifiers| {
         for pressed in [true, false] {
             time += 0.04;
-            let event = egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers,
-            };
+            let event = key_with(key, pressed, modifiers);
             frame_at_scale(&mut app, &ctx, size, time, vec![event], 1., modifiers);
         }
         time += 0.04;
@@ -165,13 +159,7 @@ fn keyboard_focus_and_unicode_paste_survive_dpi_and_zoom_changes() -> Result<()>
         frame(vec![]);
         frame(vec![]);
         for pressed in [true, false] {
-            frame(vec![egui::Event::Key {
-                key: Key::L,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: command(),
-            }]);
+            frame(vec![key_with(Key::L, pressed, command())]);
         }
         let text = "Ää Ω 日本語 🦊\n";
         expected.push_str(text);

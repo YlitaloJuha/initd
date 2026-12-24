@@ -53,6 +53,19 @@ fn command() -> egui::Modifiers {
         ..Default::default()
     }
 }
+// What a key press sends to the window.
+fn key(key: Key) -> egui::Event {
+    key_with(key, true, egui::Modifiers::NONE)
+}
+fn key_with(key: Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
 fn frame_at_scale(
     app: &mut App,
     ctx: &Context,
@@ -127,14 +140,8 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
     assert!(!shown(&alt));
     assert!(!shown(&render(&mut app, &ctx, size, 0.4)));
     assert!(shown(&click(&mut app, &ctx, size, hint)));
-    let escape = egui::Event::Key {
-        key: Key::Escape,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    assert!(!shown(&frame(&mut app, &ctx, size, 0.9, vec![escape])));
+    let out = frame(&mut app, &ctx, size, 0.9, vec![key(Key::Escape)]);
+    assert!(!shown(&out));
     app.dialog = Dialog::Setup;
     assert!(!shown(&frame_at_scale(
         &mut app,
@@ -862,14 +869,7 @@ fn usage_keys_work_after_leaving_an_open_rate_editor() -> Result<()> {
     label_pos(&out, "Save rate");
     click(&mut app, &ctx, size, label_pos(&out, "Limits"));
     assert!(app.stats.section == stats::Section::Limits);
-    let press = egui::Event::Key {
-        key: Key::T,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(&mut app, &ctx, size, 2., vec![press]);
+    frame(&mut app, &ctx, size, 2., vec![key(Key::T)]);
     assert!(app.stats.section == stats::Section::Tokens, "T was ignored");
     Ok(())
 }
@@ -1232,13 +1232,6 @@ fn completions_edit_the_draft_without_submitting_or_changing_permissions() -> Re
     let file = dir.path().join("notes.md");
     app.desk.session_mut().folders = vec![dir.path().to_owned()];
     app.explorer.get_mut(&0).unwrap().workspace.files = vec![file.clone()];
-    let key = |key| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Default::default(),
-    };
     app.desk.session_mut().draft.text = "Read 🦊 @no".into();
     app.focus_prompt = true;
     render(&mut app, &ctx, size, 0.);
@@ -1275,14 +1268,7 @@ fn enter_sends_a_fully_typed_file_mention_unchanged() -> Result<()> {
     app.focus_prompt = true;
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.12);
-    let enter = egui::Event::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Default::default(),
-    };
-    frame(&mut app, &ctx, size, 0.2, vec![enter]);
+    frame(&mut app, &ctx, size, 0.2, vec![key(Key::Enter)]);
     assert_eq!(app.desk.session().draft.text, "Read @README.md");
     // No provider is installed here, so sending says so.
     assert!(app.notice.contains("CLI unavailable"));
@@ -1299,13 +1285,6 @@ fn escape_dismisses_completions_and_keeps_the_composer_focused() -> Result<()> {
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.1);
     label_pos(&render(&mut app, &ctx, size, 0.15), "@notes.md");
-    let key = |key| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Default::default(),
-    };
     frame(&mut app, &ctx, size, 0.2, vec![key(Key::Escape)]);
     let out = render(&mut app, &ctx, size, 0.3);
     assert!(ctx.memory(|m| m.has_focus(egui::Id::new(("prompt", 0usize)))));
@@ -1329,20 +1308,13 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     app.focus_prompt = true;
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.1);
-    let enter = |modifiers| egui::Event::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
     let shift = egui::Modifiers::SHIFT;
-    frame_at_scale(&mut app, &ctx, size, 0.2, vec![enter(shift)], 1., shift);
+    let enter = key_with(Key::Enter, true, shift);
+    frame_at_scale(&mut app, &ctx, size, 0.2, vec![enter], 1., shift);
     assert_eq!(app.desk.session().draft.text, "one\n");
     assert!(app.notice.is_empty() && app.desk.session().queue.is_empty());
     // Enter alone still sends. No provider is installed here, so it says so.
-    let plain = egui::Modifiers::NONE;
-    frame(&mut app, &ctx, size, 0.3, vec![enter(plain)]);
+    frame(&mut app, &ctx, size, 0.3, vec![key(Key::Enter)]);
     assert!(app.notice.contains("CLI unavailable"));
     assert_eq!(app.desk.session().draft.text, "one\n");
 
@@ -3303,19 +3275,7 @@ fn clear_from_enter_or_send_keeps_waiting_messages_on_hold_after_reopen() -> Res
         if mouse {
             click(&mut app, &ctx, size, pos);
         } else {
-            frame(
-                &mut app,
-                &ctx,
-                size,
-                0.2,
-                vec![egui::Event::Key {
-                    key: Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Default::default(),
-                }],
-            );
+            frame(&mut app, &ctx, size, 0.2, vec![key(Key::Enter)]);
         }
         app.dispatch(&ctx);
         assert!(

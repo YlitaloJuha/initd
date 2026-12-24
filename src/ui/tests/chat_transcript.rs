@@ -187,14 +187,7 @@ fn pending_images_stay_ordered_and_never_block_a_different_composer() -> Result<
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.1);
     assert!(app.desk.sessions[1].draft.images.is_empty());
-    let enter = egui::Event::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(&mut app, &ctx, size, 0.2, vec![enter]);
+    frame(&mut app, &ctx, size, 0.2, vec![key(Key::Enter)]);
     // The test provider is absent. Reaching validation proves Enter was handled.
     assert!(app.notice.contains("CLI unavailable"), "{}", app.notice);
     app.tx
@@ -423,16 +416,7 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
         last.right_bottom() - egui::vec2(0.5, 4.),
     );
     let t = ctx.input(|i| i.time);
-    let shortcut = egui::Event::Key {
-        key: Key::R,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers {
-            shift: true,
-            ..command()
-        },
-    };
+    let shortcut = key_with(Key::R, true, command() | egui::Modifiers::SHIFT);
     let out = frame(&mut app, &ctx, size, t + 0.1, vec![shortcut]);
     assert!(!copied(&out));
     render(&mut app, &ctx, size, t + 0.2);
@@ -954,22 +938,8 @@ fn a_caret_in_chat_does_not_offer_or_insert_a_quote() -> Result<()> {
         let pressed = click(&mut app, &ctx, size, pos);
         let t = ctx.input(|i| i.time);
         let settled = render(&mut app, &ctx, size, t + 0.12);
-        let keyed = frame(
-            &mut app,
-            &ctx,
-            size,
-            t + 0.2,
-            vec![egui::Event::Key {
-                key: Key::R,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers {
-                    shift: true,
-                    ..command()
-                },
-            }],
-        );
+        let shortcut = key_with(Key::R, true, command() | egui::Modifiers::SHIFT);
+        let keyed = frame(&mut app, &ctx, size, t + 0.2, vec![shortcut]);
         for frame in [pressed, settled, keyed] {
             assert!(!copied(&frame));
             assert!(

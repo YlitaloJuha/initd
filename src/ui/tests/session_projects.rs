@@ -405,19 +405,15 @@ fn add_file_targets_the_selected_tree_or_a_folder_and_opens_the_editor() -> Resu
     let folder = label_pos(&out, "src");
     click(&mut app, &ctx, size, egui::pos2(282., folder.y));
     assert!(matches!(&app.dialog, Dialog::NewFile {folder,..} if folder == &nested));
-    let key = egui::Event::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
     frame(
         &mut app,
         &ctx,
         size,
         1.2,
-        vec![egui::Event::Text("Notes for today.md".into()), key],
+        vec![
+            egui::Event::Text("Notes for today.md".into()),
+            key(Key::Enter),
+        ],
     );
     let path = nested.join("Notes for today.md");
     assert!(app.dialog == Dialog::None && path.is_file());
