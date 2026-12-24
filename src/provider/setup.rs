@@ -258,6 +258,7 @@ fn sign_in_link(p: Provider, line: &str) -> Option<&str> {
             "https://claude.ai/oauth/authorize?",
             "https://claude.com/cai/oauth/authorize?",
             "https://console.anthropic.com/oauth/authorize?",
+            "https://platform.claude.com/oauth/authorize?",
         ],
         Provider::Codex => &["https://auth.openai.com/oauth/authorize?"],
     };
