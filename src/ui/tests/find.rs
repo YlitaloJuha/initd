@@ -291,8 +291,9 @@ fn edits_update_the_matches_and_the_query_follows_to_another_file() -> Result<()
 
 #[test]
 fn only_a_selection_that_shows_becomes_the_query() -> Result<()> {
+    let table = "Rates\n\n| Zone | Rate |\n| --- | --- |\n| one | two |\n";
     let files = [("a.ts", "one two one"), ("b.txt", "one\r\none two\n")];
-    let (_dir, mut app, ctx) = opened(&files)?;
+    let (_dir, mut app, ctx) = opened(&[files[0], files[1], ("Guide.md", table)])?;
     let select = |app: &mut App, line: &str, from: usize, keys: usize| {
         let out = send(app, &ctx, vec![]);
         let text = texts(&out)
@@ -311,6 +312,18 @@ fn only_a_selection_that_shows_becomes_the_query() -> Result<()> {
     app.explorer.get_mut(&0).unwrap().active = Some(1);
     select(&mut app, files[1].1, 0, 4);
     label_pos(&find(&mut app, &ctx), "1 / 2");
+    // The grid of a table covers the text.
+    app.explorer.get_mut(&0).unwrap().find = None;
+    app.explorer.get_mut(&0).unwrap().active = Some(2);
+    let out = send(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Write"));
+    select(&mut app, "| one", table.find("Zone").unwrap(), 4);
+    let out = send(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Table"));
+    let out = find(&mut app, &ctx);
+    label_pos(&out, "Find in file");
+    label_pos(&out, "+ Row");
+    label_pos(&send(&mut app, &ctx, typed("zone")), "1 / 1");
     Ok(())
 }
 

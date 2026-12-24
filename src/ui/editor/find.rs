@@ -60,8 +60,9 @@ impl Find {
         if focus {
             // Mixed line endings leave an invisible CR at the end of a line.
             let picked = text[start..end].trim_end_matches('\r');
-            // Preview does not show what is selected in the source.
-            let hidden = pages.view == View::Preview && kind(&doc.path) == "Markdown";
+            // Preview and the grid of a table hide what is selected in the source.
+            let hidden = pages.table.is_some()
+                || pages.view == View::Preview && kind(&doc.path) == "Markdown";
             if !hidden && !picked.is_empty() && !picked.contains('\n') {
                 self.bar.query = picked.to_owned();
                 go = true;
