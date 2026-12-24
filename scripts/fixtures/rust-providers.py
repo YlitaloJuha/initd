@@ -23,6 +23,10 @@ def check_code_servers(servers):
     assert "INITD_CODE_CONNECTION" not in servers["initd_browser"]["env"]
 
 
+# Reading the chat needs no approval. Nothing else may be added to the list.
+CHAT_TOOLS = ["chat_history", "chat_search", "chat_wait"]
+
+
 def echo(prompt):
     if prompt == "stop":
         time.sleep(45)
@@ -230,6 +234,8 @@ def claude():
         servers = req["request"]["servers"]
         send(type="control_response", response=dict(request_id=req["request_id"],
              subtype="success", response=dict(added=list(servers))))
+        allowed = sys.argv[sys.argv.index("--allowedTools") + 1:] if "--allowedTools" in sys.argv else []
+        assert allowed == ["mcp__initd_chat__" + tool for tool in CHAT_TOOLS if "initd_chat" in servers]
         req = read()
     assert req["message"]["role"] == "user"
     content = req["message"]["content"]
@@ -652,6 +658,10 @@ def codex():
         assert "hooks" not in disabled
         assert "--enable" not in sys.argv
     assert "ephemeral" not in args
+    chat = args.get("config", {}).get("mcp_servers", {}).get("initd_chat")
+    if chat:
+        assert chat["tools"] == {tool: dict(approval_mode="writes") for tool in CHAT_TOOLS}
+        assert chat["tool_timeout_sec"] == 610
     expected_thread = "codex-freehand" if freehand else "codex-thread"
     thread_id = args.get("threadId", expected_thread)
     send(id=3, result=dict(thread=dict(id=thread_id), model="fixture-codex",cwd=str(Path.cwd()), approvalPolicy=args["approvalPolicy"],
