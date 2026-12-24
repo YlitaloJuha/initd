@@ -256,16 +256,21 @@ impl Style {
     pub fn ends_block(event: &Event<'_>) -> bool {
         matches!(
             event,
-            Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::CodeBlock(_) | Tag::Table(_))
-                | Event::End(
-                    TagEnd::BlockQuote(_)
-                        | TagEnd::Paragraph
-                        | TagEnd::Heading(_)
-                        | TagEnd::Item
-                        | TagEnd::CodeBlock
-                        | TagEnd::HtmlBlock
-                )
-                | Event::Rule
+            Event::Start(
+                Tag::BlockQuote(_)
+                    | Tag::Heading { .. }
+                    | Tag::List(_)
+                    | Tag::CodeBlock(_)
+                    | Tag::HtmlBlock
+                    | Tag::Table(_)
+            ) | Event::End(
+                TagEnd::BlockQuote(_)
+                    | TagEnd::Paragraph
+                    | TagEnd::Heading(_)
+                    | TagEnd::Item
+                    | TagEnd::CodeBlock
+                    | TagEnd::HtmlBlock
+            ) | Event::Rule
         )
     }
 
@@ -288,6 +293,7 @@ impl Style {
                     "•".into()
                 };
             }
+            Event::End(TagEnd::Item) => self.marker.clear(),
             Event::TaskListMarker(done) => self.marker = if *done { "☑" } else { "☐" }.into(),
             Event::Start(Tag::Strong) => self.strong += 1,
             Event::End(TagEnd::Strong) => self.strong -= 1,
@@ -378,7 +384,6 @@ impl Page {
         self.style.event(&event);
         match event {
             Event::End(TagEnd::List(_)) if self.style.lists.is_empty() => ui.add_space(7.),
-            Event::End(TagEnd::Item) => self.style.marker.clear(),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 self.target = Some((self.line.job.text.len(), dest_url.into_string()))
             }

@@ -1115,4 +1115,25 @@ mod tests {
         let (out, _) = frame(vec![]);
         assert!(find(&out, snippet).1.rows.len() > 1);
     }
+
+    #[test]
+    fn blocks_in_a_list_item_start_on_their_own_line() {
+        let source = "- text\n  # Head\n- page\n  <div>x</div>\n-\n\nAfter";
+        let reply = Builder::parse(source, 15, 13);
+        let blocks = reply.blocks.iter().map(|b| {
+            let text = prose(b).job.text.trim();
+            (b.marker.as_str(), text, b.heading)
+        });
+        assert_eq!(
+            blocks.collect::<Vec<_>>(),
+            [
+                ("•", "text", false),
+                ("", "Head", true),
+                ("•", "page", false),
+                ("", "<div>x</div>", false),
+                // The marker of an empty item must not move to the next paragraph.
+                ("", "After", false),
+            ]
+        );
+    }
 }
