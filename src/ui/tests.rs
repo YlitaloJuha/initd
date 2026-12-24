@@ -3273,6 +3273,101 @@ fn due_autosave_and_close_publish_once() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn closing_the_window_never_drops_unsaved_files_or_an_unsaved_session() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [990, 650];
+    let root = model::normalise(dir.path())?.join("project");
+    std::fs::create_dir(&root)?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let ex = app.explorer.get_mut(&0).unwrap();
+    for name in ["cart.rs", "main.rs"] {
+        std::fs::write(root.join(name), name)?;
+        let doc = Document::open(root.join(name), std::slice::from_ref(&root))?;
+        ex.docs.push(doc);
+    }
+    ex.docs[0].edit(|s| s.push('!'));
+    ex.active = Some(1);
+    app.new_chat(&ctx, false);
+    assert!(app.save_now());
+    // The frame in which the window is asked to close, then the dialog that keeps it open.
+    let close = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        let mut input = egui::RawInput {
+            time: Some(t + 0.1),
+            ..Default::default()
+        };
+        let root = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        root.events.push(egui::ViewportEvent::Close);
+        let out = ctx.run(input, |ctx| app.render(ctx));
+        let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.dialog == Dialog::Closing && !app.ready_to_close);
+        settled(app, &ctx, size, t + 0.2)
+    };
+    let out = close(&mut app);
+    label_pos(&out, "cart.rs · New session");
+    click(&mut app, &ctx, size, label_pos(&out, "Review"));
+    assert!(app.dialog == Dialog::None && app.desk.active == 0);
+    let ex = app.explorer.get_mut(&0).unwrap();
+    assert!(ex.active == Some(0) && ex.docs[0].dirty());
+
+    let path = ex.docs[0].path.clone();
+    ex.saving.insert(path.clone());
+    let discard = "Discard unsaved edits and close";
+    let refused = |app: &mut App, reason: &str| {
+        let out = close(app);
+        label_pos(&out, reason);
+        click(app, &ctx, size, label_pos(&out, discard));
+        assert!(!app.ready_to_close, "{reason}");
+    };
+    refused(&mut app, "Waiting for files to finish saving.");
+    app.explorer.get_mut(&0).unwrap().saving.clear();
+    app.setup.updating[0] = true;
+    refused(&mut app, "Wait for the CLI update to finish.");
+    app.setup.updating[0] = false;
+    running(&mut app, &ctx, Provider::Claude, vec![], 8);
+    refused(&mut app, "Stop running sessions before closing.");
+    app.jobs.clear();
+
+    // The store cannot rotate its backup onto a folder.
+    let blocked = app.store.dir.join("sessions.previous.json");
+    assert!(app.save_now());
+    let _ = std::fs::remove_file(&blocked);
+    std::fs::create_dir(&blocked)?;
+    let out = settled(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    click(&mut app, &ctx, size, label_pos(&out, discard));
+    assert!(!app.ready_to_close, "the session could not be saved");
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs[0].edit(|s| assert_eq!(s.pop(), Some('!')));
+    let out = close(&mut app);
+    std::fs::remove_dir(&blocked)?;
+    click(&mut app, &ctx, size, label_pos(&out, "Close initd"));
+    assert!(app.ready_to_close);
+    assert_eq!(std::fs::read_to_string(path)?, "cart.rs");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prompt_that_cannot_be_recorded_goes_back_to_the_queue_unsent() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = background::stand_in()?;
+    assert!(app.save_now());
+    let blocked = app.store.dir.join("sessions.previous.json");
+    let _ = std::fs::remove_file(&blocked);
+    std::fs::create_dir(&blocked)?;
+    app.desk.session_mut().draft.text = "Check the cart".into();
+    app.submit(&ctx, false)?;
+    app.dispatch(&ctx);
+    assert!(app.notice.contains("Could not save session"));
+    assert!(app.jobs.is_empty());
+    let s = app.desk.session();
+    assert_eq!(s.queue.len(), 1);
+    assert_eq!(s.queue[0].draft.text, "Check the cart");
+    assert!(s.history.is_empty() && s.paused);
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn dispatch_leaves_queue_intact_until_autosave_finishes() -> Result<()> {

@@ -194,6 +194,14 @@ fn switching_projects_isolates_inflight_opens_and_unsaved_edits() -> Result<()> 
     app.activate(&ctx, 1);
     check_editor(&mut app, &ctx, &b, "beta draft");
     assert_eq!(fs::read_to_string(b.join("main.rs"))?, "beta");
+    // Nor does a change on disk replace what is unsaved.
+    fs::write(b.join("main.rs"), "theirs")?;
+    app.refresh(&ctx, 1);
+    wait_while(&mut app, &ctx, |app| {
+        let ex = &app.explorer[&1];
+        ex.stale.is_empty() && ex.docs[0].text() == "beta draft"
+    });
+    check_editor(&mut app, &ctx, &b, "beta draft");
     Ok(())
 }
 

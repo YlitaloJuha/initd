@@ -261,6 +261,7 @@ fn current_step_follows_the_stream_and_steer_failure_restores_order() -> Result<
         assert!(app.jobs[&0].steer_input(s, Some(1)).is_ok());
         // Replay has a disconnected control channel.
         assert!(app.steer_input(Some(1)).is_err());
+        assert!(app.steer_now().is_err());
         let s = app.desk.session();
         assert_eq!(s.draft.text, "not queued");
         assert!(s.steering.is_none());
