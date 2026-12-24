@@ -73,6 +73,11 @@ pub(in crate::ui) struct Trail {
 }
 
 impl Trail {
+    /// The next move starts from here, whatever came before it.
+    pub fn settle(&mut self) {
+        self.run = None;
+    }
+
     /// Keep the place that a jump starts from. Small moves in a row are one
     /// jump, and so are the letters typed in a search.
     pub fn jumped(&mut self, from: Place, path: &Path, line: Option<usize>, typed: bool) {

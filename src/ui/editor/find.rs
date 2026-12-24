@@ -59,6 +59,7 @@ impl Find {
         let focus = std::mem::take(&mut self.focus);
         let mut go = false;
         if focus {
+            trail.settle();
             // Mixed line endings leave an invisible CR at the end of a line.
             let picked = text[start..end].trim_end_matches('\r');
             // Preview and the grid of a table hide what is selected in the source.

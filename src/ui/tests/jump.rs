@@ -638,7 +638,15 @@ mod trail {
         assert_eq!(place(&app).1, 33);
         step(&mut app, &ctx, false);
         send(&mut app, &ctx, vec![]);
-        // Another search starts where the caret went by hand.
+        // Another search starts from what this one found.
+        press(&mut app, &ctx, Key::F, command());
+        quick(&mut app, &ctx, typed("row5"));
+        send(&mut app, &ctx, vec![]);
+        assert_eq!(place(&app).1, 5);
+        step(&mut app, &ctx, true);
+        send(&mut app, &ctx, vec![]);
+        assert_eq!(place(&app).1, 941);
+        // And from where the caret went by hand.
         quick(&mut app, &ctx, vec![key(Key::ArrowDown); 12]);
         press(&mut app, &ctx, Key::F, command());
         quick(&mut app, &ctx, typed("need"));
