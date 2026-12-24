@@ -80,6 +80,27 @@ fn a_lost_conversation_continues_in_a_reviewed_draft() -> Result<()> {
 }
 
 #[test]
+fn documents_of_a_lost_prompt_can_be_converted_again() -> Result<()> {
+    let (f, _dir, mut app, ctx) = stand_in()?;
+    let files = ["report.pdf", "Q1 totals.docx"].map(|name| f.root.join(name));
+    let s = app.desk.session_mut();
+    s.threads[0].id = Some("lost".into());
+    for (file, name) in files.iter().zip(["`report.pdf`", "@\"Q1 totals.docx\""]) {
+        std::fs::write(file, "")?;
+        s.draft.references.push((name.into(), file.clone()));
+    }
+    let prompt = "Is report.pdf right? Compare `report.pdf` with @\"Q1 totals.docx\".";
+    s.draft.markdown = vec![(files[0].clone(), "Total 50".into())];
+    send(&mut app, &ctx, Provider::Claude, prompt)?;
+    until(&mut app, &ctx, held);
+    let out = settled(&mut app, &ctx, SIZE, 20.);
+    let out = click(&mut app, &ctx, SIZE, label_pos(&out, OFFER));
+    label_pos(&out, "MarkItDown");
+    assert_eq!(app.desk.session().draft.documents(), files);
+    Ok(())
+}
+
+#[test]
 fn other_failures_never_offer_to_replace_a_conversation() -> Result<()> {
     for (p, id, prompt) in [
         (Provider::Claude, "claude-thread", "api-failure"),

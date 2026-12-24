@@ -298,6 +298,20 @@ pub fn name_in(path: &Path, roots: &[PathBuf]) -> Result<String> {
     Ok(format!("{}{suffix}", display.display()))
 }
 
+// How a sent prompt names one of its files: `a.pdf`, @a.pdf or @"my a.pdf".
+fn named(text: &str, file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_str()?;
+    let path = file.to_str()?.replace('\\', "/");
+    text.match_indices(name).find_map(|(at, _)| {
+        let start = text[..at].rfind(['`', '@'])?;
+        let end = at + name.len();
+        let end = end + usize::from(text[end..].starts_with(['`', '"']));
+        let reference = &text[start..end];
+        let shown = reference.trim_matches(['`', '@', '"']).replace('\\', "/");
+        path.ends_with(&shown).then(|| reference.into())
+    })
+}
+
 impl Draft {
     pub fn address(&mut self, p: Provider, context: Option<String>) {
         let question = addressed(&self.text).map_or(self.text.as_str(), |(_, text)| text);
@@ -1012,17 +1026,17 @@ impl Session {
         // The draft repeats this prompt, so the excerpt leaves it out.
         let text = std::mem::take(&mut self.history[n].body);
         let context = crate::coordination::excerpt(self, p, freehand);
-        let mut images = self.history[n].files.clone();
-        images.retain(|file| file.starts_with(media));
-        self.draft = Draft {
-            text: if text == "/compact" {
-                String::new()
-            } else {
-                text.clone()
-            },
-            images,
-            ..Draft::default()
-        };
+        self.draft = Draft::default();
+        if text != "/compact" {
+            self.draft.text = text.clone();
+        }
+        for file in &self.history[n].files {
+            if file.starts_with(media) {
+                self.draft.images.push(file.clone());
+            } else if let Some(reference) = named(&text, file) {
+                self.draft.references.push((reference, file.clone()));
+            }
+        }
         self.draft.address(p, Some(context));
         self.history[n].body = text;
         self.order.route = Route::Single(p);
