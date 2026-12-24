@@ -181,6 +181,16 @@ fn background_agents_alert_when_the_last_one_is_done() -> Result<()> {
         assert_eq!(away(&mut app, &ctx, idle), 1);
         assert_eq!(tab(&mut app, &ctx), " · Finished, unread");
     }
+    // What agents still do or ask does not hide how the turn itself ended.
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        ctx.enable_accesskit();
+        send(&mut app, &ctx, p, "bg-parent-failed")?;
+        app.new_chat(&ctx, true);
+        assert_eq!(away(&mut app, &ctx, idle), 2);
+        assert!(!app.desk.sessions[0].history.last().unwrap().failed);
+        assert_eq!(tab(&mut app, &ctx), " · Failed, unread");
+    }
     // This one ends a moment after the reply with nothing to add to it.
     let (_f, _dir, mut app, ctx) = stand_in()?;
     send(&mut app, &ctx, Provider::Codex, "bg-terminal-stale")?;

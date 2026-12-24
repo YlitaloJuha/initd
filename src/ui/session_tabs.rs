@@ -98,8 +98,7 @@ impl App {
             states.push(("Needs you", colors().warn));
         } else if self.jobs.contains_key(&i) {
             states.push(("Working", colors().good));
-        } else if s.unread {
-            let failed = s.history.last().is_some_and(|e| e.failed);
+        } else if let Some(failed) = s.unread {
             let text = if failed {
                 "Failed, unread"
             } else {

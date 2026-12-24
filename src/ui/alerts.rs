@@ -48,7 +48,13 @@ impl App {
             if finished || (front && focused) {
                 s.told = s.history.len();
             }
-            s.unread = !front && (s.unread || finished);
+            if front {
+                s.unread = None;
+            } else if finished {
+                // Agents may still report after a turn that failed.
+                let failed = s.history.last().is_some_and(|e| e.failed);
+                s.unread = Some(failed || s.unread == Some(true));
+            }
             alert |= finished || (0..2).any(|p| now.asked[p] > was.asked[p]);
         }
         if alert && !focused && self.desk.appearance.alerts {

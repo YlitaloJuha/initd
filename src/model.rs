@@ -698,10 +698,10 @@ pub struct Session {
     pub draft: Draft,
     #[serde(skip)]
     pub(crate) suggestion: Option<(Provider, std::sync::Arc<std::sync::OnceLock<String>>)>,
-    // Finished behind another tab, and how much of the history the user was
-    // last told about. Both only matter while the app runs.
+    // Finished behind another tab and whether that failed, and how much of the
+    // history the user was last told about. Both only matter while the app runs.
     #[serde(skip)]
-    pub(crate) unread: bool,
+    pub(crate) unread: Option<bool>,
     #[serde(skip)]
     pub(crate) told: usize,
     pub order: Order,
@@ -764,7 +764,7 @@ impl Session {
             label_color: None,
             draft: Draft::default(),
             suggestion: None,
-            unread: false,
+            unread: None,
             told: 0,
             order: Order::new(route),
             threads: Default::default(),

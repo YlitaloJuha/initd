@@ -2208,10 +2208,9 @@ export function total(cart: Cart) {
         questionnaire(&mut app, &ctx, Provider::Claude);
         app.desk.active = 1;
         running(&mut app, &ctx, Provider::Codex, working(), 12);
-        app.desk.sessions[2].unread = true;
+        app.desk.sessions[2].unread = Some(false);
         app.desk.sessions[2].background[0] = true;
-        app.desk.sessions[3].unread = true;
-        app.desk.sessions[3].history[1].failed = true;
+        app.desk.sessions[3].unread = Some(true);
         let root = model::normalise(dir.path())?;
         std::fs::write(root.join("rules.md"), "Free from 50")?;
         let mut doc = Document::open(root.join("rules.md"), &[root])?;
