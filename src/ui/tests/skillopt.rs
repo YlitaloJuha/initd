@@ -114,7 +114,8 @@ fn fixture() -> Result<(tempfile::TempDir, App, Context)> {
 }
 
 fn wait(app: &mut App, ctx: &Context) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Five fixture calls have taken over 5 s on a busy machine.
+    let deadline = Instant::now() + Duration::from_secs(25);
     while app.learning.running() {
         assert!(Instant::now() < deadline);
         app.poll_sleep(ctx);
