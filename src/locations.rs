@@ -193,6 +193,12 @@ mod tests {
         assert_eq!(hits.len(), 4);
         assert_eq!(hits[3].path, Path::new("dir/a b.rs"));
         assert_eq!((hits[3].line, hits[3].column), (18, 3));
+        // A host never starts with a dot, whatever the file's suffix.
+        let hits = find(".env:1 .env.local:3 .env.example#L4 .env.test:5", None);
+        assert_eq!(
+            hits.iter().map(|h| h.line).collect::<Vec<_>>(),
+            [1, 3, 4, 5]
+        );
     }
     #[test]
     fn quoted_windows_paths_relative_files_and_markdown_links() {
