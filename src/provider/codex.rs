@@ -1122,9 +1122,10 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 }
                 if runtime.foreground || stream.turn.is_some() {
                     stream.interrupt(&mut pipe);
-                } else {
-                    pipe.close();
                 }
+                // Commands have sessions of their own, out of the process
+                // group's reach. Codex ends them once its input closes.
+                pipe.close();
                 bail!("Stopped");
             }
             Err(_) if stream.failure.is_some() => bail!("Codex · {}", stream.failure.unwrap()),
