@@ -2,6 +2,7 @@
 use super::*;
 use anyhow::Context as _;
 use std::fs;
+use workspace::trees::Tree;
 
 const MERGE: &str = "Merge cart totals";
 const CART: &str = r#"export type Item = { price: number; quantity: number };
@@ -274,5 +275,250 @@ fn setup_and_worktree_controls_stay_put_when_switching_scope() -> Result<()> {
             &["Recent commits", "All accessible", "Allow scan"],
         );
     }
+    Ok(())
+}
+
+const TALL: [u32; 2] = [1160, 1000];
+
+// A session on a repository, in a profile that can manage its worktrees.
+fn project() -> Result<(tempfile::TempDir, App, Context, PathBuf)> {
+    let (dir, profile, source) = workspace::trees::tests::fixture()?;
+    let mut app = open(profile)?;
+    let ctx = Context::default();
+    configure(&ctx);
+    app.add_folders(vec![source.clone()], &ctx);
+    Ok((dir, app, ctx, source))
+}
+
+fn review(app: &mut App, ctx: &Context, tree: &Tree) {
+    app.open_trees();
+    let out = settled(app, ctx, TALL, ctx.input(|i| i.time) + 0.1);
+    let row = label_pos(&out, &format!("{} → {}", tree.branch, tree.target)).y;
+    let button = texts(&out)
+        .find(|t| t.galley.text() == "Review commits" && t.pos.y > row)
+        .expect("review button");
+    click(app, ctx, TALL, button.pos + egui::vec2(6., 6.));
+    wait_while(app, ctx, |app| app.trees.busy);
+}
+
+// The dialog names what is in the way instead of offering to go ahead.
+#[track_caller]
+fn held(app: &mut App, ctx: &Context, reason: &str) {
+    let out = settled(app, ctx, TALL, ctx.input(|i| i.time) + 0.1);
+    assert!(mentions(&out, reason), "{reason}");
+    for action in [
+        "Fast-forward source to",
+        "Remove clean checkout",
+        "Switch to worktree",
+    ] {
+        assert!(!mentions(&out, action), "{action} · {reason}");
+    }
+}
+
+fn press(app: &mut App, ctx: &Context, action: &str) {
+    let out = settled(app, ctx, TALL, ctx.input(|i| i.time) + 0.1);
+    click(app, ctx, TALL, label_pos(&out, action));
+    wait_while(app, ctx, |app| app.trees.busy);
+}
+
+fn later(s: &model::Session) -> Schedule {
+    let mut later = schedule_for(s, &Local::now());
+    later.enabled = false;
+    later
+}
+
+#[test]
+fn reviewed_commits_reach_the_source_only_while_both_folders_are_idle() -> Result<()> {
+    let (_dir, mut app, ctx, source) = project()?;
+    let tree = Tree::create(&app.store.dir, &source, "task")?;
+    fs::write(tree.path.join("file"), "reviewed\n")?;
+    git(&tree.path, 1, &["commit", "-qam", "update"])?;
+    fs::write(tree.path.join("notes"), "")?;
+    review(&mut app, &ctx, &tree);
+    held(&mut app, &ctx, "Commit or move pending changes");
+    fs::remove_file(tree.path.join("notes"))?;
+    review(&mut app, &ctx, &tree);
+
+    // A chat without a tab can still have work waiting.
+    let route = Route::Single(Provider::Claude);
+    let mut chat = model::Session::new(vec![tree.path.clone()], route);
+    chat.paused = true;
+    app.desk.sessions.push(chat);
+    let busy = "Finish interrupted work, agents, queues and automations first";
+    app.desk.sessions[1].interrupted = true;
+    held(&mut app, &ctx, busy);
+    app.desk.sessions[1].interrupted = false;
+    let waiting = Pending::plain(app.desk.sessions[1].order.clone(), "later");
+    app.desk.sessions[1].queue.push_back(waiting);
+    held(&mut app, &ctx, busy);
+    app.desk.sessions[1].queue.clear();
+    app.desk.schedules.push(later(&app.desk.sessions[1]));
+    held(&mut app, &ctx, busy);
+    app.desk.schedules.clear();
+    running(&mut app, &ctx, Provider::Claude, vec![], 1);
+    held(&mut app, &ctx, busy);
+    app.jobs.clear();
+    let mut doc = Document::open(source.join("file"), std::slice::from_ref(&source))?;
+    doc.edit(|text| text.push('!'));
+    app.explorer.get_mut(&0).unwrap().docs.push(doc);
+    held(&mut app, &ctx, "Save editor changes first");
+    app.explorer.get_mut(&0).unwrap().docs.clear();
+
+    let tip = &workspace::history::log(&tree.path, false, 1)?.commits[0].id;
+    let update = format!("Fast-forward source to {}", &tip[..12]);
+    press(&mut app, &ctx, &update);
+    assert_eq!(fs::read(source.join("file"))?, b"reviewed\n");
+    assert!(tree.path.exists());
+    Ok(())
+}
+
+#[test]
+fn an_integrated_checkout_is_removed_only_when_nothing_uses_it() -> Result<()> {
+    let (_dir, mut app, ctx, source) = project()?;
+    let profile = app.store.dir.clone();
+    let tree = Tree::create(&profile, &source, "task")?;
+    app.open_trees();
+    settled(&mut app, &ctx, TALL, 0.);
+    press(&mut app, &ctx, "Open in new chat");
+    assert_eq!(app.desk.active, 1);
+    assert_eq!(app.desk.session().folders, std::slice::from_ref(&tree.path));
+
+    fs::write(tree.path.join("notes"), "keep")?;
+    review(&mut app, &ctx, &tree);
+    held(&mut app, &ctx, "Save or move pending files");
+    fs::remove_file(tree.path.join("notes"))?;
+    review(&mut app, &ctx, &tree);
+    held(&mut app, &ctx, "Close tabs using the isolated folder first");
+    app.close_tab(&ctx, 1);
+    let folders = vec![tree.path.clone()];
+    app.desk
+        .session_templates
+        .push(crate::store::SessionTemplate {
+            folders,
+            ..Default::default()
+        });
+    held(
+        &mut app,
+        &ctx,
+        "Remove this worktree from saved templates first",
+    );
+    app.desk.session_templates.clear();
+    let nested = Tree::create(&profile, &tree.path, "nested")?;
+    review(&mut app, &ctx, &tree);
+    held(&mut app, &ctx, "Another worktree depends on this checkout");
+    nested.finish(&profile, &nested.review()?, true)?;
+    review(&mut app, &ctx, &tree);
+
+    // The closed tab must be on disk before its folder disappears.
+    let remove = "Remove clean checkout · keep branch";
+    assert!(app.save_now());
+    let backup = profile.join("sessions.previous.json");
+    fs::remove_file(&backup)?;
+    fs::create_dir(&backup)?;
+    press(&mut app, &ctx, remove);
+    assert!(app.notice.contains("Could not save session"));
+    assert!(tree.path.exists());
+    fs::remove_dir(&backup)?;
+    press(&mut app, &ctx, remove);
+    assert!(!tree.path.exists() && workspace::trees::list(&profile)?.is_empty());
+    git(&source, 2, &["rev-parse", "--verify", &tree.branch])
+}
+
+#[test]
+fn switching_to_a_worktree_waits_for_open_work_and_resets_access() -> Result<()> {
+    let (dir, mut app, ctx, source) = project()?;
+    let notes = model::normalise(dir.path())?.join("notes");
+    fs::create_dir(&notes)?;
+    fs::write(notes.join("todo"), "")?;
+    let folders = vec![notes.clone(), source.clone()];
+    let s = app.desk.session_mut();
+    s.folders = folders.clone();
+    s.draft.mention(&source.join("file"), &folders)?;
+    s.threads[0].id = Some("previous".into());
+    for (p, mode) in [(0, "bypassPermissions"), (1, "danger-full-access")] {
+        s.order.profiles[p].mode = mode.into();
+    }
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let edit = |app: &mut App, change: fn(&mut String)| {
+        app.explorer.get_mut(&0).unwrap().docs[1].edit(change);
+    };
+    for path in [notes.join("todo"), source.join("file")] {
+        let doc = Document::open(path, &folders)?;
+        app.explorer.get_mut(&0).unwrap().docs.push(doc);
+    }
+    app.switch_to_worktree();
+    settled(&mut app, &ctx, TALL, 1.);
+
+    edit(&mut app, |text| text.push('!'));
+    held(
+        &mut app,
+        &ctx,
+        "Save or close unsaved files before switching.",
+    );
+    edit(&mut app, |text| {
+        text.pop();
+    });
+    let busy = "Finish active work and resolve queued messages before switching.";
+    app.desk.session_mut().interrupted = true;
+    held(&mut app, &ctx, busy);
+    app.desk.session_mut().interrupted = false;
+    running(&mut app, &ctx, Provider::Codex, vec![], 1);
+    held(&mut app, &ctx, busy);
+    app.jobs.clear();
+    app.desk.session_mut().paused = true;
+    let waiting = Pending::plain(app.desk.session().order.clone(), "later");
+    app.desk.session_mut().queue.push_back(waiting);
+    held(&mut app, &ctx, busy);
+    app.desk.session_mut().queue.clear();
+    app.desk.schedules.push(later(app.desk.session()));
+    held(&mut app, &ctx, "This session is used by an automation.");
+    app.desk.schedules.clear();
+
+    // An edit made while Git works keeps the chat where it is.
+    let begin = |app: &mut App| {
+        let out = settled(app, &ctx, TALL, ctx.input(|i| i.time) + 0.1);
+        let start = label_pos(&out, "Switch to worktree");
+        tap(app, &ctx, TALL, start, egui::PointerButton::Primary);
+        assert!(app.trees.busy);
+    };
+    begin(&mut app);
+    edit(&mut app, |text| text.push('!'));
+    wait_while(&mut app, &ctx, |app| app.trees.busy);
+    held(&mut app, &ctx, "Created worktrees remain in this profile.");
+    assert_eq!(app.desk.session().folders, folders);
+    assert_eq!(app.explorer[&0].docs[1].text(), "base\n!");
+    edit(&mut app, |text| {
+        text.pop();
+    });
+
+    // Cancelling a quit closes the dialog, so another chat can be opened.
+    begin(&mut app);
+    app.desk.new_session(true);
+    app.activate(&ctx, 1);
+    wait_while(&mut app, &ctx, |app| app.trees.busy);
+    assert!(app.desk.sessions.iter().all(|s| s.folders == folders));
+    app.close_tab(&ctx, 1);
+
+    press(&mut app, &ctx, "Switch to worktree");
+    let s = app.desk.session();
+    assert!(app.dialog == Dialog::None && s.folders[0] == notes);
+    let linked = &s.folders[1];
+    let trees = workspace::trees::list(&app.store.dir)?;
+    assert!(trees.iter().any(|t| t.path == *linked) && trees.len() == 3);
+    let open = app.explorer[&0].docs.iter().map(|doc| &doc.path);
+    assert_eq!(open.collect::<Vec<_>>(), [&notes.join("todo")]);
+    let mut draft = model::Draft::default();
+    draft.mention(&linked.join("file"), &s.folders)?;
+    assert_eq!(s.draft.text, draft.text);
+    assert_eq!(s.draft.references, draft.references);
+    // Usage from the conversation left behind must not be counted again.
+    assert!(s.threads[0].id.is_none() && s.past_threads == ["previous"]);
+    assert!(s.order.profiles.iter().all(|p| !p.unrestricted()));
+
+    // An isolated folder is not offered another worktree of its own.
+    app.switch_to_worktree();
+    press(&mut app, &ctx, "Switch to worktree");
+    assert_eq!(workspace::trees::list(&app.store.dir)?.len(), 3);
     Ok(())
 }
