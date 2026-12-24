@@ -529,6 +529,12 @@ mod tests {
         let cursor = selection(&text, 2..text.len() - 2);
         apply(&mut text, cursor, BOLD);
         assert_eq!(text, "été");
+        let mut text = "*note*".to_owned();
+        let cursor = selection(&text, 0..text.len());
+        let cursor = apply(&mut text, cursor, BOLD);
+        assert_eq!(text, "***note***");
+        apply(&mut text, cursor, BOLD);
+        assert_eq!(text, "*note*");
         let text = "**one** and **two**";
         assert!(unmark(text, &(0..text.len()), "**").is_none());
         let mut text = "a`b".to_owned();
