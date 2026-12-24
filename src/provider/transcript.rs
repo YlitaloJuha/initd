@@ -16,8 +16,9 @@ pub(super) struct Transcript<const SUMMARY: bool = false> {
 }
 
 impl<const SUMMARY: bool> Transcript<SUMMARY> {
+    // A plan that Claude asked about is not its answer.
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
+        self.parts.iter().all(|p| p.id.starts_with("plan:"))
     }
 
     fn position(&mut self, id: &str) -> usize {

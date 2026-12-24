@@ -1738,6 +1738,26 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_in_the_reply_does_not_replace_an_answer_only_the_result_holds() -> Result<()> {
+        let said = std::cell::RefCell::new(String::new());
+        let send = |signal| match signal {
+            Signal::Delta(text) => said.borrow_mut().push_str(&text),
+            Signal::Replace(text) => drop(said.replace(text)),
+            _ => {}
+        };
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&send, &cancel);
+        let mut stream = Stream::default();
+        let plan = json!({"request_id":"r","request":{"tool_name":"ExitPlanMode","input":{"plan":"Ship it."}}});
+        stream.keep_plan(&plan, &events);
+        let result = json!({"type":"result","subtype":"success","result":"Shipped."});
+        assert!(stream.receive(&result, &events)?);
+        events.flush();
+        assert_eq!(*said.borrow(), "Ship it.\n\nShipped.");
+        Ok(())
+    }
+
+    #[test]
     fn freehand_keeps_user_text_and_permissions() -> Result<()> {
         let mut t = crate::provider::tests::sample_turn(Provider::Claude);
         t.profile.freehand = true;
