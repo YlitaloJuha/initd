@@ -726,6 +726,27 @@ mod tests {
     }
 
     #[test]
+    fn typing_continues_after_a_paste_that_splits_the_document_into_pages() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("Before\nAfter")?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Source"));
+        frame(
+            &ctx,
+            &mut app,
+            vec![press(Key::Home, egui::Modifiers::NONE)],
+        );
+        let log = "é a log line\n".repeat(12_000);
+        frame(&ctx, &mut app, vec![egui::Event::Paste(log.clone())]);
+        assert!(app.explorer[&0].pages[&path].edges.len() > 2);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![egui::Event::Text("Next: ".into())]);
+        let text = app.explorer[&0].docs[0].text().replacen(&log, "<log>", 1);
+        assert_eq!(text, "Before\n<log>Next: After");
+        Ok(())
+    }
+
+    #[test]
     fn png_paste_replaces_unicode_selection_and_is_undoable() -> Result<()> {
         let original = "✓ replace me";
         let (_dir, path, mut app, ctx) = setup(original)?;
