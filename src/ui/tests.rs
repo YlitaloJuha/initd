@@ -1227,6 +1227,38 @@ fn enter_sends_a_fully_typed_file_mention_unchanged() -> Result<()> {
     Ok(())
 }
 #[test]
+fn escape_dismisses_completions_and_keeps_the_composer_focused() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1100, 720];
+    app.desk.session_mut().folders = vec![dir.path().to_owned()];
+    app.explorer.get_mut(&0).unwrap().workspace.files = vec![dir.path().join("notes.md")];
+    app.desk.session_mut().draft.text = "Read @no".into();
+    app.focus_prompt = true;
+    render(&mut app, &ctx, size, 0.);
+    render(&mut app, &ctx, size, 0.1);
+    label_pos(&render(&mut app, &ctx, size, 0.15), "@notes.md");
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&mut app, &ctx, size, 0.2, vec![key(Key::Escape)]);
+    let out = render(&mut app, &ctx, size, 0.3);
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new(("prompt", 0usize)))));
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "@notes.md"))
+    );
+    // Enter now sends the text as typed. No provider is installed here.
+    frame(&mut app, &ctx, size, 0.4, vec![key(Key::Enter)]);
+    assert_eq!(app.desk.session().draft.text, "Read @no");
+    assert!(app.notice.contains("CLI unavailable"));
+    Ok(())
+}
+#[test]
 fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [790, 570];
