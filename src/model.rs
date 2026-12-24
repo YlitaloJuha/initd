@@ -1152,6 +1152,24 @@ mod tests {
     }
 
     #[test]
+    fn working_folders_cannot_contain_one_another() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let [api, inner, web] = ["api", "api/tests", "api-web"].map(|p| dir.path().join(p));
+        std::fs::create_dir_all(&inner)?;
+        std::fs::create_dir(&web)?;
+        assert_eq!(folders(&[api.clone(), web])?.len(), 2);
+        for pair in [
+            [api.clone(), inner.clone()],
+            [inner, api.clone()],
+            [api.clone(), api],
+        ] {
+            let error = folders(&pair).unwrap_err().to_string();
+            assert_eq!(error, "Choose distinct folders without overlap");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sequential_never_steers_or_skips_failures() {
         let mut s = session();
         enqueue(&mut s, "one");
@@ -1376,6 +1394,54 @@ mod tests {
         assert!(p.model.is_empty());
     }
     #[test]
+    fn a_turn_is_refused_before_it_asks_a_model_for_more_than_it_has() {
+        let model = |id: &str, more: bool| Model {
+            id: id.into(),
+            name: id.to_uppercase(),
+            efforts: more.then(|| "high".to_owned()).into_iter().collect(),
+            fast: more.then(|| "fastMode".into()),
+            auto: more,
+            images: more,
+            ..Default::default()
+        };
+        let models = [model("large", true), model("small", false)];
+        let check = |id: &str, images, change: &dyn Fn(&mut Profile)| {
+            let mut p = Profile::new(Provider::Claude);
+            p.model = id.into();
+            change(&mut p);
+            p.check(Provider::Claude, &models, images)
+                .map_err(|e| e.to_string())
+        };
+        for (change, reason) in [
+            (
+                (|p| p.effort = "high".into()) as fn(&mut Profile),
+                "Effort unavailable for SMALL",
+            ),
+            (|p| p.mode = "auto".into(), "Auto unavailable for SMALL"),
+            (|p| p.fast = true, "Fast unavailable for SMALL"),
+        ] {
+            assert!(check("large", true, &change).is_ok());
+            assert_eq!(check("small", false, &change).unwrap_err(), reason);
+            let reason = "Choose a model for these options";
+            assert_eq!(check("", false, &change).unwrap_err(), reason);
+        }
+        assert_eq!(
+            check("small", true, &|_| ()).unwrap_err(),
+            "SMALL does not accept images"
+        );
+        assert!(
+            check("gone", false, &|_| ())
+                .unwrap_err()
+                .starts_with("Refresh")
+        );
+        for (tokens, allowed) in [(99_999, false), (100_000, true)] {
+            let result = check("small", false, &|p| p.compact = Some(tokens));
+            assert_eq!(result.is_ok(), allowed);
+        }
+        let result = check("small", false, &|p| p.mode = "read-only".into());
+        assert_eq!(result.unwrap_err(), "Unknown Claude permission mode");
+    }
+    #[test]
     fn work_reads_as_a_duration_and_old_entries_load_without_it() {
         for (secs, text) in [(0, "0s"), (37, "37s"), (218, "3m 38s"), (3725, "1h 02m")] {
             assert_eq!(span(secs), text);
@@ -1482,6 +1548,9 @@ mod tests {
             status: String::new(),
         };
         assert!(clock.due(now));
+        for later in [60, 3600] {
+            assert!(!clock.due(now + jiff::SignedDuration::from_secs(later)));
+        }
         clock.last_day = Some(crate::model::schedule_day(now.date()));
         assert!(!clock.due(now));
         assert!(!clock.due(now + jiff::SignedDuration::from_secs(3 * 86400)));

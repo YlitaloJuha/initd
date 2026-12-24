@@ -1935,6 +1935,11 @@ fn macro_is_an_explicit_provider_model_snapshot_and_commands_skip_it() -> Result
         batch.macros(),
         vec![(Provider::Codex, "Check the examples.".to_owned())]
     );
+    // A guest's macro is listed with the question too.
+    let mut asked = batch.clone();
+    asked.order.route = Route::Single(Provider::Claude);
+    asked.draft.peer = Some((Provider::Codex, String::new()));
+    assert_eq!(asked.macros(), batch.macros());
     app.desk.new_session(true);
     app.open_macro(Provider::Claude);
     assert!(app.macro_form.text.is_empty());

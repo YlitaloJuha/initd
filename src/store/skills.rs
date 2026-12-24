@@ -219,4 +219,31 @@ mod tests {
         rules.rollback();
         assert_eq!((rules.version, rules.text.as_str()), (3, "Use cents."));
     }
+
+    #[test]
+    fn accepted_rules_reach_only_the_folders_they_were_learned_in() {
+        use crate::model::Route;
+        let mut skills = Skills {
+            enabled: true,
+            ..Default::default()
+        };
+        for name in ["shop", "blog"] {
+            let shared = &mut skills.project_mut(&[name.into()]).shared;
+            shared.propose(format!("Rules for the {name}."), "", "");
+            shared.accept();
+        }
+        for (name, expected) in [
+            ("shop", "Be brief.\n\nRules for the shop."),
+            ("blog", "Be brief.\n\nRules for the blog."),
+            ("notes", "Be brief."),
+        ] {
+            let folders = vec![PathBuf::from(name)];
+            let mut s = Session::new(folders.clone(), Route::Single(Provider::Codex));
+            let profile = &mut s.order.profiles[1];
+            profile.model = "sample".into();
+            profile.steering = "Be brief.".into();
+            profile.project_rules = folders;
+            assert_eq!(skills.order(&s).profiles[1].steering, expected);
+        }
+    }
 }
