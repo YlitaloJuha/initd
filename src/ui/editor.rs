@@ -223,6 +223,13 @@ impl egui::cache::ComputerMut<(&str, &str, u8, bool), LayoutJob> for Syntax {
     }
 }
 
+/// A pane that draws only inside `rect`.
+fn pane(ui: &mut Ui, rect: egui::Rect) -> Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
+}
+
 /// TextEdit lays out its whole buffer, including off-screen glyphs. Bound
 /// the size of that buffer for generated files and long minified lines.
 #[derive(Default)]
@@ -1005,17 +1012,9 @@ impl App {
                 let x = r.center().x;
                 ui.painter()
                     .vline(x, r.y_range(), Stroke::new(1_f32, colors().edge));
-                let mut pane = |rect: egui::Rect| {
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                    child.set_clip_rect(rect.intersect(ui.clip_rect()));
-                    child
-                };
-                let mut a = r;
-                a.max.x = x - 4.;
-                let mut b = r;
-                b.min.x = x + 4.;
-                left = pane(a);
-                preview_ui = Some(pane(b));
+                let a = r.with_max_x(x - 4.);
+                left = pane(ui, a);
+                preview_ui = Some(pane(ui, r.with_min_x(x + 4.)));
                 if !write {
                     wrap = ex.wrap.unwrap_or(a.width() < 440.);
                 }

@@ -73,13 +73,8 @@ pub(in crate::ui::editor) fn outline(
     ui.painter().rect_filled(nav, 0., colors().bar);
     ui.painter()
         .vline(x, bounds.y_range(), Stroke::new(1_f32, colors().edge));
-    let mut pane = |rect: egui::Rect| {
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        child
-    };
-    let document = Some(pane(bounds.with_min_x(x + 1.)));
-    let ui = &mut pane(nav.shrink2(vec2(6., 10.)));
+    let document = Some(pane(ui, bounds.with_min_x(x + 1.)));
+    let ui = &mut pane(ui, nav.shrink2(vec2(6., 10.)));
     ui.label(label("On this page").family(bold()));
     ui.add_space(6.);
     // Source offsets disambiguate repeated headings, including across pages.
