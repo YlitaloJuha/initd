@@ -95,9 +95,8 @@ impl View {
                 *minute != now / 60 || *n != size || r.filter != self.filter
             })
         {
-            let offset = local.offset().seconds() as i64;
-            let end = summary::period_end(now, self.filter.days, offset);
-            let mut r = Report::new(self.filter, end);
+            let end = summary::period_end(&local, self.filter.days);
+            let mut r = Report::new(self.filter, &end);
             for (index, s) in desk.sessions.iter().enumerate() {
                 if self.filter.current && desk.active != index {
                     continue;
@@ -786,7 +785,7 @@ fn overview(
         )));
     }
     ui.add_space(28.);
-    let hourly = r.interval == 3600;
+    let hourly = r.filter.days == 1;
     let sessions = !r.filter.current && !r.sessions.is_empty();
     if *breakdown == Breakdown::Session && !sessions {
         *breakdown = Breakdown::Model;
@@ -911,7 +910,7 @@ fn provider_row(ui: &mut Ui, r: &Report, p: Provider, metric: Metric) {
 }
 
 fn chart_block(ui: &mut Ui, r: &Report, metric: Metric) {
-    let hourly = r.interval == 3600;
+    let hourly = r.filter.days == 1;
     heading(
         ui,
         match (hourly, metric) {
@@ -1011,13 +1010,13 @@ fn chart(ui: &mut Ui, r: &Report, metric: Metric) {
         pen.add(mesh);
         pen.add(Shape::line(line, Stroke::new(1.6_f32, ink)));
     }
-    let hourly = r.interval == 3600;
+    let hourly = r.filter.days == 1;
     for (i, align) in [
         (0, Align2::LEFT_BOTTOM),
         (n / 2, Align2::CENTER_BOTTOM),
         (n - 1, Align2::RIGHT_BOTTOM),
     ] {
-        let start = r.start + r.interval * i as i64;
+        let start = r.edges[i];
         pen.text(
             pos2(x_of(i), area.bottom()),
             align,
@@ -1030,14 +1029,14 @@ fn chart(ui: &mut Ui, r: &Report, metric: Metric) {
         let i = (((pos.x - plot.left()) / step).round().max(0.) as usize).min(n - 1);
         let x = x_of(i);
         pen.vline(x, plot.y_range(), Stroke::new(1_f32, colors().border));
-        let start = r.start + r.interval * i as i64;
+        let start = r.edges[i];
         resp.on_hover_ui(|ui| {
             ui.label(if hourly {
                 format!(
                     "{} {}–{}",
                     period_label(start, false),
                     period_label(start, true),
-                    period_label(start + r.interval, true)
+                    period_label(r.edges[i + 1], true)
                 )
             } else {
                 period_label(start, false)

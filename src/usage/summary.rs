@@ -2,6 +2,7 @@ use super::{
     Provider, Record, Tokens,
     prices::{Cost, Prices, estimate},
 };
+use jiff::{ToSpan, ZonedDateTime};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,9 +93,11 @@ impl Sum {
 
 /// The end of the reporting window: the next local hour for the past 24
 /// hours, otherwise the next local midnight, so each bar is a whole hour or day.
-pub fn period_end(now: i64, days: i64, utc_offset: i64) -> i64 {
-    let unit = if days == 1 { 3600 } else { 86400 };
-    ((now + utc_offset).div_euclid(unit) + 1) * unit - utc_offset
+pub fn period_end(now: &ZonedDateTime, days: i64) -> ZonedDateTime {
+    if days == 1 {
+        return now + (3600 - i64::from(now.minute()) * 60 - i64::from(now.second())).seconds();
+    }
+    (now + 1.day()).start_of_day().expect("a date in range")
 }
 
 /// Three significant figures with K, M or B, as in 142M, 1.02M or 254K.
@@ -287,8 +290,9 @@ pub struct Report {
     pub models: BTreeMap<(Provider, String), Sum>,
     pub sessions: BTreeMap<usize, Sum>,
     pub buckets: Vec<[Sum; 2]>,
-    pub start: i64,
-    pub interval: i64,
+    /// Where each bucket starts, then where the last one ends. A day with a
+    /// clock change has 23 or 25 hours.
+    pub edges: Vec<i64>,
     pub filter: Filter,
     pub fast: u64,
     pub freehand: u64,
@@ -300,21 +304,22 @@ pub struct Report {
     origins: BTreeSet<(Provider, Origin)>,
 }
 impl Report {
-    pub fn new(filter: Filter, now: i64) -> Self {
-        let interval = if filter.days == 1 { 3600 } else { 86400 };
-        let count = if filter.days == 1 {
-            24
-        } else {
-            filter.days as usize
+    pub fn new(filter: Filter, end: &ZonedDateTime) -> Self {
+        let count = if filter.days == 1 { 24 } else { filter.days };
+        let edge = |ago: i64| match filter.days {
+            1 => end - ago.hours(),
+            _ => (end - ago.days()).start_of_day().expect("a date in range"),
         };
         Self {
             total: Default::default(),
             providers: Default::default(),
             models: BTreeMap::new(),
             sessions: BTreeMap::new(),
-            buckets: vec![Default::default(); count],
-            interval,
-            start: now - interval * count as i64,
+            buckets: vec![Default::default(); count as usize],
+            edges: (0..=count)
+                .rev()
+                .map(|ago| edge(ago).timestamp().as_second())
+                .collect(),
             filter,
             fast: 0,
             freehand: 0,
@@ -328,8 +333,9 @@ impl Report {
     }
     pub fn add(&mut self, prices: &Prices, row: &Record, origin: Origin) {
         let external = matches!(origin, Origin::Imported(..));
-        if row.at <= self.start
-            || row.at > self.start + self.interval * self.buckets.len() as i64
+        let after = self.edges.partition_point(|edge| *edge < row.at);
+        if after == 0
+            || after == self.edges.len()
             || self.filter.provider.is_some_and(|p| p != row.provider)
             || self.filter.fast.is_some_and(|f| f != row.fast)
             || (external && self.filter.current)
@@ -337,8 +343,7 @@ impl Report {
             return;
         }
         let i = row.provider as usize;
-        let bucket = ((row.at - self.start - 1) / self.interval) as usize;
-        let slice = &mut self.buckets[bucket][i];
+        let slice = &mut self.buckets[after - 1][i];
         self.origins.insert((row.provider, origin));
         self.total.requests += 1;
         self.providers[i].requests += 1;
@@ -434,7 +439,7 @@ impl Report {
                 let mut total = b[0];
                 total.add_sum(&b[1]);
                 Period {
-                    start: self.start + self.interval * i as i64,
+                    start: self.edges[i],
                     providers: *b,
                     total,
                 }
@@ -447,6 +452,11 @@ impl Report {
 mod tests {
     use super::*;
     use crate::usage::Charge;
+    fn at(seconds: i64, utc_offset: i8) -> ZonedDateTime {
+        jiff::Timestamp::from_second(seconds)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::offset(utc_offset).to_time_zone())
+    }
     #[test]
     fn exact_boundaries_and_multi_model_costs() {
         let mut r = Report::new(
@@ -454,10 +464,10 @@ mod tests {
                 days: 1,
                 ..Default::default()
             },
-            90_000,
+            &at(90_000, 0),
         );
         let mut row = Record {
-            at: r.start,
+            at: r.edges[0],
             provider: Provider::Codex,
             freehand: false,
             background: false,
@@ -518,7 +528,7 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let mut r = Report::new(f, 90_000);
+            let mut r = Report::new(f, &at(2 * DAY, 0));
             r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
             assert_eq!(r.total.requests, 0);
         }
@@ -549,7 +559,7 @@ mod tests {
     }
     fn week() -> Report {
         let now = 10 * DAY;
-        let mut r = Report::new(Filter::default(), now);
+        let mut r = Report::new(Filter::default(), &at(now, 0));
         let prices = Prices::default();
         let claude = Provider::Claude;
         let codex = Provider::Codex;
@@ -631,11 +641,11 @@ mod tests {
         let r = week();
         let days = r.periods();
         assert_eq!(days.len(), 3);
-        assert_eq!(days[0].start, r.start + 6 * DAY);
+        assert_eq!(days[0].start, r.edges[6]);
         assert_eq!(days[0].total.tokens.total(), 900);
         assert_eq!(days[0].providers[1].cost.total(), 1.);
         assert_eq!(days[0].total.cost.total(), 4.);
-        assert_eq!(days[1].start, r.start + 4 * DAY);
+        assert_eq!(days[1].start, r.edges[4]);
         assert_eq!(days[2].total.requests, 2);
     }
     #[test]
@@ -715,19 +725,20 @@ mod tests {
         let hour = 3600;
         // 10:30 UTC is 12:30 at UTC+2.
         let now = 10 * hour + 1800;
-        assert_eq!(period_end(now, 1, 2 * hour), 11 * hour);
-        assert_eq!(period_end(now, 7, 0), DAY);
-        assert_eq!(period_end(now, 7, 2 * hour), DAY - 2 * hour);
+        let end = |now, days, offset| period_end(&at(now, offset), days).timestamp().as_second();
+        assert_eq!(end(now, 1, 2), 11 * hour);
+        assert_eq!(end(now, 7, 0), DAY);
+        assert_eq!(end(now, 7, 2), DAY - 2 * hour);
         // Exactly midnight starts a new day.
-        assert_eq!(period_end(DAY, 30, 0), 2 * DAY);
+        assert_eq!(end(DAY, 30, 0), 2 * DAY);
         let r = Report::new(
             Filter {
                 days: 7,
                 ..Default::default()
             },
-            period_end(now, 7, 0),
+            &period_end(&at(now, 0), 7),
         );
-        assert_eq!((r.start, r.buckets.len()), (DAY - 7 * DAY, 7));
+        assert_eq!((r.edges[0], r.buckets.len()), (DAY - 7 * DAY, 7));
     }
     #[test]
     fn axis_steps_are_round_and_cover_the_peak() {
