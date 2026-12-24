@@ -70,6 +70,11 @@ impl Edit {
     }
 }
 
+/// Whether keys and pasted text go to the queued prompt being edited.
+pub(crate) fn queue_focused(ctx: &Context, s: &Session) -> bool {
+    ctx.memory(|m| m.has_focus(id(s).with("text")))
+}
+
 // Called only when dispatch is about to advance. A turn finishing during
 // an edit must not release the original behind the editor, even in a hidden
 // tab. A regular pause is visible in Sessions and needs an explicit Resume.

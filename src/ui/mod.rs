@@ -1629,6 +1629,7 @@ impl App {
             return;
         }
         let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
+        self.take_drop(ctx);
         self.frame(ctx);
         if let Some(focus) = behind_dialog {
             if self.dialog != Dialog::None {

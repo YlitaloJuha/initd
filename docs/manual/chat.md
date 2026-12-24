@@ -8,6 +8,8 @@
 
 The paperclip lets you reference files or folders in the project, attach documents, or add an image from disk or the clipboard. Open the model menu to switch providers or toggle FreeHand for the selected model. Search by model name or ID, star favorites, and choose a reasoning level. Use the permission button next to the model to review each mode. The most permissive modes require confirmation.
 
+You can also drop files, folders and screenshots anywhere on the window. They go to the chat in front, as if you had picked them from the paperclip menu. Images and documents can come from anywhere. Other files and folders have to be inside the project. Nothing is added while a dialog or an image is open, or while you type in a waiting prompt.
+
 Choose **Attach documents…** or insert a file reference. **MarkItDown** appears beside **Preview prompt** for PDF, DOCX, PPTX, XLS, XLSX, CSV and HTML files. It starts off for each draft. Turn it on to extract Markdown locally with [Microsoft MarkItDown](https://github.com/microsoft/markitdown). If needed, **Install MarkItDown** creates a private environment using uv (selects Python 3.13) or Python 3.11–3.14. Only the install action downloads the readers.
 
 Use **Preview prompt** to check the extracted text. Turning the button off leaves the visible file references in the message. Removing a reference removes its text. Queued prompts keep the conversion you reviewed, even if the source changes. Like other drafts, extracted text is saved locally. Each file can be up to 32 MiB and the converted attachments together can be up to 128 KiB. If conversion fails, retry or turn it off before sending.

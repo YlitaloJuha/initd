@@ -497,6 +497,40 @@ impl App {
             )
         });
     }
+    /// Whether dropped files go to the draft in front. Like a pasted image,
+    /// they stay out of a dialog, the image viewer and a queued prompt.
+    pub(super) fn takes_drop(&self, ctx: &Context) -> bool {
+        self.dialog == Dialog::None
+            && self.paint.editor.is_none()
+            && !chat::queue_focused(ctx, self.desk.session())
+    }
+
+    /// Add what was dropped on the window as the paperclip menu would.
+    pub(super) fn take_drop(&mut self, ctx: &Context) {
+        let files = ctx.input(|i| i.raw.dropped_files.clone());
+        if files.is_empty() || !self.takes_drop(ctx) {
+            return;
+        }
+        for path in files.into_iter().filter_map(|file| file.path) {
+            let folder = path.is_dir();
+            if !folder && is_image(&path) {
+                self.attach(ctx, Some(path));
+                continue;
+            }
+            let s = self.desk.session_mut();
+            let added = if !folder && crate::markitdown::extension(&path).is_some() {
+                s.draft.attach_document(&path, &s.folders)
+            } else {
+                s.draft.mention(&path, &s.folders)
+            };
+            match added {
+                Ok(()) => chat::focus_end(ctx, self.desk.active),
+                Err(e) => self.notice = e.to_string(),
+            }
+        }
+        self.focus_prompt = true;
+        self.changed(ctx);
+    }
     pub(super) fn preview(&mut self, ctx: &Context, path: PathBuf, index: Option<usize>) {
         if !self.paint.failed.contains(&path) {
             self.paint.editor = Some(Editor {

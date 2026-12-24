@@ -98,3 +98,123 @@ fn a_very_long_selection_leaves_only_its_lines() -> Result<()> {
     assert_eq!(model::normalise(&opened)?, app.explorer[&0].docs[0].path);
     Ok(())
 }
+
+// One frame while files are dragged over the window, or as they are dropped.
+fn files(app: &mut App, ctx: &Context, paths: &[PathBuf], drop: bool) -> egui::FullOutput {
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(SIZE[0] as f32, SIZE[1] as f32),
+        )),
+        time: Some(ctx.input(|i| i.time) + 0.1),
+        ..Default::default()
+    };
+    for path in paths.iter().cloned().map(Some) {
+        if drop {
+            input.dropped_files.push(egui::DroppedFile {
+                path,
+                ..Default::default()
+            });
+        } else {
+            input.hovered_files.push(egui::HoveredFile {
+                path,
+                ..Default::default()
+            });
+        }
+    }
+    ctx.run(input, |ctx| app.render(ctx))
+}
+
+const DROP: &str = "Drop to add to this message";
+
+#[test]
+fn dropped_files_join_the_draft_as_from_the_paperclip() -> Result<()> {
+    let (dir, mut app, ctx) = opened(&[("shop/src/cart.rs", ""), ("shop/plan.csv", "a,b")])?;
+    let base = model::normalise(dir.path())?;
+    app.desk.session_mut().folders = vec![base.join("shop")];
+    app.desk.session_mut().draft.text = "Compare".into();
+    let picture = base.join("shot.png");
+    image::RgbaImage::new(4, 4).save(&picture)?;
+    std::fs::write(base.join("report.pdf"), "")?;
+    std::fs::write(base.join("secret.txt"), "")?;
+    let paths = [
+        "shop/src",
+        "secret.txt",
+        "shot.png",
+        "shop/src/cart.rs",
+        "report.pdf",
+        "shop/plan.csv",
+    ]
+    .map(|name| base.join(name));
+
+    app.hide_chat = true;
+    assert!(!shows(&render(&mut app, &ctx, SIZE, 2.), DROP));
+    files(&mut app, &ctx, &paths, true);
+    wait_while(&mut app, &ctx, |app| app.paint.busy());
+    let folder = Path::new("src").display();
+    let file = Path::new("src").join("cart.rs");
+    let report = base.join("report.pdf");
+    let text = format!(
+        "Compare `{folder}/` `{}` `{}` `plan.csv` ",
+        file.display(),
+        report.display()
+    );
+    assert_eq!(draft(&app), text);
+    let s = app.desk.session();
+    assert_eq!(s.draft.documents(), [report, base.join("shop/plan.csv")]);
+    assert_eq!(s.draft.images.len(), 1);
+    assert_eq!(app.notice, "Choose a file inside the working folders");
+    // The chat is back, with the caret after what was added.
+    send(&mut app, &ctx, typed("now"));
+    assert_eq!(draft(&app), format!("{text}now"));
+
+    app.desk.session_mut().draft.images = vec!["old.png".into(); 7];
+    files(&mut app, &ctx, &[picture.clone(), picture], true);
+    assert_eq!(app.notice, "Maximum of eight images per prompt.");
+    wait_while(&mut app, &ctx, |app| app.paint.busy());
+    assert_eq!(app.desk.session().draft.images.len(), 8);
+    assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_drop_stays_out_of_dialogs_the_viewer_and_a_queued_prompt() -> Result<()> {
+    let (dir, mut app, ctx) = opened(&[("cart.rs", "")])?;
+    let path = [model::normalise(dir.path())?.join("cart.rs")];
+    let refused = |app: &mut App, what: &str| {
+        assert!(!shows(&files(app, &ctx, &path, false), DROP));
+        files(app, &ctx, &path, true);
+        assert_eq!(app.desk.session().draft, Draft::default(), "{what}");
+    };
+    app.dialog = Dialog::Help;
+    refused(&mut app, "dialog");
+    app.dialog = Dialog::None;
+    let image = path[0].with_file_name("image.png");
+    image::RgbaImage::new(4, 4).save(&image)?;
+    app.preview(&ctx, image, None);
+    refused(&mut app, "viewer");
+    app.paint.editor = None;
+    let s = app.desk.session_mut();
+    let order = s.order.clone();
+    let waiting = Draft {
+        text: "Waiting".into(),
+        ..Default::default()
+    };
+    s.queue.push_back(Pending {
+        order,
+        draft: waiting.clone(),
+    });
+    s.staged = true;
+    let out = send(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Waiting"));
+    refused(&mut app, "queued prompt");
+    assert_eq!(app.desk.session().queue[0].draft, waiting);
+    let out = send(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Cancel"));
+
+    label_pos(&files(&mut app, &ctx, &path, false), DROP);
+    files(&mut app, &ctx, &path, true);
+    assert_eq!(draft(&app), "`cart.rs` ");
+    assert!(!shows(&send(&mut app, &ctx, vec![]), DROP));
+    Ok(())
+}

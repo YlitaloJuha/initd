@@ -18,7 +18,7 @@ const PACKAGE: &str = "markitdown[docx,pdf,pptx,xls,xlsx]==0.1.10";
 const SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TEXT: usize = 128 * 1024;
 
-fn extension(path: &Path) -> Option<String> {
+pub(crate) fn extension(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     EXTENSIONS.contains(&ext.as_str()).then_some(ext)
 }

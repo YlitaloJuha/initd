@@ -2,7 +2,7 @@ mod chooser;
 mod queue;
 use super::*;
 use egui::{FontId, Response, vec2};
-pub(super) use queue::editing_queue;
+pub(super) use queue::{editing_queue, queue_focused};
 
 pub(super) fn provider_request(
     ui: &mut Ui,
@@ -1022,6 +1022,7 @@ impl App {
                 });
             });
         }
+        let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
         let s = &mut self.desk.sessions[idx];
         if let Some(job) = active_job {
             turn_status(ui, idx, job, s.order.route, self.desk.appearance);
@@ -1109,7 +1110,7 @@ impl App {
         changed |= self.documents.poll(s);
         let focus = ctx.animate_bool_responsive(session_id.with("focus"), selected);
         let outline = mix(colors().border, colors().accent, 0.30 * focus);
-        Frame::new()
+        let composer = Frame::new()
             // Keep both antialiased edges inside the controls' scroll clip.
             .outer_margin(egui::Margin::symmetric(2, 0))
             .inner_margin(egui::Margin::symmetric(13, 10))
@@ -1422,6 +1423,25 @@ impl App {
                     }
                 }
             });
+        if dropping {
+            let area = composer.response.rect.shrink2(vec2(2., 0.));
+            let (c, p) = (colors(), ui.painter());
+            let edge = Stroke::new(1.5_f32, c.accent);
+            p.rect(
+                area,
+                12,
+                mix(c.bar, c.accent, 0.08),
+                edge,
+                egui::StrokeKind::Inside,
+            );
+            p.text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                "Drop to add to this message",
+                FontId::proportional(13.5),
+                c.fg,
+            );
+        }
         changed |= self.documents.poll(s);
         changed |= s.order != before;
         if stop && let Some(job) = self.jobs.get(&idx) {
