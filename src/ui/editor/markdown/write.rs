@@ -263,6 +263,18 @@ fn unmark(text: &str, range: &Range<usize>, mark: &str) -> Option<(Range<usize>,
             continue;
         }
         let raw = &text[span.clone()];
+        // In ***text*** the italic markers surround the strong markers.
+        if matches!(event, Event::Start(Tag::Emphasis))
+            && raw.starts_with("***")
+            && raw.ends_with("***")
+        {
+            if mark == "*" && *range == (span.start + 3..span.end - 3) {
+                return Some((range.start - 1..range.end + 1, 1));
+            }
+            if mark == "**" && *range == (span.start + 2..span.end - 2) {
+                return Some((span, 2));
+            }
+        }
         let width = match (event, mark) {
             (Event::Start(Tag::Strong), "**") => 2,
             (Event::Start(Tag::Emphasis), "*") => 1,
@@ -283,14 +295,6 @@ fn unmark(text: &str, range: &Range<usize>, mark: &str) -> Option<(Range<usize>,
         };
         if *range == span || *range == (span.start + width..span.end - width) {
             return Some((span, width));
-        }
-        // In ***text*** the italic markers surround the strong markers.
-        if mark == "*"
-            && raw.starts_with("***")
-            && raw.ends_with("***")
-            && *range == (span.start + 3..span.end - 3)
-        {
-            return Some((range.start - 1..range.end + 1, 1));
         }
     }
     None
