@@ -197,6 +197,7 @@ mod tests {
         assert_eq!(hits.len(), 4);
         assert_eq!(hits[3].path, Path::new("dir/a b.rs"));
         assert_eq!((hits[3].line, hits[3].column), (18, 3));
+        assert_eq!(find("solver2.f90:10", None).len(), 1);
         // A host never starts with a dot, whatever the file's suffix.
         let hits = find(".env:1 .env.local:3 .env.example#L4 .env.test:5", None);
         assert_eq!(
@@ -219,6 +220,9 @@ mod tests {
         assert_eq!(hits[2].line, 12);
         let hits = find("See `src/with space.rs:98` here.", Some(Path::new("root")));
         assert_eq!(hits[0].path, Path::new("root/src/with space.rs"));
+        // Only links are encoded.
+        let hits = find("'src/a%20b.rs:3'", None);
+        assert_eq!(hits[0].path, Path::new("src/a%20b.rs"));
     }
     #[test]
     fn file_and_line_in_any_language() {
@@ -230,6 +234,8 @@ mod tests {
         assert_eq!(hits[0].offset("á\nA文b"), 4);
         assert_eq!(hits[1].line, 42);
         assert_eq!(find(r"C:\src\app.ts:6:5", None)[0].column, 5);
+        // Lines count from one. Zero stands for the whole file.
+        assert!(find("lib/a.rs:0", None).is_empty());
     }
     #[test]
     fn search_results_link_the_matched_line() {
