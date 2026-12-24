@@ -20,6 +20,10 @@ impl Bar {
         (current, count): (Option<usize>, usize),
         focus: bool,
     ) -> bool {
+        // Letters typed in the same frame belong in the bar.
+        if focus {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
         if focused {
             self.step = ui.input_mut(|i| {

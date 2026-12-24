@@ -328,6 +328,19 @@ fn only_a_selection_that_shows_becomes_the_query() -> Result<()> {
 }
 
 #[test]
+fn letters_typed_in_the_frame_that_opens_the_bar_are_searched() -> Result<()> {
+    let source = "one two one";
+    let (_dir, mut app, ctx) = opened(&[("a.txt", source)])?;
+    let out = send(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, SIZE, label_pos(&out, source));
+    let mut events = vec![key_with(Key::F, true, command())];
+    events.extend(typed("two"));
+    label_pos(&send(&mut app, &ctx, events), "1 / 1");
+    assert_eq!(text(&app), source);
+    Ok(())
+}
+
+#[test]
 fn a_selected_word_is_found_despite_letters_that_change_length() -> Result<()> {
     // İ takes one byte more in lowercase and ẞ one less.
     let (letters, far) = ("İ".repeat(9), "- ".repeat(900));
