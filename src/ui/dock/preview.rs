@@ -107,5 +107,6 @@ fn preview_serves_only_the_snapshot_on_its_own_address() -> io::Result<()> {
     assert!(res.ends_with(html) && res.contains("sandbox; default-src 'none'"));
     assert!(get(path, "example.org")?.contains("404 Not Found"));
     assert!(get("../file", host)?.contains("404 Not Found"));
+    assert!(get(path, &format!("example.org\r\nHost: {host}"))?.contains("404 Not Found"));
     Ok(())
 }

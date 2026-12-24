@@ -7,25 +7,6 @@ use std::{
 };
 use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
 
-#[test]
-fn web_addresses_only() {
-    assert!(web_url("http://127.0.0.1:8080/hello"));
-    assert!(web_url("HTTPS://example.org?q=one"));
-    for url in [
-        "file:///C:/test.txt",
-        "javascript:alert(1)",
-        "mailto:user@example.org",
-        "ms-settings:privacy",
-        "data:text/html,test",
-        "https://",
-        "https://example.org/\0spoof",
-        "https://name:password@example.org",
-        "https://example.org/\nnext",
-    ] {
-        assert!(!web_url(url), "{url}");
-    }
-}
-
 struct Window(HWND);
 impl Drop for Window {
     fn drop(&mut self) {

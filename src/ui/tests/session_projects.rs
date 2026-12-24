@@ -934,7 +934,8 @@ fn existing_tab_switches_checkout_with_history_and_draft_intact() -> Result<()> 
 }
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
-fn html_editor_preview_keeps_unsaved_source() -> Result<()> {
+fn html_editor_preview_shows_and_keeps_unsaved_source() -> Result<()> {
+    use std::io::{Read, Write};
     let (dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
     let root = project(dir.path(), "pages")?;
@@ -953,6 +954,17 @@ fn html_editor_preview_keeps_unsaved_source() -> Result<()> {
     let out = render(&mut app, &ctx, size, 0.2);
     click(&mut app, &ctx, size, button_pos(&out, "Show as web page"));
     assert!(app.dock.browser_selected());
+    let out = render(&mut app, &ctx, size, 1.);
+    let address = texts(&out)
+        .find_map(|t| t.galley.text().strip_prefix("http://"))
+        .context("Missing preview address")?;
+    let (host, page) = address.split_once('/').unwrap();
+    let mut socket = std::net::TcpStream::connect(host)?;
+    socket.set_read_timeout(Some(Duration::from_secs(25)))?;
+    write!(socket, "GET /{page} HTTP/1.1\r\nHost: {host}\r\n\r\n")?;
+    let mut served = String::new();
+    socket.read_to_string(&mut served)?;
+    assert!(served.ends_with("\r\n\r\n<h1>Title</h1><p>Draft</p>"));
     assert!(app.explorer[&0].docs[0].dirty());
     assert_eq!(fs::read_to_string(path)?, "<h1>Title</h1>");
     Ok(())

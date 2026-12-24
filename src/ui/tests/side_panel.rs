@@ -340,6 +340,80 @@ fn browser_agent_switch_only_shares_the_visible_tab() -> Result<()> {
     app.dock.launch(dock::Launch::Notes);
     render(&mut app, &ctx, size, 2.5);
     assert!(Grant::for_turn(&session).is_none());
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Browser"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Settings"));
+    click(&mut app, &ctx, size, label_pos(&out, "Agent"));
+    assert!(Grant::for_turn(&session).is_some());
+    app.new_chat(&ctx, false);
+    assert!(Grant::for_turn(&session).is_none());
+    Ok(())
+}
+
+#[test]
+fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Result<()> {
+    use crate::browser_tools::{Action, Grant, Host};
+    use std::io::{BufRead, Read, Write};
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Settings"));
+    click(&mut app, &ctx, size, label_pos(&out, "Agent"));
+    let grant = Grant::for_turn(&app.desk.session().id).context("Not shared")?;
+    let host = Host::start(&grant, Provider::Claude)?;
+    let address = host.config["env"]["INITD_BROWSER_CONNECTION"]
+        .as_str()
+        .unwrap();
+    let [port, id, _] = address.split(':').collect::<Vec<_>>()[..] else {
+        bail!("{address}");
+    };
+    // What the provider's tool process does with one action.
+    let ask = || -> Result<_> {
+        let mut socket = std::net::TcpStream::connect(format!("127.0.0.1:{port}"))?;
+        socket.set_read_timeout(Some(Duration::from_secs(25)))?;
+        socket.write_all(uuid::Uuid::parse_str(id)?.as_bytes())?;
+        socket.read_exact(&mut [0; 16])?;
+        let selector = "#pay".into();
+        serde_json::to_writer(&socket, &Action::Click { selector })?;
+        socket.write_all(b"\n")?;
+        Ok(socket)
+    };
+    let shown = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            let out = render(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+            if shows(&out, "Click #pay") {
+                // It moves up once the idle status above it is gone.
+                return settled(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+            }
+            assert!(Instant::now() < deadline, "The request never appeared");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let answer = |socket| -> Result<Result<String, String>> {
+        let mut line = String::new();
+        std::io::BufReader::new(socket).read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    };
+    let socket = ask()?;
+    let out = shown(&mut app);
+    label_pos(&out, "Claude request");
+    label_pos(&out, "Allow once");
+    click(&mut app, &ctx, size, label_pos(&out, "Deny"));
+    assert_eq!(answer(socket)?, Err("User declined.".into()));
+
+    let socket = ask()?;
+    shown(&mut app);
+    let focus = key_with(Key::L, true, command());
+    let t = ctx.input(|i| i.time);
+    frame_at_scale(&mut app, &ctx, size, t + 0.1, vec![focus], 1., command());
+    let out = frame(&mut app, &ctx, size, t + 0.2, typed("example.net"));
+    label_pos(&out, "Allow once");
+    frame(&mut app, &ctx, size, t + 0.3, vec![key(Key::Enter)]);
+    let out = render(&mut app, &ctx, size, t + 0.4);
+    assert!(!shows(&out, "Allow once"));
+    assert!(answer(socket)?.unwrap_err().contains("context changed"));
     Ok(())
 }
 
