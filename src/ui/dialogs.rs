@@ -1609,7 +1609,7 @@ impl App {
         }
     }
 }
-fn copy(ui: &mut Ui, ctx: &Context, text: &str) {
+pub(super) fn copy(ui: &mut Ui, ctx: &Context, text: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.monospace(text);
         if ui.button("Copy").clicked() {

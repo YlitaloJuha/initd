@@ -276,12 +276,7 @@ impl App {
             ui.label(label(
                 "Run this in your terminal, then choose Check again in Providers.",
             ));
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(login);
-                if ui.button("Copy").clicked() {
-                    ctx.copy_text(login.into());
-                }
-            });
+            dialogs::copy(ui, ctx, login);
         });
         if start {
             self.begin_setup(p, ctx);
