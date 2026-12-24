@@ -1091,11 +1091,17 @@ impl App {
             s.suggestion = None;
             ctx.memory_mut(|m| m.request_focus(session_id));
         }
-        // Editing a recalled prompt makes it an ordinary draft.
+        // Editing a recalled prompt makes it an ordinary draft. One for the
+        // other provider switches the chat only while it is in the box.
         let key = session_id.with("recalled");
-        let at = ctx
-            .data_mut(|d| d.remove_temp::<usize>(key))
-            .filter(|&n| s.history.get(n).is_some_and(|e| e.body == s.draft.text));
+        let held = ctx
+            .data(|d| d.get_temp::<Option<(usize, Route)>>(key))
+            .flatten()
+            .filter(|&(n, _)| s.history.get(n).is_some_and(|e| e.body == s.draft.text));
+        let at = held.map(|(n, _)| n);
+        let route = held
+            .filter(|_| model::addressed(&s.draft.text).is_some())
+            .map_or(s.order.route, |(_, route)| route);
         let recalled = if keys && selected {
             recall(ctx, s, at)
         } else {
@@ -1103,12 +1109,11 @@ impl App {
         };
         if recalled != at {
             s.draft.text = recalled.map_or_else(String::new, |n| s.history[n].body.clone());
+            s.order.route = route;
             focus_end(ctx, idx);
             changed = true;
         }
-        if let Some(n) = recalled {
-            ctx.data_mut(|d| d.insert_temp(key, n));
-        }
+        ctx.data_mut(|d| d.insert_temp(key, recalled.map(|n| (n, route))));
         let escaped = ctx.memory(|m| m.had_focus_last_frame(session_id))
             && ctx.input(|i| i.key_pressed(Key::Escape));
         if keys && (selected || escaped) {

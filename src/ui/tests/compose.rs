@@ -299,6 +299,31 @@ fn arrows_bring_back_earlier_prompts_until_one_is_edited() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn stepping_past_a_prompt_for_the_other_provider_keeps_this_one() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.desk.session_mut().history = ["@Codex check the tests", "Newest"]
+        .map(|body| asked("You · Claude", body))
+        .into();
+    app.focus_prompt = true;
+    settled(&mut app, &ctx, SIZE, 0.);
+    let mut press = |k, body: &str, p| {
+        send(&mut app, &ctx, vec![key(k)]);
+        assert_eq!(draft(&app), body);
+        let route = &mut app.desk.session_mut().order.route;
+        assert_eq!(route.provider(), p, "{body}");
+        // Choosing a provider in between is no part of the steps.
+        if (k, body) == (Key::ArrowDown, "Newest") {
+            *route = Route::Single(Provider::Codex);
+        }
+    };
+    press(Key::ArrowUp, "Newest", Provider::Claude);
+    press(Key::ArrowUp, "@Codex check the tests", Provider::Codex);
+    press(Key::ArrowDown, "Newest", Provider::Claude);
+    press(Key::ArrowDown, "", Provider::Codex);
+    Ok(())
+}
+
 // A chat and a file for the offscreen previews, with long names and lines.
 pub(super) const QUOTE: &str = "`checkout-with-regional-shipping-rates.ts#L9-L10`
 ```ts
