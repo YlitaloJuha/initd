@@ -13,12 +13,7 @@ fn active_count(job: &Job) -> usize {
 
 impl App {
     pub(super) fn agent_heading(&self, ui: &mut Ui) {
-        let n: usize = self
-            .jobs
-            .values()
-            .chain(self.background_jobs.values())
-            .map(active_count)
-            .sum();
+        let n: usize = self.all_jobs().map(active_count).sum();
         ui.label(RichText::new("Agents").family(bold()).size(14.));
         if n > 0 {
             Frame::new()

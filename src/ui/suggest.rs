@@ -1,4 +1,5 @@
 use super::*;
+use egui::text_selection::text_cursor_state::byte_index_from_char_index;
 use std::ops::Range;
 
 const COMMON: &[(&str, &str)] = &[
@@ -62,10 +63,7 @@ struct Item {
 
 fn token(text: &str, cursor: usize, route: Route, session: egui::Id) -> Option<Token> {
     // egui gives character indices. String::replace_range uses UTF-8 bytes.
-    let end = text
-        .char_indices()
-        .nth(cursor)
-        .map_or(text.len(), |(i, _)| i);
+    let end = byte_index_from_char_index(text, cursor);
     let prefix = &text[..end];
     let start = prefix
         .rfind(char::is_whitespace)
