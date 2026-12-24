@@ -12,7 +12,7 @@ pub(super) fn stand_in() -> Result<(Fixture, tempfile::TempDir, App, Context)> {
     Ok((f, dir, app, ctx))
 }
 
-fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str) -> Result<()> {
+pub(super) fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str) -> Result<()> {
     let s = app.desk.session_mut();
     s.order.route = Route::Single(provider);
     s.draft.text = text.into();
@@ -40,7 +40,7 @@ pub(super) fn until(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) {
     }
 }
 
-fn idle(app: &App) -> bool {
+pub(super) fn idle(app: &App) -> bool {
     app.jobs.is_empty() && app.background_jobs.is_empty() && app.desk.sessions[0].queue.is_empty()
 }
 

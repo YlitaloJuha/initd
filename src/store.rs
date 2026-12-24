@@ -47,6 +47,7 @@ pub struct Appearance {
     pub agents: bool,
     pub keep_details: bool,
     pub reply_suggestions: bool,
+    pub alerts: bool,
     /// Percent of the standard interface size, independent of display DPI.
     #[serde(rename = "interface_scale", alias = "scale")]
     pub scale: u8,
@@ -67,6 +68,7 @@ impl Default for Appearance {
             agents: true,
             keep_details: true,
             reply_suggestions: false,
+            alerts: true,
             scale: 100,
             scroll: 100,
         }

@@ -388,6 +388,8 @@ impl App {
                             ("Needs you", colors().warn)
                         } else if self.jobs.contains_key(&i) {
                             ("Working", colors().good)
+                        } else if s.unread {
+                            ("Unread", colors().fg)
                         } else if s.background.contains(&true) {
                             ("Background", colors().good)
                         } else if s.paused {

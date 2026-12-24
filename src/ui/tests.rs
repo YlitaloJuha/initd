@@ -3,6 +3,8 @@
 use super::*;
 mod accessibility;
 #[cfg(unix)]
+mod alerts;
+#[cfg(unix)]
 mod background;
 mod chat_stacks;
 mod chat_transcript;
@@ -1933,6 +1935,9 @@ fn previews() -> Result<()> {
             };
             let events = if name == "polish-hover" {
                 hover(egui::pos2(300., 465.))
+            } else if pass == 0 && name.starts_with("tabs-hover") {
+                let x = if name.ends_with("dark") { 60. } else { 560. };
+                hover(egui::pos2(x, 18.))
             } else if let Some(at) = marker {
                 let mut events = hover(at);
                 if (activity || name == "automation-picker") && matches!(pass, 3 | 4) {
@@ -1975,7 +1980,7 @@ fn previews() -> Result<()> {
             }
             if pass < 3
                 || ((activity || name == "automation-picker") && pass < 8)
-                || (name == "freehand-tooltip" && pass < 12)
+                || ((name == "freehand-tooltip" || name.starts_with("tabs-hover")) && pass < 12)
             {
                 continue;
             }
@@ -2175,6 +2180,59 @@ export function total(cart: Cart) {
         for (name, scheme) in [("group-dark", Scheme::Dark), ("group-light", Scheme::Light)] {
             app.desk.appearance.scheme = scheme;
             draw(&mut app, name, [1240, 800])?;
+        }
+        return Ok(());
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("tabs-")) {
+        use crate::store::Scheme;
+        let titles = [
+            "Free shipping after a coupon drops the total below the threshold",
+            "Cart totals",
+            "Refunds",
+            "Release notes",
+            "Tea catalogue",
+            "Discount rules",
+        ];
+        app.desk.sessions.clear();
+        for title in titles {
+            let folders = vec![PathBuf::from("/Projects/storefront")];
+            let mut s = model::Session::new(folders, Route::Single(Provider::Claude));
+            s.title = title.into();
+            s.history = vec![
+                asked("You · Claude", format!("Check {title}.")),
+                Entry::output("Claude", "Shipping now uses the discounted subtotal."),
+            ];
+            app.desk.sessions.push(s);
+        }
+        app.desk.open_tabs = (0..titles.len()).collect();
+        questionnaire(&mut app, &ctx, Provider::Claude);
+        app.desk.active = 1;
+        running(&mut app, &ctx, Provider::Codex, working(), 12);
+        app.desk.sessions[2].unread = true;
+        app.desk.sessions[2].background[0] = true;
+        app.desk.sessions[3].unread = true;
+        app.desk.sessions[3].history[1].failed = true;
+        let root = model::normalise(dir.path())?;
+        std::fs::write(root.join("rules.md"), "Free from 50")?;
+        let mut doc = Document::open(root.join("rules.md"), &[root])?;
+        doc.edit(|s| s.push('.'));
+        app.explorer.entry(4).or_default().docs.push(doc);
+        app.desk.active = 5;
+        app.tab = Tab::Sessions;
+        app.sidebar = true;
+        let schemes = [("dark", Scheme::Dark), ("light", Scheme::Light)];
+        for (name, scheme) in schemes {
+            app.desk.appearance.scheme = scheme;
+            app.dialog = Dialog::None;
+            draw(&mut app, &format!("tabs-{name}"), [1430, 640])?;
+            draw(&mut app, &format!("tabs-narrow-{name}"), [790, 570])?;
+            app.dialog = Dialog::Appearance;
+            draw(&mut app, &format!("tabs-setting-{name}"), [790, 900])?;
+        }
+        app.dialog = Dialog::None;
+        for (name, scheme) in schemes {
+            app.desk.appearance.scheme = scheme;
+            draw(&mut app, &format!("tabs-hover-{name}"), [1430, 640])?;
         }
         return Ok(());
     }

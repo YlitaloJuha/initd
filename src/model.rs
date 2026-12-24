@@ -698,6 +698,12 @@ pub struct Session {
     pub draft: Draft,
     #[serde(skip)]
     pub(crate) suggestion: Option<(Provider, std::sync::Arc<std::sync::OnceLock<String>>)>,
+    // Finished behind another tab, and how much of the history the user was
+    // last told about. Both only matter while the app runs.
+    #[serde(skip)]
+    pub(crate) unread: bool,
+    #[serde(skip)]
+    pub(crate) told: usize,
     pub order: Order,
     pub threads: [Thread; 2],
     // Provider sessions may retain the original system instructions on resume.
@@ -758,6 +764,8 @@ impl Session {
             label_color: None,
             draft: Draft::default(),
             suggestion: None,
+            unread: false,
+            told: 0,
             order: Order::new(route),
             threads: Default::default(),
             freehand_threads: Default::default(),

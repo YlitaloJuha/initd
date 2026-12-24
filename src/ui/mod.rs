@@ -1,5 +1,6 @@
 mod about;
 mod agents;
+mod alerts;
 mod art;
 mod chat;
 mod chrome;
@@ -1587,7 +1588,9 @@ impl App {
                 ex.code = code::View::default();
             }
         }
+        let before = self.activity();
         self.dispatch(ctx);
+        self.alert(ctx, &before);
         self.poll_sleep(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
         if closing && self.session_editor.finding_busy() {

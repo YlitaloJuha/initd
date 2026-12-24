@@ -871,6 +871,16 @@ impl App {
             .on_hover_text("After a reply, ask the provider for a short draft. Both providers may use an extra request. Press Tab to edit it before sending.");
         preferences::setting_switch(ui, &mut prefs.keep_details, "Save tool output and reasoning summaries")
             .on_hover_text("New replies only. Tool output can contain sensitive data. Saved locally without encryption.");
+        preferences::setting_switch(
+            ui,
+            &mut prefs.alerts,
+            if cfg!(target_os = "macos") {
+                "Dock alert when a chat finishes or needs you"
+            } else {
+                "Taskbar alert when a chat finishes or needs you"
+            },
+        )
+        .on_hover_text("Only while you work in another app.");
         if changed || before != *prefs {
             self.changed(ctx);
         }

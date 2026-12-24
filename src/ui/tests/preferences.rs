@@ -240,6 +240,11 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
         "Show thumbnail stack",
         "Show agent list",
         "Save tool output and reasoning summaries",
+        if cfg!(target_os = "macos") {
+            "Dock alert when a chat finishes or needs you"
+        } else {
+            "Taskbar alert when a chat finishes or needs you"
+        },
     ] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
     }
@@ -264,10 +269,16 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
     );
     let prefs = app.desk.appearance;
     assert!(prefs.reduce_motion && !prefs.thumbnails && !prefs.agents && !prefs.keep_details);
+    assert!(!prefs.alerts);
     assert_eq!(prefs.width, 1160);
     assert!(app.save_now());
     let desk = saved(app)?;
     assert!(desk.appearance == prefs);
+    // Alerts are on for a profile from before the switch.
+    let mut old = serde_json::to_value(prefs)?;
+    old.as_object_mut().unwrap().remove("alerts");
+    let old = serde_json::from_value::<crate::store::Appearance>(old)?;
+    assert!(old.alerts && old.width == 1160);
     Ok(())
 }
 

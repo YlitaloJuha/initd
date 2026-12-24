@@ -14,6 +14,17 @@ The folder list grows to fit your projects while leaving space for the file tree
 
 Double-click a top tab or right-click it and choose **Rename and color…**. Enter a name, pick a color or **None**, then select **Save changes**. The colored dot replaces the folder icon. Hover over the tab to see the full folder list.
 
+A dot beside **×** shows what a tab is up to. Hover over the tab to read it.
+
+| Dot | Meaning |
+| --- | --- |
+| Amber | **Needs you**. A request is waiting for an answer. |
+| Green | **Working** or **Background work** |
+| White, or black in Light mode | **Finished, unread** or **Failed, unread**. Opening the tab clears it. |
+| Hollow amber | **Unsaved files** |
+
+If more than one applies, the dot shows the most urgent and the tooltip lists them all. **Sessions** marks finished chats as **Unread** too, including those with a closed tab. Unread marks are gone after a restart.
+
 Choose **+** in the top bar or press **⌘N** on Mac or **Ctrl+N** on Windows. Select **+ Add folders**, **Clone from GitHub…**, [**Find Git projects…**](#find-git-projects), **Use current folders** or a saved template. The tab name and color are optional. **Start session** opens the tab. Leave the fields empty to start blank.
 
 A warning names other sessions using the same files. Turn on **Use worktree** beside each Git root you want to isolate. Hover over **Git worktrees** or its info icon for an explanation. **Save template** remembers the source folders and isolation choices. Each start creates a fresh checkout for each selected repository.

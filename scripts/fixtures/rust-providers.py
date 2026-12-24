@@ -106,6 +106,8 @@ def claude_background(content, req, thread_id):
         send(type="control_response", response=dict(request_id=stop["request_id"], subtype="success"))
         send(type="system", subtype="task_notification", task_id="sibling", run_id="run-sibling",
              status="stopped", summary="Discount review stopped.")
+        # Its report shows up while the other agent still works.
+        time.sleep(0.1)
     if content == "bg-race":
         follow = read()
         assert follow["message"]["content"] == "Follow up now."

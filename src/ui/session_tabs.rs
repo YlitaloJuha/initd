@@ -32,6 +32,8 @@ pub(super) fn tab_preview(s: &model::Session, title: &str) -> String {
     name
 }
 
+const UNSAVED: &str = "Unsaved files";
+
 enum TabAction {
     Edit,
     Worktree,
@@ -86,6 +88,34 @@ fn tab_menu(tab: &egui::Response, bounds: egui::Rect, has_folders: bool) -> Opti
 impl App {
     pub(super) fn folders_locked(&self, index: usize) -> bool {
         self.desk.folders_locked(index) || self.session_jobs(index).next().is_some()
+    }
+
+    /// Everything a tab has to say, most urgent first. Its dot shows the first.
+    fn tab_states(&self, i: usize) -> Vec<(&'static str, Color32)> {
+        let s = &self.desk.sessions[i];
+        let mut states = vec![];
+        if self.session_jobs(i).any(Job::waiting_on_user) {
+            states.push(("Needs you", colors().warn));
+        } else if self.jobs.contains_key(&i) {
+            states.push(("Working", colors().good));
+        } else if s.unread {
+            let failed = s.history.last().is_some_and(|e| e.failed);
+            let text = if failed {
+                "Failed, unread"
+            } else {
+                "Finished, unread"
+            };
+            // The accent of a theme can pass for one of the other dots.
+            states.push((text, colors().fg));
+        }
+        if s.background.contains(&true) {
+            states.push(("Background work", colors().good));
+        }
+        let docs = self.explorer.get(&i).map_or(&[][..], |e| &e.docs);
+        if docs.iter().any(Document::dirty) {
+            states.push((UNSAVED, colors().warn));
+        }
+        states
     }
 
     pub(super) fn close_tab(&mut self, ctx: &Context, i: usize) {
@@ -144,6 +174,7 @@ impl App {
                                     let s = &self.desk.sessions[i];
                                     let active = i == self.desk.active;
                                     let name = tab_name(s);
+                                    let states = self.tab_states(i);
                                     let (area, _) =
                                         ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
                                     let r = area.shrink2(vec2(0., 3.));
@@ -198,23 +229,15 @@ impl App {
                                         let mut label = target;
                                         label.min.x += 31.;
                                         label.max.x -= 5.;
-                                        let working = self.jobs.contains_key(&i)
-                                            || s.background.contains(&true);
-                                        if working
-                                            || self
-                                                .explorer
-                                                .get(&i)
-                                                .is_some_and(|e| e.docs.iter().any(Document::dirty))
-                                        {
-                                            p.circle_filled(
-                                                label.right_center(),
-                                                3.,
-                                                if working {
-                                                    colors().good
-                                                } else {
-                                                    colors().warn
-                                                },
-                                            );
+                                        if let Some(&(state, ink)) = states.first() {
+                                            let dot = label.right_center();
+                                            // Hollow, as a request has the same color.
+                                            if state == UNSAVED {
+                                                let ring = Stroke::new(1.5_f32, ink);
+                                                p.circle_stroke(dot, 2.5, ring);
+                                            } else {
+                                                p.circle_filled(dot, 3., ink);
+                                            }
                                             label.max.x -= 9.;
                                         }
                                         chrome::line(
@@ -238,13 +261,18 @@ impl App {
                                             egui::WidgetType::SelectableLabel,
                                             tab.enabled(),
                                             active,
-                                            &name,
+                                            states.iter().fold(name.clone(), |all, (state, _)| {
+                                                all + " · " + state
+                                            }),
                                         )
                                     });
                                     let tab = tab
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_ui(|ui| {
                                             ui.strong(s.name());
+                                            for (state, _) in &states {
+                                                ui.label(*state);
+                                            }
                                             ui.weak("Double-click to rename or change color");
                                             for folder in &s.folders {
                                                 ui.label(folder.display().to_string());
