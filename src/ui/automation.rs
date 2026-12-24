@@ -185,12 +185,7 @@ impl Selection {
             }
         });
         let mut choices = current.to_vec();
-        for path in &self.worktrees {
-            if !choices.contains(path) {
-                choices.push(path.clone());
-            }
-        }
-        for path in &self.folders {
+        for path in self.worktrees.iter().chain(&self.folders) {
             if !choices.contains(path) {
                 choices.push(path.clone());
             }
