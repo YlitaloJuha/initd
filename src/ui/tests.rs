@@ -2248,12 +2248,19 @@ fn previews() -> Result<()> {
             } else if pass == 0 && name.starts_with("tabs-hover") {
                 let x = if name.ends_with("dark") { 60. } else { 560. };
                 hover(egui::pos2(x, 18.))
+            } else if pass == 1 && name.starts_with("lines") {
+                vec![key_with(Key::ArrowDown, true, egui::Modifiers::SHIFT); 3]
+            } else if pass == 1 && name.starts_with("recall") {
+                vec![key(Key::ArrowUp)]
             } else if name.starts_with("find") && matches!(pass, 1 | 2) {
                 [typed("shipping"), vec![key(Key::Enter)]][pass - 1].clone()
             } else if name.starts_with("search") && pass == 1 {
                 typed(["ship", "@ship"][usize::from(name.contains("mention"))])
             } else if let Some(at) = marker {
                 let mut events = hover(at);
+                if name.starts_with("lines") && matches!(pass, 3 | 4) {
+                    events.push(pointer(at, egui::PointerButton::Secondary, pass == 3));
+                }
                 if (activity || matches!(name, "automation-picker" | "find-write"))
                     && matches!(pass, 3 | 4)
                 {
@@ -2263,7 +2270,14 @@ fn previews() -> Result<()> {
             } else {
                 vec![]
             };
-            let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
+            let out = if name.starts_with("drop") {
+                compose::files(app, &ctx, size, &["shot.png".into()], false)
+            } else {
+                frame_at_scale(app, &ctx, size, time, events, scale, modifiers)
+            };
+            if name.starts_with("lines") && pass == 2 {
+                marker = Some(compose::line_at(&out, "export function"));
+            }
             if activity && pass == 2 {
                 marker = Some(label_pos(&out, "Index activity"));
             }
@@ -2302,7 +2316,11 @@ fn previews() -> Result<()> {
                 continue;
             }
             if pass < 3
-                || ((activity || name == "automation-picker" || name.starts_with("find"))
+                || ((activity
+                    || name == "automation-picker"
+                    || ["find", "lines", "recall"]
+                        .iter()
+                        .any(|n| name.starts_with(n)))
                     && pass < 8)
                 || ((name == "freehand-tooltip"
                     || name.starts_with("tabs-hover")
@@ -2612,6 +2630,28 @@ export function total(cart: Cart) {
             app.dock.launch(dock::Launch::New);
             draw(&mut app, &format!("search-panel-{name}"), size)?;
             app.dock = Default::default();
+        }
+        return Ok(());
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("lines-")) {
+        use crate::store::Scheme::{Dark, Light};
+        let file = compose::scene(&mut app, dir.path())?;
+        for (theme, scheme) in [("dark", Dark), ("light", Light)] {
+            app.desk.appearance.scheme = scheme;
+            for (size, [w, h]) in [("", [1240, 800]), ("-small", [790, 570])] {
+                egui::Popup::close_all(&ctx);
+                app.desk.session_mut().draft.text.clear();
+                app.focus_prompt = true;
+                draw(&mut app, &format!("recall-{theme}{size}"), [w, h])?;
+                draw(&mut app, &format!("drop-{theme}{size}"), [w, h])?;
+                app.explorer.get_mut(&0).unwrap().jump = Some(crate::locations::Location {
+                    path: file.clone(),
+                    line: 3,
+                    column: 1,
+                });
+                app.desk.session_mut().draft.text = compose::QUOTE.into();
+                draw(&mut app, &format!("lines-{theme}{size}"), [w, h])?;
+            }
         }
         return Ok(());
     }

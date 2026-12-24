@@ -298,3 +298,43 @@ fn arrows_bring_back_earlier_prompts_until_one_is_edited() -> Result<()> {
     assert!(draft(&app).is_empty() && app.jobs.is_empty());
     Ok(())
 }
+
+// A chat and a file for the offscreen previews, with long names and lines.
+pub(super) const QUOTE: &str = "`checkout-with-regional-shipping-rates.ts#L9-L10`
+```ts
+  const net = cart.subtotal - cart.discount;
+  return net >= FREE_FROM ? 0 : shippingRates[region].standard + surcharges[region];
+```
+Should this include tax?";
+
+pub(super) fn scene(app: &mut App, dir: &Path) -> Result<PathBuf> {
+    let root = model::normalise(dir)?.join("Storefront");
+    std::fs::create_dir(&root)?;
+    let file = root.join("checkout-with-regional-shipping-rates.ts");
+    let row = "export function shipping(cart: Cart, region: Region) {
+  const net = cart.subtotal - cart.discount;
+  return net >= FREE_FROM ? 0 : shippingRates[region].standard + surcharges[region];
+}
+
+";
+    std::fs::write(
+        &file,
+        format!("const FREE_FROM = 5_000;\n\n{}", row.repeat(8)),
+    )?;
+    let picture = root.join("cart.png");
+    image::RgbaImage::from_pixel(120, 80, image::Rgba([86, 120, 104, 255])).save(&picture)?;
+    let mut ask = asked(
+        "You · Claude",
+        "Why does this cart in the screenshot still pay for shipping? It should be free from €50, also after a coupon.",
+    );
+    ask.files = vec![picture];
+    let answer = "Checkout used the subtotal before the coupon.";
+    app.sidebar = false;
+    let s = app.desk.session_mut();
+    s.folders = vec![root.clone()];
+    s.history = vec![ask, Entry::output("Claude", answer)];
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs.push(Document::open(file.clone(), &[root])?);
+    ex.active = Some(0);
+    Ok(file)
+}
