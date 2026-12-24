@@ -2045,6 +2045,28 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
 }
 
 #[test]
+fn unrestricted_or_orphaned_automations_never_run() -> Result<()> {
+    for p in BOTH {
+        let (dir, mut app, ctx) = app()?;
+        let now = Local::now();
+        let session = app.desk.session_mut();
+        session.folders = vec![dir.path().to_owned()];
+        session.order.route = Route::Single(p);
+        let mut unrestricted = schedule_for(session, &now);
+        unrestricted.task.order.profiles[p as usize].mode = p.modes().last().unwrap().0.into();
+        let mut orphan = schedule_for(session, &now);
+        orphan.session = "gone".into();
+        app.desk.schedules = vec![unrestricted, orphan];
+        app.timers(&ctx, &now);
+        assert!(app.desk.session().queue.is_empty());
+        let after = &app.desk.schedules;
+        assert!(after[0].status.ends_with("Skipped · unrestricted access"));
+        assert!(after[0].enabled && !after[1].enabled);
+    }
+    Ok(())
+}
+
+#[test]
 fn automation_moved_later_runs_at_its_new_time_today() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     app.desk.session_mut().folders = vec![model::normalise(dir.path())?];
@@ -3462,10 +3484,29 @@ fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
     for folder in &app.desk.session().folders {
         std::fs::create_dir_all(folder)?;
     }
-    app.desk.session_mut().draft.text = "Review recent changes".into();
     let size = [790, 570];
     app.dialog = Dialog::Schedule;
+    let full = Provider::Claude.modes().last().unwrap().0;
+    let usual = app.desk.session().order.profiles[0].mode.clone();
     let mut time = 0.;
+    for (draft, mode, reason) in [
+        (
+            "/clear",
+            usual.as_str(),
+            "Schedule a prompt instead of a command.",
+        ),
+        ("Review", full, "Choose a restricted permission mode."),
+    ] {
+        time += 1.;
+        app.desk.session_mut().draft.text = draft.into();
+        app.desk.session_mut().order.profiles[0].mode = mode.into();
+        let out = settled(&mut app, &ctx, size, time);
+        label_pos(&out, reason);
+        click(&mut app, &ctx, size, label_pos(&out, "Schedule draft"));
+        assert!(app.desk.schedules.is_empty(), "{reason}");
+    }
+    app.desk.session_mut().order.profiles[0].mode = usual;
+    app.desk.session_mut().draft.text = "Review recent changes".into();
     let mut press = |app: &mut App, caption: &str| {
         time += 1.;
         render(app, &ctx, size, time);
@@ -3497,6 +3538,29 @@ fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
     press(&mut app, "Claude automation");
     assert!(app.desk.schedules[0].enabled);
     assert_eq!(app.desk.session().draft.text, "Review recent changes");
+    // The new one starts paused, below the one that is enabled.
+    app.desk.session_mut().draft.text = "Check the docs".into();
+    press(&mut app, "New");
+    press(&mut app, "Schedule draft");
+    assert_eq!(app.desk.schedules.len(), 2);
+    let size = [790, 1000];
+    let out = settled(&mut app, &ctx, size, time + 1.);
+    let paused = label_below(&out, "Check the docs", 0.);
+    let out = click(&mut app, &ctx, size, label_below(&out, "Remove", paused.y));
+    click(&mut app, &ctx, size, label_pos(&out, "Remove automation"));
+    let left = &app.desk.schedules;
+    assert!(left.len() == 1 && left[0].enabled);
+    assert_eq!(left[0].task.draft.text, "Review recent changes");
+    // Each session starts from its own folders.
+    let other = model::normalise(dir.path())?;
+    let out = settled(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    click(&mut app, &ctx, size, label_pos(&out, "New"));
+    assert_eq!(app.schedule.selection.folders, app.desk.session().folders);
+    app.new_chat(&ctx, false);
+    app.desk.session_mut().folders = vec![other.clone()];
+    app.dialog = Dialog::Schedule;
+    render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    assert_eq!(app.schedule.selection.folders, [other]);
     Ok(())
 }
 
