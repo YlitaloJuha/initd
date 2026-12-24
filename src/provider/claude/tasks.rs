@@ -447,4 +447,49 @@ mod tests {
         assert!(tasks.owner("old").is_none());
         assert_eq!(tasks.owner("new"), Some("same"));
     }
+
+    #[test]
+    fn a_resumed_agent_keeps_its_own_file_changes() {
+        let cancelled = AtomicBool::new(false);
+        // The agent may have been launched in this process or an earlier one.
+        for launched_here in [true, false] {
+            let answer = std::cell::RefCell::new(vec![]);
+            let reports = std::cell::RefCell::new(vec![]);
+            let record = |signal| match signal {
+                Signal::File(path) => answer.borrow_mut().push(path),
+                Signal::Report(report) => reports.borrow_mut().push(report),
+                _ => {}
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut stream = Stream::default();
+            let task = |sub: &str, call: &str| {
+                json!({"type":"system","subtype":sub,"task_id":"a","tool_use_id":call,
+                "description":"Audit math.ts","is_backgrounded":true})
+            };
+            if launched_here {
+                for sub in ["task_started", "task_notification"] {
+                    stream.receive(&task(sub, "launch"), &events).unwrap();
+                }
+            }
+            // SendMessage starts the next run. The agent's own frames still
+            // name the call that launched it.
+            stream
+                .receive(&task("task_started", "message"), &events)
+                .unwrap();
+            stream.tasks.detach();
+            for frame in [
+                json!({"type":"assistant","parent_tool_use_id":"launch",
+                    "task_description":"Audit math.ts","message":{"content":[{"type":"tool_use",
+                    "id":"edit","name":"Edit","input":{"file_path":"math.ts"}}]}}),
+                json!({"type":"user","parent_tool_use_id":"launch",
+                    "task_description":"Audit math.ts","message":{"content":[{"type":"tool_result",
+                    "tool_use_id":"edit","content":"Updated"}]}}),
+                task("task_notification", "message"),
+            ] {
+                stream.receive(&frame, &events).unwrap();
+            }
+            assert!(answer.take().is_empty(), "credited to the user's answer");
+            assert_eq!(reports.take()[0].files, [PathBuf::from("math.ts")]);
+        }
+    }
 }
