@@ -480,10 +480,13 @@ impl Terminal {
         };
         if let Some(link) = &self.link {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let hint = link.target.hint();
+            // A tooltip keeps the width of what it showed before.
+            let id = response.id.with(&hint);
             let pointer = egui::PopupAnchor::Pointer;
-            egui::Tooltip::always_open(ui.ctx().clone(), response.layer_id, response.id, pointer)
+            egui::Tooltip::always_open(ui.ctx().clone(), response.layer_id, id, pointer)
                 .gap(12.)
-                .show(|ui| ui.label(link.target.hint()));
+                .show(|ui| ui.label(hint));
         }
         let underline = found.filter(|f| self.link.as_ref().is_some_and(|l| l.target == f.target));
         let mut auto_copy = false;

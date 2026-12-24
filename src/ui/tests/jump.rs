@@ -266,6 +266,23 @@ pub(super) mod links {
     }
 
     #[test]
+    fn a_long_address_shows_in_full_after_a_short_one() -> Result<()> {
+        let (_dir, _root, mut app, ctx) = shell()?;
+        app.dock.resize(20, 60);
+        let long = format!("https://shop.example/{}", "cart-totals/".repeat(70));
+        app.dock.print(&format!("http://ci.example\r\n\r\n{long} "));
+        for word in ["ci.example", "shop"] {
+            link(&mut app, &ctx, word).unwrap();
+        }
+        let out = step(&mut app, &ctx, vec![], true);
+        let tip = texts(&out).last().unwrap();
+        assert_eq!(tip.galley.text(), long);
+        let area = egui::Rect::from_min_size(tip.pos, tip.galley.size());
+        assert!(area.min.y >= 0. && area.max.y <= SIZE[1] as f32, "{area:?}");
+        Ok(())
+    }
+
+    #[test]
     fn output_during_a_click_never_changes_what_opens() -> Result<()> {
         let (_dir, root, mut app, ctx) = shell()?;
         for name in ["src/old.rs", "src/new.rs"] {
