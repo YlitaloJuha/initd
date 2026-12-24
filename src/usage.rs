@@ -711,6 +711,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(named("Codex · Weekly").title(Provider::Codex), "Weekly");
+        // The CLI names its main limit only by ID.
+        let main = json!({"limitId":"codex","limitName":null,"primary":{"usedPercent":13,"windowDurationMins":300}});
+        assert_eq!(codex_windows(&main, 0)[0].title(Provider::Codex), "5 h");
         assert_eq!(named("Weekly").title(Provider::Claude), "Weekly");
         assert_eq!(
             named("GPT-Spark · 5 h").title(Provider::Codex),
