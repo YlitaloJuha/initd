@@ -642,6 +642,19 @@ mod tests {
     }
 
     #[test]
+    fn list_items_keep_their_text_and_marker_beside_blocks() -> Result<()> {
+        let source = "1. Sizes:\n   | Cup | Pot |\n   | --- | --- |\n   | 2 | 8 |";
+        let (_dir, _, mut app, ctx) = setup(source)?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let text = find(&out, "Sizes:");
+        assert!((find(&out, "1.").y - text.y).abs() < 6.);
+        assert!(find(&out, "Edit table").y > text.y);
+        assert!(find(&out, "Cup").y > text.y);
+        Ok(())
+    }
+
+    #[test]
     fn wide_markdown_keeps_headings_beside_preview_and_write() -> Result<()> {
         let (_dir, path, mut app, ctx) = setup("# Cart totals\n\n## Checkout\n\nBody text")?;
         let draw = |app: &mut App| render(&ctx, app, vec![], 1050.);
