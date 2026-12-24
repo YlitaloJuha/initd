@@ -343,6 +343,37 @@ mod tests {
     }
 
     #[test]
+    fn chat_wait_ends_with_its_call_and_can_be_repeated() -> Result<()> {
+        use crate::model::{Entry, Route, Session};
+        let ctx = egui::Context::default();
+        let room = crate::coordination::Room::default();
+        let (mut guest, grant) = room.join(Provider::Codex, true, &ctx);
+        let (peer, _grant) = room.join(Provider::Claude, true, &ctx);
+        let host = chat_host(grant)?;
+        let address = host.config["env"][CHAT_CONNECTION].as_str().unwrap();
+        let wait = json!({"name":"chat_wait"});
+        let s = Session::new(vec![], Route::Single(Provider::Claude));
+        let mut until = |waiting: bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while guest.waiting() != waiting {
+                ensure!(Instant::now() < deadline, "Still waiting = {}", !waiting);
+                guest.serve(&s);
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        };
+        let cancelled = call(address, &wait)?;
+        until(true)?;
+        cancelled.shutdown(Shutdown::Both)?;
+        until(false)?;
+        let retry = call(address, &wait)?;
+        until(true)?;
+        peer.finish(Some(&Entry::output("Claude", "Real result")));
+        assert!(answer(retry).unwrap().contains("Real result"));
+        Ok(())
+    }
+
+    #[test]
     fn scoped_host_requires_both_keys_and_expires_on_revoke() -> Result<()> {
         let id = Uuid::new_v4().to_string();
         assert!(Grant::for_turn(&id).is_none());
