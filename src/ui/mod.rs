@@ -14,6 +14,7 @@ mod dialogs;
 mod dock;
 mod documents;
 mod editor;
+mod find;
 mod hints;
 mod history;
 mod mascot;

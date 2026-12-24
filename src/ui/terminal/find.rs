@@ -1,5 +1,6 @@
 //! Search a tab's retained screen and scrollback, never its shell history.
 use super::*;
+use crate::ui::find::Bar;
 
 // Linear cell offsets relative to the live screen. Negative offsets are history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,89 +11,21 @@ struct Hit {
 
 #[derive(Default)]
 pub(super) struct Find {
-    query: String,
+    bar: Bar,
     hits: Vec<Hit>,
     current: usize,
     scanned: Option<(u64, (u16, u16))>,
     next_refresh: f64,
-    step: i32,
 }
 
 impl Find {
-    /// Returns true on dismissal. Consume navigation before the text edit or
-    /// terminal can interpret Enter/Escape as input.
     pub fn bar(&mut self, ui: &mut Ui, id: Id, focus: bool) -> bool {
-        let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
-        if focused {
-            self.step = ui.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::SHIFT, Key::Enter) {
-                    -1
-                } else if i.consume_key(egui::Modifiers::NONE, Key::Enter) {
-                    1
-                } else {
-                    0
-                }
-            });
-        }
-        let c = colors();
-        let width = (ui.available_width() - 210.).max(60.);
-        let edit = Frame::new()
-            .fill(c.canvas)
-            .corner_radius(6)
-            .stroke(Stroke::new(1_f32, if focused { c.accent } else { c.edge }))
-            .outer_margin(egui::Margin::symmetric(0, 3))
-            .inner_margin(egui::Margin::symmetric(8, 2))
-            .show(ui, |ui| {
-                let (_, r) = ui.allocate_space(vec2(15., 18.));
-                Icon::Search.draw(ui.painter(), r.center(), 14., c.muted);
-                ui.add(
-                    TextEdit::singleline(&mut self.query)
-                        .id(id)
-                        .frame(false)
-                        .hint_text("Find in terminal")
-                        .desired_width(width),
-                )
-            })
-            .inner;
-        art::field_name(&edit, "Find in terminal");
-        // egui can clear keyboard focus before dispatching Escape to the edit.
-        if ui.is_enabled()
-            && (focused || edit.lost_focus())
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
-        {
-            return true;
-        }
-        if edit.changed() {
+        let found = (self.current, self.hits.len());
+        let close = self.bar.show(ui, id, "Find in terminal", found, focus);
+        if self.bar.edited {
             self.scanned = None;
         }
-        let count = if self.query.is_empty() {
-            String::new()
-        } else if self.hits.is_empty() {
-            "No results".to_owned()
-        } else {
-            format!("{} / {}", self.current + 1, self.hits.len())
-        };
-        ui.add_sized(vec2(68., 22.), egui::Label::new(label(&count)).truncate())
-            .on_hover_text(count);
-        ui.spacing_mut().button_padding.x = 4.;
-        for (glyph, name, step) in [
-            ("↑", "Previous match · Shift+Enter", -1),
-            ("↓", "Next match · Enter", 1),
-        ] {
-            let button = ui.add_enabled(
-                !self.hits.is_empty(),
-                Button::new(glyph).min_size(vec2(24., 24.)),
-            );
-            if art::named(button, name).clicked() {
-                self.step = step;
-            }
-        }
-        if focus || self.step != 0 {
-            edit.request_focus();
-        }
-        Icon::Close
-            .button(ui, 22., false, "Close search · Esc")
-            .clicked()
+        close
     }
 
     pub fn update(&mut self, ui: &Ui, screen: &mut vt100::Screen, generation: u64) {
@@ -102,7 +35,7 @@ impl Find {
         if self.scanned != Some(version) {
             // Coalesce bursts of output, but always answer edits and navigation immediately.
             if !reset
-                && self.step == 0
+                && self.bar.step == 0
                 && now < self.next_refresh
                 && self.scanned.is_some_and(|v| v.1 == version.1)
             {
@@ -111,7 +44,7 @@ impl Find {
                 return;
             }
             let newest = self.current + 1 == self.hits.len();
-            self.hits = search(screen, &self.query);
+            self.hits = search(screen, &self.bar.query);
             let last = self.hits.len().saturating_sub(1);
             self.current = if reset || newest {
                 last
@@ -122,7 +55,7 @@ impl Find {
             self.next_refresh = now + 0.15;
             ui.ctx().request_repaint();
         }
-        let step = std::mem::take(&mut self.step);
+        let step = std::mem::take(&mut self.bar.step);
         if !self.hits.is_empty() && (reset || step != 0) {
             self.current = (self.current as i32 + step).rem_euclid(self.hits.len() as i32) as usize;
             let (rows, cols) = screen.size();
