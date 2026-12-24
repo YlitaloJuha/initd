@@ -214,14 +214,7 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
     click(&mut app, &ctx, size, ask);
     assert_eq!(app.desk.session().draft.text, "My pending question");
     // Leave the caret inside the pending question before quoting a reply.
-    let prompt = egui::Id::new(("prompt", 0usize));
-    let mut state = TextEdit::load_state(&ctx, prompt).unwrap();
-    state
-        .cursor
-        .set_char_range(Some(egui::text::CCursorRange::one(
-            egui::text::CCursor::new(2),
-        )));
-    state.store(&ctx, prompt);
+    set_caret(&ctx, 2);
     click(&mut app, &ctx, size, reply);
     let s = app.desk.session();
     assert!(
