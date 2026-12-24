@@ -1655,27 +1655,39 @@ fn allow_for_this_run_says_what_it_covers_and_only_that_click_grants_it() -> Res
 }
 
 #[test]
-fn a_double_click_grants_one_run_request_and_leaves_the_next_to_read() -> Result<()> {
-    let (_dir, mut app, ctx) = app()?;
-    let p = Provider::Claude;
-    let asked = ["Bash(cargo test:*)", "Bash(rm:*)"].map(|rule| {
-        let mut ask = provider::interaction::Request::questionnaire(vec![]);
-        ask.covers = Some(rule.into());
-        Signal::Ask(ask)
-    });
-    running(&mut app, &ctx, p, asked.into(), 0);
+fn a_repeated_click_allows_one_request_and_leaves_the_next_to_read() -> Result<()> {
     let size = [790, 570];
-    let out = settled(&mut app, &ctx, size, 0.2);
-    let button = label_pos(&out, "Allow for this run");
-    for _ in 0..2 {
-        tap(&mut app, &ctx, size, button, egui::PointerButton::Primary);
+    let run = "Allow for this run";
+    let plan = "Approve plan and exit plan mode";
+    for (first, next, action) in [
+        (run, run, "Allow once"),
+        // The wider button reaches the place of the first.
+        (run, plan, plan),
+        ("Allow once", "Allow once", "Allow once"),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        let p = Provider::Claude;
+        let asked = ["Allow once", action].map(|action| {
+            let mut ask = provider::interaction::Request::questionnaire(vec![]);
+            ask.action = action;
+            ask.covers = (action != plan).then(|| "Bash(cargo test:*)".into());
+            Signal::Ask(ask)
+        });
+        running(&mut app, &ctx, p, asked.into(), 0);
+        let out = settled(&mut app, &ctx, size, 0.2);
+        let button = label_pos(&out, first);
+        for _ in 0..4 {
+            tap(&mut app, &ctx, size, button, egui::PointerButton::Primary);
+            // A click lands on what the frame before it drew.
+            let now = ctx.input(|i| i.time);
+            render(&mut app, &ctx, size, now + 0.05);
+            let left = &app.jobs[&0].sides[p as usize].requests;
+            assert_eq!(left.len(), 1, "{first}, then {next}");
+        }
+        let out = settled(&mut app, &ctx, size, 2.);
+        click(&mut app, &ctx, size, label_pos(&out, next));
+        assert!(app.jobs[&0].sides[p as usize].requests.is_empty());
     }
-    let left = &app.jobs[&0].sides[p as usize].requests;
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].covers.as_deref(), Some("Bash(rm:*)"));
-    let out = settled(&mut app, &ctx, size, 2.);
-    click(&mut app, &ctx, size, label_pos(&out, "Allow for this run"));
-    assert!(app.jobs[&0].sides[p as usize].requests.is_empty());
     Ok(())
 }
 

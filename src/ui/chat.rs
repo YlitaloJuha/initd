@@ -167,21 +167,23 @@ pub(super) fn provider_request(
         }
         ui.add(egui::Label::new(line).wrap());
     }
+    // A double-click must not also allow the request that takes its place.
+    let repeated = !question
+        && ui.input(|i| {
+            let button = egui::PointerButton::Primary;
+            i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button)
+        });
     ui.horizontal_wrapped(|ui| {
         if ui.button(if question { "Skip" } else { "Deny" }).clicked() {
             return Some(Reply::Decline);
         }
         let response = request.answer();
         let button = primary(request.action);
-        if ui.add_enabled(response.is_some(), button).clicked() {
+        if ui.add_enabled(response.is_some(), button).clicked() && !repeated {
             return response;
         }
-        if request.covers.is_some() {
-            // A double-click must not also grant the request that takes its place.
-            let run = ui.button("Allow for this run");
-            if run.clicked() && !run.double_clicked() {
-                return Some(Reply::ApproveRun);
-            }
+        if request.covers.is_some() && ui.button("Allow for this run").clicked() && !repeated {
+            return Some(Reply::ApproveRun);
         }
         None
     })
