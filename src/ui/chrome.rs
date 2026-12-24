@@ -379,7 +379,7 @@ impl App {
                     let find = doc.is_some();
                     #[cfg(any(windows, target_os = "macos"))]
                     let find = terminal::focused(ctx)
-                        || (find && (self.hide_chat || self.dock.fits(655.)));
+                        || self.dock.layout(false, find, self.hide_chat).1;
                     hints::status(ui, find);
                     let line = ex.line;
                     let has_git = !ex.workspace.repos.is_empty();
