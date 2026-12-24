@@ -180,11 +180,14 @@ mod tests {
             assert_eq!(s.history.len(), 1);
             assert_eq!(desk.sessions.len(), 3);
             let note = &desk.sessions[2];
+            assert_eq!(note.title, "Recovered note · Checkout");
             assert_eq!(note.draft.text, "Private note");
             assert!(note.queue.is_empty() && note.history.is_empty());
             let recovered = &desk.sessions[1];
+            assert_eq!(recovered.title, "Recovered draft · Checkout");
             assert_eq!(recovered.folders, s.folders);
             assert_eq!(recovered.order.primary(), Provider::Codex);
+            assert_eq!(recovered.order.profiles[1].mode, "untrusted");
             assert_eq!(
                 recovered.draft.text,
                 "Session note\nKeep the threshold.\n\nRequest\nCompare edits"
@@ -192,7 +195,7 @@ mod tests {
             assert_eq!(recovered.draft.images[0].to_str(), Some("test.png"));
             assert!(recovered.queue.is_empty());
             let schedule = &desk.schedules[0];
-            assert!(!schedule.enabled);
+            assert!(!schedule.enabled && schedule.status.starts_with("Paused after upgrade"));
             assert_eq!(schedule.task.order.primary(), Provider::Claude);
             assert_eq!(schedule.task.draft.text, "Weekly changes");
             store.save(&mut desk)?;

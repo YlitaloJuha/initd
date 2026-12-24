@@ -733,6 +733,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn folders_are_fixed_once_any_work_belongs_to_them() -> Result<()> {
+        let desk = Desk::default();
+        assert!(!desk.folders_locked(0));
+        let fresh = serde_json::to_value(&desk)?;
+        let s = desk.session();
+        let (order, id) = (s.order.clone(), s.id.clone());
+        let task = crate::model::Pending::plain(order, "Check totals");
+        let schedule = serde_json::from_value::<Schedule>(serde_json::json!({
+            "session": id, "task": task, "hour": 9, "minute": 0, "weekdays": true,
+            "enabled": false, "last_day": null, "status": ""
+        }))?;
+        let started: [&dyn Fn(&mut Desk); 6] = [
+            &|d| d.session_mut().note("Reply", false),
+            &|d| d.session_mut().queue.push_back(task.clone()),
+            &|d| d.session_mut().interrupted = true,
+            &|d| d.session_mut().background[1] = true,
+            &|d| d.session_mut().freehand_threads[0].id = Some("thread".into()),
+            &|d| d.schedules.push(schedule.clone()),
+        ];
+        for (i, start) in started.into_iter().enumerate() {
+            let mut desk: Desk = serde_json::from_value(fresh.clone())?;
+            start(&mut desk);
+            assert!(desk.folders_locked(0), "{i}");
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn backup_rewinds_and_tracks_external_index_replacement() -> Result<()> {
@@ -831,6 +859,11 @@ mod tests {
         assert!(ledger.records[1].failed);
         record(ledger, 910, 22, true);
         assert_eq!(ledger.records[2].charges[0].tokens.unwrap().total(), 120);
+        // Opening with some of the records would lock out every later save.
+        let log = log_path(dir.path(), &desk.session().id)?.with_extension("usage.jsonl");
+        fs::write(&log, "{}")?;
+        let error = Store::open(dir.path().into()).err().unwrap();
+        assert_eq!(error.to_string(), "Truncated session history");
         Ok(())
     }
     #[test]
@@ -857,6 +890,60 @@ mod tests {
         assert_eq!(fs::read(&log)?, before);
         fs::remove_file(log)?;
         assert!(Store::export_previous(dir.into()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_damaged_or_missing_index_is_never_opened_as_a_smaller_one() -> Result<()> {
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir()?;
+        let index = dir.path().join("sessions.json");
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        desk.session_mut().note("saved", false);
+        let id = desk.session().id.clone();
+        store.save(&mut desk)?;
+        store.save(&mut desk)?;
+        drop(store);
+        let refusal = || format!("{:#}", Store::open(dir.path().into()).err().unwrap());
+        let mut saved: Value = serde_json::from_slice(&fs::read(&index)?)?;
+        saved["open_tabs"] = json!([7, 0, 0]);
+        let twice = json!([saved["sessions"][0], saved["sessions"][0]]);
+        for (path, value, reason) in [
+            ("/active", json!(1), "Invalid session index"),
+            ("/sessions", twice, "Duplicate session ID"),
+            (
+                "/sessions/0/id",
+                json!(format!("{{{id}}}")),
+                "Invalid session ID",
+            ),
+            (
+                &format!("/history_index/{id}/rows"),
+                json!(2),
+                "Unexpected history length",
+            ),
+        ] {
+            let mut damaged = saved.clone();
+            *damaged.pointer_mut(path).unwrap() = value;
+            fs::write(&index, serde_json::to_vec(&damaged)?)?;
+            assert!(refusal().contains(reason), "{}", refusal());
+        }
+        fs::write(&index, serde_json::to_vec(&saved)?)?;
+        let desk = Store::open(dir.path().into())?.1;
+        assert_eq!(desk.session().history[0].body, "saved");
+        assert_eq!(desk.open_tabs, [0]);
+        fs::remove_file(index)?;
+        assert!(refusal().starts_with("Session index missing"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_profile_folder_becomes_private() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755))?;
+        let _open = Store::open(dir.path().into())?;
+        assert_eq!(dir.path().metadata()?.permissions().mode() & 0o777, 0o700);
         Ok(())
     }
 
@@ -1150,6 +1237,40 @@ mod tests {
     }
 
     #[test]
+    fn a_retried_save_keeps_large_results_that_already_have_a_file() -> Result<()> {
+        use crate::model::{Entry, StepDetail, Work};
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        let large = "test passed\n".repeat(1000);
+        let mut reply = Entry::output("Claude", "Answer");
+        reply.work = Some(Work {
+            details: [large.as_str(), "short"]
+                .map(|output| StepDetail {
+                    output: output.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        });
+        desk.session_mut().history.push(reply);
+        // A folder in the way of the transcript stops the first save halfway.
+        let log = log_path(dir.path(), &desk.session().id)?;
+        fs::create_dir(&log)?;
+        assert!(store.save(&mut desk).is_err());
+        fs::remove_dir(&log)?;
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(dir.path().into())?;
+        let details = &desk.session().history[0].work.as_ref().unwrap().details;
+        let key = details[0].output_file.as_deref().unwrap();
+        assert_eq!(Store::tool_output(dir.path(), key)?, large);
+        assert_eq!(details[1].output, "short");
+        // The transcript and one result.
+        assert_eq!(fs::read_dir(dir.path().join("history"))?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn inline_history_migrates_on_first_successful_save() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("sessions.json");
@@ -1191,46 +1312,49 @@ mod tests {
     }
     #[test]
     fn interrupted_background_tasks_are_settled_once_without_restarting() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let (mut store, mut desk) = Store::open(dir.path().into())?;
-        let s = desk.session_mut();
-        s.background = [true, true];
-        for provider in crate::model::BOTH {
-            s.threads[provider as usize].id = Some(provider.name().into());
-            for status in ["running", "completed"] {
-                s.subsessions.push_back(crate::model::Subsession {
-                    provider,
-                    id: status.into(),
-                    description: "Check totals".into(),
-                    status: status.into(),
-                });
-            }
-        }
-        store.save(&mut desk)?;
-        drop(store);
-        for _ in 0..2 {
+        use Provider::{Claude, Codex};
+        for busy in [vec![Claude], vec![Codex], vec![Claude, Codex]] {
+            let dir = tempfile::tempdir()?;
             let (mut store, mut desk) = Store::open(dir.path().into())?;
-            let s = desk.session();
-            assert!(s.paused && !s.interrupted && !s.background.contains(&true));
-            assert_eq!(s.history.len(), 2);
-            assert!(
-                s.history
-                    .iter()
-                    .all(|e| e.failed && e.body.contains("interrupted"))
-            );
-            for child in &s.subsessions {
-                let expected = if child.id == "running" {
-                    "interrupted"
-                } else {
-                    "completed"
-                };
-                assert_eq!(child.status, expected);
-                assert_eq!(
-                    s.threads[child.provider as usize].id.as_deref(),
-                    Some(child.provider.name())
-                );
+            let s = desk.session_mut();
+            for &provider in &busy {
+                s.background[provider as usize] = true;
+                s.threads[provider as usize].id = Some(provider.name().into());
+                for status in ["running", "completed"] {
+                    s.subsessions.push_back(crate::model::Subsession {
+                        provider,
+                        id: status.into(),
+                        description: "Check totals".into(),
+                        status: status.into(),
+                    });
+                }
             }
             store.save(&mut desk)?;
+            drop(store);
+            for _ in 0..2 {
+                let (mut store, mut desk) = Store::open(dir.path().into())?;
+                let s = desk.session();
+                assert!(s.paused && !s.interrupted && !s.background.contains(&true));
+                assert_eq!(s.history.len(), busy.len());
+                for (note, p) in s.history.iter().zip(&busy) {
+                    let expected = format!("{} background work was interrupted", p.name());
+                    assert!(note.failed && note.body.starts_with(&expected));
+                }
+                assert_eq!(s.subsessions.len(), 2 * busy.len());
+                for child in &s.subsessions {
+                    let expected = if child.id == "running" {
+                        "interrupted"
+                    } else {
+                        "completed"
+                    };
+                    assert_eq!(child.status, expected);
+                    assert_eq!(
+                        s.threads[child.provider as usize].id.as_deref(),
+                        Some(child.provider.name())
+                    );
+                }
+                store.save(&mut desk)?;
+            }
         }
         Ok(())
     }

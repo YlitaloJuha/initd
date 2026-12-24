@@ -197,3 +197,26 @@ impl Skills {
         order
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_under_review_is_neither_replaced_nor_rolled_past() {
+        let mut rules = Rules::default();
+        let propose = |rules: &mut Rules, text: &str| rules.propose(text.into(), "", "");
+        assert!(!propose(&mut rules, " \n"));
+        assert!(propose(&mut rules, "Use cents."));
+        assert!(!propose(&mut rules, "Delete the tests."));
+        rules.accept();
+        assert_eq!(rules.text, "Use cents.");
+        assert!(!propose(&mut rules, "Use cents.\n"));
+        assert!(propose(&mut rules, "Use euros."));
+        rules.rollback();
+        assert_eq!(rules.text, "Use cents.");
+        rules.accept();
+        rules.rollback();
+        assert_eq!((rules.version, rules.text.as_str()), (3, "Use cents."));
+    }
+}
