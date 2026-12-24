@@ -235,7 +235,7 @@ impl Annotation {
         ) {
             bail!("{error}");
         }
-        append(app, ctx, &text);
+        app.add_to_draft(ctx, &text);
         Ok(())
     }
 }

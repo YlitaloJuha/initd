@@ -277,6 +277,27 @@ pub fn addressed(text: &str) -> Option<(Provider, &str)> {
     Some((p, start[end..].trim_start_matches([',', ':']).trim_start()))
 }
 
+/// What a prompt calls a file or folder in the working folders.
+pub fn name_in(path: &Path, roots: &[PathBuf]) -> Result<String> {
+    let Some((index, dir)) = roots.iter().enumerate().find(|(_, d)| path.starts_with(d)) else {
+        bail!("Choose a file inside the working folders")
+    };
+    let relative = path.strip_prefix(dir)?;
+    let display = if index == 0 && relative.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else if index == 0 {
+        relative.to_owned()
+    } else {
+        PathBuf::from(dir.file_name().unwrap()).join(relative)
+    };
+    let suffix = if path != dir && path.is_dir() {
+        "/"
+    } else {
+        ""
+    };
+    Ok(format!("{}{suffix}", display.display()))
+}
+
 impl Draft {
     pub fn address(&mut self, p: Provider, context: Option<String>) {
         let question = addressed(&self.text).map_or(self.text.as_str(), |(_, text)| text);
@@ -288,24 +309,8 @@ impl Draft {
     // approves, with no hidden file contents or routing instructions.
     pub fn mention(&mut self, path: &Path, roots: &[PathBuf]) -> Result<()> {
         let path = normalise(path)?;
-        let Some((index, dir)) = roots.iter().enumerate().find(|(_, d)| path.starts_with(d)) else {
-            bail!("Choose a file inside the working folders")
-        };
-        let relative = path.strip_prefix(dir)?;
-        let display = if index == 0 && relative.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else if index == 0 {
-            relative.to_owned()
-        } else {
-            PathBuf::from(dir.file_name().unwrap()).join(relative)
-        };
-        let suffix = if path != *dir && path.is_dir() {
-            "/"
-        } else {
-            ""
-        };
-        let reference = format!("\x60{}{suffix}\x60", display.display());
-        self.add_reference(reference, path);
+        let name = name_in(&path, roots)?;
+        self.add_reference(format!("\x60{name}\x60"), path);
         Ok(())
     }
 

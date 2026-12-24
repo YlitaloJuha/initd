@@ -612,6 +612,18 @@ fn draft_field(
 }
 
 impl App {
+    /// Add a paragraph to the draft in front, ready to type after it.
+    pub(super) fn add_to_draft(&mut self, ctx: &Context, text: &str) {
+        let draft = &mut self.desk.session_mut().draft.text;
+        while !draft.is_empty() && !draft.ends_with("\n\n") {
+            draft.push('\n');
+        }
+        draft.push_str(text);
+        self.hide_chat = false;
+        focus_end(ctx, self.desk.active);
+        self.changed(ctx);
+    }
+
     pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context) {
         self.sync_stacks();
         let index = self.desk.active;

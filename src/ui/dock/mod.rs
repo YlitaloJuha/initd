@@ -392,7 +392,7 @@ impl Dock {
                 ),
                 Kind::Terminal(t) => {
                     if let Some(text) = t.show(ui) {
-                        append(app, ui.ctx(), &text);
+                        app.add_to_draft(ui.ctx(), &text);
                     }
                     None
                 }
@@ -531,16 +531,6 @@ impl Pane {
 }
 fn edit_id(id: u64) -> egui::Id {
     egui::Id::new(("side-input", id))
-}
-fn append(app: &mut App, ctx: &Context, text: &str) {
-    let draft = &mut app.desk.session_mut().draft.text;
-    if !draft.is_empty() && !draft.ends_with('\n') {
-        draft.push('\n');
-    }
-    draft.push_str(text);
-    chat::focus_end(ctx, app.desk.active);
-    app.hide_chat = false;
-    app.changed(ctx);
 }
 impl App {
     // Hide native views and revoke the agent grant before parking a session.

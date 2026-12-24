@@ -213,7 +213,7 @@ fn failed_terminal_command_appends_only_on_click() -> Result<()> {
     assert!(
         s.draft
             .text
-            .starts_with("What caused this?\nTerminal · Exit 101\n    $ cargo test")
+            .starts_with("What caused this?\n\nTerminal · Exit 101\n    $ cargo test")
     );
     assert!(s.draft.text.ends_with("expected 42, got 40"));
     assert!(s.queue.is_empty() && app.jobs.is_empty());

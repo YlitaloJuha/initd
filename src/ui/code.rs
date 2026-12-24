@@ -804,14 +804,7 @@ impl App {
             }
             Action::Draft(report) => {
                 self.dialog = Dialog::None;
-                let text = &mut self.desk.session_mut().draft.text;
-                if !text.is_empty() {
-                    text.push_str("\n\n");
-                }
-                text.push_str(&report);
-                self.hide_chat = false;
-                chat::focus_end(ctx, self.desk.active);
-                self.changed(ctx);
+                self.add_to_draft(ctx, &report);
             }
         }
     }

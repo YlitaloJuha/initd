@@ -446,7 +446,7 @@ pub(super) fn notes(ui: &mut Ui, id: u64, text: &mut String, app: &mut App) {
                     .on_hover_text("Append the note to your draft without sending")
                     .clicked()
                 {
-                    append(app, ui.ctx(), text);
+                    app.add_to_draft(ui.ctx(), text);
                 }
                 let copy = if ui.available_width() >= 100. {
                     chrome::tinted(
