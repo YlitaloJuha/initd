@@ -2,7 +2,33 @@
 use super::history;
 use crate::process;
 use anyhow::{Result, ensure};
-use std::path::Path;
+use std::{ffi::OsString, path::Path};
+
+const LIMIT: usize = 2 * 1024 * 1024;
+const FORMAT: [&str; 9] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--unified=3",
+    "-p",
+];
+
+fn git(root: &Path, args: &[&str], files: &[OsString]) -> Result<Vec<u8>> {
+    process::output(
+        history::git(root)?
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .env_remove("GIT_ICASE_PATHSPECS")
+            .args(args)
+            .arg("--")
+            .args(files),
+        8,
+        LIMIT,
+    )
+}
 
 pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
     ensure!(history::object_id(id), "Invalid commit ID");
@@ -12,32 +38,15 @@ pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
             && path.split('/').all(|s| !matches!(s, "" | "." | "..")),
         "Expected a repository-relative file path"
     );
-    let bytes = process::output(
-        history::git(root)?
-            .env_remove("GIT_LITERAL_PATHSPECS")
-            .env_remove("GIT_ICASE_PATHSPECS")
-            .args([
-                "diff-tree",
-                "--root",
-                "--diff-merges=first-parent",
-                "--no-commit-id",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--submodule=short",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                "--unified=3",
-                "-r",
-                "-p",
-            ])
-            .arg(format!("{id}^{{commit}}"))
-            .arg("--")
-            .args(super::file_pathspecs(Path::new(path))),
-        8,
-        2 * 1024 * 1024,
-    )?;
+    let commit = format!("{id}^{{commit}}");
+    let args = [
+        &["diff-tree", "--root", "--diff-merges=first-parent"][..],
+        &["--no-commit-id", "-r"],
+        &FORMAT,
+        &[&commit],
+    ]
+    .concat();
+    let bytes = git(root, &args, &super::file_pathspecs(Path::new(path)))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
