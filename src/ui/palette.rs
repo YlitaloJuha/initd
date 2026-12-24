@@ -1,5 +1,5 @@
 use super::*;
-use rank::{WORD, best, rank, shown};
+use rank::{WORD, best, rank, shown, title};
 
 #[derive(Clone)]
 enum Target {
@@ -120,7 +120,7 @@ impl App {
             #[cfg(any(windows, target_os = "macos"))]
             ("Open notes", Target::Side(dock::Launch::Notes)),
         ] {
-            if let Some((tier, _)) = rank(name, &query)
+            if let Some(tier) = title(name, &query)
                 && (ex.active.is_some() || !matches!(target, Target::Find))
             {
                 // An action leads once a word of its name is typed.
@@ -129,7 +129,7 @@ impl App {
         }
         // Equally close sessions keep the latest first, and precede files.
         let sessions = self.desk.sessions.iter().enumerate().rev();
-        let sessions = sessions.filter_map(|(i, s)| Some((rank(s.name(), &query)?.0, (i, s))));
+        let sessions = sessions.filter_map(|(i, s)| Some((title(s.name(), &query)?, (i, s))));
         for (tier, (i, s)) in best(sessions, 15) {
             let name = format!("Session   /   {}", s.name());
             found.push(((true, tier, 1, 0), name, Target::Session(i)));

@@ -81,6 +81,26 @@ fn the_palette_puts_the_named_action_or_file_before_loose_matches() -> Result<()
     Ok(())
 }
 
+#[test]
+fn a_path_in_a_session_name_does_not_count_as_folders() -> Result<()> {
+    let (_dir, mut app, ctx, _) = project(&["docs/prefix.md"])?;
+    for title in ["Fix src/ui/chat.rs", "Prefix list", r"Read api\cart"] {
+        app.desk.new_session(true);
+        app.desk.session_mut().title = title.into();
+    }
+    app.activate(&ctx, 0);
+    let found = [
+        "Session   /   Fix src/ui/chat.rs",
+        "Session   /   Prefix list",
+        "shop/docs/prefix.md",
+    ];
+    assert_eq!(search(&mut app, &ctx, "fix"), found);
+    assert_eq!(search(&mut app, &ctx, "src/ui"), found[..1]);
+    let windows = search(&mut app, &ctx, r"api\cart");
+    assert_eq!(windows, [r"Session   /   Read api\cart"]);
+    Ok(())
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_side_panel_finds_the_last_file_and_one_created_while_searching() -> Result<()> {

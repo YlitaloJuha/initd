@@ -41,6 +41,15 @@ pub(super) fn rank(path: &str, query: &str) -> Option<(u8, usize)> {
     Some((tier?, path.chars().count()))
 }
 
+/// The tier of an action or a session. A slash in it does not end a folder.
+pub(super) fn title(text: &str, query: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let text = shown(Path::new(text));
+    tier(&text, &text.to_lowercase(), query)
+}
+
 fn tier(name: &str, lower: &str, query: &str) -> Option<u8> {
     let stem = lower.rsplit_once('.').map(|(stem, _)| stem);
     if lower == query || stem == Some(query) {
