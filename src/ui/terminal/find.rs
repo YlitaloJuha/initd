@@ -85,17 +85,68 @@ impl Find {
     }
 }
 
+/// Text joined across soft wraps, with the cells that show each byte of it.
+#[derive(Default)]
+struct Line {
+    text: String,
+    cells: Vec<Hit>,
+}
+
+impl Line {
+    /// Add a visible row.
+    fn add(&mut self, screen: &vt100::Screen, r: u16, lower: bool) {
+        let cols = screen.size().1;
+        let base = (i32::from(r) - screen.scrollback() as i32) * i32::from(cols);
+        let mut gap = 0;
+        for c in 0..cols {
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            if !cell.has_contents() {
+                gap += 1;
+                continue;
+            }
+            let pos = base + i32::from(c);
+            for space in pos - gap..pos {
+                self.text.push(' ');
+                self.cells.push(Hit {
+                    start: space,
+                    end: space,
+                });
+            }
+            gap = 0;
+            if lower {
+                let text = cell.contents().chars().flat_map(char::to_lowercase);
+                self.text.extend(text);
+            } else {
+                self.text.push_str(cell.contents());
+            }
+            // match_indices returns byte positions. Map every byte back to
+            // its full glyph, including combining marks and wide cells.
+            self.cells.resize(
+                self.text.len(),
+                Hit {
+                    start: pos,
+                    end: pos + i32::from(cell.is_wide()),
+                },
+            );
+        }
+    }
+}
+
 fn search(screen: &mut vt100::Screen, query: &str) -> Vec<Hit> {
     let mut hits = vec![];
     if query.trim().is_empty() {
         return hits;
     }
     let needle = query.to_lowercase();
-    let (rows, cols) = screen.size();
+    let rows = screen.size().0;
     let original = screen.scrollback();
     screen.set_scrollback(usize::MAX);
-    let mut line = String::new();
-    let mut cells = Vec::new();
+    let mut line = Line::default();
     // Visit each row once. Carry text across soft wraps, even between pages.
     loop {
         let back = screen.scrollback();
@@ -105,48 +156,15 @@ fn search(screen: &mut vt100::Screen, query: &str) -> Vec<Hit> {
             back.min(usize::from(rows)) as u16
         };
         for r in 0..count {
-            let base = (i32::from(r) - back as i32) * i32::from(cols);
-            let mut gap = 0;
-            for c in 0..cols {
-                let Some(cell) = screen.cell(r, c) else {
-                    continue;
-                };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                if !cell.has_contents() {
-                    gap += 1;
-                    continue;
-                }
-                let pos = base + i32::from(c);
-                for space in pos - gap..pos {
-                    line.push(' ');
-                    cells.push(Hit {
-                        start: space,
-                        end: space,
-                    });
-                }
-                gap = 0;
-                line.extend(cell.contents().chars().flat_map(char::to_lowercase));
-                // match_indices returns byte positions. Map every byte back to
-                // its full glyph, including combining marks and wide cells.
-                cells.resize(
-                    line.len(),
-                    Hit {
-                        start: pos,
-                        end: pos + i32::from(cell.is_wide()),
-                    },
-                );
-            }
+            line.add(screen, r, true);
             if !screen.row_wrapped(r) || (back == 0 && r + 1 == rows) {
-                for (i, _) in line.match_indices(&needle) {
+                for (i, _) in line.text.match_indices(&needle) {
                     hits.push(Hit {
-                        start: cells[i].start,
-                        end: cells[i + needle.len() - 1].end,
+                        start: line.cells[i].start,
+                        end: line.cells[i + needle.len() - 1].end,
                     });
                 }
-                line.clear();
-                cells.clear();
+                line = Line::default();
             }
         }
         if back == 0 {

@@ -73,6 +73,41 @@ fn tokens(mut text: &str, mono: bool) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The files and addresses in plain text, with the bytes that name them. The
+/// punctuation around them belongs to the sentence.
+fn links(text: &str, mono: bool) -> impl Iterator<Item = (Range<usize>, Target)> {
+    let mut scanned = 0;
+    tokens(text, mono).filter_map(move |token| {
+        let start = scanned;
+        scanned += token.len();
+        // Inline code may be a path containing spaces, but a code sample
+        // containing a URL should not turn into a browser action.
+        if mono && token.contains("://") && !token.starts_with("file:///") {
+            return None;
+        }
+        let trimmed = token.trim_start_matches(['(', '[', '\'', '"']);
+        let mut word = trimmed
+            .trim_end()
+            .trim_end_matches(['\'', '"', ',', ';', '.', ':']);
+        // Balanced parentheses in paths and IPv6 host brackets belong to the URL.
+        for (open, close) in [('(', ')'), ('[', ']')] {
+            if word.ends_with(close) {
+                let suffix = word
+                    .matches(close)
+                    .count()
+                    .saturating_sub(word.matches(open).count());
+                let trailing = word.len() - word.trim_end_matches(close).len();
+                word = &word[..word.len() - suffix.min(trailing)];
+            }
+        }
+        if !word.contains([':', '#', '.', '/', '\\']) && !looks_like_file(word) {
+            return None;
+        }
+        let begin = start + token.len() - trimmed.len();
+        Some((begin..begin + word.len(), Target::parse(word, false)?))
+    })
+}
+
 impl Target {
     fn parse(value: &str, explicit: bool) -> Option<Self> {
         if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
@@ -395,41 +430,13 @@ impl Builder {
             return;
         }
         let mut offset = 0;
-        let mut scanned = 0;
-        // Inline code may be a path containing spaces, but a code sample
-        // containing a URL should not turn into a browser action.
-        for token in tokens(text, mono) {
-            let start = scanned;
-            scanned += token.len();
-            if mono && token.contains("://") && !token.starts_with("file:///") {
-                continue;
-            }
-            let trimmed = token.trim_start_matches(['(', '[', '\'', '"']);
-            let mut word = trimmed
-                .trim_end()
-                .trim_end_matches(['\'', '"', ',', ';', '.', ':']);
-            // Punctuation around a URL belongs to the sentence. Balanced
-            // parentheses in paths and IPv6 host brackets belong to the URL.
-            for (open, close) in [('(', ')'), ('[', ']')] {
-                if word.ends_with(close) {
-                    let suffix = word
-                        .matches(close)
-                        .count()
-                        .saturating_sub(word.matches(open).count());
-                    let trailing = word.len() - word.trim_end_matches(close).len();
-                    word = &word[..word.len() - suffix.min(trailing)];
-                }
-            }
-            if (word.contains([':', '#', '.', '/', '\\']) || looks_like_file(word))
-                && let Some(target) = Target::parse(word, false)
-            {
-                let begin = start + token.len() - trimmed.len();
-                self.append(&text[offset..begin], mono, false);
-                let index = self.line.job.text.len();
-                self.append(word, mono || matches!(target, Target::Line(_)), true);
-                self.link(index, target);
-                offset = begin + word.len();
-            }
+        for (range, target) in links(text, mono) {
+            self.append(&text[offset..range.start], mono, false);
+            offset = range.end;
+            let index = self.line.job.text.len();
+            let mono = mono || matches!(target, Target::Line(_));
+            self.append(&text[range], mono, true);
+            self.link(index, target);
         }
         self.append(&text[offset..], mono, false);
     }
