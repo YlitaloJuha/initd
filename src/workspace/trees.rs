@@ -457,6 +457,18 @@ pub(crate) mod tests {
         Ok(())
     }
     #[test]
+    fn legacy_text_encodings_can_be_reviewed_and_integrated() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        let t = Tree::create(&p, &s, "task")?;
+        fs::write(t.path.join("file"), b"caf\xe9\n")?;
+        run(&t.path, &["commit", "-am", "Latin-1"])?;
+        let r = t.review()?;
+        assert!(r.summary.contains("\n+caf\u{fffd}\n"));
+        t.finish(&p, &r, false)?;
+        assert_eq!(fs::read(s.join("file"))?, b"caf\xe9\n");
+        Ok(())
+    }
+    #[test]
     fn crash_after_git_add_before_session_save_recovers_checkout() -> Result<()> {
         const CHILD: &str = "INITD_TEST_WORKTREE_CRASH_CHILD";
         if let Some(dir) = std::env::var_os(CHILD) {
