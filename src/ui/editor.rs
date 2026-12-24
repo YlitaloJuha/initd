@@ -8,8 +8,10 @@ use egui::{
 use std::borrow::Cow;
 mod find;
 pub(super) mod markdown;
+mod trail;
 pub(super) use find::{Find, select};
 pub(super) use markdown::Images;
+pub(super) use trail::Trail;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -244,7 +246,10 @@ pub(super) struct Pages {
     paste: Option<markdown::Paste>,
     table: Option<markdown::Table>,
     return_to_text: bool,
-    inline_caret: Option<usize>,
+    /// What to select in the next frame, in characters on the page.
+    inline_caret: Option<std::ops::Range<usize>>,
+    /// Lines in view.
+    shown: std::ops::Range<usize>,
     revision: uuid::Uuid,
     edges: Vec<usize>,
     breaks: usize,
@@ -561,6 +566,7 @@ impl App {
                     });
             }
             if let Some(n) = select {
+                ex.leave(ui.ctx(), self.desk.active, n, None);
                 ex.active = Some(n);
                 remember_file(&mut ex.recent_files, &ex.docs[n].path);
                 ex.close_dirty = None;
@@ -620,10 +626,10 @@ impl App {
         pages.prepare(doc.text());
         let lang = kind(&doc.path);
         let markdown = lang == "Markdown";
-        let mut jump = ex
-            .jump
-            .take()
-            .map(|loc| pages.jump(doc.text(), loc.offset(doc.text())));
+        let mut jump = ex.jump.take().map(|loc| {
+            let at = pages.jump(doc.text(), loc.offset(doc.text()));
+            at..at
+        });
         if jump.is_none() {
             jump = pages.inline_caret.take();
         } else {
@@ -883,7 +889,7 @@ impl App {
         let mut reveal = false;
         if let Some(find) = &mut ex.find {
             let closed;
-            (closed, reveal) = find.show(ui, self.desk.active, doc, pages);
+            (closed, reveal) = find.show(ui, self.desk.active, doc, pages, &mut ex.trail);
             if closed {
                 ex.find = None;
                 focus_edit = true;
@@ -901,7 +907,7 @@ impl App {
             if pages.view == View::Preview {
                 preview_jump = Some(byte - pages.range().start);
             } else {
-                jump = Some(offset);
+                jump = Some(offset..offset);
             }
         }
         let ui = document.as_mut().unwrap_or(ui);
@@ -1016,7 +1022,8 @@ impl App {
                 while !source.is_char_boundary(byte) {
                     byte -= 1;
                 }
-                pages.inline_caret = Some(source[..byte].chars().count());
+                let caret = source[..byte].chars().count();
+                pages.inline_caret = Some(caret..caret);
                 pages.view = View::Write;
                 ui.ctx()
                     .request_discard("edit formatted text at clicked position");
@@ -1137,7 +1144,7 @@ impl App {
                                 .frame(false)
                                 .show(ui)
                         });
-                    let mut output = output.inner;
+                    let output = output.inner;
                     if split {
                         let starts =
                             std::iter::once(0).chain(body.match_indices('\n').map(|(i, _)| i + 1));
@@ -1196,25 +1203,25 @@ impl App {
                         Some(code::Pick::Look(mode, name)) => lookup = Some((mode, name)),
                         None => {}
                     }
-                    if let Some(offset) = jump {
-                        let cursor = egui::text::CCursor::new(offset);
-                        output
-                            .state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
-                        output.state.store(ui.ctx(), output.response.id);
+                    let cursor = if let Some(range) = &jump {
+                        find::select(ui.ctx(), edit_id, range.clone());
+                        pages.shown = 0..0;
                         let target = output
                             .galley
-                            .pos_from_cursor(cursor)
+                            .pos_from_cursor(egui::text::CCursor::new(range.start))
                             .translate(output.galley_pos.to_vec2());
                         ui.scroll_to_rect(target, Some(egui::Align::Center));
                         output.response.request_focus();
-                    }
+                        range.start
+                    } else {
+                        cursor
+                    };
                     let mut line = pages.line;
                     let mut first = true;
                     let mut offset = 0;
                     let mut start = 0;
                     let clip = ui.clip_rect();
+                    let mut shown = 0..0;
                     for row in &output.galley.rows {
                         let end = offset + row.glyphs.len();
                         if (offset..=end).contains(&cursor) {
@@ -1223,6 +1230,9 @@ impl App {
                         }
                         let y = output.galley_pos.y + row.rect().center().y;
                         let visible = y >= clip.top() - 10. && y <= clip.bottom() + 10.;
+                        if visible {
+                            shown = if shown.is_empty() { line } else { shown.start }..line + 1;
+                        }
                         if !write && first && visible {
                             ui.painter().text(
                                 egui::pos2(edge + gutter - 24., y),
@@ -1267,6 +1277,13 @@ impl App {
                         if offset > cursor && y > clip.bottom() + 10. {
                             break;
                         }
+                    }
+                    // Nobody reads what goes by on the way to a new caret.
+                    let still = output.state.cursor.char_range().is_none()
+                        || shown.contains(&ex.line.0)
+                        || !pages.shown.is_empty();
+                    if jump.is_none() && still {
+                        pages.shown = shown;
                     }
                 });
             if let Some(mut right) = preview_ui {

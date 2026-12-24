@@ -449,7 +449,8 @@ impl App {
                         .and_then(|i| ex.docs.get(i))
                         .filter(|_| !self.hide_editor)
                         .map(|d| super::editor::kind(&d.path));
-                    hints::status(ui, !self.closed.is_empty());
+                    let back = !ex.trail.back.is_empty();
+                    hints::status(ui, !self.closed.is_empty(), back);
                     let line = ex.line;
                     let has_git = !ex.workspace.repos.is_empty();
                     let repo = ex

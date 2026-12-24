@@ -172,6 +172,7 @@ fn frame_at_scale(
         .get_mut(&egui::ViewportId::ROOT)
         .unwrap()
         .native_pixels_per_point = Some(scale);
+    eframe::App::raw_input_hook(app, ctx, &mut input);
     ctx.run(input, |ctx| app.render(ctx))
 }
 #[test]
@@ -2261,7 +2262,10 @@ fn previews() -> Result<()> {
         let activity = name.starts_with("code-activity");
         for pass in 0.. {
             time += 0.12;
-            let modifiers = if ["shortcuts", "links"].iter().any(|n| name.starts_with(n)) {
+            let modifiers = if ["shortcuts", "jump-links", "jump-keys"]
+                .iter()
+                .any(|n| name.starts_with(n))
+            {
                 command()
             } else {
                 egui::Modifiers::NONE
@@ -2309,7 +2313,7 @@ fn previews() -> Result<()> {
                 marker = Some(label_pos(&out, "Index activity"));
             }
             #[cfg(any(windows, target_os = "macos"))]
-            if name.starts_with("links") && pass == 2 {
+            if name.starts_with("jump-links") && pass == 2 {
                 marker = Some(jump::links::at(&out, "://"));
             }
             if name == "find-write" && pass == 2 {
@@ -2349,7 +2353,7 @@ fn previews() -> Result<()> {
             if pass < 3
                 || ((activity
                     || name == "automation-picker"
-                    || ["find", "lines", "links", "recall"]
+                    || ["find", "lines", "jump-links", "recall"]
                         .iter()
                         .any(|n| name.starts_with(n)))
                     && pass < 8)
@@ -2657,9 +2661,8 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
-    #[cfg(any(windows, target_os = "macos"))]
-    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("links-")) {
-        return jump::links::shots(&mut draw);
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("jump-")) {
+        return jump::shots(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("find-")) {
         use crate::store::Scheme::{Dark, Light};

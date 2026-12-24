@@ -776,8 +776,11 @@ pub fn file_name(path: &Path) -> String {
 }
 pub fn shortcut(key: &str) -> String {
     if cfg!(target_os = "macos") {
-        key.strip_prefix("Shift+")
-            .map_or_else(|| format!("⌘{key}"), |k| format!("⇧⌘{k}"))
+        match key.split_once('+') {
+            Some(("Shift", key)) => format!("⇧⌘{key}"),
+            Some(("Alt", key)) => format!("⌥⌘{key}"),
+            _ => format!("⌘{key}"),
+        }
     } else {
         format!("Ctrl+{key}")
     }

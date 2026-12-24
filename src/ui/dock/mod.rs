@@ -390,6 +390,10 @@ impl Dock {
                 body.disable();
             }
             let ui = &mut body;
+            // A page has a history of its own.
+            if tool.browser().is_some() {
+                app.side_button.take_if(|(_, pos)| area.contains(*pos));
+            }
             let action = match &mut tool.kind {
                 Kind::Launcher(l) => l.show(ui, id, app, n == self.selected),
                 Kind::Browser(b) => b.show(

@@ -34,6 +34,14 @@ impl App {
             self.focus_request = true;
             self.hide_chat = false;
         }
+        for (key, back) in [(Key::ArrowLeft, true), (Key::ArrowRight, false)] {
+            let mods = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+            if keys && hints::pressed(ctx, mods, key) {
+                // egui moves the focus on every arrow, whatever is held with it.
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                self.travel(ctx, back);
+            }
+        }
         if keys
             && self.asking.is_some()
             && !self.hide_chat
@@ -111,6 +119,11 @@ impl App {
             } else {
                 self.find_in_chat();
             }
+        }
+        if let Some((back, _)) = self.side_button.take()
+            && !self.covered()
+        {
+            self.travel(ctx, back);
         }
         if sidebar {
             let max_sidebar = if editor && !self.hide_chat {

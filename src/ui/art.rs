@@ -154,7 +154,6 @@ pub(super) enum Icon {
     Enter,
     #[cfg(any(windows, target_os = "macos"))]
     Pen,
-    #[cfg(any(windows, target_os = "macos"))]
     Back,
     Folder,
     FolderPlus,
@@ -294,8 +293,7 @@ impl Icon {
             Self::Enter => '\u{e0a1}', // corner-down-left
             #[cfg(any(windows, target_os = "macos"))]
             Self::Pen => '\u{e12f}', // pen
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::Back => '\u{e06e}', // chevron-left
+            Self::Back => '\u{e06e}',        // chevron-left
             Self::Folder => '\u{e0d7}',      // folder
             Self::FolderPlus => '\u{e0d9}',  // folder-plus
             Self::Home => '\u{e0f5}',        // house

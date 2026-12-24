@@ -47,6 +47,7 @@ impl Find {
         session: usize,
         doc: &Document,
         pages: &mut Pages,
+        trail: &mut Trail,
     ) -> (bool, bool) {
         let ctx = ui.ctx().clone();
         let id = egui::Id::new("find in file");
@@ -102,6 +103,9 @@ impl Find {
             _ => before(start) + count - 1,
         };
         let at = self.hits[next % count].start;
+        let from = trail::Place::of(&ctx, session, doc, pages);
+        let line = text[..at].matches('\n').count() + 1;
+        trail.jumped(from, &doc.path, Some(line), self.bar.edited);
         if pages.view == View::Preview {
             pages.view = View::Source;
         }
@@ -112,6 +116,7 @@ impl Find {
         }
         let caret = text[pages.range().start..at].chars().count();
         select(&ctx, pages.edit_id(session, &doc.path), caret..caret);
+        pages.shown = 0..0;
         ctx.request_repaint();
         (false, true)
     }
@@ -232,7 +237,9 @@ mod tests {
             let mut pages = Pages::default();
             pages.prepare(doc.text());
             let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| find.show(ui, 0, doc, &mut pages));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    find.show(ui, 0, doc, &mut pages, &mut Trail::default())
+                });
             });
             find.hits.len()
         };

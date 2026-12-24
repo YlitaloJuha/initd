@@ -13,6 +13,11 @@ pub(super) const NEXT_TAB: &str = if cfg!(target_os = "macos") {
 } else {
     "Tab"
 };
+const BACK: &str = if cfg!(target_os = "macos") {
+    "⌥←"
+} else {
+    "Alt+←"
+};
 #[derive(Default, Clone, Copy)]
 struct Hints {
     pinned: bool,
@@ -74,7 +79,7 @@ fn keycap(p: &egui::Painter, center: Pos2, key: &str, active: bool) {
     let font = FontId::new(
         match key {
             "⌘" => 13.,
-            _ if key.starts_with("Shift+") => 9.5,
+            _ if key.starts_with("Shift+") || key.starts_with("Alt+") => 9.5,
             _ => 11.5,
         },
         bold(),
@@ -138,7 +143,7 @@ impl KeyHint for Response {
     }
 }
 
-pub(super) fn status(ui: &mut Ui, closed: bool) {
+pub(super) fn status(ui: &mut Ui, closed: bool, back: bool) {
     let current = state(ui.ctx());
     let (r, response) = ui.allocate_exact_size(vec2(137., 20.), Sense::click());
     let response =
@@ -204,6 +209,9 @@ pub(super) fn status(ui: &mut Ui, closed: bool) {
         if closed && room > 720. {
             legend(ui, "Shift+T", "Reopen");
         }
+        if back && current.workspace && room > 810. {
+            legend(ui, BACK, "Back");
+        }
         #[cfg(any(windows, target_os = "macos"))]
         {
             legend(ui, "T", "New tab");
@@ -213,7 +221,7 @@ pub(super) fn status(ui: &mut Ui, closed: bool) {
 }
 
 fn legend(ui: &mut Ui, key: &str, text: &str) {
-    let width = if key.len() > 1 { 42. } else { 17. };
+    let width = [17., 25., 42.][key.chars().count().min(3) - 1];
     let (rect, _) = ui.allocate_exact_size(vec2(width, 16.), Sense::hover());
     keycap(ui.painter(), rect.center(), key, true);
     ui.label(label(text).size(11.5));

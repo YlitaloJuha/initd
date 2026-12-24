@@ -86,12 +86,15 @@ Use the same modifier with the keys below.
 | W | Close the current side tab. With the side panel closed, close the open file |
 | Shift+F | Find text in the project files |
 | Shift+T | Reopen the last closed session tab or file |
+| Alt+← / Alt+→ | Go back to where you were before a jump, or forward again |
 | Shift+B | Toggle the side panel |
 | Backtick | Open a terminal. On macOS, Control + backtick also works |
 
 **Ctrl+Tab** goes to the next session tab and **Ctrl+Shift+Tab** to the previous one, with the Control key on Mac too. A terminal you are typing in keeps both, and so does a web page in the built-in browser.
 
 Closing a file with unsaved edits asks first, whichever way you close it. **Shift+T** goes back through the last 20 session tabs and files you closed since starting initd. It skips anything already open, deleted or outside the session's folders.
+
+**⌥⌘←** on macOS or **Ctrl+Alt+←** on Windows returns to the file and line you were at before you followed a link, chose another file or moved to a distant match in **Find**. The same keys with **→** go forward again. Moves of a few lines do not count. The back and forward buttons of a mouse work too, except over the built-in browser. Each session remembers up to 50 places until you quit. A terminal or a side panel field you are typing in keeps these keys.
 
 ## Code intelligence
 

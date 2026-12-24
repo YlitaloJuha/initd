@@ -4,13 +4,52 @@ use super::*;
 
 const SIZE: [u32; 2] = [1240, 800];
 
+pub(super) fn shots(draw: &mut impl FnMut(&mut App, &str, [u32; 2]) -> Result<()>) -> Result<()> {
+    use crate::store::Scheme::{Dark, Light};
+    let sizes = [
+        ("dark", Dark, SIZE),
+        ("light", Light, SIZE),
+        ("small", Dark, [790, 570]),
+    ];
+    let source = trail::code(300);
+    let (_dir, mut app, ctx) = find::opened(&[("cart.rs", &source), ("rates.rs", &source)])?;
+    trail::link(&mut app, &ctx, "cart.rs", 40);
+    trail::link(&mut app, &ctx, "rates.rs", 60);
+    trail::step(&mut app, &ctx, true);
+    app.closed.push((0, None));
+    for (name, scheme, size) in sizes {
+        app.desk.appearance.scheme = scheme;
+        draw(&mut app, &format!("jump-keys-{name}"), size)?;
+        app.open_palette();
+        draw(&mut app, &format!("jump-palette-{name}"), size)?;
+        app.dialog = Dialog::None;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let (_dir, _root, mut app, _ctx) = links::shell()?;
+        app.explorer.get_mut(&0).unwrap().active = None;
+        let long =
+            "https://ci.shop.example/run/81?artifact=".to_owned() + &"cart-totals-".repeat(12);
+        app.dock.print(&format!("\x1b[2J\x1b[H{long}"));
+        draw(&mut app, "jump-links-long", [1240, 570])?;
+        app.dock.print(
+            "\x1b[2J\x1b[H$ npm test\r\n\x1b[31mFAIL\x1b[0m src/app.rs:42:7\r\n  expected 4200, got 4198\r\n\r\nReport https://ci.shop.example/run/81\r\n$ ",
+        );
+        for (name, scheme, size) in sizes {
+            app.desk.appearance.scheme = scheme;
+            draw(&mut app, &format!("jump-links-{name}"), size)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) mod links {
     use super::*;
     use egui::{CursorIcon, Modifiers, Pos2};
 
     // A session with src/app.rs and a terminal beside it.
-    fn shell() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
+    pub(super) fn shell() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
         let source = "let x = 1;\n".repeat(60);
         let (dir, mut app, ctx) =
             find::opened(&[("readme.txt", "Hello"), ("src/app.rs", &source)])?;
@@ -30,28 +69,6 @@ pub(super) mod links {
         let time = ctx.input(|i| i.time) + 0.1;
         let modifiers = if held { command() } else { Modifiers::NONE };
         frame_at_scale(app, ctx, SIZE, time, events, 1., modifiers)
-    }
-
-    pub(in crate::ui) fn shots(
-        draw: &mut impl FnMut(&mut App, &str, [u32; 2]) -> Result<()>,
-    ) -> Result<()> {
-        use crate::store::Scheme::{Dark, Light};
-        let (_dir, _root, mut app, _ctx) = shell()?;
-        app.dock.print(
-            "$ npm test\r\n\x1b[31mFAIL\x1b[0m src/app.rs:42:7\r\n  expected 4200, got 4198\r\n\r\nReport https://ci.shop.example/run/81\r\n$ ",
-        );
-        for (name, scheme, size) in [
-            ("links-dark", Dark, [1240, 800]),
-            ("links-light", Light, [1240, 800]),
-            ("links-small", Dark, [790, 570]),
-        ] {
-            app.desk.appearance.scheme = scheme;
-            draw(&mut app, name, size)?;
-        }
-        let address =
-            "https://ci.shop.example/run/81?artifact=".to_owned() + &"cart-totals-".repeat(12);
-        app.dock.print(&format!("\x1b[2J\x1b[H{address}"));
-        draw(&mut app, "links-long", [1000, 570])
     }
 
     // What the screen shows, with the centre of every cell.
@@ -155,6 +172,8 @@ pub(super) mod links {
         wait_while(&mut app, &ctx, |app| open(app).len() < 2);
         settled(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.1);
         assert_eq!(app.explorer[&0].line, (42, 7));
+        trail::step(&mut app, &ctx, true);
+        assert_eq!(trail::place(&app).0, "readme.txt");
         Ok(())
     }
 
@@ -287,6 +306,309 @@ pub(super) mod links {
         visit(&app, elsewhere.path());
         assert_eq!(tip(&mut app, "away"), None);
         assert_eq!(tip(&mut app, "out/away"), None);
+        Ok(())
+    }
+}
+
+mod trail {
+    use super::*;
+    use egui::Modifiers;
+    use find::{opened, send};
+
+    // One event in each frame, faster than the text scrolls.
+    fn quick(app: &mut App, ctx: &Context, events: Vec<egui::Event>) {
+        for event in events {
+            let time = ctx.input(|i| i.time) + 0.02;
+            let modifiers = match event {
+                egui::Event::Key { modifiers, .. } => modifiers,
+                _ => Modifiers::NONE,
+            };
+            frame_at_scale(app, ctx, SIZE, time, vec![event], 1., modifiers);
+        }
+    }
+
+    fn press(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) {
+        let events = [true, false].map(|down| key_with(k, down, mods));
+        quick(app, ctx, events.into());
+    }
+
+    pub(super) fn step(app: &mut App, ctx: &Context, back: bool) {
+        let key = if back {
+            Key::ArrowLeft
+        } else {
+            Key::ArrowRight
+        };
+        press(app, ctx, key, command() | Modifiers::ALT)
+    }
+
+    // Follow a link in a reply.
+    pub(super) fn link(app: &mut App, ctx: &Context, name: &str, line: usize) {
+        let path = app.desk.session().folders[0].join(name);
+        let loc = crate::locations::Location {
+            path: path.clone(),
+            line,
+            column: 1,
+        };
+        app.open_at(ctx, path, Some(loc));
+        wait_while(app, ctx, |app| app.explorer[&0].jump.is_none());
+        quick(app, ctx, vec![egui::Event::PointerGone; 2]);
+    }
+
+    pub(super) fn place(app: &App) -> (String, usize) {
+        let ex = &app.explorer[&0];
+        (file_name(&ex.docs[ex.active.unwrap()].path), ex.line.0)
+    }
+
+    fn at(name: &str, line: usize) -> (String, usize) {
+        (name.into(), line)
+    }
+
+    fn selection(app: &mut App, ctx: &Context) -> String {
+        let time = ctx.input(|i| i.time) + 0.1;
+        let out = frame(app, ctx, SIZE, time, vec![egui::Event::Copy]);
+        copied(&out).unwrap_or_default().to_owned()
+    }
+
+    pub(super) fn code(lines: usize) -> String {
+        (1..=lines)
+            .map(|n| format!("let row{n} = {n};\n"))
+            .collect()
+    }
+
+    #[test]
+    fn one_key_goes_back_through_the_jumps_and_another_forward() -> Result<()> {
+        let source = code(2000);
+        let (_dir, mut app, ctx) =
+            opened(&[("a.rs", &source), ("b.rs", &source), ("c.rs", &source)])?;
+        link(&mut app, &ctx, "a.rs", 100);
+        link(&mut app, &ctx, "a.rs", 105);
+        link(&mut app, &ctx, "b.rs", 50);
+        link(&mut app, &ctx, "a.rs", 1500);
+        let places = [
+            at("a.rs", 1),
+            at("a.rs", 105),
+            at("b.rs", 50),
+            at("a.rs", 1500),
+        ];
+        for _ in 0..2 {
+            for n in [2, 1, 0, 0] {
+                step(&mut app, &ctx, true);
+                assert_eq!(place(&app), places[n]);
+            }
+            for n in [1, 2, 3, 3] {
+                step(&mut app, &ctx, false);
+                assert_eq!(place(&app), places[n]);
+            }
+        }
+        // A new jump from the middle drops what was ahead.
+        step(&mut app, &ctx, true);
+        link(&mut app, &ctx, "c.rs", 9);
+        step(&mut app, &ctx, false);
+        assert_eq!(place(&app), at("c.rs", 9));
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), places[2]);
+        // The oldest places go first.
+        for n in 1..60 {
+            link(&mut app, &ctx, "c.rs", n * 20);
+        }
+        let mut last = place(&app);
+        for _ in 0..50 {
+            step(&mut app, &ctx, true);
+            assert_ne!(place(&app), last);
+            last = place(&app);
+        }
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), last);
+        Ok(())
+    }
+
+    #[test]
+    fn edits_and_selections_survive_and_lost_files_are_skipped() -> Result<()> {
+        let source = code(300);
+        let files = [
+            ("a.rs", &*source),
+            ("b.rs", &*source),
+            ("gone.rs", &*source),
+        ];
+        let (dir, mut app, ctx) = opened(&files)?;
+        link(&mut app, &ctx, "a.rs", 30);
+        let down = key_with(Key::ArrowDown, true, Modifiers::SHIFT);
+        let mut events = typed("new ");
+        events.push(key(Key::Home));
+        frame(&mut app, &ctx, SIZE, 90., events);
+        send(&mut app, &ctx, vec![down.clone(), down]);
+        let picked = "new let row30 = 30;\nlet row31 = 31;\n";
+        assert_eq!(selection(&mut app, &ctx), picked);
+        // To another file and back, and within the same file and back.
+        for (name, line) in [("b.rs", 200), ("a.rs", 280)] {
+            link(&mut app, &ctx, name, line);
+            assert_eq!(selection(&mut app, &ctx), "");
+            step(&mut app, &ctx, true);
+            assert_eq!(selection(&mut app, &ctx), picked, "{name}");
+            assert!(app.explorer[&0].docs[0].dirty());
+        }
+        for (name, line) in [("b.rs", 200), ("gone.rs", 40), ("b.rs", 200)] {
+            link(&mut app, &ctx, name, line);
+        }
+        for name in ["b.rs", "gone.rs"] {
+            assert_eq!(place(&app).0, name);
+            press(&mut app, &ctx, Key::W, command());
+        }
+        std::fs::remove_file(dir.path().join("gone.rs"))?;
+        std::fs::write(dir.path().join("b.rs"), code(7).trim_end())?;
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("b.rs", 7));
+        step(&mut app, &ctx, true);
+        assert_eq!(selection(&mut app, &ctx), picked);
+        assert_eq!(app.explorer[&0].docs.len(), 2);
+        // Closing a file leads to the place it was opened from. Back goes on
+        // to the one before.
+        link(&mut app, &ctx, "b.rs", 2);
+        press(&mut app, &ctx, Key::W, command());
+        assert_eq!(place(&app).0, "a.rs");
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("a.rs", 1));
+        Ok(())
+    }
+
+    #[test]
+    fn the_place_is_what_the_person_reads_not_a_caret_left_behind() -> Result<()> {
+        let guide = "# Guide\n\nSome text.\n\n".repeat(80);
+        let (_dir, mut app, ctx) = opened(&[("a.rs", &code(900)), ("guide.md", &guide)])?;
+        link(&mut app, &ctx, "a.rs", 1);
+        let down = key_with(Key::ArrowDown, true, Modifiers::SHIFT);
+        send(&mut app, &ctx, vec![down]);
+        let wheel = scroll(egui::pos2(300., 400.), egui::vec2(0., -6000.));
+        let out = send(&mut app, &ctx, wheel);
+        let read = texts(&out).filter_map(|t| t.galley.text().parse().ok());
+        let read: Vec<usize> = read.filter(|n| *n > 20).collect();
+        let middle = read[read.len() / 2];
+        // Another file leaves both the view and the selection above it alone.
+        let tab = label_pos(&out, "guide.md");
+        click(&mut app, &ctx, SIZE, tab);
+        assert_eq!(place(&app).0, "guide.md");
+        step(&mut app, &ctx, true);
+        assert!(shows(&send(&mut app, &ctx, vec![]), &middle.to_string()));
+        assert_eq!(selection(&mut app, &ctx), "let row1 = 1;\n");
+        // A change by an agent drops the caret, but not what is on screen.
+        let path = app.explorer[&0].docs[0].path.clone();
+        std::fs::write(&path, code(901))?;
+        app.refresh(&ctx, 0);
+        wait_while(&mut app, &ctx, |app| {
+            app.explorer[&0].docs[0].text() != code(901)
+        });
+        send(&mut app, &ctx, vec![]);
+        link(&mut app, &ctx, "a.rs", 3);
+        step(&mut app, &ctx, true);
+        assert!(shows(&send(&mut app, &ctx, vec![]), &middle.to_string()));
+        assert!(place(&app).1.abs_diff(middle) < 3);
+        // A preview comes back as a preview.
+        click(&mut app, &ctx, SIZE, tab);
+        assert!(!mentions(&send(&mut app, &ctx, vec![]), "# Guide"));
+        link(&mut app, &ctx, "guide.md", 3);
+        assert!(mentions(&send(&mut app, &ctx, vec![]), "# Guide"));
+        step(&mut app, &ctx, true);
+        assert!(!mentions(&send(&mut app, &ctx, vec![]), "# Guide"));
+        assert_eq!(place(&app).0, "guide.md");
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_is_one_jump_and_each_far_match_another() -> Result<()> {
+        let mut source = code(40) + "n\n" + &"x\n".repeat(299);
+        for word in ["ne", "nee", "need", "need", "need"] {
+            source.push_str(&format!("{word}\n{}", "x\n".repeat(299)));
+        }
+        source.push_str(&"need\n\n\n\n\n".repeat(60));
+        let (_dir, mut app, ctx) = opened(&[("a.rs", &source)])?;
+        link(&mut app, &ctx, "a.rs", 30);
+        link(&mut app, &ctx, "a.rs", 33);
+        press(&mut app, &ctx, Key::F, command());
+        // The first letter is close by.
+        for letter in ["n", "e", "e", "d"] {
+            quick(&mut app, &ctx, typed(letter));
+        }
+        send(&mut app, &ctx, vec![]);
+        assert_eq!(place(&app).1, 941);
+        step(&mut app, &ctx, true);
+        send(&mut app, &ctx, vec![]);
+        assert_eq!(place(&app).1, 33);
+        step(&mut app, &ctx, false);
+        send(&mut app, &ctx, vec![]);
+        // Another search starts where the caret went by hand.
+        quick(&mut app, &ctx, vec![key(Key::ArrowDown); 12]);
+        press(&mut app, &ctx, Key::F, command());
+        quick(&mut app, &ctx, typed("need"));
+        // Two far steps, then many that only go a few lines each.
+        for _ in 0..61 {
+            press(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+        }
+        send(&mut app, &ctx, vec![]);
+        assert_eq!(place(&app).1, 2136);
+        let mut seen = vec![];
+        for _ in 0..6 {
+            step(&mut app, &ctx, true);
+            seen.push(place(&app).1);
+        }
+        assert_eq!(seen, [1841, 1541, 1241, 953, 33, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn mouse_buttons_and_commands_travel_without_touching_the_text() -> Result<()> {
+        let source = code(300);
+        let (_dir, mut app, ctx) = opened(&[("a.rs", &source), ("b.rs", &source)])?;
+        app.open_palette();
+        assert!(!shows(&send(&mut app, &ctx, vec![]), "Go back"));
+        app.dialog = Dialog::None;
+        let side = |app: &mut App, pos, button| {
+            for down in [true, false] {
+                let mut events = hover(pos);
+                events.push(pointer(pos, button, down));
+                send(app, &ctx, events);
+            }
+        };
+        let text = egui::pos2(300., 300.);
+        side(&mut app, text, egui::PointerButton::Extra1);
+        assert_eq!(place(&app), at("a.rs", 1));
+        link(&mut app, &ctx, "a.rs", 40);
+        link(&mut app, &ctx, "a.rs", 200);
+        side(&mut app, text, egui::PointerButton::Extra1);
+        assert_eq!(place(&app), at("a.rs", 40));
+        side(&mut app, text, egui::PointerButton::Extra2);
+        assert_eq!(place(&app), at("a.rs", 200));
+        link(&mut app, &ctx, "b.rs", 60);
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            // The page under the pointer has its own history.
+            app.dock.launch(dock::Launch::Browser);
+            let out = send(&mut app, &ctx, vec![]);
+            let browser = label_pos(&out, "Settings");
+            side(&mut app, browser, egui::PointerButton::Extra1);
+            assert_eq!(place(&app), at("b.rs", 60));
+            app.dock.toggle();
+        }
+        // In the message box the keys leave the caret at the end of the draft.
+        app.desk.session_mut().draft.text = "two words".into();
+        chat::focus_end(&ctx, 0);
+        send(&mut app, &ctx, vec![]);
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("a.rs", 200));
+        let draft = TextEdit::load_state(&ctx, egui::Id::new(("prompt", 0usize)));
+        let caret = draft.unwrap().cursor.char_range().unwrap().primary;
+        assert_eq!(caret.index, 9);
+        app.open_palette();
+        let out = send(&mut app, &ctx, vec![]);
+        assert!(shows(&out, "Go back"));
+        let forward = label_pos(&out, "Go forward");
+        click(&mut app, &ctx, SIZE, forward);
+        send(&mut app, &ctx, vec![]);
+        assert_eq!(place(&app), at("b.rs", 60));
+        // With the keys, typing goes to the code again.
+        step(&mut app, &ctx, true);
+        step(&mut app, &ctx, false);
+        send(&mut app, &ctx, typed("here"));
+        assert!(app.explorer[&0].docs[1].text().contains("\nherelet row60"));
         Ok(())
     }
 }

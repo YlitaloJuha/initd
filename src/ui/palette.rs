@@ -22,6 +22,9 @@ enum Target {
     Find(bool),
     FindChat(bool),
     FindFiles,
+    Travel {
+        back: bool,
+    },
 }
 
 impl Target {
@@ -30,6 +33,8 @@ impl Target {
             Self::Prompt => (Icon::Chat, Some("L")),
             Self::Find(key) | Self::FindChat(key) => (Icon::Search, key.then_some("F")),
             Self::FindFiles => (Icon::Search, Some("Shift+F")),
+            Self::Travel { back: true } => (Icon::Back, Some("Alt+←")),
+            Self::Travel { back: false } => (Icon::Right, Some("Alt+→")),
             Self::New => (Icon::Add, Some("N")),
             Self::Panel(Tab::Files) => (Icon::Folder, Some("1")),
             Self::Panel(Tab::Changes) => (Icon::Branch, Some("2")),
@@ -98,6 +103,8 @@ impl App {
             ("Find in file", Target::Find(file)),
             ("Find in this chat", Target::FindChat(!file)),
             ("Find in files · Text in the project", Target::FindFiles),
+            ("Go back", Target::Travel { back: true }),
+            ("Go forward", Target::Travel { back: false }),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
             ("Sessions", Target::Panel(Tab::Sessions)),
@@ -140,9 +147,13 @@ impl App {
             #[cfg(any(windows, target_os = "macos"))]
             ("Open notes", Target::Side(dock::Launch::Notes)),
         ] {
-            if let Some(tier) = title(name, &query)
-                && (ex.active.is_some() || !matches!(target, Target::Find(_)))
-            {
+            let useful = match target {
+                Target::Find(_) => ex.active.is_some(),
+                Target::Travel { back: true } => !ex.trail.back.is_empty(),
+                Target::Travel { back: false } => !ex.trail.forward.is_empty(),
+                _ => true,
+            };
+            if useful && let Some(tier) = title(name, &query) {
                 // An action leads once a word of its name is typed.
                 found.push(((tier > WORD, tier, 0, 0), name.to_owned(), target));
             }
@@ -436,6 +447,7 @@ impl App {
                 }
                 Target::FindChat(_) => self.find_in_chat(),
                 Target::FindFiles => self.find_in_files(),
+                Target::Travel { back } => self.travel(ctx, back),
                 Target::Prompt => {
                     self.hide_chat = false;
                     self.focus_prompt = true;

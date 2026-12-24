@@ -232,6 +232,7 @@ struct Explorer {
     line: (usize, usize),
     wrap: Option<bool>,
     find: Option<editor::Find>,
+    trail: editor::Trail,
 }
 impl Explorer {
     /// Close files in folders that left the session, keeping the active one if it stays.
@@ -324,6 +325,8 @@ pub struct App {
     dialog_return_focus: Option<egui::Id>,
     /// Closed session tabs, and files with their session. The last goes first.
     closed: Vec<(usize, Option<PathBuf>)>,
+    /// A press of the mouse button for back, or else forward, and its place.
+    side_button: Option<(bool, egui::Pos2)>,
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
@@ -399,6 +402,7 @@ impl App {
             plan_link: None,
             dialog_return_focus: None,
             closed: vec![],
+            side_button: None,
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
@@ -936,6 +940,7 @@ impl App {
                                 explorer.docs.push(doc);
                                 explorer.docs.len() - 1
                             });
+                        explorer.leave(ctx, i, index, jump.as_ref().map(|loc| loc.line));
                         explorer.active = Some(index);
                         remember_file(&mut explorer.recent_files, &explorer.docs[index].path);
                         explorer.jump = jump;
@@ -1763,6 +1768,22 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
         scroll_speed(raw_input, self.desk.appearance.scroll);
+        // Taken out here, or a press would move the caret of the text below it.
+        use egui::PointerButton::{Extra1, Extra2};
+        raw_input.events.retain(|event| match *event {
+            egui::Event::PointerButton {
+                pos,
+                button: button @ (Extra1 | Extra2),
+                pressed,
+                ..
+            } => {
+                if pressed {
+                    self.side_button = Some((button == Extra1, pos));
+                }
+                false
+            }
+            _ => true,
+        });
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
