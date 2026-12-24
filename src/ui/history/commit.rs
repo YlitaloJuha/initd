@@ -234,7 +234,8 @@ impl App {
         let draft = self.drafts.entry(order.root.clone()).or_default();
         let said = match result {
             Ok(None) => {
-                *draft = Draft::default();
+                draft.ticks.clear();
+                draft.message.clear();
                 if let Some(review) = self.review.as_mut().filter(|r| r.root == order.root) {
                     let done = |file: &str| order.files.iter().any(|(f, _)| f == file);
                     review.changes.retain(|(_, file)| !done(file));

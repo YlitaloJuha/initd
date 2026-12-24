@@ -152,7 +152,7 @@ fn what_a_commit_would_do_is_clear_before_it_is_made() -> Result<()> {
 #[test]
 fn only_changes_that_were_on_the_screen_count_as_seen() -> Result<()> {
     let (_dir, shop, mut app, ctx) = shop()?;
-    let list = shop.join("price list.txt");
+    let (list, checkout) = (shop.join("price list.txt"), shop.join("src/checkout.ts"));
     app.review_file(&list);
     wait_for(&mut app, &ctx, "+Earl Grey");
     press(&mut app, &ctx, SIZE, "src/checkout.ts");
@@ -182,6 +182,14 @@ fn only_changes_that_were_on_the_screen_count_as_seen() -> Result<()> {
     wait_for(&mut app, &ctx, "+Rooibos");
     press(&mut app, &ctx, SIZE, "Commit 1 file");
     wait_for(&mut app, &ctx, "Committed 1 file to main.");
+
+    // A commit does not make another file that was read any fresher.
+    fs::write(&checkout, "export {};\n")?;
+    press(&mut app, &ctx, SIZE, "Choose src/checkout.ts");
+    write(&mut app, &ctx, SIZE, "Start over");
+    press(&mut app, &ctx, SIZE, "Commit 1 file");
+    wait_for(&mut app, &ctx, "+export {};");
+    assert!(last(&shop)?.starts_with("List prices"));
     Ok(())
 }
 
