@@ -382,6 +382,20 @@ def claude():
         send(type="user", message=dict(content=[
             dict(type="tool_result", tool_use_id="e", is_error=True),
             dict(type="tool_result", tool_use_id="w", is_error=False)]))
+    if Path("compaction").exists():
+        result = Path("compaction").read_text()
+        send(type="system", subtype="status", status="compacting")
+        if result != "success":
+            send(type="system", subtype="status", status=None, compact_result="failed",
+                 compact_error="Not enough messages to compact.")
+        if result != "failed":
+            send(type="system", subtype="status", status=None, compact_result="success")
+            send(type="system", subtype="compact_boundary",
+                 compact_metadata=dict(trigger="manual", pre_tokens=240000, post_tokens=9000))
+        if content == "/compact":
+            send(type="result", subtype="success", is_error=False, num_turns=0, result="",
+                 local_command="compact", user_message_uuid=req["uuid"])
+            return
     send(type="rate_limit_event", rate_limit_info=dict(rateLimitType="five_hour", utilization=.4,resetsAt=2000000000))
     if content == "permission":
         send(type="control_request", request_id="q", request=dict(
@@ -799,6 +813,15 @@ def codex():
     else:
         send(id=4, result={"turn": {"id": "turn"}})
     info = dict(threadId=thread_id, turnId="turn")
+    if Path("compaction").exists():
+        kind = Path("compaction").read_text()
+        if kind != "old":
+            for step in ("started", "completed"):
+                send(method=f"item/{step}", params=dict(**info, item=dict(type="contextCompaction", id="c")))
+        if kind != "new":
+            send(method="thread/compacted", params=info)
+        send(method="turn/completed", params=dict(**info, turn=dict(status="completed", id="turn")))
+        return
     if content.startswith("bg-"):
         return codex_background(content, info)
     if content.startswith("steer-"):

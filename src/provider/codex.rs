@@ -412,6 +412,11 @@ impl Stream {
         }
     }
 
+    fn compacted(&mut self, events: &Events) {
+        self.transcript
+            .complete("compact", "Context compacted.", events);
+    }
+
     pub(super) fn receive(
         &mut self,
         method: &str,
@@ -631,10 +636,7 @@ impl Stream {
                     limit: u["modelContextWindow"].as_u64(),
                 }));
             }
-            "thread/compacted" if root => {
-                self.transcript
-                    .complete("compact", "Context compacted.", events)
-            }
+            "thread/compacted" if root => self.compacted(events),
             "item/reasoning/summaryTextDelta" if root && !id.is_empty() => {
                 if let Some(text) = p["delta"].as_str() {
                     let index = p["summaryIndex"].as_u64().unwrap_or(0);
@@ -749,6 +751,11 @@ impl Stream {
                                 }
                             }
                         }
+                    }
+                    // Older versions send thread/compacted instead.
+                    "contextCompaction" if root && completed => self.compacted(events),
+                    "contextCompaction" if root => {
+                        events.emit(Signal::Activity("Compacting context".into()));
                     }
                     "subAgentActivity" | "collabAgentToolCall" => {
                         self.child_activity(

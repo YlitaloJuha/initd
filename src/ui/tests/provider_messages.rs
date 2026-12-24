@@ -128,6 +128,106 @@ fn a_lost_conversation_is_offered_only_in_its_own_mode() -> Result<()> {
     Ok(())
 }
 
+// A large Claude chat whose last reply arrived `minutes` ago.
+fn returned(app: &mut App, minutes: i64, tokens: u64) {
+    let s = app.desk.session_mut();
+    s.order.route = Route::Single(Provider::Claude);
+    s.threads[0].id = Some("claude-thread".into());
+    s.threads[0].usage.used = Some(tokens);
+    s.history.push(asked("You  ·  Claude", "Ship for free?"));
+    let mut reply = Entry::output("Claude", "From €50.");
+    reply.sent = reply.sent.map(|at| at - 60 * minutes);
+    s.history.push(reply);
+}
+
+const COMPACT: &str = "Compact first";
+
+#[test]
+fn a_large_cold_chat_offers_to_compact_and_waits_for_the_click() -> Result<()> {
+    let (f, _dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    std::fs::write(f.root.join("compaction"), "success")?;
+    returned(&mut app, 61, 240_000);
+    let s = app.desk.session_mut();
+    s.draft.text = "Add a test".into();
+    // FreeHand has a conversation of its own.
+    s.history.push(Entry::output("Claude", "Just now."));
+    s.history.last_mut().unwrap().freehand = true;
+    let out = settled(&mut app, &ctx, SIZE, 0.);
+    label_pos(
+        &out,
+        "Your next message rereads 240K tokens. Idle for over an hour.",
+    );
+    click(&mut app, &ctx, SIZE, button_pos(&out, "Dismiss"));
+    assert!(!shows(&settled(&mut app, &ctx, SIZE, 2.), COMPACT));
+
+    // Another reply and another long break.
+    returned(&mut app, 61, 240_000);
+    let out = settled(&mut app, &ctx, SIZE, 4.);
+    app.dispatch(&ctx);
+    assert!(app.jobs.is_empty() && app.desk.session().queue.is_empty());
+    click(&mut app, &ctx, SIZE, label_pos(&out, COMPACT));
+    until(&mut app, &ctx, idle);
+    let s = app.desk.session();
+    assert_eq!(s.draft.text, "Add a test");
+    let said = &s.history[s.history.len() - 2..];
+    assert_eq!(said[0].body, "/compact");
+    assert_eq!(said[1].body, "Context compacted. 240K → 9K tokens.");
+    assert!(!shows(&settled(&mut app, &ctx, SIZE, 9.), COMPACT));
+    Ok(())
+}
+
+#[test]
+fn compacting_is_not_offered_for_recent_small_or_busy_chats() -> Result<()> {
+    type Change = fn(&mut App, &Context);
+    let cases: [(&str, i64, u64, Change); 10] = [
+        ("recent", 59, 240_000, |_, _| {}),
+        ("small", 61, 199_999, |_, _| {}),
+        ("Codex", 61, 240_000, |app, _| {
+            app.desk.session_mut().order.route = Route::Single(Provider::Codex);
+        }),
+        ("a later background reply", 61, 240_000, |app, _| {
+            let later = Entry::output("Claude · Background", "Totals verified.");
+            app.desk.session_mut().history.push(later);
+        }),
+        ("cleared", 61, 240_000, |app, _| {
+            let s = app.desk.session_mut();
+            s.clear_context(&s.order.clone());
+        }),
+        ("another mode", 61, 240_000, |app, _| {
+            app.desk.freehand_models[0].insert(String::new());
+            app.desk.session_mut().history[1].freehand = true;
+        }),
+        ("unfinished", 61, 240_000, |app, _| {
+            app.desk.session_mut().interrupted = true;
+        }),
+        ("on hold", 61, 240_000, |app, _| {
+            app.desk.session_mut().paused = true
+        }),
+        ("held prompt", 61, 240_000, |app, _| {
+            let s = app.desk.session_mut();
+            s.queue.push_back(Pending::plain(s.order.clone(), "Later"));
+            s.staged = true;
+        }),
+        ("Codex at work", 61, 240_000, |app, ctx| {
+            running(app, ctx, Provider::Codex, vec![], 5);
+        }),
+    ];
+    for (name, minutes, tokens, change) in cases {
+        let (_dir, mut app, ctx) = app()?;
+        returned(&mut app, 61, 240_000);
+        assert!(shows(&settled(&mut app, &ctx, SIZE, 0.), COMPACT));
+        app.desk.session_mut().history.clear();
+        returned(&mut app, minutes, tokens);
+        change(&mut app, &ctx);
+        assert!(
+            !shows(&settled(&mut app, &ctx, SIZE, 1.), COMPACT),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
 type Draw<'a> = &'a mut dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()>;
 
 // Rendered by `previews` with INITD_SHOTS=notices.
@@ -161,5 +261,35 @@ pub(super) fn shots(app: &mut App, root: &std::path::Path, draw: Draw) -> Result
     let reply = app.desk.session().history.len() - 1;
     let media = app.store.media.clone();
     app.desk.session_mut().start_over(p, reply, &media);
-    draw(app, "notices-lost-draft", [1100, 720])
+    draw(app, "notices-lost-draft", [1100, 720])?;
+
+    let s = app.desk.session_mut();
+    s.draft = Draft::default();
+    s.paused = false;
+    s.history.truncate(4);
+    s.history[3].sent = s.history[3].sent.map(|at| at - 4000);
+    s.threads[0].id = Some("new".into());
+    s.threads[0].usage.used = Some(243_600);
+    for (name, scheme, size) in [
+        ("notices-compact-dark", Dark, [1100, 720]),
+        ("notices-compact-light", Light, [1100, 720]),
+        ("notices-compact-small", Dark, [500, 570]),
+    ] {
+        app.desk.appearance.scheme = scheme;
+        draw(app, name, size)?;
+    }
+    let s = app.desk.session_mut();
+    s.history.push(asked("You  ·  Claude", "/compact"));
+    s.history.push(Entry::output(
+        "Claude",
+        "Context compacted. 243.6K → 9K tokens.",
+    ));
+    s.history.push(asked("You  ·  Claude", "/compact"));
+    let mut line = Entry::output(
+        "Claude",
+        "Context was not compacted. Not enough messages to compact.",
+    );
+    line.failed = true;
+    s.history.push(line);
+    draw(app, "notices-compacted", [1100, 720])
 }

@@ -333,7 +333,7 @@ fn before_clear(entry: &Entry, n: usize, cleared: [usize; 2]) -> bool {
 }
 
 // The provider behind an entry such as "Claude" or "Claude · Background".
-fn author(name: &str) -> Option<Provider> {
+pub(super) fn author(name: &str) -> Option<Provider> {
     let name = name.split('·').next()?.trim();
     BOTH.into_iter().find(|p| p.name() == name)
 }

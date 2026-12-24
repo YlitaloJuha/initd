@@ -27,6 +27,12 @@ The most consequential problems involved associating a result or approval with t
 - initd offers a new conversation only for the exact error about the conversation it tried to resume. For Claude this is `No conversation found with session ID`, in the `errors` of a `result` or on stderr. For Codex it is a `thread/resume` error with `no rollout found for thread id` or `session … is archived`. These texts come from T3’s code and tests. None of its recordings contains them. Every other error keeps the saved conversation, including `already has an active writer`.
 - The draft uses the same excerpt as a [group chat mention](#group-chat). [Continuing](../src/model.rs) forgets one provider’s conversation in one mode and sends nothing.
 
+### Compaction
+
+- Codex reports an `item/completed` of type `contextCompaction`, and `thread/compacted` in older versions. Its generated schema marks the second as deprecated. T3’s recordings contain neither. Both complete the same line, so a version that sends both shows one. Codex gives no sizes.
+- Claude reports `system/status` with `status: "compacting"`, then `compact_result`, and a `compact_boundary` with `pre_tokens` and `post_tokens` in `compact_metadata`. T3’s recordings `claude_compact_after_peer_turn` and `claude_compact_after_resume_wake` confirm these fields for a success. `compact_result: "failed"` with `compact_error` comes from T3’s code alone. The `result` of a failed `/compact` still says `success`, so initd fails the turn itself. A failed automatic compaction adds a line and the turn continues.
+- **Compact first** assumes that Claude’s prompt cache lasts an hour. The CLI does not report when it expires.
+
 ### FreeHand compatibility
 
 - [Claude](../src/provider/claude.rs) uses `--system-prompt` and `--system-prompt-snapshot off` on new and resumed FreeHand turns. These turns use `--tools Bash` with strict MCP configuration. An unsupported CLI can reject these arguments.

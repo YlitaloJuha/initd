@@ -1,6 +1,9 @@
 use super::*;
 mod tasks;
-use crate::usage::{Charge, Tokens};
+use crate::{
+    model::token_count,
+    usage::{Charge, Tokens},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{HashMap, HashSet};
 
@@ -405,6 +408,8 @@ pub(super) struct Stream {
     accepted_prompts: HashSet<String>,
     pub(super) requested_auto: bool,
     auth_failed: bool,
+    // Asked for with /compact, and why that did not work.
+    compact: bool,
     compact_error: Option<String>,
     started: bool,
     queued: bool,
@@ -433,6 +438,7 @@ impl Stream {
         self.accepted_prompts.clear();
         self.same_process = true;
         self.auth_failed = false;
+        self.compact = false;
         self.compact_error = None;
         self.started = false;
         self.queued = false;
@@ -586,9 +592,17 @@ impl Stream {
                     }
                 }
                 "compact_boundary" if top => {
-                    self.usage.used = v["compact_metadata"]["post_tokens"].as_u64();
+                    let sizes = &v["compact_metadata"];
+                    self.usage.used = sizes["post_tokens"].as_u64();
                     events.emit(Signal::Usage(self.usage.clone()));
-                    self.notice("Context compacted.", events);
+                    self.compact_error = None;
+                    let mut line = "Context compacted.".to_owned();
+                    if let (Some(from), Some(to)) = (sizes["pre_tokens"].as_u64(), self.usage.used)
+                    {
+                        line =
+                            format!("{line} {} → {} tokens.", token_count(from), token_count(to));
+                    }
+                    self.notice(&line, events);
                 }
                 "local_command_output" if top => {
                     self.notice(v["content"].as_str().unwrap_or(""), events)
@@ -599,8 +613,19 @@ impl Stream {
                     self.summaries.retry(events);
                     events.emit(Signal::Activity("Claude is retrying".into()));
                 }
-                "status" if v["compact_result"] == "failed" => {
-                    self.compact_error = v["compact_error"].as_str().map(process::failure_detail);
+                "status" if top && v["compact_result"] == "failed" => {
+                    let reason = process::failure_detail(v["compact_error"].as_str().unwrap_or(""));
+                    let line = format!("Context was not compacted. {reason}");
+                    let line = line.trim_end().to_owned();
+                    if self.compact {
+                        self.compact_error = Some(line);
+                    } else {
+                        // Claude can try again before every step of a turn.
+                        self.transcript.complete(&line, &line, events);
+                    }
+                }
+                "status" if v["status"] == "compacting" => {
+                    events.emit(Signal::Activity("Compacting context".into()));
                 }
                 "status" | "notification" => {
                     if let Some(s) = v["text"].as_str().or_else(|| v["status"].as_str()) {
@@ -833,14 +858,11 @@ impl Stream {
                     expired_login(events)?;
                 }
                 check_result(v, events)?;
+                if let Some(error) = self.compact_error.take() {
+                    bail!(error);
+                }
                 if self.transcript.is_empty() {
-                    let text = v["result"].as_str().unwrap_or("");
-                    match self.compact_error.take() {
-                        Some(reason) if text.is_empty() => {
-                            self.notice(&format!("Context was not compacted. {reason}"), events)
-                        }
-                        _ => self.notice(text, events),
-                    }
+                    self.notice(v["result"].as_str().unwrap_or(""), events);
                 }
                 return Ok(true);
             }
@@ -924,6 +946,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         prompt: message["uuid"].as_str().unwrap().into(),
         requested_auto: t.profile.mode == "auto",
         resume: t.resume.clone(),
+        compact: t.compact,
         ..Default::default()
     };
     ensure!(!events.stopped(), "Stopped");
@@ -931,7 +954,6 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     let mut requests = Requests::default();
     let mut waking = false;
     let mut stopping = HashMap::new();
-    let mut compact = t.compact;
     let mut pending: Option<String> = None;
     let mut held: Option<(Instant, Value)> = None;
     loop {
@@ -968,7 +990,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                 Ok(Input::Tick) => continue,
                 Ok(Input::End) => break,
                 Ok(Input::Steer(steer)) => {
-                    if compact
+                    if stream.compact
                         || !stream.started
                         || stream.prompt != steer.turn
                         || pending.is_some()
@@ -994,7 +1016,6 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                     continue;
                 }
                 Ok(Input::Submit(next)) => {
-                    compact = next.compact;
                     let message = prompt(&next)?;
                     stream.reset_turn(Some(
                         message["uuid"]
@@ -1002,6 +1023,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                             .context("Missing prompt ID")?
                             .into(),
                     ));
+                    stream.compact = next.compact;
                     stream.resume = next.resume;
                     stream.requested_auto = next.profile.mode == "auto";
                     ensure!(!events.stopped(), "Stopped");
@@ -1022,7 +1044,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
             let started =
                 lifecycle && v["command_uuid"] == stream.prompt && v["state"] == "started";
             if (started || (!stream.started && v["type"] == "assistant" && echoed(&stream.prompt)))
-                && !compact
+                && !stream.compact
             {
                 stream.started = true;
                 events.emit(Signal::SteerReady(stream.prompt.clone()));

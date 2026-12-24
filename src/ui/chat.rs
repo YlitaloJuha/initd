@@ -1,4 +1,5 @@
 mod chooser;
+mod compact;
 mod queue;
 use super::*;
 use crate::model::{format_token_limit, token_count};
@@ -1030,6 +1031,7 @@ impl App {
             });
         }
         let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let mut compact = self.compact_first(ui);
         let s = &mut self.desk.sessions[idx];
         if let Some(job) = active_job {
             turn_status(ui, idx, job, s.order.route, self.desk.appearance);
@@ -1038,7 +1040,6 @@ impl App {
         // still opens local commands and Ctrl+Enter still queues the draft.
         let running = active_job.map(|j| (j.route.provider(), j.stopping()));
         let mut stop = false;
-        let mut compact = false;
         let mut edit_macro = None;
         let before = s.order.clone();
         let mut submit = false;
@@ -1191,7 +1192,7 @@ impl App {
                     let thread = s.thread(p, freehand);
                     let usage = thread.usage.clone();
                     let has_thread = thread.id.is_some();
-                    compact = context_settings(ui, &usage, has_thread, &mut s.order.profiles[i]);
+                    compact |= context_settings(ui, &usage, has_thread, &mut s.order.profiles[i]);
                 }
                 let profile = &s.order.profiles[i];
                 let text = if profile.includes_project(&s.folders) {

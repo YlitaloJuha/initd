@@ -283,38 +283,25 @@ fn a_command_orphaned_by_an_earlier_process_keeps_its_name() -> Result<()> {
 
 #[test]
 fn a_claude_command_without_a_reply_shows_what_it_said() -> Result<()> {
-    // The result of a local command is an empty success either way.
-    for (mut said, shown) in [
-        (
-            json!({"subtype":"status","status":null,"compact_result":"failed",
-                "compact_error":"Not enough messages to compact."}),
-            "Context was not compacted. Not enough messages to compact.",
-        ),
-        (
-            json!({"subtype":"local_command_output","content":"3 files changed"}),
-            "3 files changed",
-        ),
+    let signals = RefCell::new(vec![]);
+    let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
+    let cancel = AtomicBool::new(false);
+    let events = Events::new(&record, &cancel);
+    let mut stream = claude::Stream::default();
+    for frame in [
+        json!({"type":"system","subtype":"status","status":"working"}),
+        json!({"type":"system","subtype":"local_command_output","content":"3 files changed"}),
+        // The result of a local command is an empty success.
+        json!({"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"",
+            "local_command":"cost"}),
     ] {
-        let signals = RefCell::new(vec![]);
-        let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
-        let cancel = AtomicBool::new(false);
-        let events = Events::new(&record, &cancel);
-        let mut stream = claude::Stream::default();
-        said["type"] = json!("system");
-        for frame in [
-            json!({"type":"system","subtype":"status","status":"working"}),
-            said,
-            json!({"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"",
-                "local_command":"compact"}),
-        ] {
-            stream.receive(&frame, &events)?;
-        }
-        let route = Route::Single(Provider::Claude);
-        let mut s = crate::model::Session::new(vec![], route);
-        let ctx = eframe::egui::Context::default();
-        let mut job = Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
-        assert!(job.end(Provider::Claude, &mut s, &ctx));
-        assert_eq!(s.history[0].body, shown);
+        stream.receive(&frame, &events)?;
     }
+    let route = Route::Single(Provider::Claude);
+    let mut s = crate::model::Session::new(vec![], route);
+    let ctx = eframe::egui::Context::default();
+    let mut job = Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
+    assert!(job.end(Provider::Claude, &mut s, &ctx));
+    assert_eq!(s.history[0].body, "3 files changed");
     Ok(())
 }

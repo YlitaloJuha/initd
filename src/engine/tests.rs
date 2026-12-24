@@ -455,6 +455,58 @@ fn only_a_successful_foreground_result_releases_the_next_turn() -> Result<()> {
 }
 
 #[test]
+fn compaction_is_one_line_and_a_failed_request_holds_the_queue() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let failed = "Context was not compacted. Not enough messages to compact.";
+    let done = "Context compacted. 240K → 9K tokens.";
+    for (p, prompt, result, ok, said) in [
+        (Provider::Claude, "/compact", "success", true, done),
+        (Provider::Claude, "/compact", "retried", true, done),
+        (Provider::Claude, "/compact", "failed", false, failed),
+        (Provider::Claude, "hello", "failed", true, failed),
+        (
+            Provider::Codex,
+            "/compact",
+            "new",
+            true,
+            "Context compacted.",
+        ),
+        (
+            Provider::Codex,
+            "/compact",
+            "old",
+            true,
+            "Context compacted.",
+        ),
+        (
+            Provider::Codex,
+            "/compact",
+            "both",
+            true,
+            "Context compacted.",
+        ),
+    ] {
+        fs::write(f.root.join("compaction"), result)?;
+        let route = Route::Single(p);
+        let mut s = Session::new(vec![f.root.clone()], route);
+        s.threads[p as usize].id = Some(format!("{}-thread", p.name().to_lowercase()));
+        let mut job = f.launch(&mut s, route, prompt, &ctx)?;
+        s.push(Pending::plain(Order::new(route), "waiting"))?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        let line = s.history.last().unwrap();
+        let expected = if prompt == "hello" {
+            format!("{said}\n\nhello")
+        } else {
+            said.into()
+        };
+        assert_eq!((&line.body, line.failed), (&expected, !ok), "{p:?}");
+        assert_eq!(s.take_turn().is_some(), ok);
+    }
+    Ok(())
+}
+
+#[test]
 fn mismatched_claude_resume_keeps_the_original_session_and_pauses() -> Result<()> {
     let f = Fixture::new()?;
     let ctx = egui::Context::default();
