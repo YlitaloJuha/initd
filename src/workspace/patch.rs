@@ -339,6 +339,11 @@ mod tests {
             assert!(text.starts_with("Git no longer tracks this file. It is still on disk.\n"));
             assert!(text.ends_with("\n-x"));
         }
+        // Ignored since it was chosen in the list.
+        fs::write(root.join("local.log"), "x\n")?;
+        assert!(shown("local.log")?.ends_with("+x"));
+        fs::write(root.join(".gitignore"), "local*")?;
+        assert_eq!(shown("local.log")?, "No changes since the last commit.");
         fs::write(root.join("staged"), "y\n")?;
         run(&["add", "staged"])?;
         fs::write(root.join("staged"), "x\n")?;
