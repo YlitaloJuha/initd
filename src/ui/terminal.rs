@@ -447,7 +447,7 @@ impl Terminal {
         let shortcut_pressed = self.paste.is_none()
             && ui.is_enabled()
             && ui.memory(|m| m.has_focus(shell_id) || m.has_focus(find_id))
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F));
+            && super::hints::pressed(ui.ctx(), egui::Modifiers::COMMAND, Key::F);
         if shortcut_pressed {
             self.find.get_or_insert_default();
         }

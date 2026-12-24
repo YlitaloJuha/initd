@@ -394,7 +394,7 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
                 let hold = if s.paused {
                     "On hold · resume after editing"
                 } else if s.staged {
-                    "Waiting for Start queue"
+                    "Waiting until you send it"
                 } else {
                     "Queue will wait if the turn finishes"
                 };
