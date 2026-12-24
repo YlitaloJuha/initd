@@ -404,8 +404,18 @@ mod tests {
         let read = Table::at(&text, table.span.start)?;
         assert_eq!(read.rows, table.rows);
         assert_eq!(read.align, table.align);
-        let extra = "| A | B |\n|---|---|\n| 1 | 2 | 3 |";
-        assert!(Table::at(extra, 0).is_err());
+        let extra = "| A | B |\n|---|---|\n| 1 | 2 | 3 |".to_owned();
+        // Its short rows would grow far beyond a page once the grid fills them in.
+        let ragged = format!(
+            "{}\n{}\n{}",
+            "|a".repeat(200),
+            "|-".repeat(200),
+            "|1\n".repeat(200)
+        );
+        for (source, reason) in [(extra, "more cells"), (ragged, "too large for the grid")] {
+            let error = Table::at(&source, 0).err().context("opened")?;
+            assert!(error.to_string().contains(reason), "{error}");
+        }
         Ok(())
     }
 
@@ -421,16 +431,20 @@ mod tests {
     }
 
     #[test]
-    fn table_opens_from_the_start_of_an_indented_header_line() -> Result<()> {
+    fn an_indented_table_opens_from_its_first_line_and_keeps_its_indent() -> Result<()> {
         for text in [
-            "> | A | B |\n> |---|---|\n> | 1 | 2 |",
-            "- Options\n\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n\nAfter",
+            "> | A | B |\n> | --- | --- |\n> | 1 | 2 |",
+            "- Options\n\n  | A | B |\n  | --- | --- |\n  | 1 | 2 |\n\nAfter",
         ] {
             let line = text[..text.find('|').unwrap()]
                 .rfind('\n')
                 .map_or(0, |i| i + 1);
-            let table = Table::at(text, line)?;
+            let mut table = Table::at(text, line)?;
             assert_eq!(table.rows, [["A", "B"], ["1", "2"]]);
+            table.rows[1][1] = "3".into();
+            let mut edited = text.to_owned();
+            table.replace(&mut edited);
+            assert_eq!(edited, text.replace('2', "3"));
         }
         let code = "- ```\n  a | b\n  ```\n";
         assert!(Table::at(code, 0).is_err());
