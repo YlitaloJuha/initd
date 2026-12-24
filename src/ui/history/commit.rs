@@ -58,8 +58,36 @@ impl Draft {
         ui.allocate_ui_with_layout(row, side, |ui| {
             let mut ink = colors().muted;
             let name = file_name(&repo.root);
-            let text = if let Some(stop) = &self.stop {
-                let stopping = stop.load(Ordering::Acquire);
+            let text = match self.ticks.len() {
+                0 => "Commit".into(),
+                n => format!("Commit {}", model::count(n, "file")),
+            };
+            let stopping = self.stop.as_ref().map(|stop| stop.load(Ordering::Acquire));
+            let missing = if stopping.is_some() {
+                Some("A commit is running.")
+            } else if self.ticks.is_empty() {
+                Some("Choose files first.")
+            } else if self.message.trim().is_empty() {
+                Some("Write a message first.")
+            } else {
+                working.map(|_| "An agent works in this folder.")
+            };
+            let button = ui
+                .add_enabled(missing.is_none(), primary(&text))
+                .on_disabled_hover_text(missing.unwrap_or_default());
+            if button.clicked() {
+                let files = self.ticks.iter();
+                order = Some(Order {
+                    root: repo.root.clone(),
+                    branch: repo.branch.clone(),
+                    files: files
+                        .map(|f| (f.clone(), self.seen.get(f).copied()))
+                        .collect(),
+                    message: self.message.trim().into(),
+                });
+            }
+            let text = if let Some(stopping) = stopping {
+                // Beside the other button, so that a second click never lands on that.
                 let button = ui.add_enabled(!stopping, egui::Button::new("Stop"));
                 if button.clicked() {
                     self.stop();
@@ -70,41 +98,14 @@ impl Draft {
                     "Committing…"
                 }
                 .into()
+            } else if let Some(who) = working {
+                ink = colors().warn;
+                format!("Off while “{who}” works in this folder.")
+            } else if repo.branch == "HEAD (no branch)" {
+                ink = colors().warn;
+                format!("To {name}, where no branch is checked out")
             } else {
-                let text = match self.ticks.len() {
-                    0 => "Commit".into(),
-                    n => format!("Commit {}", model::count(n, "file")),
-                };
-                let missing = if self.ticks.is_empty() {
-                    Some("Choose files first.")
-                } else if self.message.trim().is_empty() {
-                    Some("Write a message first.")
-                } else {
-                    working.map(|_| "An agent works in this folder.")
-                };
-                let button = ui
-                    .add_enabled(missing.is_none(), primary(&text))
-                    .on_disabled_hover_text(missing.unwrap_or_default());
-                if button.clicked() {
-                    let files = self.ticks.iter();
-                    order = Some(Order {
-                        root: repo.root.clone(),
-                        branch: repo.branch.clone(),
-                        files: files
-                            .map(|f| (f.clone(), self.seen.get(f).copied()))
-                            .collect(),
-                        message: self.message.trim().into(),
-                    });
-                }
-                if let Some(who) = working {
-                    ink = colors().warn;
-                    format!("Off while “{who}” works in this folder.")
-                } else if repo.branch == "HEAD (no branch)" {
-                    ink = colors().warn;
-                    format!("To {name}, where no branch is checked out")
-                } else {
-                    format!("To {} in {name}", repo.branch)
-                }
+                format!("To {} in {name}", repo.branch)
             };
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if self.running() {

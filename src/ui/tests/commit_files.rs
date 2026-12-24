@@ -255,6 +255,54 @@ fn a_failed_or_stopped_commit_keeps_the_message_and_holds_up_nothing_else() -> R
 }
 
 #[cfg(unix)]
+#[test]
+fn one_press_is_one_commit() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = shop()?;
+    let runs = || fs::read_to_string(shop.join(".git/runs")).map_or(0, |s| s.lines().count());
+    hook(&shop, "echo >> .git/runs; exec sleep 30")?;
+    app.review_file(&shop.join("price list.txt"));
+    press(&mut app, &ctx, SIZE, "Choose price list.txt");
+    write(&mut app, &ctx, SIZE, "List prices");
+    // The second click of a double-click stops nothing, and starts nothing after a stop.
+    let commit = place(&mut app, &ctx, SIZE, "Commit 1 file");
+    click(&mut app, &ctx, SIZE, commit);
+    click(&mut app, &ctx, SIZE, commit);
+    let out = now(&mut app, &ctx, SIZE);
+    label_pos(&out, "Committing…");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while runs() == 0 {
+        assert!(Instant::now() < deadline, "the hook never ran");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let stop = place(&mut app, &ctx, SIZE, "Stop");
+    click(&mut app, &ctx, SIZE, stop);
+    wait_for(&mut app, &ctx, "Stopped.");
+    click(&mut app, &ctx, SIZE, stop);
+    assert!(app.ready_to_exit() && runs() == 1);
+
+    // Nor does a key that is still down when a commit fails.
+    hook(&shop, "echo >> .git/runs; exit 1")?;
+    press(&mut app, &ctx, SIZE, "Commit message");
+    let back = egui::Modifiers::SHIFT;
+    let t = ctx.input(|i| i.time) + 0.1;
+    frame(
+        &mut app,
+        &ctx,
+        SIZE,
+        t,
+        vec![key_with(Key::Tab, true, back)],
+    );
+    for i in 0..60 {
+        let t = t + 0.1 + f64::from(i) * 0.05;
+        frame(&mut app, &ctx, SIZE, t, vec![key(Key::Enter)]);
+        thread::sleep(Duration::from_millis(20));
+    }
+    label_pos(&now(&mut app, &ctx, SIZE), "Commit 1 file");
+    assert_eq!(runs(), 2);
+    Ok(())
+}
+
+#[cfg(unix)]
 pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
     use crate::store::Scheme::{Dark, Light};
     for (theme, scheme) in [("dark", Dark), ("light", Light)] {
