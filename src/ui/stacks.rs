@@ -154,7 +154,16 @@ impl App {
         }
         // Checkpointed history is append-only. Only the live tail and draft
         // change between entries. Keep repeated paths from different turns.
-        let old_count = deck.files.len();
+        // The user's own attachments are not new to them.
+        let received = |deck: &Stacks| {
+            let from_agent = |item: &&Item| match item.source {
+                Source::Entry(i) => !s.history[i].input,
+                Source::Live(_) => true,
+                Source::Draft => false,
+            };
+            deck.files.iter().filter(from_agent).count()
+        };
+        let old_count = received(deck);
         let selected_file = deck
             .selection
             .filter(|(kind, _)| *kind == Kind::Files)
@@ -240,7 +249,7 @@ impl App {
                 });
             }
         }
-        if !deck.at_bottom && deck.files.len() > old_count {
+        if !deck.at_bottom && received(deck) > old_count {
             deck.new_file = true;
         }
         deck.extend(Source::Draft, &s.draft.inputs());
