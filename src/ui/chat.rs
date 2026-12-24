@@ -1027,7 +1027,7 @@ impl App {
         let asked = self.asking.take();
         let mut waiting = false;
         let mut badge = hints::workspace(ctx);
-        if asked.is_some() {
+        if asked.is_some() && !self.covered() {
             // A key that is still down was not pressed for this request, and
             // ⌘Enter is for the message box. egui would press a button with both.
             ctx.input_mut(|i| {

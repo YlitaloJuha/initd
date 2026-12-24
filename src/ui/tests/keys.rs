@@ -404,6 +404,25 @@ fn no_key_answers_a_request_by_accident() -> Result<()> {
     assert!(["!Later", "Later!"].contains(&app.desk.session().draft.text.as_str()));
     assert!(app.desk.session().queue.is_empty());
 
+    // A dialog over the request keeps its own keys.
+    for profile in &mut app.desk.session_mut().order.profiles {
+        profile.model = "chosen".into();
+    }
+    press(&mut app, &ctx, Key::J, command());
+    app.open_macro(Provider::Claude);
+    let t = ctx.input(|i| i.time);
+    let field = label_pos(
+        &settled(&mut app, &ctx, SIZE, t + 0.1),
+        "Write your own guidance for this model…",
+    );
+    click(&mut app, &ctx, SIZE, field);
+    for _ in 0..3 {
+        hold(&mut app, Key::Enter, true);
+    }
+    hold(&mut app, Key::Enter, false);
+    assert_eq!(app.macro_form.text, "\n\n\n");
+    press(&mut app, &ctx, Key::Escape, none);
+
     // The provider takes back what the keyboard was in, also behind a dialog.
     for (dialog, left) in [(false, 5), (true, 4)] {
         press(&mut app, &ctx, Key::J, command());
