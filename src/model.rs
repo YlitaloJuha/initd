@@ -630,23 +630,15 @@ pub struct StepDetail {
 /// How the providers' own apps name a reasoning effort. The CLIs report
 /// short ids such as `xhigh`; typed commands still take those ids.
 pub fn effort_name(effort: &str) -> String {
-    match effort {
-        "none" => "None".into(),
-        "minimal" => "Minimal".into(),
-        "low" => "Low".into(),
-        "medium" => "Medium".into(),
-        "high" => "High".into(),
-        "xhigh" => "Extra high".into(),
-        "max" => "Max".into(),
-        // A level added later: sentence case, words apart.
-        other => {
-            let words = other.replace(['_', '-'], " ");
-            let mut chars = words.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        }
+    if effort == "xhigh" {
+        return "Extra high".into();
     }
+    // Sentence case, words apart, including any level added later.
+    let words = effort.replace(['_', '-'], " ");
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 pub fn span(secs: u64) -> String {
