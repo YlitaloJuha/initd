@@ -549,6 +549,12 @@ impl App {
                         } else if repo.changes.count == 0 {
                             ui.label(label("Working tree clean"));
                         } else {
+                            let text = "Review and commit…";
+                            if chrome::menu_row(ui, Icon::Check, text, None, false).clicked()
+                                && let Some((_, first)) = repo.changes.list().first()
+                            {
+                                *tree.review = Some(dir.join(first));
+                            }
                             ui.push_id(("git", dir), |ui| {
                                 tree.changed(ui, &repo.changes, dir, dir, 0)
                             });
@@ -598,13 +604,6 @@ impl App {
                     )
                 });
             }
-        }
-    }
-
-    pub(super) fn review_file(&mut self, path: &Path) {
-        self.review = history::Review::new(&self.explorer[&self.desk.active], path);
-        if self.review.is_some() {
-            self.dialog = Dialog::Review;
         }
     }
 

@@ -92,6 +92,7 @@ enum Message {
     Saved(usize, PathBuf, Reply<Document>),
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
+    Committed(workspace::commit::Order, Reply<Option<String>>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -291,6 +292,7 @@ pub struct App {
     commits: history::View,
     commit: Option<history::Inspection>,
     review: Option<history::Review>,
+    drafts: HashMap<PathBuf, history::Draft>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -371,6 +373,7 @@ impl App {
             commits: Default::default(),
             commit: None,
             review: None,
+            drafts: Default::default(),
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,
@@ -694,6 +697,7 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
+                Message::Committed(order, result) => self.committed(ctx, order, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
                 Message::Connecting(p, event) => self.setup.progress(p, event),
@@ -1282,6 +1286,9 @@ impl App {
         let Some(next) = s.queue.front() else {
             return false;
         };
+        if self.committing(&s.folders) {
+            return true;
+        }
         let p = next.order.primary();
         let job = self.background_jobs.get(&(i, p));
         if next.draft.peer.is_some() {
@@ -1737,6 +1744,7 @@ impl App {
                 .iter()
                 .any(onboarding::Connection::running)
             && !self.github.busy
+            && !self.drafts.values().any(history::Draft::running)
     }
     fn dirty(&self) -> bool {
         self.explorer

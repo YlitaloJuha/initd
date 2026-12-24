@@ -66,7 +66,7 @@ fn tree_value(ui: &mut Ui, icon: Icon, value: &str) {
     });
 }
 
-fn overlap(a: &Path, b: &Path) -> bool {
+pub(super) fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 impl App {

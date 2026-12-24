@@ -126,6 +126,17 @@ fn windows_package(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 pub fn command(exe: &Path) -> Command {
+    build(exe, false)
+}
+
+/// A command that cannot reach the terminal initd was started from. A password
+/// prompt fails there at once instead of waiting where nobody sees it.
+pub(crate) fn detached(exe: &Path) -> Command {
+    build(exe, true)
+}
+
+#[cfg_attr(windows, expect(unused_variables))]
+fn build(exe: &Path, detached: bool) -> Command {
     let mut cmd = Command::new(exe);
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
@@ -133,7 +144,18 @@ pub fn command(exe: &Path) -> Command {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+        if detached {
+            // SAFETY: setsid is async-signal-safe and touches no memory. The new
+            // session also starts the process group that Group stops.
+            unsafe {
+                cmd.pre_exec(|| match libc::setsid() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+        } else {
+            cmd.process_group(0);
+        }
     }
     #[cfg(windows)]
     {
@@ -202,9 +224,10 @@ struct Group {
 }
 impl Group {
     fn start(cmd: &mut Command) -> Result<Self> {
+        Self::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))
+    }
+    fn spawn(cmd: &mut Command) -> Result<Self> {
         let child = cmd
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("Starting {}", cmd.get_program().to_string_lossy()))?;
         #[cfg(windows)]
@@ -217,6 +240,23 @@ impl Group {
             #[cfg(windows)]
             job,
         })
+    }
+    /// Ask everything in the group to end, as Ctrl+C does in a terminal.
+    fn interrupt(&self) {
+        #[cfg(unix)]
+        // SAFETY: as in Drop.
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGINT);
+        }
+        #[cfg(windows)]
+        self.job.stop();
+    }
+    fn alive(&self) -> bool {
+        #[cfg(unix)]
+        // SAFETY: signal 0 only checks that the group exists.
+        return unsafe { libc::kill(-(self.child.id() as i32), 0) } == 0;
+        #[cfg(windows)]
+        false
     }
 }
 impl Drop for Group {
@@ -419,6 +459,85 @@ pub(crate) fn stream<T: Send + 'static>(
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
+}
+
+/// Run something that may take long, such as Git with its hooks, and return what it printed,
+/// or the end of a very long report. Without an exit status it was stopped, by `cancel` or by the clock.
+pub(crate) fn run(
+    mut cmd: Command,
+    seconds: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(Option<std::process::ExitStatus>, String)> {
+    const KEEP: usize = 256 * 1024;
+    let (mut output, input) = std::io::pipe()?;
+    cmd.stdin(Stdio::null()).stdout(input.try_clone()?);
+    let mut group = Group::spawn(cmd.stderr(input))?;
+    // It holds the writing end of the pipe.
+    drop(cmd);
+    let (tx, rx) = mpsc::sync_channel(32);
+    thread::spawn(move || {
+        let mut part = [0; 16 * 1024];
+        while let Ok(n @ 1..) = output.read(&mut part) {
+            // A job left running can go on writing after nobody listens.
+            let _ = tx.send(part[..n].to_vec());
+        }
+    });
+    let mut text = Vec::new();
+    let mut until = Instant::now() + Duration::from_secs(seconds);
+    let (mut status, mut stopped, mut open) = (None, false, true);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(30)) {
+            Ok(part) => text.extend(part),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                open = false;
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if text.len() > 2 * KEEP {
+            text.drain(..text.len() - KEEP);
+        }
+        let now = Instant::now();
+        if status.is_none()
+            && let Some(exit) = group.child.try_wait()?
+        {
+            status = Some(exit);
+            if !stopped {
+                // A job left running can keep the pipe open.
+                until = now + Duration::from_secs(1);
+            }
+        }
+        let late = now >= until;
+        if status.is_none()
+            && !stopped
+            && (late || cancel.load(std::sync::atomic::Ordering::Acquire))
+        {
+            stopped = true;
+            group.interrupt();
+            until = now + Duration::from_secs(10);
+        } else if late || status.is_some() && if stopped { !group.alive() } else { !open } {
+            break;
+        }
+    }
+    if stopped {
+        status = None;
+    } else {
+        // What a hook left running on purpose goes on, as after Git in a terminal.
+        std::mem::forget(group);
+    }
+    Ok((status, String::from_utf8_lossy(&text).into_owned()))
+}
+
+/// The PATH of the person's own shell. An app opened from the desktop gets a
+/// short one, where Git finds no hook tools or gpg from Homebrew and the like.
+#[cfg(unix)]
+pub(crate) fn shell_path(shell: &Path) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let print = "printf '\\ninitd-path:%s\\n' \"$PATH\"";
+    let text = output(detached(shell).args(["-ilc", print]), 10, 1024 * 1024).ok()?;
+    let mut lines = text.split(|b| *b == b'\n').rev();
+    let path = lines.find_map(|line| line.strip_prefix(b"initd-path:"))?;
+    Some(std::ffi::OsString::from_vec(path.into()))
 }
 
 pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
@@ -702,6 +821,58 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(out.stdout, b"done\n");
         assert!(start.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_commands_have_no_terminal_and_can_use_the_path_of_the_shell() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut child = detached(Path::new("/bin/sleep")).arg("30").spawn()?;
+        // SAFETY: only asks for the session of a child that is still running.
+        let session = unsafe { libc::getsid(child.id() as i32) };
+        child.kill()?;
+        assert_eq!(session, child.id() as i32);
+        child.wait()?;
+
+        let temp = tempfile::tempdir()?;
+        let shell = temp.path().join("shell");
+        let script = "#!/bin/sh\necho Welcome back\nPATH=/tools:$PATH\neval \"$2\"\necho Bye\n";
+        fs::write(&shell, script)?;
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755))?;
+        let path = shell_path(&shell).unwrap();
+        assert_eq!(env::split_paths(&path).next(), Some("/tools".into()));
+        assert_eq!(
+            env::split_paths(&path).count(),
+            1 + env::split_paths(&env::var_os("PATH").unwrap()).count()
+        );
+        assert!(shell_path(Path::new("/usr/bin/false")).is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_run_ends_without_the_jobs_it_leaves_behind() -> Result<()> {
+        let start = Instant::now();
+        let temp = tempfile::tempdir()?;
+        let mut cmd = detached(Path::new("/bin/sh"));
+        let script = "(sleep 2; echo > left) & echo out; echo error >&2; exit 3";
+        cmd.current_dir(temp.path()).args(["-c", script]);
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let (status, text) = run(cmd, 20, &never)?;
+        assert_eq!((status.unwrap().code(), &*text), (Some(3), "out\nerror\n"));
+        assert!(!temp.path().join("left").exists());
+        while !temp.path().join("left").exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "it was ended too"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut cmd = detached(Path::new("/bin/sleep"));
+        cmd.arg("30");
+        assert!(run(cmd, 0, &never)?.0.is_none());
+        assert!(start.elapsed() < Duration::from_secs(20));
         Ok(())
     }
 

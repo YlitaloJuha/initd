@@ -1,0 +1,257 @@
+//! Committing chosen files from the Review changes dialog.
+use super::commits::{SIZE, changes, wait_for};
+use super::*;
+use crate::workspace::fixture_git;
+use std::fs;
+
+/// The project of `changes`, set up for the person's own commits.
+fn shop() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
+    let (dir, shop, app, ctx) = changes()?;
+    for (key, value) in [
+        ("user.name", "Mira Chen"),
+        ("user.email", "mira@example.invalid"),
+        ("commit.gpgSign", "false"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        fixture_git(&shop, &["config", key, value])?;
+    }
+    ctx.enable_accesskit();
+    Ok((dir, shop, app, ctx))
+}
+
+fn now(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOutput {
+    settled(app, ctx, size, ctx.input(|i| i.time) + 0.1)
+}
+
+fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::FullOutput {
+    let out = now(app, ctx, size);
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+    let node = nodes.find(|node| node.label() == Some(name));
+    let at = node
+        .unwrap_or_else(|| panic!("no {name}"))
+        .bounds()
+        .unwrap();
+    let at = egui::pos2((at.x0 + at.x1) as f32 / 2., (at.y0 + at.y1) as f32 / 2.);
+    click(app, ctx, size, at);
+    now(app, ctx, size)
+}
+
+fn write(app: &mut App, ctx: &Context, size: [u32; 2], text: &str) {
+    press(app, ctx, size, "Commit message");
+    frame(app, ctx, size, ctx.input(|i| i.time) + 0.1, typed(text));
+}
+
+/// The subject and files of the last commit.
+fn last(shop: &Path) -> Result<String> {
+    fixture_git(shop, &["log", "-1", "--format=%s", "--name-status"])
+}
+
+#[test]
+fn only_the_chosen_files_are_committed_and_only_by_the_button() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = shop()?;
+    let before = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+    press(&mut app, &ctx, SIZE, "Review and commit…");
+    let out = wait_for(&mut app, &ctx, "+Earl Grey");
+    label_pos(&out, "To main in storefront");
+    press(&mut app, &ctx, SIZE, "Commit");
+    press(&mut app, &ctx, SIZE, "Choose price list.txt");
+    let out = press(&mut app, &ctx, SIZE, "Choose tests/cart.test.ts");
+    label_pos(&out, "Commit 2 files");
+    // Nothing happens without a message.
+    press(&mut app, &ctx, SIZE, "Commit 2 files");
+    write(&mut app, &ctx, SIZE, "List prices");
+    let command = key_with(Key::Enter, true, command());
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, SIZE, t + 0.1, vec![command]);
+    assert!(!app.committing(std::slice::from_ref(&shop)));
+    // It is still there when the dialog opens again.
+    press(&mut app, &ctx, SIZE, "Close");
+    press(&mut app, &ctx, SIZE, "Review and commit…");
+    assert_eq!(fixture_git(&shop, &["rev-parse", "HEAD"])?, before);
+
+    press(&mut app, &ctx, SIZE, "Commit 2 files");
+    let out = wait_for(&mut app, &ctx, "Committed 2 files to main.");
+    assert_eq!(
+        last(&shop)?,
+        "List prices\n\nA\tprice list.txt\nD\ttests/cart.test.ts"
+    );
+    assert_eq!(count(&out, "List prices"), 0, "the message is used up");
+    wait_for(&mut app, &ctx, "3 changed");
+    wait_for(&mut app, &ctx, "Changed files   3");
+    // The next file with changes takes the place of the one that was shown.
+    wait_for(&mut app, &ctx, "+export const currency = 'EUR';");
+    press(&mut app, &ctx, SIZE, "Close");
+    wait_for(&mut app, &ctx, "List prices");
+
+    // A file that turns up later is never chosen by itself, and one without changes is let go.
+    press(&mut app, &ctx, SIZE, "Review and commit…");
+    press(&mut app, &ctx, SIZE, "Changed files   3");
+    fs::write(shop.join("NEWS"), "Free shipping\n")?;
+    fs::write(shop.join("TODO"), "Tea bags\n")?;
+    fixture_git(&shop, &["checkout", "src/checkout.ts"])?;
+    app.refresh(&ctx, 0);
+    let out = wait_for(&mut app, &ctx, "Changed files   4");
+    label_pos(&out, "Commit 2 files");
+    Ok(())
+}
+
+#[test]
+fn what_a_commit_would_do_is_clear_before_it_is_made() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = shop()?;
+    let list = shop.join("price list.txt");
+    fixture_git(&shop, &["add", "src/cart.ts"])?;
+    fs::write(shop.join("src/cart.ts"), "export {};\n")?;
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    app.open_file(&ctx, shop.join("src/checkout.ts"));
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.is_empty());
+    let doc = &mut app.explorer.get_mut(&0).unwrap().docs[0];
+    doc.edit(|text| text.push_str("// mine\n"));
+    app.review_file(&list);
+    wait_for(&mut app, &ctx, "+Earl Grey");
+    press(&mut app, &ctx, SIZE, "Choose price list.txt");
+    press(&mut app, &ctx, SIZE, "Choose src/cart.ts");
+    let out = press(&mut app, &ctx, SIZE, "Choose src/checkout.ts");
+    label_pos(
+        &out,
+        "The whole file is committed, not just the staged part: src/cart.ts",
+    );
+    label_pos(&out, "Unsaved edits are not included: src/checkout.ts");
+    write(&mut app, &ctx, SIZE, "Start over");
+
+    // An agent in the same folder can still be in the middle of its edits.
+    app.desk.session_mut().title = "Cart totals".into();
+    running(&mut app, &ctx, Provider::Claude, working(), 5);
+    let out = press(&mut app, &ctx, SIZE, "Commit 3 files");
+    label_pos(&out, "Off while “Cart totals” works in this folder.");
+    assert!(!app.committing(std::slice::from_ref(&shop)));
+    app.jobs.clear();
+
+    // What was read is no longer what would be committed.
+    fs::write(&list, "Rooibos\n")?;
+    press(&mut app, &ctx, SIZE, "src/checkout.ts");
+    press(&mut app, &ctx, SIZE, "Commit 3 files");
+    let out = wait_for(&mut app, &ctx, "+Rooibos");
+    let again = "price list.txt changed after you looked at it. Check it, then commit again.";
+    label_pos(&out, again);
+    assert!(last(&shop)?.starts_with("Add express rates"));
+    press(&mut app, &ctx, SIZE, "Commit 3 files");
+    wait_for(&mut app, &ctx, "Committed 3 files to main.");
+    let saved = |file: &str| fixture_git(&shop, &["show", &format!("HEAD:{file}")]);
+    assert_eq!(saved("price list.txt")?, "Rooibos");
+    assert_eq!(saved("src/cart.ts")?, "export {};");
+    assert!(!saved("src/checkout.ts")?.contains("mine"));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn hook(shop: &Path, script: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = shop.join(".git/hooks/pre-commit");
+    fs::create_dir_all(file.parent().unwrap())?;
+    fs::write(&file, format!("#!/bin/sh\n{script}"))?;
+    Ok(fs::set_permissions(
+        file,
+        fs::Permissions::from_mode(0o755),
+    )?)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_or_stopped_commit_keeps_the_message_and_holds_up_nothing_else() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = shop()?;
+    let lint = "for i in $(seq 40); do echo \"cart.ts:$i  price is never read\" >&2; done; exit 1";
+    hook(&shop, lint)?;
+    app.review_file(&shop.join("price list.txt"));
+    press(&mut app, &ctx, SIZE, "Choose price list.txt");
+    write(&mut app, &ctx, SIZE, "List prices");
+    press(&mut app, &ctx, SIZE, "Commit 1 file");
+    let out = wait_for(&mut app, &ctx, "Nothing was committed");
+    assert!(mentions(&out, "cart.ts:1  price") && mentions(&out, "cart.ts:40  price"));
+    label_pos(&out, "List prices");
+    label_pos(&out, "Commit 1 file");
+
+    // It goes on without the dialog, and a new prompt waits for it.
+    hook(&shop, "touch started; exec sleep 30")?;
+    press(&mut app, &ctx, SIZE, "Commit 1 file");
+    let out = wait_for(&mut app, &ctx, "Committing…");
+    assert!(!mentions(&out, "never read"));
+    press(&mut app, &ctx, SIZE, "Close");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !shop.join("started").exists() {
+        assert!(Instant::now() < deadline, "the hook never ran");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let s = app.desk.session_mut();
+    s.queue.push_back(Pending::plain(s.order.clone(), "Go on"));
+    let out = now(&mut app, &ctx, SIZE);
+    label_pos(&out, "Queue waiting for background work");
+    assert!(!app.ready_to_exit());
+    app.dialog = Dialog::Closing;
+    press(&mut app, &ctx, SIZE, "Stop the commit");
+    wait_while(&mut app, &ctx, |app| !app.ready_to_exit());
+    assert!(
+        app.notice
+            .starts_with("Nothing was committed in storefront.")
+    );
+    assert!(last(&shop)?.starts_with("Add express rates"));
+    app.desk.session_mut().queue.clear();
+    app.dialog = Dialog::None;
+    app.review_file(&shop.join("price list.txt"));
+    let out = now(&mut app, &ctx, SIZE);
+    for text in ["Stopped.", "List prices", "Commit 1 file"] {
+        label_pos(&out, text);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
+    use crate::store::Scheme::{Dark, Light};
+    for (theme, scheme) in [("dark", Dark), ("light", Light)] {
+        for (kind, size) in [("", [1250, 800]), ("-small", [790, 570])] {
+            let (_dir, shop, mut app, ctx) = self::shop()?;
+            let mut draw = |app: &mut App, name: &str| {
+                draw(app, &format!("commits-{name}{theme}{kind}"), size)
+            };
+            app.desk.appearance.scheme = scheme;
+            draw(&mut app, "list-")?;
+            let cart = shop.join("src/cart.ts");
+            app.review_file(&cart);
+            wait_for(&mut app, &ctx, "+export const currency = 'EUR';");
+            draw(&mut app, "none-")?;
+            for file in ["src/cart.ts", "price list.txt"] {
+                press(&mut app, &ctx, size, &format!("Choose {file}"));
+            }
+            write(&mut app, &ctx, size, "Show prices in euros");
+            draw(&mut app, "")?;
+            let long = "feature/checkout-shows-every-price-in-the-currency-of-the-customer-and-rounds-it-once";
+            fixture_git(&shop, &["switch", "-qc", long])?;
+            fixture_git(&shop, &["add", "src"])?;
+            fs::write(&cart, "export {};\n")?;
+            let report = "for i in $(seq 9 30); do echo \"/storefront/src/checkout/currency/rounding.ts  $i:14  error  \'price\' is assigned a value but never used. Allowed unused vars must match /^_/u  @typescript-eslint/no-unused-vars\"; done; echo; echo '22 problems (22 errors, 0 warnings)'; exit 1";
+            hook(&shop, report)?;
+            app.refresh(&ctx, 0);
+            wait_for(&mut app, &ctx, "+export {};");
+            running(&mut app, &ctx, Provider::Claude, working(), 60);
+            draw(&mut app, "held-")?;
+            app.jobs.clear();
+            press(&mut app, &ctx, size, "Commit 2 files");
+            wait_for(&mut app, &ctx, "Nothing was committed");
+            draw(&mut app, "failed-")?;
+            hook(&shop, "exec sleep 30")?;
+            press(&mut app, &ctx, size, "Commit 2 files");
+            draw(&mut app, "running-")?;
+            press(&mut app, &ctx, size, "Stop");
+            wait_for(&mut app, &ctx, "Stopped.");
+            hook(&shop, "")?;
+            press(&mut app, &ctx, size, "Commit 2 files");
+            wait_while(&mut app, &ctx, |app| !app.ready_to_exit());
+            wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+            wait_for(&mut app, &ctx, "+++ b/src/checkout.ts");
+            draw(&mut app, "done-")?;
+        }
+    }
+    Ok(())
+}

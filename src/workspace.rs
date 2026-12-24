@@ -1,3 +1,4 @@
+pub(crate) mod commit;
 pub mod history;
 pub(crate) mod projects;
 pub(crate) mod replace;
@@ -170,7 +171,16 @@ fn git(root: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
+/// A row of `git status`.
+struct Change {
+    /// Compared with the last commit, first what is staged and then the file on disk.
+    state: String,
+    /// The name as Git has it.
+    raw: Vec<u8>,
+    path: PathBuf,
+}
+
+fn changes(dir: &Path) -> Result<(String, Tracking, Vec<Change>)> {
     let bytes = process::output(
         git(dir)?.args([
             "status",
@@ -183,8 +193,7 @@ fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
         12,
         2 * 1024 * 1024,
     )?;
-    // Untracking a file reports a staged deletion and then the file itself.
-    let mut files = BTreeMap::new();
+    let mut rows = vec![];
     let mut branch = String::new();
     let mut tracking = Tracking::default();
     for row in bytes.split(|c| *c == 0).filter(|s| s.len() > 3) {
@@ -200,15 +209,25 @@ fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
                 .into();
             continue;
         }
-        let state = String::from_utf8_lossy(&row[..2]).trim().to_owned();
         let path = PathBuf::from(String::from_utf8_lossy(&row[3..]).as_ref());
         #[cfg(target_os = "macos")]
         let path = stored_name(dir, path);
-        files.insert(path, state);
+        rows.push(Change {
+            state: String::from_utf8_lossy(&row[..2]).into(),
+            raw: row[3..].into(),
+            path,
+        });
     }
+    Ok((branch, tracking, rows))
+}
+
+fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
+    let (branch, tracking, rows) = changes(dir)?;
+    // Untracking a file reports a staged deletion and then the file itself.
+    let files: BTreeMap<_, _> = rows.into_iter().map(|r| (r.path, r.state)).collect();
     let mut tree = ChangeTree::default();
     for (path, state) in files {
-        tree.add(state, path);
+        tree.add(state.trim().into(), path);
     }
     Ok((branch, tracking, tree))
 }
@@ -662,7 +681,7 @@ impl Document {
     }
 }
 #[cfg(test)]
-fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
     let git = process::locate("git").context("Git is missing")?;
     let bytes = process::output(
         process::command(&git)

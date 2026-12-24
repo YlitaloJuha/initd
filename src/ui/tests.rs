@@ -11,6 +11,7 @@ mod background;
 mod chat_stacks;
 mod chat_transcript;
 mod code;
+mod commit_files;
 mod commits;
 mod compose;
 mod find;
@@ -2663,6 +2664,10 @@ export function total(cart: Cart) {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("jump-")) {
         return jump::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
+        return commit_files::shots(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("find-")) {
         use crate::store::Scheme::{Dark, Light};

@@ -267,7 +267,7 @@ fn compacting_is_not_offered_for_recent_small_or_busy_chats() -> Result<()> {
     Ok(())
 }
 
-type Draw<'a> = &'a mut dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()>;
+pub(super) type Draw<'a> = &'a mut dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()>;
 
 // Rendered by `previews` with INITD_SHOTS=notices.
 pub(super) fn shots(app: &mut App, root: &std::path::Path, draw: Draw) -> Result<()> {

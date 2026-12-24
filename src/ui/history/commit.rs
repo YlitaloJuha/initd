@@ -1,0 +1,274 @@
+//! Choosing changed files and committing them.
+use super::{files::Files, *};
+use crate::workspace::commit::{self, Order, Stamp};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub(super) enum Ask {
+    Refresh,
+    Commit(Order),
+}
+
+/// A commit being prepared for one repository. It outlives the dialog.
+#[derive(Default)]
+pub(in crate::ui) struct Draft {
+    pub(super) ticks: BTreeSet<String>,
+    message: String,
+    /// Each file as it was when its changes were last read for the person.
+    pub(super) seen: Arc<Mutex<HashMap<String, Stamp>>>,
+    /// Stops the commit that runs now.
+    stop: Option<Arc<AtomicBool>>,
+    said: Option<Reply<String>>,
+    /// A file to look at again before anything is committed.
+    pub(super) again: Option<String>,
+}
+
+impl Draft {
+    pub(in crate::ui) fn running(&self) -> bool {
+        self.stop.is_some()
+    }
+    pub(in crate::ui) fn stop(&self) {
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Release);
+        }
+    }
+    /// Forget chosen files that have no changes any more.
+    pub(super) fn keep(&mut self, changes: &[(String, String)]) {
+        let listed = |file: &String| changes.binary_search_by(|(_, path)| path.cmp(file)).is_ok();
+        self.ticks.retain(listed);
+    }
+
+    /// The message and the button, from the bottom of the dialog up.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        repo: &workspace::Repo,
+        partly: &[&str],
+        unsaved: &[&str],
+        working: Option<&str>,
+    ) -> Option<Order> {
+        let mut order = None;
+        let row = vec2(ui.available_width(), 28.);
+        let side = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, side, |ui| {
+            let mut ink = colors().muted;
+            let name = file_name(&repo.root);
+            let text = if let Some(stop) = &self.stop {
+                let stopping = stop.load(Ordering::Acquire);
+                let button = ui.add_enabled(!stopping, egui::Button::new("Stop"));
+                if button.clicked() {
+                    self.stop();
+                }
+                if stopping {
+                    "Stopping…"
+                } else {
+                    "Committing…"
+                }
+                .into()
+            } else {
+                let text = match self.ticks.len() {
+                    0 => "Commit".into(),
+                    n => format!("Commit {}", model::count(n, "file")),
+                };
+                let missing = if self.ticks.is_empty() {
+                    Some("Choose files first.")
+                } else if self.message.trim().is_empty() {
+                    Some("Write a message first.")
+                } else {
+                    working.map(|_| "An agent works in this folder.")
+                };
+                let button = ui
+                    .add_enabled(missing.is_none(), primary(&text))
+                    .on_disabled_hover_text(missing.unwrap_or_default());
+                if button.clicked() {
+                    let seen = self.seen.lock().unwrap();
+                    let files = self.ticks.iter();
+                    order = Some(Order {
+                        root: repo.root.clone(),
+                        branch: repo.branch.clone(),
+                        files: files.map(|f| (f.clone(), seen.get(f).copied())).collect(),
+                        message: self.message.trim().into(),
+                    });
+                }
+                if let Some(who) = working {
+                    ink = colors().warn;
+                    format!("Off while “{who}” works in this folder.")
+                } else if repo.branch == "HEAD (no branch)" {
+                    ink = colors().warn;
+                    format!("To {name}, where no branch is checked out")
+                } else {
+                    format!("To {} in {name}", repo.branch)
+                }
+            };
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if self.running() {
+                    Flick::busy(ui);
+                }
+                ui.add(egui::Label::new(label(&text).color(ink)).truncate())
+                    .on_hover_text(repo.root.display().to_string());
+            });
+        });
+        let mut note = |text: String, ink| {
+            ui.add(egui::Label::new(label(&text).color(ink)).truncate())
+                .on_hover_text(text);
+        };
+        for (files, text) in [
+            (unsaved, "Unsaved edits are not included"),
+            (
+                partly,
+                "The whole file is committed, not just the staged part",
+            ),
+        ] {
+            if !files.is_empty() {
+                note(format!("{text}: {}", files.join(", ")), colors().warn);
+            }
+        }
+        if let Some(Ok(text)) = &self.said
+            && self.ticks.is_empty()
+        {
+            note(text.clone(), colors().good);
+        }
+        let lines = self.message.split('\n').count().clamp(2, 5);
+        let height = lines as f32 * 17. + 10.;
+        let down = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(vec2(row.x, height), down, |ui| {
+            ScrollArea::vertical()
+                .id_salt(("commit message", &repo.root))
+                .show(ui, |ui| {
+                    let field = TextEdit::multiline(&mut self.message)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(2)
+                        .interactive(self.stop.is_none())
+                        .hint_text("Commit message");
+                    art::field_name(&ui.add(field), "Commit message");
+                });
+        });
+        let mut dismiss = false;
+        if let Some(Err(text)) = &self.said {
+            let ink = colors().fg;
+            let text = RichText::new(text).monospace().size(12.).color(ink);
+            let galley = egui::WidgetText::from(text.clone()).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Wrap),
+                row.x - 40.,
+                egui::TextStyle::Monospace,
+            );
+            // Leave some of the files in sight.
+            let most = (ui.available_height() - 110.).max(60.);
+            let height = (galley.size().y + 42.).min(most);
+            ui.allocate_ui_with_layout(vec2(row.x, height), down, |ui| {
+                inset().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.colored_label(colors().warn, "Nothing was committed");
+                        ui.with_layout(side, |ui| {
+                            dismiss = Icon::Close.button(ui, 20., false, "Dismiss").clicked();
+                        });
+                    });
+                    ScrollArea::vertical()
+                        .id_salt(("commit error", &repo.root))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| ui.add(egui::Label::new(galley).selectable(true)));
+                });
+            });
+        }
+        if dismiss {
+            self.said = None;
+        }
+        order
+    }
+}
+
+impl App {
+    pub(in crate::ui) fn review_file(&mut self, path: &Path) {
+        self.review = Review::new(&self.explorer[&self.desk.active], path);
+        if let Some(review) = &self.review {
+            let draft = self.drafts.entry(review.root.clone()).or_default();
+            draft.keep(&review.changes);
+            self.dialog = Dialog::Review;
+        }
+    }
+
+    pub(in crate::ui) fn review_changes(&mut self, ui: &mut Ui, ctx: &Context) {
+        let i = self.desk.active;
+        let Some(mut review) = self.review.take() else {
+            return;
+        };
+        let docs = self.explorer.values().flat_map(|ex| &ex.docs);
+        let unsaved: Vec<_> = docs.filter(|d| d.dirty()).map(|d| d.path.clone()).collect();
+        let working = self
+            .running_sessions()
+            .map(|i| &self.desk.sessions[i])
+            .find(|s| s.folders.iter().any(|f| trees::overlap(f, &review.root)))
+            .map(|s| s.name().to_owned());
+        let draft = self.drafts.entry(review.root.clone()).or_default();
+        let ex = &self.explorer[&i];
+        match review.show(ui, ex, draft, &unsaved, working.as_deref()) {
+            Some(Ask::Refresh) => self.refresh(ctx, i),
+            Some(Ask::Commit(order)) => {
+                let stop = Arc::new(AtomicBool::new(false));
+                draft.stop = Some(stop.clone());
+                draft.said = None;
+                self.background(ctx, move || {
+                    let result = commit::commit(&order, &stop).map_err(|e| format!("{e:#}"));
+                    Message::Committed(order, result)
+                });
+            }
+            None => {}
+        }
+        self.review = Some(review);
+    }
+
+    pub(in crate::ui) fn committed(
+        &mut self,
+        ctx: &Context,
+        order: Order,
+        result: Reply<Option<String>>,
+    ) {
+        let draft = self.drafts.entry(order.root.clone()).or_default();
+        let said = match result {
+            Ok(None) => {
+                *draft = Draft::default();
+                if let Some(review) = self.review.as_mut().filter(|r| r.root == order.root) {
+                    let done = |file: &str| order.files.iter().any(|(f, _)| f == file);
+                    review.changes.retain(|(_, file)| !done(file));
+                    if done(&review.files.selected) {
+                        review.files = Files::select(String::new());
+                    }
+                }
+                let files = model::count(order.files.len(), "file");
+                Ok(format!("Committed {files} to {}.", order.branch))
+            }
+            Ok(Some(file)) => {
+                let text =
+                    format!("{file} changed after you looked at it. Check it, then commit again.");
+                draft.again = Some(file);
+                Err(text)
+            }
+            Err(e) => Err(e),
+        };
+        if self.review.as_ref().is_none_or(|r| r.root != order.root) {
+            let name = file_name(&order.root);
+            self.notice = match &said {
+                Ok(text) => text.clone(),
+                Err(_) => {
+                    format!("Nothing was committed in {name}. Open Review changes to see why.")
+                }
+            };
+        }
+        draft.stop = None;
+        draft.said = Some(said);
+        self.refresh(ctx, self.desk.active);
+    }
+
+    /// Whether a commit runs in one of these folders. Agents wait for it.
+    pub(in crate::ui) fn committing(&self, folders: &[PathBuf]) -> bool {
+        let mut roots = self.drafts.iter().filter(|(_, d)| d.running());
+        roots.any(|(root, _)| folders.iter().any(|f| trees::overlap(f, root)))
+    }
+}

@@ -1,10 +1,12 @@
 //! Git history is independent of the working tree and its scroll position.
+mod commit;
 mod files;
 mod graph;
 mod inspection;
 mod review;
 use super::*;
 use crate::workspace::history::{self as git, Commit, Log};
+pub(super) use commit::Draft;
 use egui::{Align2, FontId, Rect, Sense, vec2};
 pub(super) use inspection::Inspection;
 pub(super) use review::Review;

@@ -380,13 +380,7 @@ impl App {
                     commit.show(ui);
                 }
             }
-            Dialog::Review => {
-                let i = self.desk.active;
-                let ex = &self.explorer[&i];
-                if self.review.as_mut().is_some_and(|r| r.show(ui, ex)) {
-                    self.refresh(ctx, i);
-                }
-            }
+            Dialog::Review => self.review_changes(ui, ctx),
             Dialog::Schedule => self.schedules(ui, ctx),
             Dialog::GitHub => self.github(ui, ctx),
             Dialog::NewFile { .. } => self.new_file_dialog(ui, ctx),
@@ -668,6 +662,11 @@ impl App {
                 }
                 if self.github.busy {
                     ui.label("Wait for the GitHub request to finish.");
+                }
+                for draft in self.drafts.values().filter(|d| d.running()) {
+                    if ui.button("Stop the commit").clicked() {
+                        draft.stop();
+                    }
                 }
                 ui.separator();
                 let exit = if self.dirty() || self.paint.editor.is_some() {

@@ -1,14 +1,15 @@
 //! Uncommitted changes in one repository. They follow each refresh of the
 //! working folder.
+use super::commit::{Ask, Draft};
 use super::files::Files;
 use super::*;
 
 pub(in crate::ui) struct Review {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     opened: u64,
     version: u64,
-    changes: Vec<(String, String)>,
-    files: Files,
+    pub(super) changes: Vec<(String, String)>,
+    pub(super) files: Files,
 }
 
 impl Review {
@@ -29,16 +30,26 @@ impl Review {
         })
     }
 
-    /// True when the user asks to refresh the working folder.
-    pub(in crate::ui) fn show(&mut self, ui: &mut Ui, ex: &Explorer) -> bool {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        ex: &Explorer,
+        draft: &mut Draft,
+        unsaved: &[PathBuf],
+        working: Option<&str>,
+    ) -> Option<Ask> {
         let repo = ex.workspace.repos.iter().find(|r| r.root == self.root);
         let Some(repo) = repo else {
             ui.label(label("This repository is no longer open."));
-            return false;
+            return None;
         };
         if self.version != ex.generation && !ex.loading && self.files.reread() {
             self.version = ex.generation;
             self.changes = repo.changes.list();
+            draft.keep(&self.changes);
+        }
+        if let Some(file) = draft.again.take() {
+            self.files = Files::select(file);
         }
         let text = format!(
             "{}   ·   {}   ·   Staged and unstaged changes",
@@ -57,28 +68,56 @@ impl Review {
             })
             .inner
         });
-        let refresh = refresh.inner.clicked();
+        let refresh = refresh.inner.clicked().then_some(Ask::Refresh);
         ui.separator();
         if let Some(message) = &repo.error {
             ui.colored_label(colors().warn, message);
-        } else if self.changes.is_empty() {
-            ui.label(label("Working tree clean"));
-        } else {
-            let root = &self.root;
-            let file = root.join(&self.files.selected);
-            let unsaved = ex.docs.iter().any(|d| d.dirty() && d.path == file);
-            self.files.show(
-                ui,
-                (root, self.opened),
-                "Reading changes…",
-                &self.changes,
-                unsaved.then_some("Unsaved edits in the editor are not included."),
-                |file| {
-                    let (root, file) = (root.clone(), file.to_owned());
-                    move || workspace::patch::working(&root, &file)
-                },
-            );
+            return refresh;
         }
-        refresh
+        let root = &self.root;
+        let file = root.join(&self.files.selected);
+        let note = unsaved
+            .contains(&file)
+            .then_some("Unsaved edits in the editor are not included.");
+        let area = ui.available_size();
+        let up = egui::Layout::bottom_up(egui::Align::Min);
+        let order = ui.allocate_ui_with_layout(area, up, |ui| {
+            let ticked = || self.changes.iter().filter(|(_, f)| draft.ticks.contains(f));
+            let partly = ticked().filter(|(s, _)| s.len() == 2 && s != "??" && !s.contains('U'));
+            let partly: Vec<_> = partly.map(|(_, f)| f.as_str()).collect();
+            let edited = ticked().filter(|(_, f)| unsaved.contains(&root.join(f)));
+            let edited: Vec<_> = edited.map(|(_, f)| f.as_str()).collect();
+            let order = draft.show(ui, repo, &partly, &edited, working);
+            ui.separator();
+            let rest = egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(egui::Layout::top_down(egui::Align::Min));
+            ui.scope_builder(rest, |ui| {
+                if self.changes.is_empty() {
+                    ui.label(label("Working tree clean"));
+                    return;
+                }
+                let seen = draft.seen.clone();
+                let enabled = !draft.running();
+                self.files.show(
+                    ui,
+                    (root, self.opened),
+                    &self.changes,
+                    Some((&mut draft.ticks, enabled)),
+                    note,
+                    |file| {
+                        let (root, file, seen) = (root.clone(), file.to_owned(), seen.clone());
+                        move || {
+                            let stamp = workspace::commit::stamp(&root.join(&file));
+                            let lines = workspace::patch::working(&root, &file)?;
+                            seen.lock().unwrap().insert(file, stamp);
+                            Ok(lines)
+                        }
+                    },
+                );
+            });
+            order
+        });
+        order.inner.map(Ask::Commit).or(refresh)
     }
 }

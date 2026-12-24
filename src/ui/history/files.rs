@@ -1,5 +1,6 @@
 //! Changed files beside the selected file's patch.
 use super::*;
+use std::collections::BTreeSet;
 
 pub(super) struct Reading<T> {
     task: Option<Task<T>>,
@@ -61,8 +62,9 @@ impl Files {
         &mut self,
         ui: &mut Ui,
         key: impl std::hash::Hash + Copy,
-        waiting: &str,
         files: &[(String, String)],
+        // The chosen files, and whether they can be changed now.
+        mut ticks: Option<(&mut BTreeSet<String>, bool)>,
         note: Option<&str>,
         read: impl Fn(&str) -> F,
     ) {
@@ -76,7 +78,29 @@ impl Files {
             self.selected.clone_from(&files[0].1);
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
-            ui.label(label(format!("Changed files   {}", files.len())));
+            let heading = label(format!("Changed files   {}", files.len()));
+            // Git ends a nested repository with a slash. It cannot be committed here.
+            let own = |path: &str| !path.ends_with('/');
+            if let Some((ticks, enabled)) = &mut ticks {
+                let all = || files.iter().map(|f| &f.1).filter(|path| own(path));
+                let mut every = !ticks.is_empty() && ticks.len() == all().count();
+                let every = ui.horizontal(|ui| {
+                    ui.add_space(3.);
+                    ui.add_enabled_ui(*enabled, |ui| {
+                        let all = checkbox(ui, &mut every, heading);
+                        let all = all.on_hover_text("Choose every file");
+                        all.changed().then_some(every)
+                    })
+                    .inner
+                });
+                match every.inner {
+                    Some(true) => ticks.extend(all().cloned()),
+                    Some(false) => ticks.clear(),
+                    None => {}
+                }
+            } else {
+                ui.label(heading);
+            }
             ui.spacing_mut().item_spacing.y = 0.;
             let mut list = ScrollArea::vertical().id_salt(("files", key));
             if std::mem::take(&mut self.reveal)
@@ -97,20 +121,37 @@ impl Files {
                     }
                     let selected = self.selected == *path;
                     choice_background(ui, r, &resp, selected, Color32::TRANSPARENT);
+                    let mut text = r;
+                    if let Some((ticks, enabled)) = &mut ticks {
+                        text.min.x += 21.;
+                        let mut on = ticks.contains(path);
+                        let place = egui::UiBuilder::new()
+                            .max_rect(r)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center));
+                        let mut ui = ui.new_child(place);
+                        if !*enabled || !own(path) {
+                            ui.disable();
+                        }
+                        let tick = checkbox(&mut ui, &mut on, "");
+                        art::field_name(&tick, &format!("Choose {path}"));
+                        if tick.changed() && on {
+                            ticks.insert(path.clone());
+                        } else if tick.changed() {
+                            ticks.remove(path);
+                        }
+                    }
                     ui.painter().text(
-                        r.left_center() + vec2(12., 0.),
+                        text.left_center() + vec2(12., 0.),
                         Align2::CENTER_CENTER,
                         if status == "??" { "U" } else { status },
                         FontId::monospace(12.),
                         status_ink(status),
                     );
-                    let mut text = r;
                     text.min.x += 25.;
                     text.max.x -= 5.;
                     let font = FontId::proportional(13.);
                     let mut shown = path.clone();
                     let mut rest = path.as_str();
-                    // Git ends a nested repository with a slash.
                     while self.names
                         && let Some((_, end)) = rest.split_once('/')
                         && !end.is_empty()
@@ -143,7 +184,7 @@ impl Files {
             if let Some(note) = note {
                 ui.label(label(note).color(colors().warn));
             }
-            let Some(lines) = patch.show(ui, waiting) else {
+            let Some(lines) = patch.show(ui, "Reading changes…") else {
                 return;
             };
             if lines.is_empty() {

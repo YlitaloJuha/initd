@@ -166,9 +166,9 @@ pub(super) fn edits(root: &Path) -> Result<()> {
     Ok(())
 }
 
-const SIZE: [u32; 2] = [1160, 780];
+pub(super) const SIZE: [u32; 2] = [1160, 780];
 
-fn wait_for(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
+pub(super) fn wait_for(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let out = render(app, ctx, SIZE, ctx.input(|i| i.time) + 0.04);
@@ -236,7 +236,7 @@ fn repository_rows_open_an_inspectable_merge_and_file_diffs() -> Result<()> {
 }
 
 /// A window on the changed files of a project.
-fn changes() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
+pub(super) fn changes() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
     let (dir, mut app, ctx) = app()?;
     let shop = model::normalise(dir.path())?.join("storefront");
     fixture(&shop)?;

@@ -48,7 +48,7 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
 | [Code intelligence](docs/manual/workspace.md#code-intelligence) | Filter the index by project folder and trace callers, references and possible change impact. Keep the index local or let Claude and Codex query it. |
 | [Git project finder](docs/manual/workspace.md#find-git-projects) | From **+ → Find Git projects**, browse GitHub, GitLab, Forgejo, Gitea, Bitbucket Cloud or Azure DevOps. Clone a repo, paste an HTTPS URL or find a local checkout. |
 | [Git worktrees](docs/manual/workspace.md#git-worktrees) | Tabs sharing a folder edit the same files. Choose **Switch to worktree…** from the session tab menu to move work onto a separate branch and checkout. Review commits before integrating them. |
-| [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits, uncommitted changes and changed lines alongside the conversation. |
+| [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits, uncommitted changes and changed lines alongside the conversation. Tick files and commit them. |
 | [HTML previews](docs/manual/workspace.md#side-panel) | Preview HTML in chat or open it in the built-in browser. Choose **Show as web page** from an HTML file. |
 | [Browser settings](docs/manual/workspace.md#side-panel) | Choose a search engine, use session-only cookies for new tabs and control agent access to the page. |
 | [Notes](docs/manual/workspace.md#side-panel) | Jot down an idea in a temporary scratchpad and add it to your draft when ready. |
