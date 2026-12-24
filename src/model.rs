@@ -1006,10 +1006,9 @@ impl Session {
 
     /// The latest reply, if it says that `p` lost the conversation still saved here.
     pub fn lost_reply(&self, p: Provider, freehand: bool) -> Option<usize> {
-        if self.interrupted || self.background[p as usize] {
+        if self.interrupted || self.thread(p, freehand).id.is_none() {
             return None;
         }
-        self.thread(p, freehand).id.as_ref()?;
         let own = |e: &Entry| e.author == p.name() && e.freehand == freehand;
         let n = self.history.iter().rposition(own)?;
         let e = &self.history[n];
