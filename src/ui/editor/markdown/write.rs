@@ -547,6 +547,23 @@ mod tests {
     }
 
     #[test]
+    fn list_buttons_convert_any_list_marker_instead_of_nesting_it() {
+        for (before, prefix, after) in [
+            ("* Tea\n+ Milk", "- ", "Tea\nMilk"),
+            ("1) Tea\n2) Milk", "1. ", "Tea\nMilk"),
+            ("- Tea\n- Milk", "1. ", "1. Tea\n2. Milk"),
+            ("1. Tea\n2. Milk", "- ", "- Tea\n- Milk"),
+            ("* Tea\n* [x] Milk", "- [ ] ", "- [ ] Tea\n* [x] Milk"),
+            ("- [ ] Tea\n- [x] Milk", "- ", "- Tea\n- Milk"),
+        ] {
+            let mut text = before.to_owned();
+            let cursor = selection(&text, 0..text.len());
+            apply(&mut text, cursor, Action::Prefix(prefix));
+            assert_eq!(text, after, "{prefix:?} on {before:?}");
+        }
+    }
+
+    #[test]
     fn inline_actions_keep_selection_across_unicode_and_nested_marks() {
         let mut text = String::from("a 🌲語 z");
         let cursor = selection(&text, 2..text.len() - 2);
