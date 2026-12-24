@@ -82,6 +82,15 @@ Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope
 
 Run `cargo test --locked --lib -- onboarding provider::setup setup_does_not_wait` for the setup tests alone. They run the [welcome screen and settings](../../src/ui/tests/onboarding.rs) offscreen and compile a [local stand-in](../../scripts/fixtures/provider-setup.rs) into temporary storage. No provider download, browser session, user account or model usage is needed.
 
+To check that a test covers a change, run it on the code from before the change as well.
+
+```sh
+sh scripts/prove-test.sh a_bare_at_sign
+sh scripts/prove-test.sh a_bare_at_sign HEAD~1
+```
+
+The first argument selects tests by name. The second is the commit to compare with, or the last commit if you leave it out. The script runs the current tests on the current code and on the code of that commit. **Proved** means that they pass now and failed before. Check the reason it prints, because a test can also fail over something else. Otherwise it says that they passed before too, fail now or could not run, for example because they use a function that the commit lacks. It works in a temporary copy and leaves your files and Git alone.
+
 With a local T3 Code checkout, run `INITD_T3_SOURCE=/path/to/t3code sh scripts/check-rust.sh --t3` to replay the [selected public recordings](../provider-compatibility.md#replay-the-recordings). This test reads JSON and runs the Rust adapters offline.
 
 ### Signed-in chat tests
