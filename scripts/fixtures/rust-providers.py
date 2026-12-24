@@ -183,7 +183,8 @@ def claude():
     if appended and not extras:
         assert not freehand and appended == 1
         note = sys.argv[sys.argv.index("--append-system-prompt") + 1]
-        assert "Use the built-in Browser first" in note and "Codex CLI consultation" in note
+        assert "Use the built-in Browser first" in note
+        assert "Codex CLI consultation" in note or "You are in initd chat" in note
     else:
         assert appended == int(bool(extras) and not freehand)
     if extras:
@@ -244,6 +245,12 @@ def claude():
         send(type="assistant", message=dict(content=[dict(type="text", text="peer")]))
         send(type="result", subtype="success", user_message_uuid="peer", result="peer")
     send(type="command_lifecycle", command_uuid=req["uuid"], state="started")
+    if content.startswith("You are the invited participant"):
+        content = "native-stop"
+        deadline = time.monotonic() + 6
+        while not Path("join").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
     send(type="system", subtype="init", session_id=thread_id, claude_code_version="2.1.332")
     if content.startswith("bg-"):
         return claude_background(content, req, thread_id)
@@ -687,7 +694,7 @@ def codex():
         send(method="turn/completed",params=dict(**info,turn=dict(id="turn",status="completed",
              items=[dict(id="final", type="agentMessage", text="Done")])))
         return
-    if content == "native-stop":
+    if content.startswith("native-stop"):
         # A queued acknowledgement isn't a native start. Interrupting too
         # early can be ignored by the actual server.
         assert not select.select([sys.stdin], [], [], 0.1)[0]

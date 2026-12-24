@@ -367,6 +367,31 @@ fn recovery_probe_explicit_save_control() -> Result<()> {
 }
 
 #[test]
+fn recovery_probe_invited_participant() -> Result<()> {
+    use Provider::{Claude, Codex};
+    let f = Fixture::new()?;
+    let (dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    send(&mut app, &ctx, Codex, "native-stop with @Claude")?;
+    let known = |p| move |a: &App| a.desk.session().thread(p, false).id.is_some();
+    until(&mut app, &ctx, known(Codex));
+    assert!(!known(Claude)(&app));
+    std::fs::write(f.root.join("join"), "")?;
+    until(&mut app, &ctx, known(Claude));
+    // As in recovery_probe_restart, read the last checkpoint before shutdown.
+    app.ready_to_close = true;
+    drop(app);
+    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let threads = BOTH.map(|p| desk.session().thread(p, false).id.clone());
+    assert_eq!(
+        threads,
+        ["claude-thread", "codex-thread"].map(|id| Some(id.to_owned()))
+    );
+    Ok(())
+}
+
+#[test]
 fn recovery_probe_failed_before_launch() -> Result<()> {
     let f = Fixture::new()?;
     let (dir, mut app, ctx) = app()?;
