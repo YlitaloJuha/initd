@@ -72,10 +72,7 @@ impl Flick {
     }
 
     pub fn draw(self, p: &Painter, center: Pos2, size: f32) {
-        self.draw_on(p, center, size, colors().light);
-    }
-
-    pub fn draw_on(self, p: &Painter, center: Pos2, size: f32, light: bool) {
+        let light = colors().light;
         let pixels = match self {
             Self::Tail if light => TAIL_LIGHT,
             Self::Working => PEEK,
