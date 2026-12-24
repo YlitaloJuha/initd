@@ -15,15 +15,10 @@ pub(in crate::ui) struct Find {
 impl Find {
     fn search(&mut self, session: usize, history: &[Entry]) {
         let query = self.bar.query.to_lowercase();
-        let found = |n: &usize| said(&history[*n]).is_some_and(|text| contains(text, &query));
+        let found = |n: &usize| said(&history[*n]).is_some_and(|text| text::contains(text, &query));
         self.hits = (0..history.len()).rev().filter(found).collect();
         self.searched = (session, history.len());
     }
-}
-
-/// Whether a message contains a query that is already in lower case.
-pub(in crate::ui) fn contains(text: &str, query: &str) -> bool {
-    !query.is_empty() && text.to_lowercase().contains(query)
 }
 
 impl App {

@@ -2,14 +2,22 @@
 use super::*;
 mod segments;
 pub(super) use crate::model::short;
-use egui::{Align, FontId, Layout, Rect, Response, Sense, vec2};
+use egui::{
+    Align, FontId, Layout, Rect, Response, Sense,
+    text::{LayoutJob, TextFormat},
+    vec2,
+};
 pub(super) use segments::{segments, segments_with_hints};
 
 pub(super) fn line(p: &egui::Painter, rect: Rect, text: &str, font: FontId, color: Color32) {
+    let job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    fitted(p, rect, job, color);
+}
+
+fn fitted(p: &egui::Painter, rect: Rect, mut job: LayoutJob, color: Color32) {
     if rect.width() < 5. {
         return;
     }
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let text = p.layout_job(job);
     p.galley(
@@ -70,17 +78,65 @@ pub(super) fn menu_row(
     key: Option<&str>,
     selected: bool,
 ) -> Response {
-    menu_item(ui, Some(icon), text, key, selected, false)
+    menu_item(ui, Some(icon), caption(text), text, key, selected, false)
+}
+
+fn caption(text: &str) -> LayoutJob {
+    LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(14.), colors().fg)
+}
+
+/// Something found: a quiet start, and the text with the match marked in it.
+#[derive(Default)]
+pub(super) struct Found {
+    pub lead: String,
+    pub text: String,
+    pub hit: std::ops::Range<usize>,
+}
+impl From<String> for Found {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            ..Default::default()
+        }
+    }
+}
+
+pub(super) fn found_row(
+    ui: &mut Ui,
+    icon: Icon,
+    found: &Found,
+    key: Option<&str>,
+    selected: bool,
+) -> Response {
+    let c = colors();
+    let format = |ink| TextFormat::simple(FontId::proportional(14.), ink);
+    let mut job = LayoutJob {
+        break_on_newline: false,
+        ..Default::default()
+    };
+    job.append(&found.lead, 0., format(c.muted));
+    let gap = if found.lead.is_empty() { 0. } else { 10. };
+    let (hit, text) = (&found.hit, &found.text);
+    job.append(&text[..hit.start], gap, format(c.fg));
+    let mark = TextFormat {
+        background: mix(c.bar, c.accent, 0.3),
+        ..format(c.fg)
+    };
+    job.append(&text[hit.clone()], 0., mark);
+    job.append(&text[hit.end..], 0., format(c.fg));
+    let name = format!("{} {text}", found.lead);
+    menu_item(ui, Some(icon), job, name.trim(), key, selected, false)
 }
 
 pub(super) fn menu_choice(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    menu_item(ui, None, text, None, selected, true)
+    menu_item(ui, None, caption(text), text, None, selected, true)
 }
 
 fn menu_item(
     ui: &mut Ui,
     icon: Option<Icon>,
-    text: &str,
+    job: LayoutJob,
+    name: &str,
     key: Option<&str>,
     selected: bool,
     choice: bool,
@@ -116,7 +172,7 @@ fn menu_item(
             }
             r.max.x -= 20.;
         }
-        line(p, r, text, FontId::proportional(14.), c.fg);
+        fitted(p, r, job, c.fg);
     }
     resp.widget_info(|| {
         if choice {
@@ -124,10 +180,10 @@ fn menu_item(
                 egui::WidgetType::SelectableLabel,
                 resp.enabled(),
                 selected,
-                text,
+                name,
             )
         } else {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), text)
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), name)
         }
     });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

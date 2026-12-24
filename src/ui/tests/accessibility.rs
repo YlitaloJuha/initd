@@ -69,7 +69,10 @@ fn keyboard_dialog_dismissal_returns_to_message() -> Result<()> {
     );
     assert_eq!(
         press(Key::K, command()),
-        (Role::TextInput, "Search files, sessions and actions".into())
+        (
+            Role::TextInput,
+            "Search files, sessions, messages and actions".into()
+        )
     );
     assert_eq!(
         press(Key::Tab, egui::Modifiers::NONE),
@@ -77,7 +80,10 @@ fn keyboard_dialog_dismissal_returns_to_message() -> Result<()> {
     );
     assert_eq!(
         press(Key::Tab, egui::Modifiers::SHIFT),
-        (Role::TextInput, "Search files, sessions and actions".into())
+        (
+            Role::TextInput,
+            "Search files, sessions, messages and actions".into()
+        )
     );
     assert_eq!(
         press(Key::Escape, egui::Modifiers::NONE),

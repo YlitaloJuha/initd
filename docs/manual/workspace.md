@@ -41,6 +41,8 @@ The [thumbnail stack and agent list](../chat-thumbnail-stack.md) sit inside chat
 
 Search, `@` in the composer and the side panel list the closest file name first. An exact name leads, with or without its extension. Then come names that start with your text, names with a word that does, and names that contain it. Files that only match by folder come last, and shorter paths go before longer ones. Type a slash, as in `ui/chat`, to match the whole path. In search, an action goes first once you type a word of its name.
 
+From three letters, search also finds messages by what you or an agent said in any chat. They come after the names: this chat first, then the chats used last, with up to five messages from each and 15 in all. Choose one to open the chat at that message, which is marked for a moment. To go through all matches in one chat, use [Find in this chat](chat.md#sending-and-reviewing). Tool output is not searched.
+
 To reuse a project, open **Sessions** on the left and right-click a session to choose **New session with same folders**. A new session resets elevated permissions.
 
 ### Settings
@@ -62,7 +64,7 @@ Use the same modifier with the keys below.
 
 | Key | Action |
 | --- | --- |
-| K | Search files, sessions and actions |
+| K | Search files, sessions, messages and actions |
 | Enter | Queue the current prompt in the composer |
 | F | Find in the open file, in the terminal when it has focus, or in the chat when no file is open |
 | L | Focus the active browser address bar or the main prompt |

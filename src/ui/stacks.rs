@@ -82,6 +82,8 @@ pub(super) struct Stacks {
     /// Absolute prompt rows, including turns before "Load earlier messages".
     pub(super) chapters: Vec<usize>,
     pub(super) jump: Option<usize>,
+    /// A message to mark for a moment, and since when.
+    pub(super) mark: Option<(usize, f64)>,
     pub(super) reading: Option<usize>,
     pub(super) at_bottom: bool,
     pub(super) new_file: bool,

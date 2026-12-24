@@ -66,7 +66,7 @@ impl App {
         );
         viewport.set_clip_rect(area.intersect(ui.clip_rect()));
         let jump = self.stacks.jump.take();
-        let mark = self.chat_find.as_ref().and_then(|find| find.current);
+        let mark = self.mark(ctx);
         let mut anchors = scroll::Anchors::new(&viewport);
         let entries = self.desk.session().history.len();
         // An empty chat starts at the greeting, even when setup needs to scroll.
@@ -275,6 +275,25 @@ impl App {
             }
         }
     }
+
+    /// The message to mark and how strongly: one just opened from search, or the current match.
+    fn mark(&mut self, ctx: &Context) -> Option<(usize, f32)> {
+        if let Some((n, since)) = self.stacks.mark {
+            let left = (since + 2.5 - ctx.input(|i| i.time)) as f32;
+            if left > 0. {
+                let still = left - 1.;
+                if still > 0. || self.desk.appearance.reduce_motion {
+                    let wait = if still > 0. { still } else { left };
+                    ctx.request_repaint_after(Duration::from_secs_f32(wait));
+                    return Some((n, 1.));
+                }
+                ctx.request_repaint();
+                return Some((n, left));
+            }
+            self.stacks.mark = None;
+        }
+        Some((self.chat_find.as_ref()?.current?, 1.))
+    }
 }
 
 /// Whether a chat with `margin` on each side has room for the agent list and
@@ -374,7 +393,7 @@ fn history(
     action: &mut Option<Action>,
     jump: Option<usize>,
     prefs: crate::store::Appearance,
-    mark: Option<usize>,
+    mark: Option<(usize, f32)>,
     anchors: &mut scroll::Anchors,
 ) -> Option<usize> {
     let anchor = ui.clip_rect().top() + ui.clip_rect().height() * 0.4;
@@ -396,7 +415,8 @@ fn history(
     let background = exchanges::Background::collect(&s.history[start..]);
     let mut rows = rows::Rows::begin(ui, prefs, background.answered());
     for (n, entry) in visible {
-        let under = (mark == Some(n)).then(|| ui.painter().add(egui::Shape::Noop));
+        let mark = mark.filter(|(marked, _)| *marked == n);
+        let mark = mark.map(|(_, ink)| (ui.painter().add(egui::Shape::Noop), ink));
         let row = rows
             // Lay out only what is near the view.
             .show(ui, n, entry, |ui| {
@@ -447,12 +467,13 @@ fn history(
                 }
             });
         anchors.row(n, row);
-        if let Some(under) = under {
+        if let Some((under, ink)) = mark {
             let mut area = row.with_min_x(row.left() - 6.);
-            let fill = mix(colors().canvas, colors().accent, 0.05);
+            let fill = mix(colors().canvas, colors().accent, 0.05).gamma_multiply(ink);
             let fill = egui::Shape::rect_filled(area, 0., fill);
             area.set_width(3.);
-            let edge = egui::Shape::rect_filled(area, 0., colors().accent);
+            let edge = colors().accent.gamma_multiply(ink);
+            let edge = egui::Shape::rect_filled(area, 0., edge);
             ui.painter().set(under, vec![fill, edge]);
         }
         if row.top() <= anchor || reading.is_none() {

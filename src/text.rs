@@ -1,6 +1,11 @@
 //! Plain text search, ignoring case.
 use std::ops::Range;
 
+/// Whether a text has a match, much faster than finding where. `lower` is the query in lower case.
+pub fn contains(text: &str, lower: &str) -> bool {
+    !lower.is_empty() && text.to_lowercase().contains(lower)
+}
+
 /// Every match as bytes in the text, ignoring case.
 pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() {
@@ -36,6 +41,42 @@ pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     hits
 }
 
+/// A match with the text around it on one line, from a word at most `lead` letters before it, and
+/// where the match is in that line.
+pub fn around(text: &str, hit: Range<usize>, lead: usize) -> (String, Range<usize>) {
+    fn add(line: &mut String, text: &str) {
+        for c in text.chars().filter(|c| *c != '\u{feff}') {
+            if !c.is_whitespace() && !c.is_control() {
+                line.push(c);
+            } else if !line.ends_with(' ') && !line.is_empty() {
+                line.push(' ');
+            }
+        }
+    }
+    let mut before = text[..hit.start].char_indices().rev();
+    let mut from = before.nth(lead).map_or(0, |(i, c)| i + c.len_utf8());
+    if from > 0
+        && let Some((cut, _)) = text[from..hit.start].split_once(char::is_whitespace)
+    {
+        from += cut.len();
+    }
+    let after = text[hit.end..].char_indices().nth(200);
+    let to = after.map_or(text.len(), |(i, _)| hit.end + i);
+    let mut line = String::new();
+    if !text[..from].trim().is_empty() {
+        line.push('…');
+    }
+    add(&mut line, text[from..hit.start].trim_start());
+    let start = line.len();
+    add(&mut line, &text[hit.clone()]);
+    let end = line.len();
+    add(&mut line, &text[hit.end..to]);
+    if to < text.len() {
+        line.push('…');
+    }
+    (line, start..end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,5 +85,26 @@ mod tests {
     fn matches_cover_whole_letters_and_never_overlap() {
         assert_eq!(matches("İİİ ẞi", "I"), [0..2, 2..4, 4..6, 10..11]);
         assert_eq!(matches("İİİ İİ", "\u{307}i"), [0..4, 7..11]);
+    }
+    #[test]
+    fn a_long_text_is_cut_around_the_match_and_stays_on_one_line() {
+        let shown = |text: &str, query: &str| {
+            let (line, hit) = around(text, matches(text, query)[0].clone(), 12);
+            (line[hit].to_owned(), line)
+        };
+        let (hit, line) = shown("\u{feff}\t\tlet total = 0;\r\n", "TOTAL");
+        assert_eq!((hit.as_str(), line.as_str()), ("total", "let total = 0; "));
+        let text = format!(
+            "{}\n\nThe\u{1b}[1m İzmir\nparcel{}",
+            "ä".repeat(900),
+            "ö".repeat(900)
+        );
+        let (hit, line) = shown(&text, "parcel");
+        assert_eq!(hit, "parcel");
+        assert!(
+            line.starts_with("…İzmir parcelö") && line.ends_with("ö…"),
+            "{line}"
+        );
+        assert!(line.chars().count() < 230);
     }
 }

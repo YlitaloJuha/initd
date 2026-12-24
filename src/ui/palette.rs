@@ -1,4 +1,5 @@
 use super::*;
+use chrome::Found;
 use rank::{WORD, best, rank, shown, title};
 
 #[derive(Clone)]
@@ -7,6 +8,8 @@ enum Target {
     Side(dock::Launch),
     File(PathBuf),
     Session(usize),
+    /// A session and the number of a message in it.
+    Message(usize, usize),
     Panel(Tab),
     Stack(stacks::Kind),
     Window(Dialog),
@@ -39,6 +42,7 @@ impl Target {
             Self::Window(_) => (Icon::Settings, None),
             Self::File(_) => (Icon::File, None),
             Self::Session(_) => (Icon::Sessions, None),
+            Self::Message(..) => (Icon::Chat, None),
             #[cfg(any(windows, target_os = "macos"))]
             Self::Side(kind) => match kind {
                 dock::Launch::New => (Icon::Add, Some("T")),
@@ -56,7 +60,11 @@ pub(super) struct Palette {
     select: usize,
     focus: bool,
     first_result: Option<egui::Id>,
-    matches: Vec<(String, Target)>,
+    matches: Vec<(Found, Target)>,
+    /// Sessions whose messages are still to be searched, the next one last. With each the number
+    /// of messages left and of matches to list at most.
+    messages: Vec<(usize, usize, usize)>,
+    listed: usize,
 }
 impl Palette {
     pub fn refresh(&mut self) {
@@ -73,7 +81,7 @@ impl App {
         };
     }
 
-    fn search(&self, query: &str) -> Vec<(String, Target)> {
+    fn search(&self, query: &str) -> Vec<(Found, Target)> {
         let query = rank::query(query);
         let mut found = vec![];
         let ex = &self.explorer[&self.desk.active];
@@ -151,9 +159,65 @@ impl App {
         }
         found.sort_by_key(|(rank, ..)| *rank);
         found.truncate(75);
-        let row = |(_, name, target)| (name, target);
+        let row = |(_, name, target): (_, String, _)| (name.into(), target);
         found.into_iter().map(row).collect()
     }
+
+    /// Where to look for a message: this chat first, then the one that was used last.
+    fn chats(&self, query: &str) -> Vec<(usize, usize, usize)> {
+        if query.chars().count() < 3 {
+            return vec![];
+        }
+        let sessions = &self.desk.sessions;
+        let sent = |i: usize| sessions[i].history.last().and_then(|entry| entry.sent);
+        let mut order: Vec<_> = (0..sessions.len()).collect();
+        order.sort_by_key(|&i| (i == self.desk.active, sent(i), i));
+        let chat = |i: usize| (i, sessions[i].history.len(), 5);
+        order.into_iter().map(chat).collect()
+    }
+
+    /// Goes on through the messages from the newest. Long chats take a while, so each frame only
+    /// gives this a moment and typing stays smooth.
+    fn search_messages(&mut self, ctx: &Context) {
+        let until = Instant::now() + Duration::from_millis(4);
+        let p = &mut self.palette;
+        let query = p.query.trim();
+        let lower = query.to_lowercase();
+        while let Some((i, left, room)) = p.messages.last_mut() {
+            if *left == 0 || *room == 0 {
+                p.messages.pop();
+                continue;
+            }
+            *left -= 1;
+            let (i, n) = (*i, *left);
+            let session = &self.desk.sessions[i];
+            if let Some(entry) = session.history.get(n)
+                && let Some(said) = transcript::said(entry)
+                && text::contains(said, &lower)
+                && let Some(hit) = text::matches(said, query).into_iter().next()
+            {
+                *room -= 1;
+                let chat = match i == self.desk.active {
+                    true => "This chat".into(),
+                    false => chrome::short(session.name(), 20),
+                };
+                let who = if entry.input { "You" } else { &entry.author };
+                let lead = format!("{chat} · {}", chrome::short(who, 20));
+                let (text, hit) = text::around(said, hit, 16);
+                let found = Found { lead, text, hit };
+                p.matches.push((found, Target::Message(i, n)));
+                p.listed += 1;
+                if p.listed == 15 {
+                    p.messages.clear();
+                }
+            }
+            if Instant::now() >= until {
+                ctx.request_repaint();
+                return;
+            }
+        }
+    }
+
     pub(super) fn palette(&mut self, ui: &mut Ui, ctx: &Context) {
         Frame::new()
             .inner_margin(egui::Margin {
@@ -198,7 +262,7 @@ impl App {
                             .id(query)
                             .frame(false)
                             .desired_width(f32::INFINITY)
-                            .hint_text("Search files, sessions and actions"),
+                            .hint_text("Search files, sessions, messages and actions"),
                     )
                 })
                 .inner
@@ -210,17 +274,28 @@ impl App {
             Stroke::new(1_f32, c.edge),
         );
         ui.add_space(2.);
-        art::field_name(&edit, "Search files, sessions and actions");
+        art::field_name(&edit, "Search files, sessions, messages and actions");
         let reset = self.palette.focus || edit.changed();
         if reset {
             edit.request_focus();
             self.palette.focus = false;
             self.palette.select = 0;
+            let old = std::mem::take(&mut self.palette.matches);
             self.palette.matches = self.search(self.palette.query.trim());
+            if edit.changed() {
+                self.palette.messages = self.chats(self.palette.query.trim());
+                self.palette.listed = 0;
+            } else {
+                // Only the files are new. The messages found so far still hold.
+                let said = |(_, target): &(_, _)| matches!(target, Target::Message(..));
+                self.palette.matches.extend(old.into_iter().filter(said));
+            }
         }
+        self.search_messages(ctx);
         let p = &mut self.palette;
         if p.matches.is_empty() {
-            ui.label(label("No matches"));
+            let done = p.messages.is_empty();
+            ui.label(label(if done { "No matches" } else { "Searching…" }));
             return;
         }
         let (down, up, enter) = ctx.input(|i| {
@@ -253,9 +328,9 @@ impl App {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
-                for (i, (caption, target)) in p.matches.iter().enumerate() {
+                for (i, (found, target)) in p.matches.iter().enumerate() {
                     let (icon, key) = target.presentation();
-                    let item = chrome::menu_row(ui, icon, caption, key, p.select == i);
+                    let item = chrome::found_row(ui, icon, found, key, p.select == i);
                     if item.gained_focus() {
                         p.select = i;
                     }
@@ -281,6 +356,13 @@ impl App {
                 Target::Side(kind) => self.dock.launch(kind),
                 Target::File(path) => self.open_file(ctx, path),
                 Target::Session(i) => self.activate(ctx, i),
+                Target::Message(i, n) => {
+                    self.activate(ctx, i);
+                    // This forgets where the other chat was to go.
+                    self.sync_stacks();
+                    self.stacks.jump = Some(n);
+                    self.stacks.mark = Some((n, ctx.input(|i| i.time)));
+                }
                 Target::Panel(t) => self.show_tab(ctx, t),
                 Target::Stack(kind) => self.show_stack(ctx, kind),
                 Target::Window(Dialog::Code) => {
