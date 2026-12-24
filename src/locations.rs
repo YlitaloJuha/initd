@@ -54,6 +54,10 @@ pub(crate) fn address_or_version(file: &str) -> bool {
     if first.eq_ignore_ascii_case("localhost") {
         return true;
     }
+    // .env.local and .env.example are files.
+    if first.starts_with('.') {
+        return false;
+    }
     let Some((_, suffix)) = first.rsplit_once('.') else {
         return false;
     };
