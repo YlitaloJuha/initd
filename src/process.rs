@@ -683,6 +683,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_provider_that_stops_reading_fails_the_turn() -> Result<()> {
+        let mut pipe = Pipe::spawn(
+            command(Path::new("/bin/sh")).args(["-c", "exec <&-; echo '{}'; exec /bin/sleep 30"]),
+        )?;
+        let until = Some(Instant::now() + Duration::from_secs(10));
+        pipe.next(until, || false)?; // its input is closed by now
+        pipe.send_owned(Value::Null)?;
+        let e = pipe.next(until, || false).unwrap_err();
+        assert!(e.to_string().contains("Writing to provider"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commands_left_running_end_with_the_cli_that_started_them() -> Result<()> {
+        let (mut held, input) = std::io::pipe()?;
+        let start = Instant::now();
+        let script = "exec 3<&0; /bin/sleep 30 >/dev/null 2>&1 & echo started";
+        let out = read_output(
+            command(Path::new("/bin/sh")).args(["-c", script]),
+            10,
+            64,
+            input.into(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+        assert_eq!(out, b"started\n");
+        // The leftover command keeps the other end open for as long as it runs.
+        held.read_to_end(&mut vec![])?;
+        assert!(start.elapsed() < Duration::from_secs(20));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_is_complete_or_refused() -> Result<()> {
+        let echo = |limit| output(command(Path::new("/bin/echo")).arg("12345"), 10, limit);
+        assert_eq!(echo(6)?, b"12345\n");
+        assert!(echo(5).unwrap_err().to_string().contains("size limit"));
+        let e = output(command(Path::new("/bin/sleep")).arg("30"), 0, 6).unwrap_err();
+        assert!(e.to_string().contains("Timed out"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn provider_banners_are_skipped_and_broken_frames_stop_immediately() -> Result<()> {
         let pipe = Pipe::spawn(
             command(Path::new("/usr/bin/printf"))
@@ -735,7 +780,12 @@ mod tests {
         fs::write(root.join("package.json"), "v1")?;
         let first = fingerprint(&launcher).unwrap();
         fs::write(root.join("package.json"), "v2.1")?;
-        assert!(first != fingerprint(&launcher).unwrap());
+        let second = fingerprint(&launcher).unwrap();
+        assert!(first != second);
+        // A new release can be exactly as long as the old one.
+        let file = fs::OpenOptions::new().write(true).open(&launcher)?;
+        file.set_modified(std::time::UNIX_EPOCH)?;
+        assert!(second != fingerprint(&launcher).unwrap());
         Ok(())
     }
     #[test]
