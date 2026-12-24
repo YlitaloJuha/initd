@@ -158,7 +158,8 @@ fn provider_request(
                             });
                         }
                     }
-                    if choices.iter().any(Response::has_focus) {
+                    // A digit from the frame of the shortcut was typed before it.
+                    if keyboard.was_here && choices.iter().any(Response::has_focus) {
                         for (n, r) in choices.iter().enumerate().take(9) {
                             let key = Key::from_name(&(n + 1).to_string()).unwrap();
                             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {

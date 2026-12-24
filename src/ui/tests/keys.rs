@@ -494,3 +494,36 @@ fn leaving_the_window_does_not_leave_the_keyboard_in_a_request() -> Result<()> {
     assert_eq!(requests(&mut app).len(), 1);
     Ok(())
 }
+
+#[test]
+fn digits_choose_only_where_they_are_offered() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let question = |text: &str, labels: &[&str]| {
+        let options: Vec<_> = labels
+            .iter()
+            .map(|l| serde_json::json!({"label": l}))
+            .collect();
+        serde_json::json!({"question": text, "options": options})
+    };
+    let questions = serde_json::json!([
+        question("Which size?", &["Small", "Medium", "Large"]),
+        question("Which color?", &["Red", "Blue"]),
+    ]);
+    let questions = provider::interaction::Question::parse(Provider::Claude, &questions).unwrap();
+    let ask = Signal::Ask(provider::interaction::Request::questionnaire(questions));
+    running(&mut app, &ctx, Provider::Claude, vec![ask], 0);
+    app.focus_prompt = true;
+    settled(&mut app, &ctx, SIZE, 0.);
+    // A digit for the message box, drawn together with the shortcut.
+    let t = ctx.input(|i| i.time);
+    let events = [
+        vec![key(Key::Num2)],
+        typed("2"),
+        vec![key_with(Key::J, true, command())],
+    ]
+    .concat();
+    frame(&mut app, &ctx, SIZE, t + 0.1, events);
+    assert!(requests(&mut app)[0].questions[0].answers().is_none());
+    Ok(())
+}
