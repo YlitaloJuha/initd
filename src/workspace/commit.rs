@@ -121,24 +121,28 @@ pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>>
     // Git commits only names it knows, so new files are announced first.
     let mut new = chosen.iter().filter(|c| c.state == "??").peekable();
     let mut announced = None;
+    let mut result = Ok(String::new());
     if new.peek().is_some() {
         let before = fs::metadata(&index)
             .and_then(|meta| Ok((fs::read(&index)?, meta)))
             .ok();
         let files = list(&mut new.map(|c| &*c.raw))?;
-        run(&["add", "--intent-to-add", &files, "--pathspec-file-nul"])?;
-        announced = Some((before, fs::read(&index)?));
+        result = run(&["add", "--intent-to-add", &files, "--pathspec-file-nul"]);
+        // Git can be stopped after it wrote the index.
+        announced = Some((before, fs::read(&index).unwrap_or_default()));
     }
-    let mut result = list(&mut chosen.iter().map(|c| &*c.raw)).and_then(|files| {
-        run(&[
-            "commit",
-            "--quiet",
-            "--only",
-            &message,
-            &files,
-            "--pathspec-file-nul",
-        ])
-    });
+    if result.is_ok() {
+        result = list(&mut chosen.iter().map(|c| &*c.raw)).and_then(|files| {
+            run(&[
+                "commit",
+                "--quiet",
+                "--only",
+                &message,
+                &files,
+                "--pathspec-file-nul",
+            ])
+        });
+    }
     if result.is_err() && history::head(root).is_ok_and(|now| now != head) {
         // Stopped when only the hooks after the commit were left.
         result = Ok(String::new());
@@ -230,6 +234,9 @@ fn restore(
     before: Option<(Vec<u8>, fs::Metadata)>,
     after: &[u8],
 ) -> Result<()> {
+    if before.as_ref().map_or(&[][..], |(bytes, _)| bytes) == after {
+        return Ok(());
+    }
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut file = loop {
         match fs::File::create_new(lock) {
@@ -381,6 +388,21 @@ mod tests {
         )?)
     }
 
+    /// Stop a commit once its hook has left a file, and return the reason it gives.
+    #[cfg(unix)]
+    fn stopped(order: &Order) -> String {
+        let (start, stop) = (Instant::now(), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let job = scope.spawn(|| commit(order, &stop));
+            while !order.root.join("started").exists() && start.elapsed() < Duration::from_secs(20)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Release);
+            job.join().unwrap().unwrap_err().to_string()
+        })
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_refused_or_stopped_commit_puts_the_index_back() -> Result<()> {
@@ -416,17 +438,8 @@ mod tests {
         let tidy =
             "trap 'kill $!; sleep 0.3; echo > tidied; exit 1' INT; sleep 30 & echo > started; wait";
         hook(&root, tidy)?;
-        let stop = AtomicBool::new(false);
         let start = Instant::now();
-        let error = std::thread::scope(|scope| {
-            let job = scope.spawn(|| commit(&files, &stop));
-            while !root.join("started").exists() && start.elapsed() < Duration::from_secs(20) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            stop.store(true, Ordering::Release);
-            job.join().unwrap().unwrap_err().to_string()
-        });
-        assert_eq!(error, "Stopped.");
+        assert_eq!(stopped(&files), "Stopped.");
         assert!(root.join("tidied").exists() && start.elapsed() < Duration::from_secs(25));
         assert_eq!(
             (fs::read(&index)?, fs::metadata(&index)?.modified()?),
@@ -437,6 +450,25 @@ mod tests {
         hook(&root, "")?;
         go(&files)?;
         assert_eq!(fixture_git(&root, &["show", "HEAD:folder"])?, "1");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_while_git_hears_of_new_files_puts_the_index_back() -> Result<()> {
+        let (_temp, root) = repo()?;
+        fs::write(root.join("old"), "1\n")?;
+        save(&root, "base")?;
+        fs::write(root.join("new"), "1\n")?;
+        let index = || fs::read(root.join(".git/index"));
+        let before = index()?;
+        // It runs once the index is written, and Git waits for it.
+        hook(&root, "echo > started; exec sleep 30")?;
+        let hooks = root.join(".git/hooks");
+        fs::rename(hooks.join("pre-commit"), hooks.join("post-index-change"))?;
+        let error = stopped(&order(&root, &["new"]));
+        assert_eq!(error, "Stopped.");
+        assert!(index()? == before, "the new file is still listed");
         Ok(())
     }
 
