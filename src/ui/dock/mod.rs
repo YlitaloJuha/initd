@@ -586,11 +586,6 @@ impl App {
                 && matches!(dock.active_kind(), Some(Kind::Launcher(_)));
             dock.create(self, ctx, dock.selected, what, value, replace);
         }
-        if dock.panes.is_empty() {
-            dock.open = false;
-            self.dock = dock;
-            return;
-        }
         let room = ctx.available_rect().width();
         let max = (room - 340.).max(330.);
         egui::SidePanel::right("workbench")

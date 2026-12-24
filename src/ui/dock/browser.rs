@@ -312,7 +312,7 @@ impl Browser {
             }
             return;
         }
-        if self.loading || self.annotation.is_some() || url(&self.source).is_err() {
+        if self.loading || url(&self.source).is_err() {
             req.reply(Err("Wait for a live web page to finish loading.".into()));
             return;
         }

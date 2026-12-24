@@ -1,9 +1,7 @@
 use super::*;
 use egui::{Align, Layout};
 
-#[derive(Default)]
 pub(super) enum Action {
-    #[default]
     None,
     Find,
     CloseFind,

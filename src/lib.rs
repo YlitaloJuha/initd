@@ -77,7 +77,6 @@ pub fn run() -> eframe::Result {
                     desk.new_session(false);
                 }
                 desk.session_mut().folders = folders;
-                desk.show_session(desk.active);
             }
             Ok(Box::new(ui::App::new(store, desk)))
         }),
