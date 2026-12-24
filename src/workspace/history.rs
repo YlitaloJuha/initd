@@ -190,6 +190,7 @@ pub fn details(root: &Path, id: &str) -> Result<Details> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::fixture_git;
 
     #[test]
     fn full_ids_and_nul_fields() -> Result<()> {
@@ -279,6 +280,28 @@ mod tests {
         assert_eq!(page.commits.len(), 4);
         assert!(page.commits[0].head && !page.more);
         assert!(details(root, &page.commits[0].id)?.files.is_empty());
+        // Imported history can hold dates that Git itself cannot print.
+        let tree = fixture_git(root, &["rev-parse", "HEAD^{tree}"])?;
+        let object = root.join("commit");
+        std::fs::write(
+            &object,
+            format!(
+                "tree {tree}\nauthor Old <old@example.invalid> -86400 +0000\n\
+                 committer Old <old@example.invalid> 1700000000 +0000\n\nimported\n"
+            ),
+        )?;
+        let old = fixture_git(
+            root,
+            &["hash-object", "-t", "commit", "-w", "--literally", "commit"],
+        )?;
+        run(&["update-ref", "refs/heads/imported", &old])?;
+        let page = log(root, true, 10)?;
+        assert_eq!(page.commits.len(), 5);
+        assert!(
+            page.commits
+                .iter()
+                .any(|c| c.id == old && c.subject == "imported")
+        );
         Ok(())
     }
 }
