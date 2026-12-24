@@ -950,11 +950,16 @@ fn guidance_distinguishes_solo_mentions_and_paired_reviews() -> Result<()> {
 
         task.draft.peer = Some((peer, String::new()));
         let room = crate::coordination::Room::default();
-        for participant in [&task, &task.guest().unwrap()] {
+        for (participant, role) in [
+            (&task, "You own the initial request"),
+            (&task.guest().unwrap(), "You are the invited participant"),
+        ] {
             let mut plan = Prepared::from(participant, &s, &f.providers)?;
             plan.coordinate(&room, p, true, &ctx);
-            assert!(plan.turn.guidance.contains("chat_wait"));
-            assert!(!plan.turn.guidance.contains("CLI consultation"));
+            let hint = plan.turn.guidance;
+            assert!(plan.chat.is_some() && hint.contains(role), "{hint}");
+            assert!(hint.contains("chat_wait") && !hint.contains("Do not call chat_wait"));
+            assert!(!hint.contains("CLI consultation"));
         }
     }
     Ok(())
@@ -963,6 +968,146 @@ fn guidance_distinguishes_solo_mentions_and_paired_reviews() -> Result<()> {
 fn replay(p: Provider, said: Vec<Signal>, s: &mut Session, ctx: &egui::Context) -> Job {
     let said = said.into_iter().map(|signal| (p, signal)).collect();
     Job::replay(Route::Single(p), said, Duration::ZERO, s, ctx)
+}
+
+#[test]
+fn a_waiting_participant_gets_the_finished_reply_and_does_not_see_it_twice() -> Result<()> {
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        let peer = model::other(p);
+        for error in [None, Some("Usage limit reached".to_owned())] {
+            let ok = error.is_none();
+            let mut s = Session::new(vec![], Route::Single(p));
+            let room = crate::coordination::Room::default();
+            let said = vec![Signal::Delta("Subtotal is €45.".into())];
+            let mut first = replay(p, said, &mut s, &ctx);
+            first.inbox = Some(room.join(p, true, &ctx).0);
+            first.seen = 1;
+            let mut guest = replay(peer, vec![], &mut s, &ctx);
+            let (inbox, grant) = room.join(peer, true, &ctx);
+            guest.inbox = Some(inbox);
+            let (tx, reply) = mpsc::sync_channel(1);
+            let open = Arc::new(());
+            let wait = serde_json::json!({"name":"chat_wait"});
+            grant.0.send((wait, tx, Arc::downgrade(&open)))?;
+            assert!(!guest.drain(&mut s, &ctx) && guest.waiting_on_peer());
+            assert!(reply.try_recv().is_err());
+
+            first.tx.send(Event::Finished(p, error))?;
+            assert!(first.drain(&mut s, &ctx) && !guest.waiting_on_peer());
+            let reply = reply.try_recv()?;
+            assert_eq!(
+                reply.is_ok_and(|text| text.contains("Subtotal is €45.")),
+                ok
+            );
+            // A failed turn may not have read the chat.
+            assert_eq!(s.thread(p, false).seen, usize::from(ok));
+            assert!(guest.end(peer, &mut s, &ctx));
+            assert_eq!(s.thread(peer, false).seen, if ok { 2 } else { 0 });
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn steering_only_takes_plain_text_for_the_running_turn() {
+    type Change<'a> = &'a dyn Fn(&mut Session, &mut Job);
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        let refusal = |change: Change| {
+            let mut s = Session::new(vec![], Route::Single(p));
+            s.draft.text = "Use dry run".into();
+            let mut job = replay(p, vec![Signal::SteerReady("turn".into())], &mut s, &ctx);
+            change(&mut s, &mut job);
+            job.steer_input(&s, None).err()
+        };
+        assert_eq!(refusal(&|_, _| ()), None);
+        let peer = model::other(p);
+        let group = "Send a group chat message as a new turn.";
+        let same = "Steering requires the same provider and FreeHand mode as the running turn.";
+        let text = "Steering accepts text only, without attachments or commands.";
+        let request = || crate::provider::interaction::Request::questionnaire(vec![]);
+        let cases: [(Change, &str); 11] = [
+            (&|_, job| job.paired = true, group),
+            (&|s, _| s.draft.address(p, None), group),
+            (
+                &|s, _| s.draft.text = format!("Ask @{} first", peer.name()),
+                group,
+            ),
+            (&|s, _| s.order.route = Route::Single(peer), same),
+            (&|s, _| s.order.profiles[p as usize].freehand = true, same),
+            (&|s, _| s.draft.images.push("shot.png".into()), text),
+            (&|s, _| s.draft.text = "/clear".into(), text),
+            (&|s, _| s.draft.text = " ".into(), text),
+            (
+                &|s, _| s.steering = Some((String::new(), p, String::new())),
+                "Waiting for the previous correction to be read.",
+            ),
+            (
+                &|_, job| job.sides[p as usize].requests.push_back(request()),
+                "Answer the pending request before steering.",
+            ),
+            (&|_, job| job.stop(), "The current turn is ending."),
+        ];
+        for (n, (change, reason)) in cases.into_iter().enumerate() {
+            assert_eq!(refusal(change), Some(reason), "{p:?} case {n}");
+        }
+    }
+}
+
+#[test]
+fn only_an_ordinary_prompt_pays_for_a_reply_hint() -> Result<()> {
+    let f = Fixture::new()?;
+    for p in BOTH {
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        s.thread_mut(p, false).id = Some("thread".into());
+        for (text, freehand, compact, asks) in [
+            ("Review", false, false, true),
+            (" /review", false, false, false),
+            ("Review", true, false, false),
+            ("", false, true, false),
+        ] {
+            let mut task = Pending::plain(s.order.clone(), text);
+            task.order.compact = compact;
+            task.order.profiles[p as usize].freehand = freehand;
+            let mut plan = Prepared::from(&task, &s, &f.providers)?;
+            plan.enable_suggestions();
+            assert_eq!(plan.turn.suggest, asks, "{text:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reply_hint_needs_an_idle_chat_and_an_empty_draft() {
+    type Change<'a> = &'a dyn Fn(&mut Session);
+    let ctx = egui::Context::default();
+    let p = Provider::Claude;
+    let changes: [(Change, bool); 6] = [
+        (&|_| (), true),
+        (&|s| s.paused = true, false),
+        (
+            &|s| s.queue.push_back(Pending::plain(s.order.clone(), "Next")),
+            false,
+        ),
+        (&|s| s.draft.text = "My own words".into(), false),
+        (&|s| s.order.route = Route::Single(Provider::Codex), false),
+        (&|s| s.background[1] = true, false),
+    ];
+    for (n, (change, offered)) in changes.into_iter().enumerate() {
+        let mut s = Session::new(vec![], Route::Single(p));
+        let mut job = replay(p, vec![Signal::Delta("Done.".into())], &mut s, &ctx);
+        change(&mut s);
+        let (tx, slot) = mpsc::sync_channel(1);
+        job.tx
+            .send(Event::Stream(p, Signal::OfferSuggestion(tx)))
+            .unwrap();
+        // The turn is over either way. The hint is written afterwards.
+        assert!(job.drain(&mut s, &ctx) && !s.interrupted, "case {n}");
+        assert_eq!(s.history.last().unwrap().body, "Done.");
+        assert_eq!(slot.try_recv().is_ok(), offered, "case {n}");
+        assert_eq!(s.suggestion.is_some(), offered, "case {n}");
+    }
 }
 
 #[test]

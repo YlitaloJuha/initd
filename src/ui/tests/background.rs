@@ -309,6 +309,111 @@ fn incompatible_permissions_and_timers_wait_for_live_agents() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_mention_waits_for_background_work_of_its_participants() -> Result<()> {
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        send(&mut app, &ctx, p, "bg-stay")?;
+        until(&mut app, &ctx, |a| !a.background_jobs.is_empty());
+        let peer = model::other(p);
+        for (to, text) in [
+            (peer, format!("Compare notes with @{}", p.name())),
+            (p, format!("@{} What did you find?", p.name())),
+        ] {
+            send(&mut app, &ctx, to, &text)?;
+            assert!(app.waiting_for_background(0) && app.jobs.is_empty());
+            assert!(!app.background_jobs[&(0, p)].stopping());
+            assert_eq!(app.desk.session_mut().queue.drain(..).count(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mention_quotes_only_what_its_participant_has_not_seen() -> Result<()> {
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        let (name, peer) = (p.name(), model::other(p));
+        send(&mut app, &ctx, p, &format!("@{name} First question"))?;
+        until(&mut app, &ctx, idle);
+        let second = format!("@{} Second question", peer.name());
+        send(&mut app, &ctx, peer, &second)?;
+        until(&mut app, &ctx, idle);
+        let s = app.desk.session_mut();
+        s.draft.text = format!("@{name} Third question");
+        s.order.route = Route::Single(p);
+        let (_, quoted) = s.chat_draft(&s.order).group.unwrap();
+        let start = format!("#3 You · {second}\n\n#4 {} · ", peer.name());
+        assert!(quoted.starts_with(&start), "{quoted}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_group_turn_ends_with_its_last_participant() -> Result<()> {
+    use Provider::{Claude, Codex};
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    send(&mut app, &ctx, Claude, "Compare notes with @Codex")?;
+    send(&mut app, &ctx, Claude, "Next question")?;
+    until(&mut app, &ctx, idle);
+    let rows = &app.desk.session().history;
+    let mut replies = [rows[1].author.as_str(), rows[2].author.as_str()];
+    replies.sort();
+    assert_eq!(replies, ["Claude", "Codex"]);
+    assert_eq!(rows[3].body, "Next question");
+
+    // Here Claude works until it is stopped and Codex answers at once.
+    for (first, text) in [
+        (Codex, "Compare notes with @Claude"),
+        (Claude, "steer-wait with @Codex"),
+    ] {
+        let (f, _dir, mut app, ctx) = stand_in()?;
+        send(&mut app, &ctx, first, text)?;
+        send(&mut app, &ctx, first, "Next question")?;
+        until(&mut app, &ctx, |a| {
+            a.desk.session().history.iter().any(|e| e.author == "Codex")
+        });
+        assert_eq!(app.jobs[&0].route, Route::Single(Claude));
+        std::fs::write(f.root.join("join"), "")?;
+        until(&mut app, &ctx, |a| {
+            a.desk.session().thread(Claude, false).id.is_some()
+        });
+        // Quitting now must still count as an unfinished turn.
+        let s = app.desk.session();
+        assert!(s.interrupted && s.queue.len() == 1);
+        app.jobs[&0].stop();
+        until(&mut app, &ctx, |a| a.jobs.is_empty());
+        let s = app.desk.session();
+        assert!(s.paused && s.queue.len() == 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_participant_stops_the_other() -> Result<()> {
+    use Provider::{Claude, Codex};
+    for failing in BOTH {
+        let (f, _dir, mut app, ctx) = stand_in()?;
+        std::fs::write(f.root.join("join"), "")?;
+        send(&mut app, &ctx, Codex, "native-stop with @Claude")?;
+        until(&mut app, &ctx, |a| {
+            BOTH.iter()
+                .all(|&p| a.desk.session().thread(p, false).id.is_some())
+        });
+        let job = if failing == Codex {
+            &app.jobs[&0]
+        } else {
+            &app.background_jobs[&(0, Claude)]
+        };
+        job.stop();
+        until(&mut app, &ctx, idle);
+        let s = app.desk.session();
+        assert!(s.paused && s.history.len() == 3);
+        assert!(s.history[1..].iter().all(|e| e.failed), "{:?}", s.history);
+    }
+    Ok(())
+}
+
 // Additional offline tests for recovery and provider event handling.
 fn recovery_probe_restart(p: Provider, extra_save: bool) -> Result<()> {
     let (_f, _dir, mut app, ctx) = stand_in()?;

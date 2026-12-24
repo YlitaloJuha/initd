@@ -21,6 +21,32 @@ fn rejected_login_affects_only_its_provider_and_can_be_refreshed() -> Result<()>
 }
 
 #[test]
+fn two_silent_minutes_are_pointed_out_unless_a_command_is_running() -> Result<()> {
+    let command = Signal::Step(StepUpdate {
+        id: "1".into(),
+        doing: "Running the tests".into(),
+        ..Default::default()
+    });
+    for (said, busy, stalled) in [
+        (Signal::Activity("Thinking".into()), "Thinking", true),
+        (command, "Running the tests", false),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        let p = app.desk.session().order.primary();
+        running(&mut app, &ctx, p, vec![said], 300);
+        let size = [790, 570];
+        let out = settled(&mut app, &ctx, size, 0.);
+        assert!(shows(&out, busy) && !shows(&out, "No recent activity"));
+        let live = &mut app.jobs.get_mut(&0).unwrap().sides[p as usize];
+        let heard = live.heard.as_mut().context("The provider was not heard")?;
+        *heard = heard.checked_sub(Duration::from_secs(120)).unwrap();
+        let out = render(&mut app, &ctx, size, 0.2);
+        assert_eq!(shows(&out, "No recent activity"), stalled, "{busy}");
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "Uses two real Claude turns and a signed-in subscription"]
 fn signed_in_claude_chat() -> Result<()> {
     check(Provider::Claude)
@@ -531,7 +557,8 @@ fn typing_or_escape_dismisses_a_reply_hint() -> Result<()> {
             std::sync::Arc::new(std::sync::OnceLock::from("Suggested reply".to_owned())),
         ));
         assert!(!serde_json::to_string(s)?.contains("Suggested reply"));
-        render(&mut app, &ctx, [900, 680], 0.);
+        let out = render(&mut app, &ctx, [900, 680], 0.);
+        assert!(mentions(&out, "Suggested reply"));
         frame(&mut app, &ctx, [900, 680], 0.1, vec![event]);
         assert!(
             app.desk.session().suggestion.is_none(),
