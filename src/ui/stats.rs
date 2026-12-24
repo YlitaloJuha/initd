@@ -1281,6 +1281,31 @@ fn table_row(ui: &mut Ui, height: f32, sense: Sense) -> (Rect, Response) {
     );
     (rect, resp)
 }
+/// A row with its rank, and its name cut to the room before the figures.
+fn ranked_row(
+    ui: &mut Ui,
+    sense: Sense,
+    rank: usize,
+    name: &str,
+    indent: f32,
+    room: f32,
+) -> (Rect, Response) {
+    let (rect, resp) = table_row(ui, 46., sense);
+    let pen = ui.painter();
+    let y = rect.top() + 19.;
+    pen.text(
+        pos2(rect.left() + 8., y),
+        Align2::LEFT_CENTER,
+        rank.to_string(),
+        font(11.),
+        colors().muted,
+    );
+    let galley = pen.layout_no_wrap(name.to_owned(), font(14.), colors().fg);
+    let at = pos2(rect.left() + indent, y - galley.size().y / 2.);
+    let clip = Rect::from_min_size(pos2(at.x, rect.top()), vec2(room.max(40.), rect.height()));
+    pen.with_clip_rect(clip).galley(at, galley, colors().fg);
+    (rect, resp)
+}
 /// A thin bar under a name, proportional to the largest row.
 fn proportion(pen: &egui::Painter, at: Pos2, room: f32, value: f64, peak: f64, colour: Color32) {
     if value > 0. && peak > 0. {
@@ -1307,33 +1332,16 @@ fn model_table(ui: &mut Ui, r: &Report, metric: Metric) -> Option<(Provider, Str
         } else {
             Sense::hover()
         };
-        let (rect, resp) = table_row(ui, 46., sense);
-        let pen = ui.painter();
-        let y = rect.top() + 19.;
-        pen.text(
-            pos2(rect.left() + 8., y),
-            Align2::LEFT_CENTER,
-            (i + 1).to_string(),
-            font(11.),
-            colors().muted,
-        );
-        let (icon, tint) = Icon::route(Route::Single(*p));
-        icon.draw(pen, pos2(rect.left() + 37., y), 13., tint);
         let name = if model.is_empty() {
             "Unreported"
         } else {
             model.as_str()
         };
-        let galley = pen.layout_no_wrap(name.to_owned(), font(14.), colors().fg);
-        let clipped = pen.with_clip_rect(Rect::from_min_size(
-            pos2(rect.left() + 48., rect.top()),
-            vec2(room.max(40.), rect.height()),
-        ));
-        clipped.galley(
-            pos2(rect.left() + 48., y - galley.size().y / 2.),
-            galley,
-            colors().fg,
-        );
+        let (rect, resp) = ranked_row(ui, sense, i + 1, name, 48., room);
+        let pen = ui.painter();
+        let y = rect.top() + 19.;
+        let (icon, tint) = Icon::route(Route::Single(*p));
+        icon.draw(pen, pos2(rect.left() + 37., y), 13., tint);
         proportion(
             pen,
             pos2(rect.left() + 30., rect.top() + 32.),
@@ -1434,27 +1442,10 @@ fn session_table(ui: &mut Ui, r: &Report, metric: Metric, desk: &Desk) {
         let Some(session) = desk.sessions.get(index) else {
             continue;
         };
-        let (rect, resp) = table_row(ui, 46., Sense::hover());
+        let name = session.name();
+        let (rect, resp) = ranked_row(ui, Sense::hover(), i + 1, name, 30., room);
         let pen = ui.painter();
         let y = rect.top() + 19.;
-        pen.text(
-            pos2(rect.left() + 8., y),
-            Align2::LEFT_CENTER,
-            (i + 1).to_string(),
-            font(11.),
-            colors().muted,
-        );
-        let name = session.name();
-        let galley = pen.layout_no_wrap(name.to_string(), font(14.), colors().fg);
-        pen.with_clip_rect(Rect::from_min_size(
-            pos2(rect.left() + 30., rect.top()),
-            vec2(room.max(40.), rect.height()),
-        ))
-        .galley(
-            pos2(rect.left() + 30., y - galley.size().y / 2.),
-            galley,
-            colors().fg,
-        );
         proportion(
             pen,
             pos2(rect.left() + 30., rect.top() + 32.),
