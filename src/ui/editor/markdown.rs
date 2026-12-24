@@ -615,6 +615,13 @@ mod tests {
                 egui::Pos2::ZERO,
                 vec2(width, 600.),
             )),
+            modifiers: events
+                .iter()
+                .find_map(|e| match e {
+                    egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or_default(),
             events,
             ..Default::default()
         };
@@ -623,23 +630,51 @@ mod tests {
         })
     }
 
+    // Click and return the frame of the release, where text is copied.
+    fn tap(ctx: &Context, app: &mut App, pos: egui::Pos2, width: f32) -> egui::FullOutput {
+        let [press, release] = [true, false].map(|pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        });
+        render(ctx, app, press, width);
+        render(ctx, app, release, width)
+    }
+
     fn click(ctx: &Context, app: &mut App, pos: egui::Pos2) -> egui::FullOutput {
-        for pressed in [true, false] {
-            frame(
-                ctx,
-                app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
-        }
+        tap(ctx, app, pos, 270.);
         frame(ctx, app, vec![])
+    }
+
+    // Controls with this accessible name, from top to bottom and left to right.
+    fn named(out: &egui::FullOutput, name: &str) -> Vec<egui::Pos2> {
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        let mut found = nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(name))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|b| egui::pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5))
+            .collect::<Vec<_>>();
+        found.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+        found
+    }
+
+    // Keep drawing while the background is busy.
+    #[track_caller]
+    fn wait_while(ctx: &Context, app: &mut App, busy: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while busy(app) {
+            assert!(Instant::now() < deadline, "Timed out: {}", app.notice);
+            app.messages(ctx);
+            frame(ctx, app, vec![]);
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -647,15 +682,71 @@ mod tests {
         let (_dir, path, mut app, ctx) = setup("# Intro\n\n**Héllo**")?;
         frame(&ctx, &mut app, vec![]);
         let out = frame(&ctx, &mut app, vec![]);
-        click(&ctx, &mut app, find(&out, "Héllo"));
+        let word = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Héllo" => Some(t),
+            _ => None,
+        });
+        let word = word.context("no word")?;
+        let caret = word.galley.pos_from_cursor(egui::text::CCursor::new(3));
+        click(&ctx, &mut app, word.pos + caret.center().to_vec2());
         assert!(app.explorer[&0].pages[&path].view == View::Write);
         assert!(app.writing_markdown(&ctx));
         frame(&ctx, &mut app, vec![egui::Event::Text("!".into())]);
         let text = app.explorer[&0].docs[0].text();
+        assert_eq!(text, "# Intro\n\n**Hél!lo**");
+        Ok(())
+    }
+
+    #[test]
+    fn preview_links_open_files_beside_the_document_instead_of_editing_it() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("")?;
+        let docs = path.with_file_name("docs");
+        std::fs::create_dir(&docs)?;
+        std::fs::write(path.with_file_name("Next page.md"), "Wrong folder")?;
+        std::fs::write(docs.join("Next page.md"), "")?;
+        let guide = docs.join("Guide.md");
+        std::fs::write(
+            &guide,
+            "[Next](Next%20page.md)\n\n[Mail](mailto:a@example.com)",
+        )?;
+        let roots = app.desk.session().folders.clone();
+        app.explorer.get_mut(&0).unwrap().docs[0] = Document::open(guide.clone(), &roots)?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let out = click(&ctx, &mut app, find(&out, "Mail"));
         assert!(
-            text.starts_with("# Intro\n\n**H") && text.ends_with("o**") && text.contains('!'),
-            "{text}"
+            app.notice.contains("Only workspace files"),
+            "{}",
+            app.notice
         );
+        click(&ctx, &mut app, find(&out, "Next"));
+        assert!(app.explorer[&0].pages[&guide].view == View::Preview);
+        wait_while(&ctx, &mut app, |app| app.explorer[&0].docs.len() < 2);
+        let ex = &app.explorer[&0];
+        assert_eq!(
+            (ex.active, &ex.docs[1].path),
+            (Some(1), &docs.join("Next page.md"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn outline_and_anchor_links_scroll_the_preview_to_their_heading() -> Result<()> {
+        let filler = "Some text.\n\n".repeat(60);
+        let source =
+            format!("# Menu\n\n[Go](#fresh-tea)\n\n{filler}## Fresh tea\n\nGreen\n\n{filler}");
+        for name in ["Fresh tea", "Go"] {
+            let (_dir, path, mut app, ctx) = setup(&source)?;
+            let draw = |app: &mut App| render(&ctx, app, vec![], 1050.);
+            draw(&mut app);
+            let out = draw(&mut app);
+            tap(&ctx, &mut app, find(&out, name), 1050.);
+            for _ in 0..60 {
+                draw(&mut app);
+            }
+            find(&draw(&mut app), "Green");
+            assert!(app.explorer[&0].pages[&path].view == View::Preview);
+        }
         Ok(())
     }
 
@@ -721,20 +812,7 @@ mod tests {
         let draw = |app: &mut App, events| render(&ctx, app, events, 940.);
         draw(&mut app, vec![]);
         let pos = find(&draw(&mut app, vec![]), "Split");
-        for pressed in [true, false] {
-            draw(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
-        }
+        tap(&ctx, &mut app, pos, 940.);
         let out = draw(&mut app, vec![]);
         assert!(app.explorer[&0].pages[&path].view == View::Source);
         assert!(find(&out, "Chapter 0").x > 470.);
@@ -763,7 +841,15 @@ mod tests {
         }
         draw(&mut app, vec![press(Key::A, egui::Modifiers::COMMAND)]);
         draw(&mut app, vec![egui::Event::Paste("# Edited".into())]);
-        let out = draw(&mut app, vec![]);
+        // Releasing V must not look for an image as well.
+        let release = egui::Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let out = draw(&mut app, vec![release]);
         assert_eq!(app.explorer[&0].docs[0].text(), "# Edited");
         assert!(app.explorer[&0].pages[&path].paste.is_none());
         assert!(find(&out, "Edited").x > 470.);
@@ -822,12 +908,9 @@ mod tests {
             &app.desk.session().folders,
             || Ok(image::RgbaImage::new(18, 12)),
         ));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while app.explorer[&0].pages[&path].paste.is_some() {
-            ensure!(Instant::now() < deadline, "Paste stalled");
-            frame(&ctx, &mut app, vec![]);
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_while(&ctx, &mut app, |app| {
+            app.explorer[&0].pages[&path].paste.is_some()
+        });
         let text = app.explorer[&0].docs[0].text();
         let filename = text
             .strip_prefix("✓ ![Image](")
@@ -844,6 +927,109 @@ mod tests {
         );
         assert_eq!(app.explorer[&0].docs[0].text(), original);
         assert!(png.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn saving_waits_for_a_pasted_image_and_typing_wins_over_it() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("")?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Start writing"));
+        frame(&ctx, &mut app, vec![egui::Event::Text("Menu ".into())]);
+        // The image arrives once the test sends for it.
+        let paste = |app: &mut App| {
+            let (send, wait) = mpsc::channel();
+            let ex = app.explorer.get_mut(&0).unwrap();
+            let pages = ex.pages.get_mut(&path).unwrap();
+            pages.paste = Some(Paste::start(
+                &ctx,
+                pages.edit_id(0, &path),
+                ex.docs[0].text(),
+                &path,
+                &app.desk.session().folders,
+                move || Ok(wait.recv()?),
+            ));
+            send
+        };
+        let pasting = |app: &App| app.explorer[&0].pages[&path].paste.is_some();
+        let image = image::RgbaImage::new(2, 2);
+        let send = paste(&mut app);
+        frame(
+            &ctx,
+            &mut app,
+            vec![press(Key::S, egui::Modifiers::COMMAND)],
+        );
+        assert!(app.explorer[&0].saving.is_empty());
+        send.send(image.clone())?;
+        wait_while(&ctx, &mut app, |app| {
+            pasting(app) || !app.explorer[&0].saving.is_empty()
+        });
+        let saved = std::fs::read_to_string(&path)?;
+        assert!(saved.starts_with("Menu ![Image](image-"), "{saved}");
+
+        let send = paste(&mut app);
+        frame(&ctx, &mut app, vec![egui::Event::Text("!".into())]);
+        send.send(image)?;
+        wait_while(&ctx, &mut app, pasting);
+        assert!(app.notice.contains("Document changed"), "{}", app.notice);
+        assert_eq!(app.explorer[&0].docs[0].text(), format!("{saved}!"));
+        Ok(())
+    }
+
+    #[test]
+    fn grid_menus_align_and_remove_only_the_chosen_row_or_column() -> Result<()> {
+        let source = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |";
+        let (_dir, _, mut app, ctx) = setup(source)?;
+        ctx.enable_accesskit();
+        let text = |app: &App| app.explorer[&0].docs[0].text().to_owned();
+        let key = |key| press(key, egui::Modifiers::COMMAND);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let out = click(&ctx, &mut app, find(&out, "Edit table"));
+        let menu = click(&ctx, &mut app, find(&out, "Default"));
+        let out = click(&ctx, &mut app, find(&menu, "Center"));
+        assert_eq!(
+            text(&app),
+            source.replacen("| --- |", "| :---: |", 1),
+            "the first column"
+        );
+        click(&ctx, &mut app, find(&out, "3"));
+        frame(&ctx, &mut app, vec![key(Key::A)]);
+        frame(&ctx, &mut app, vec![egui::Event::Text("Tea".into())]);
+        let out = click(&ctx, &mut app, named(&out, "Remove row")[1]);
+        let rest = "| A | B |\n| :---: | --- |\n| 1 | 2 |\n| 5 | 6 |";
+        assert_eq!(text(&app), rest);
+        // Undo in the row that moved up must not bring back the removed cell.
+        click(&ctx, &mut app, find(&out, "5"));
+        frame(&ctx, &mut app, vec![key(Key::Z)]);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert_eq!(text(&app), rest);
+        click(&ctx, &mut app, named(&out, "Remove column")[0]);
+        assert_eq!(text(&app), "| B |\n| --- |\n| 2 |\n| 6 |");
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_row_or_column_scrolls_into_view_in_a_large_grid() -> Result<()> {
+        let source = format!("| A | B |\n| --- | --- |\n{}", "| 1 | 2 |\n".repeat(40));
+        let (_dir, _, mut app, ctx) = setup(&source)?;
+        ctx.enable_accesskit();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let out = click(&ctx, &mut app, find(&out, "Edit table"));
+        for (button, cell) in [
+            ("+ Row", "Row 42, column 1"),
+            ("+ Column", "Row 42, column 3"),
+        ] {
+            click(&ctx, &mut app, find(&out, button));
+            for _ in 0..60 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let out = frame(&ctx, &mut app, vec![]);
+            let at = named(&out, cell);
+            assert!(at.len() == 1 && at[0].x < 270. && at[0].y < 600., "{at:?}");
+        }
         Ok(())
     }
 
@@ -905,6 +1091,38 @@ mod tests {
         );
         assert_eq!(app.explorer[&0].docs[0].text(), "- parent\n");
         assert_eq!(std::fs::read_to_string(path)?, source);
+        Ok(())
+    }
+
+    #[test]
+    fn list_keys_need_focus_and_keep_their_order_and_undo_steps() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("- Tea")?;
+        let text = |app: &App| app.explorer[&0].docs[0].text().to_owned();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Write"));
+        let id = app.explorer[&0].pages[&path].edit_id(0, &path);
+        // Enter and Tab pressed in the chat belong to the chat.
+        ctx.memory_mut(|m| m.surrender_focus(id));
+        for key in [Key::Enter, Key::Tab] {
+            frame(&ctx, &mut app, vec![press(key, egui::Modifiers::NONE)]);
+        }
+        assert_eq!(text(&app), "- Tea");
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(&ctx, &mut app, vec![]);
+        let enter = press(Key::Enter, egui::Modifiers::NONE);
+        let paste = egui::Event::Paste(" and milk".into());
+        frame(&ctx, &mut app, vec![paste, enter]);
+        assert_eq!(text(&app), "- Tea and milk\n");
+        // Undo takes back the marks but not the words typed just before.
+        frame(&ctx, &mut app, vec![egui::Event::Text("Hot".into())]);
+        for (key, expected) in [
+            (Key::B, "- Tea and milk\nHot**bold**"),
+            (Key::Z, "- Tea and milk\nHot"),
+        ] {
+            frame(&ctx, &mut app, vec![press(key, egui::Modifiers::COMMAND)]);
+            assert_eq!(text(&app), expected);
+        }
         Ok(())
     }
 
@@ -1023,12 +1241,7 @@ mod tests {
         frame(&ctx, &mut app, vec![key(Key::B)]);
         let out = frame(&ctx, &mut app, vec![egui::Event::Text("🌲".into())]);
         click(&ctx, &mut app, find(&out, "Save"));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !app.explorer[&0].saving.is_empty() {
-            assert!(Instant::now() < deadline);
-            app.messages(&ctx);
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_while(&ctx, &mut app, |app| !app.explorer[&0].saving.is_empty());
         assert!(!app.explorer[&0].docs[0].dirty());
         assert_eq!(
             std::fs::read_to_string(&path)?,
