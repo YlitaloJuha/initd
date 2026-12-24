@@ -254,6 +254,28 @@ fn impact_follows_type_uses_and_their_enclosing_callers() -> Result<()> {
 }
 
 #[test]
+fn production_code_that_resembles_tests_stays_in_impact() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = crate::model::normalise(dir.path())?;
+    fs::write(
+        root.join("lib.rs"),
+        "#[cfg(not(test))]\nfn send() { post(); }\n#[cfg_attr(test, inline)]\nfn run() { send(); }",
+    )?;
+    fs::write(
+        root.join("models.py"),
+        "class Testimonial:\n    def publish(self): post()\ndef approve(t): t.publish()\n",
+    )?;
+    let impact = scan(&[root], None).query(Mode::Impact, "post", None, None);
+    assert!(impact.hits.iter().all(|h| !h.test));
+    let indirect = impact.hits.iter().filter(|h| h.indirect);
+    assert_eq!(
+        indirect.map(|h| &*h.location).collect::<Vec<_>>(),
+        ["models.py:3", "lib.rs:4"]
+    );
+    Ok(())
+}
+
+#[test]
 fn explicit_refresh_publishes_changes_and_revokes_on_drop() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = crate::model::normalise(dir.path())?;
