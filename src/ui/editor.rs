@@ -1095,7 +1095,12 @@ impl App {
                             ui.scroll_to_rect(caret, None);
                         }
                     }
-                    let cursor = output.cursor_range.map_or(0, |r| r.primary.index);
+                    // Clicking a control outside the text drops the live range.
+                    let cursor = output
+                        .state
+                        .cursor
+                        .range(&output.galley)
+                        .map_or(0, |r| r.primary.index);
                     if crate::intelligence::supported(&doc.path) {
                         if explore {
                             lookup = Some((
