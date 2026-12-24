@@ -32,6 +32,12 @@ pub(crate) struct Order {
 pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>> {
     let root = &order.root;
     ensure!(root.is_dir(), "This folder is no longer there.");
+    // In a terminal the PATH is the person's own already. The shell can take seconds to
+    // start, so what the person has seen is compared with the disk only after it.
+    #[cfg(unix)]
+    let path = std::env::var_os("SHELL")
+        .filter(|_| std::env::var_os("TERM").is_none())
+        .and_then(|shell| process::shell_path(Path::new(&shell)));
     trees::root(root)
         .ok()
         .context("This folder is no longer a Git repository.")?;
@@ -59,11 +65,6 @@ pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>>
     }
 
     let exe = process::locate("git").context("Git is missing")?;
-    // In a terminal the PATH is the person's own already.
-    #[cfg(unix)]
-    let path = std::env::var_os("SHELL")
-        .filter(|_| std::env::var_os("TERM").is_none())
-        .and_then(|shell| process::shell_path(Path::new(&shell)));
     let run = |args: &[&str]| -> Result<String> {
         let mut cmd = process::detached(&exe);
         cmd.current_dir(root).args(args);
