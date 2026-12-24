@@ -12,6 +12,7 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 base64 = "0.22"
 jiff = "1"
 directories = "6"
+epaint_default_fonts = "0.33"
 fs2 = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ignore = "0.4"
@@ -35,7 +36,7 @@ tree-sitter-python = "0.25"
 tree-sitter-go = "0.25"
 
 [target.'cfg(not(windows))'.dependencies]
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+eframe = { version = "0.33", default-features = false, features = ["glow", "x11", "wayland", "accesskit"] }
 libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
@@ -53,7 +54,7 @@ block2 = "0.6.2"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "glow", "accesskit"] }
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "glow", "accesskit"] }
 wgpu = { version = "27", default-features = false, features = ["dx12"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Power"] }
 

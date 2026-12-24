@@ -22,6 +22,8 @@ the Chromium Authors (2018, 2021) and the kurbo Authors (2018).
 Noto Emoji Copyright 2013 Google Inc. All Rights Reserved. (OFL)
 Ubuntu Light Copyright 2011 Canonical Ltd. (Ubuntu Font Licence)
 Hack and the emoji icon font credits accompany epaint_default_fonts.
+initd carries reduced copies of these fonts, JetBrains Mono, Inter and Lucide.
+Noto Emoji is unchanged. Ubuntu Light is named Ubuntu Light derivative initd.
 
 Rust packages | version | declared terms | notice numbers
 Obtain the corresponding unmodified source from https://crates.io/crates/NAME/VERSION

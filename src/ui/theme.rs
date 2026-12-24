@@ -162,8 +162,48 @@ fn fonts(ctx: &Context) {
     use egui::{
         FontData, FontDefinitions,
         FontFamily::{Monospace, Proportional},
+        FontTweak,
     };
     let mut defs = FontDefinitions::default();
+    // egui's fallbacks, less the characters that a font before them always has.
+    let both = [Monospace, Proportional];
+    for (name, data, scale, families) in [
+        (
+            "Hack",
+            include_bytes!("../../assets/fonts/Hack-Regular.ttf").as_slice(),
+            1.,
+            &both[..1],
+        ),
+        (
+            "Ubuntu-Light",
+            include_bytes!("../../assets/fonts/Ubuntu-Light.ttf").as_slice(),
+            1.,
+            &both,
+        ),
+        (
+            "NotoEmoji-Regular",
+            epaint_default_fonts::NOTO_EMOJI_REGULAR,
+            0.81,
+            &both,
+        ),
+        (
+            "emoji-icon-font",
+            include_bytes!("../../assets/fonts/emoji-icon-font.ttf").as_slice(),
+            0.9,
+            &both,
+        ),
+    ] {
+        let tweak = FontTweak {
+            scale,
+            ..Default::default()
+        };
+        let font = FontData::from_static(data).tweak(tweak);
+        defs.font_data.insert(name.into(), font.into());
+        for family in families {
+            let names = defs.families.entry(family.clone()).or_default();
+            names.push(name.into());
+        }
+    }
     defs.families
         .insert(bold(), defs.families[&Proportional].clone());
     let path = if cfg!(windows) {
