@@ -574,6 +574,12 @@ fn flick_greets_once_then_idles_and_respects_reduce_motion() -> Result<()> {
     let next = render(&mut app, &ctx, size, 0.41);
     assert_eq!(sheet(&next), None, "reuse the uploaded sheet");
     assert_eq!(origin(&next, wave), egui::pos2(0.5, 0.));
+    // The window sleeps until the next pose is due.
+    render(&mut app, &ctx, size, 0.42);
+    let still = render(&mut app, &ctx, size, 0.43);
+    let wait = still.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let woken = render(&mut app, &ctx, size, 0.431 + wait.as_secs_f64());
+    assert_eq!(origin(&woken, wave), egui::pos2(0.6, 0.));
     let idle = render(&mut app, &ctx, size, 4.1);
     let resting = sheet(&idle).expect("idle sheet");
     assert_ne!(wave, resting);

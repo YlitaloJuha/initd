@@ -56,8 +56,11 @@ impl Pose {
         }
         let frame = if ui.style().animation_time > 0. && ui.input(|i| i.focused) {
             let ticks = seconds / 0.08;
+            // egui wakes one frame early, which would draw the old pose again.
+            let early = ui.input(|i| i.predicted_dt) as f64;
+            let wait = (1. - ticks.fract()) * 0.08 + early;
             ui.ctx()
-                .request_repaint_after(Duration::from_secs_f64((1. - ticks.fract()) * 0.08));
+                .request_repaint_after(Duration::from_secs_f64(wait));
             ticks as usize % 50
         } else {
             0
