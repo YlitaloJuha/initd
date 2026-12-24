@@ -219,6 +219,16 @@ fn alerts_stay_out_of_the_way() -> Result<()> {
         assert_eq!(alerts(&render(&mut app, &ctx, SIZE, 0.)), 0);
     }
     assert_eq!(tab(&mut app, &ctx), "");
+    // Nor does someone who read an agent's report just before leaving.
+    send(&mut app, &ctx, p, "bg-standby")?;
+    while app.desk.sessions[0].history.last().unwrap().body != "Review complete." {
+        assert_eq!(alerts(&render(&mut app, &ctx, SIZE, 0.)), 0);
+    }
+    assert_eq!(app.background_jobs.len(), 1);
+    assert_eq!(away(&mut app, &ctx, idle), 0);
+    // Missing the same report is worth one, although its chat is in front.
+    send(&mut app, &ctx, p, "bg-standby")?;
+    assert_eq!(away(&mut app, &ctx, idle), 2);
     // The switch only quiets the Dock or taskbar.
     app.desk.appearance.alerts = false;
     send(&mut app, &ctx, p, "Unseen")?;
