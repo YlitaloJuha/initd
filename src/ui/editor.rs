@@ -1316,6 +1316,28 @@ mod tests {
     }
 
     #[test]
+    fn globs_urls_and_floor_division_are_not_comments() {
+        let comments = |text: &str, lang| {
+            let job = Syntax.compute((text, lang, 13, false));
+            job.sections
+                .iter()
+                .filter(|s| s.format.color == COMMENT)
+                .map(|s| text[s.byte_range.clone()].to_owned())
+                .collect::<String>()
+        };
+        for (lang, text) in [
+            ("YAML", "paths:\n  - src/**\nbranches: [main]"),
+            ("YAML", "url: https://example.com\nname: site"),
+            ("Shell", "rm -rf build/*\necho done"),
+            ("Python", "half = size // 2\nprint(half)"),
+        ] {
+            assert_eq!(comments(text, lang), "", "{lang}");
+        }
+        assert_eq!(comments("a # b\nc", "YAML"), "# b");
+        assert_eq!(comments("a /* b\n*/ c // d", "Go"), "/* b\n*/// d");
+    }
+
+    #[test]
     fn lexical_colours_preserve_all_offsets() {
         for text in [
             "",
