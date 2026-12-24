@@ -325,27 +325,43 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn unavailable_confirmation_interfaces_do_not_become_generic_approvals() -> Result<()> {
-        let task = crate::provider::tests::sample_turn(Provider::Codex);
-        let stream = Stream {
+    fn running() -> Stream {
+        Stream {
             root: "a".into(),
             turn: Some("t".into()),
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn unavailable_confirmation_interfaces_do_not_become_generic_approvals() -> Result<()> {
+        let mut task = crate::provider::tests::sample_turn(Provider::Codex);
+        let stream = running();
         let cancel = AtomicBool::new(false);
         let events = Events::new(&|_| panic!("Unexpected approval"), &cancel);
         let mut queue = Requests::default();
+        let confirm = |field: &str, value: Value| {
+            let mut params = json!({"mode":"form","message":"Go on?",
+                "requestedSchema":{"type":"object","properties":{}}});
+            *params.pointer_mut(field).unwrap() = value;
+            (
+                "mcpServer/elicitation/request",
+                params,
+                json!({"action":"cancel","content":null}),
+            )
+        };
         for (method, mut params, expected) in [
-            (
-                "mcpServer/elicitation/request",
-                json!({"mode":"url","message":"Sign in"}),
-                json!({"action":"cancel","content":null}),
+            confirm("/mode", json!("url")),
+            confirm("/message", json!(" ")),
+            confirm("/message", Value::Null),
+            confirm("/requestedSchema", json!({"type":"object"})),
+            confirm(
+                "/requestedSchema",
+                json!({"type":"object","properties":{},"required":["port"]}),
             ),
-            (
-                "mcpServer/elicitation/request",
-                json!({"mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"port":{"type":"string"}}}}),
-                json!({"action":"cancel","content":null}),
+            confirm(
+                "/requestedSchema/properties",
+                json!({"port":{"type":"string"}}),
             ),
             (
                 "item/tool/requestUserInput",
@@ -370,9 +386,143 @@ mod tests {
             assert_eq!(
                 reply,
                 Some(json!({"id":"callback","result":expected})),
-                "{method}"
+                "{params}"
             );
         }
+        // These modes promise that nothing is asked.
+        for mode in ["never", "read-only", "danger-full-access"] {
+            task.profile.mode = mode.into();
+            let v = json!({"id":1,"method":"item/commandExecution/requestApproval",
+                "params":{"threadId":"a","turnId":"t","command":"make"}});
+            let reply = stream.respond(&task, &v, &events, &mut queue)?;
+            assert_eq!(reply.unwrap()["result"]["decision"], "decline", "{mode}");
+        }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn approvals_name_everything_they_allow_and_return_the_choice() -> Result<()> {
+        let task = crate::provider::tests::sample_turn(Provider::Codex);
+        let shown = std::cell::RefCell::new(None);
+        let show = |signal| {
+            if let Signal::Ask(request) = signal {
+                shown.replace(Some(request));
+            }
+        };
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&show, &cancel);
+        let mut queue = Requests::default();
+        let mut stream = running();
+        stream.receive(
+            "item/started",
+            &json!({"threadId":"a","turnId":"t","item":{"id":"edit","type":"fileChange",
+                "changes":[{"path":"a.txt","kind":{"type":"update"}}]}}),
+            &events,
+            &mut queue,
+        )?;
+        // Echoes what Codex would read.
+        let mut pipe = Pipe::spawn(&mut process::command(Path::new("/bin/cat")))?;
+        let decisions = |yes: &str, no: &str| (json!({"decision":yes}), json!({"decision":no}));
+        for (method, params, action, detail, (yes, no)) in [
+            (
+                "item/commandExecution/requestApproval",
+                json!({"command":"make","cwd":"/w","additionalPermissions":{"network":true},
+                    "networkApprovalContext":{"host":"example.com"},"reason":"Build"}),
+                "Allow once",
+                "Command\nmake\n\nFolder\n/w\n\nNetwork access\n{\n  \"host\": \"example.com\"\n}\n\n\
+                Additional permissions\n{\n  \"network\": true\n}\n\nReason\nBuild",
+                decisions("accept", "decline"),
+            ),
+            (
+                "item/commandExecution/requestApproval",
+                json!({"networkApprovalContext":{"host":"example.com"}}),
+                "Allow once",
+                "Network access\n{\n  \"host\": \"example.com\"\n}",
+                decisions("accept", "decline"),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                json!({"itemId":"edit","grantRoot":"/w"}),
+                "Allow folder access",
+                "File changes\nupdate a.txt\n\nRequested access for the session\n/w",
+                decisions("accept", "decline"),
+            ),
+            (
+                "applyPatchApproval",
+                json!({"conversationId":"a","turnId":null,"fileChanges":"a.txt","grantRoot":"/w"}),
+                "Allow folder access",
+                "File changes\na.txt\n\nRequested access for the session\n/w",
+                decisions("approved", "abort"),
+            ),
+            (
+                "item/permissions/requestApproval",
+                json!({"permissions":{"network":true}}),
+                "Allow for this turn",
+                "Extra permissions for this turn\n{\n  \"network\": true\n}",
+                (
+                    json!({"permissions":{"network":true},"scope":"turn"}),
+                    json!({"permissions":{},"scope":"turn"}),
+                ),
+            ),
+            (
+                "mcpServer/elicitation/request",
+                json!({"mode":"form","serverName":"shop","message":"Go on?",
+                    "requestedSchema":{"type":"object","properties":{},"required":[]}}),
+                "Allow once",
+                "MCP server\nshop\n\nRequest\nGo on?",
+                (
+                    json!({"action":"accept","content":{}}),
+                    json!({"action":"cancel","content":null}),
+                ),
+            ),
+        ] {
+            let mut v = json!({"id":"callback","method":method,"params":params});
+            if params.get("turnId").is_none() {
+                v["params"]["threadId"] = json!("a");
+                v["params"]["turnId"] = json!("t");
+            }
+            // A request that goes away unanswered is not an approval.
+            for (reply, expected) in [
+                (Some(Reply::Approve), &yes),
+                (Some(Reply::Decline), &no),
+                (None, &no),
+            ] {
+                assert!(stream.respond(&task, &v, &events, &mut queue)?.is_none());
+                let request = shown.take().unwrap();
+                assert_eq!((request.action, request.detail.as_str()), (action, detail));
+                match reply {
+                    Some(reply) => request.respond(reply),
+                    None => drop(request),
+                }
+                let sent = loop {
+                    if let Some(v) = queue.poll(&mut pipe, &events)? {
+                        break v;
+                    }
+                };
+                assert_eq!(sent, json!({"id":"callback","result":expected}), "{method}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_shown_ends_the_turn_instead_of_hanging_it() {
+        let task = crate::provider::tests::sample_turn(Provider::Codex);
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut queue = Requests::default();
+        let mut ask = |id: Value| {
+            let v = json!({"id":id,"method":"item/commandExecution/requestApproval",
+                "params":{"threadId":"a","turnId":"t","command":"make"}});
+            running().respond(&task, &v, &events, &mut queue)
+        };
+        for id in [json!(" "), json!({}), json!(1.5)] {
+            assert!(ask(id).is_err());
+        }
+        for id in -16..16 {
+            assert!(ask(json!(id)).unwrap().is_none(), "{id}");
+        }
+        assert!(ask(json!(16)).is_err());
     }
 }
