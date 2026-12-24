@@ -533,9 +533,6 @@ impl Pipe {
             errors,
         })
     }
-    pub fn send(&mut self, value: &Value) -> Result<()> {
-        self.send_owned(value.clone())
-    }
     pub fn send_owned(&mut self, value: Value) -> Result<()> {
         let input = self.input.as_ref().context("Closed provider")?;
         match input.try_send(value) {

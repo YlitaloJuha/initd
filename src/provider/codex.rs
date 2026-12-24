@@ -85,7 +85,7 @@ fn query(exe: &Path, seconds: u64, method: &str, params: Value) -> Result<Value>
     let dir = tempfile::tempdir()?;
     let mut pipe = Pipe::spawn(cli(exe).current_dir(dir.path()).args(SERVER))?;
     let deadline = Some(Instant::now() + Duration::from_secs(seconds));
-    pipe.send(&init())?;
+    pipe.send_owned(init())?;
     loop {
         let mut v = pipe.next(deadline, || false)?;
         if let Some(msg) = v["error"]["message"].as_str() {
@@ -93,8 +93,8 @@ fn query(exe: &Path, seconds: u64, method: &str, params: Value) -> Result<Value>
         }
         match v["id"].as_u64() {
             Some(1) => {
-                pipe.send(&json!({"method":"initialized"}))?;
-                pipe.send(&request(2, method, params.clone()))?;
+                pipe.send_owned(json!({"method":"initialized"}))?;
+                pipe.send_owned(request(2, method, params.clone()))?;
             }
             Some(2) => return Ok(v["result"].take()),
             _ => {}
@@ -1083,7 +1083,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     let mut interrupts = HashMap::new();
     let mut steers = HashMap::new();
     let mut early_completion = None;
-    pipe.send(&init())?;
+    pipe.send_owned(init())?;
     loop {
         if !events.stopped() {
             stream.terminals.tick(&mut pipe, &mut sequence, events)?;
@@ -1283,7 +1283,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         let r = &v["result"];
         match v["id"].as_u64() {
             Some(1) => {
-                pipe.send(&json!({"method":"initialized"}))?;
+                pipe.send_owned(json!({"method":"initialized"}))?;
                 pipe.send_owned(load(None))?;
             }
             Some(2) => {

@@ -106,7 +106,7 @@ fn discover(
                 "--setting-sources",
                 "user",
             ]))?;
-            pipe.send(&json!({"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}))?;
+            pipe.send_owned(json!({"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}))?;
             loop {
                 let v = pipe.next(deadline, &cancelled)?;
                 if v["response"]["request_id"] == "catalog" {
@@ -131,15 +131,15 @@ fn discover(
         Provider::Codex => {
             let mut pipe = Pipe::spawn(cmd.args(codex::SERVER))?;
             let mut cursors = std::collections::HashSet::new();
-            pipe.send(&codex::init())?;
+            pipe.send_owned(codex::init())?;
             loop {
                 let v = pipe.next(deadline, &cancelled)?;
                 if let Some(msg) = v["error"]["message"].as_str() {
                     bail!("{msg}")
                 }
                 if v["id"] == 1 {
-                    pipe.send(&json!({"method":"initialized"}))?;
-                    pipe.send(&codex::request(2, "model/list", json!({"limit":100})))?;
+                    pipe.send_owned(json!({"method":"initialized"}))?;
+                    pipe.send_owned(codex::request(2, "model/list", json!({"limit":100})))?;
                 }
                 if v["id"] == 2 {
                     let result = &v["result"];
@@ -149,7 +149,7 @@ fn discover(
                             cursors.len() < 100 && cursors.insert(cursor.to_owned()),
                             "Invalid model list pagination"
                         );
-                        pipe.send(&codex::request(
+                        pipe.send_owned(codex::request(
                             2,
                             "model/list",
                             json!({"limit":100,"cursor":cursor}),

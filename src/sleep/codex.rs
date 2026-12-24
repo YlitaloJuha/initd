@@ -96,7 +96,7 @@ pub(super) fn call(
     {
         ensure!((version.major, version.minor) >= (0, 179), ISOLATION);
     }
-    pipe.send(&json!({"method":"initialized"}))?;
+    pipe.send_owned(json!({"method":"initialized"}))?;
     let result = rpc(
         &mut pipe,
         2,
