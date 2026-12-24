@@ -495,7 +495,9 @@ impl Document {
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
         // egui inserts LF on Enter. Convert only uniform Windows files, so
         // opening a mixed file never silently normalises the whole document.
+        // CR CR LF would lose a CR on the way back.
         let crlf = body.contains("\r\n")
+            && !body.contains("\r\r\n")
             && body
                 .split_inclusive('\n')
                 .all(|line| !line.ends_with('\n') || line.ends_with("\r\n"));
