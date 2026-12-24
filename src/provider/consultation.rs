@@ -18,6 +18,7 @@ fn parse(target: Provider, command: &str, depth: u8) -> Option<String> {
     // Quoted examples and prompt contents must remain one argument.
     let mut normalized = String::new();
     let mut quote = None;
+    let mut heredoc = None;
     let mut chars = command.chars();
     while let Some(c) = chars.next() {
         if c == '\\' && quote != Some('\'') {
@@ -37,8 +38,34 @@ fn parse(target: Provider, command: &str, depth: u8) -> Option<String> {
             match c {
                 '\'' | '"' => quote = Some(c),
                 ';' | '\n' | '|' | '&' => {
+                    if c == '\n'
+                        && let Some(end) = heredoc.take()
+                    {
+                        // The body is input. Its lines are not commands or quotes.
+                        let body = chars.as_str();
+                        let mut at = 0;
+                        for line in body.split_inclusive('\n') {
+                            at += line.len();
+                            if line.trim_start_matches('\t').trim_end() == end {
+                                chars = body[at..].chars();
+                                break;
+                            }
+                        }
+                    }
                     normalized.push_str(" ; ");
                     continue;
+                }
+                '<' if !normalized.ends_with('<') => {
+                    heredoc = chars
+                        .as_str()
+                        .strip_prefix('<')
+                        .and_then(|s| {
+                            s.trim_start_matches(['-', ' ', '\'', '"', '\\'])
+                                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                                .next()
+                        })
+                        .filter(|word| !word.is_empty())
+                        .or(heredoc);
                 }
                 _ => {}
             }
