@@ -322,6 +322,38 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
 }
 
 #[test]
+fn a_new_image_is_offered_while_an_attachment_waits_in_the_draft() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    many_files(&mut app, dir.path());
+    let size = [1440, 900];
+    let sketch = dir.path().join("sketch.png");
+    app.desk.session_mut().draft.images.push(sketch.clone());
+    render(&mut app, &ctx, size, 0.);
+    app.stacks.jump = Some(2);
+    for i in 1..5 {
+        render(&mut app, &ctx, size, i as f64 * 0.3);
+    }
+    assert!(!app.stacks.at_bottom);
+    // Sending the attachment does not announce the user's own picture.
+    let s = app.desk.session_mut();
+    let mut sent = Entry::output("You", "Match this sketch");
+    sent.input = true;
+    sent.files = std::mem::take(&mut s.draft.images);
+    s.history.push(sent);
+    render(&mut app, &ctx, size, 1.8);
+    assert!(!app.stacks.at_bottom && !app.stacks.new_file);
+    app.desk.session_mut().draft.images.push(sketch);
+    render(&mut app, &ctx, size, 2.1);
+    let mut reply = Entry::output("Claude", "Here is the chart.");
+    reply.files.push(dir.path().join("chart.png"));
+    app.desk.session_mut().history.push(reply);
+    let out = render(&mut app, &ctx, size, 2.4);
+    assert!(!app.stacks.at_bottom);
+    label_pos(&out, "New image");
+    Ok(())
+}
+
+#[test]
 fn the_wheel_scrolls_the_chat_over_its_left_margin_and_the_messages_stay_put() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     many_files(&mut app, dir.path());
