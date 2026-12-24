@@ -8,7 +8,7 @@
 
 The paperclip lets you reference files or folders in the project, attach documents, or add an image from disk or the clipboard. Open the model menu to switch providers or toggle FreeHand for the selected model. Search by model name or ID, star favorites, and choose a reasoning level. Use the permission button next to the model to review each mode. The most permissive modes require confirmation.
 
-You can also drop files, folders and screenshots anywhere on the window. They go to the chat in front, as if you had picked them from the paperclip menu. Images and documents can come from anywhere. Other files and folders have to be inside the project. Nothing is added while a dialog or an image is open, or while you type in a waiting prompt.
+You can also drop files, folders and screenshots anywhere on the window, except on a web page in the side panel. They go to the chat in front, as if you had picked them from the paperclip menu. Images and documents can come from anywhere. Other files and folders have to be inside the project. Nothing is added while a dialog or an image is open, or while you type in a waiting prompt.
 
 Choose **Attach documents…** or insert a file reference. **MarkItDown** appears beside **Preview prompt** for PDF, DOCX, PPTX, XLS, XLSX, CSV and HTML files. It starts off for each draft. Turn it on to extract Markdown locally with [Microsoft MarkItDown](https://github.com/microsoft/markitdown). If needed, **Install MarkItDown** creates a private environment using uv (selects Python 3.13) or Python 3.11–3.14. Only the install action downloads the readers.
 
@@ -16,7 +16,7 @@ Use **Preview prompt** to check the extracted text. Turning the button off leave
 
 Type `@` to find a workspace file or a provider. Start with `@Claude` or `@Codex` to address one provider directly. Mention the other inside the question to [invite both](workflows.md#group-chat). Look for **Shares chat text** above the draft when both will receive the request.
 
-Select lines in an open file and choose **Ask in Chat**, or right-click them and choose **Add to chat**. The draft gets a link to those lines and their text, ready for your remark. You can collect lines from several files before you send. Without a selection, **Ask in Chat** inserts only the file name. Agents read the saved file, so the draft says when yours has unsaved edits. For selections over 16 KiB only the link is added.
+Select lines in an open file and choose **Ask in Chat**, or right-click them and choose **Add to chat**. The draft gets a link to those lines and their text, ready for your remark. In Markdown files, select them in **Write** or **Source**. You can collect lines from several files before you send. Without a selection, **Ask in Chat** inserts only the file name. Agents read the saved file, so the draft says when yours has unsaved edits. For selections over 16 KiB only the link is added.
 
 Start a prompt with `/` for commands. With Codex, type `$` to look up [enabled skills](https://developers.openai.com/codex/app-server/) for the working directory. With Claude, use [slash skills](https://code.claude.com/docs/en/skills) such as `/review`. The app sends the visible skill name and arguments.
 
