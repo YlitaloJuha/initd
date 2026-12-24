@@ -23,6 +23,16 @@ def check_code_servers(servers):
     assert "INITD_CODE_CONNECTION" not in servers["initd_browser"]["env"]
 
 
+def hold():
+    """The user acts again now. The provider must not hear of it before it is done here."""
+    Path("held").touch()
+    deadline = time.monotonic() + 6
+    while not Path("acted").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert not select.select([sys.stdin], [], [], 0.1)[0]
+
+
 # Reading the chat needs no approval. Nothing else may be added to the list.
 CHAT_TOOLS = ["chat_history", "chat_search", "chat_wait"]
 
@@ -90,8 +100,14 @@ def claude_background(content, req, thread_id):
         send(type="system", subtype="background_tasks_changed",
              tasks=[dict(task_id="worker", description="Check the cart totals"),
                     dict(task_id="internal", description="Internal watcher", ambient=True)])
+    elif content == "bg-early-list":
+        for tasks in [[dict(task_id="worker")], []]:
+            send(type="system", subtype="background_tasks_changed", tasks=tasks)
     else:
         start("worker", "Check the cart totals")
+    if content == "bg-early":
+        send(type="system", subtype="task_notification", task_id="worker", run_id="run-worker",
+             status="completed", summary="Totals verified.")
     if content in ("bg-siblings", "bg-task-cancel"):
         start("sibling", "Review the discount rules")
     if content == "bg-parent-failed":
@@ -115,11 +131,20 @@ def claude_background(content, req, thread_id):
         send(type="control_request", request_id="other", parent_tool_use_id="tool-worker",
              request=dict(subtype="can_use_tool", tool_name="Read", input=dict(file_path="other")))
         send(type="control_cancel_request", request_id="other")
+        # A peer's turn can end with its own request still open.
+        send(type="control_request", request_id="peer", request=dict(
+            subtype="can_use_tool", tool_name="Edit", input=dict(file_path="peer")))
+        send(type="result", subtype="success", origin=dict(kind="peer"), result="peer")
         send(type="system", subtype="task_notification", task_id="sibling",
              run_id="run-sibling", status="stopped")
         response = read()["response"]
         assert response["request_id"] == "worker"
         assert response["response"]["behavior"] == "deny"
+    if content == "bg-refused":
+        stop = read()
+        assert stop["request"] == dict(subtype="stop_task", task_id="worker")
+        hold()
+        send(type="control_response", response=dict(request_id=stop["request_id"], subtype="error"))
     if content == "bg-siblings":
         stop = read()
         assert stop["request"] == dict(subtype="stop_task",task_id="sibling")
@@ -137,6 +162,7 @@ def claude_background(content, req, thread_id):
         send(type="assistant", message=dict(content=[dict(type="text",text="Provisional.")]))
         finish("Review complete.", 2, origin=dict(kind="task-notification"))
         send(type="command_lifecycle", command_uuid=follow["uuid"], state="started")
+        finish("Discounts checked.", 2, origin=dict(kind="task-notification"))
         finish("Same conversation.", 3, user_message_uuid=follow["uuid"])
         return
     if content in ("bg-reuse", "bg-batch"):
@@ -154,7 +180,7 @@ def claude_background(content, req, thread_id):
             finish("Another turn.", 3, user_message_uuid=third["uuid"])
     if content == "bg-snapshot":
         send(type="system", subtype="background_tasks_changed", tasks=[])
-    else:
+    elif not content.startswith("bg-early"):
         send(type="assistant", parent_tool_use_id="tool-worker", message=dict(content=[
             dict(type="tool_use", id="edit",name="Write",input=dict(file_path="review.txt"))]))
         send(type="user", parent_tool_use_id="tool-worker",message=dict(content=[
@@ -169,7 +195,13 @@ def claude_background(content, req, thread_id):
     send(type="system",subtype="init",session_id=thread_id,claude_code_version="2.1.332")
     send(type="assistant",message=dict(id="late",content=[dict(type="text",text="Review complete.")]))
     finish("Review complete.", {"bg-reuse": 3, "bg-batch": 4}.get(content, 2), origin=dict(kind="task-notification"))
+    if content == "bg-busy":
+        send(type="assistant",message=dict(id="more",content=[dict(type="text",text="Nothing to add.")]))
+        hold()
+        finish("Nothing to add.", 3, origin=dict(kind="task-notification"))
+        finish("Same conversation.", 4, user_message_uuid=read()["uuid"])
     if content == "bg-standby":
+        finish("Nothing to add.", 3, origin=dict(kind="task-notification"))
         assert not sys.stdin.readline()
         Path("released").write_text("Claude")
 
@@ -252,6 +284,9 @@ def claude():
     if content == "never-started":
         send(type="command_lifecycle", command_uuid=req["uuid"], state="completed")
         return
+    if content == "dropped":
+        send(type="command_lifecycle", command_uuid=req["uuid"], state="dropped")
+        return
     if content == "peer-only":
         send(type="assistant", message=dict(content=[dict(type="text", text="unrelated response")]))
         send(type="result", subtype="success", origin={"kind": "peer"}, result="unrelated response")
@@ -288,6 +323,11 @@ def claude():
             assert read()["request"]["subtype"] == "interrupt"
             send(type="control_response",response=dict(request_id="stop",subtype="success"))
             return
+        if content in ("steer-late", "steer-exit"):
+            # The turn was already over. Claude never starts the correction.
+            send(type="result",subtype="success",user_message_uuid=req["uuid"],result="Done")
+            assert content == "steer-exit" or not sys.stdin.readline()
+            return
         if content == "steer-reject":
             send(type="command_lifecycle",command_uuid=uid,state="refused")
             uid = req["uuid"]
@@ -299,6 +339,9 @@ def claude():
     if content == "native-stop":
         stop = read()
         assert stop["request"]["subtype"] == "interrupt"
+        # Output already on its way doesn't mean the CLI recorded the stop.
+        send(type="assistant", message=dict(content=[]))
+        assert not select.select([sys.stdin], [], [], 0.1)[0]
         Path("stopped").write_text("Claude")
         send(type="control_response", response=dict(request_id=stop["request_id"], subtype="success"))
         return
@@ -437,6 +480,7 @@ def codex_interrupted_shell(content):
 
     commands = dict(terminate() for _ in entries[1:])
     assert set(commands) == {entry["processId"] for entry in entries[1:]}
+    assert len(set(commands.values())) == len(commands)
     if "also-ours" in commands:
         send(id=commands["also-ours"], result={})
     command = commands["ours"]
@@ -512,7 +556,12 @@ def codex_background(content, info):
         stop = read()
         assert stop["method"] == "thread/backgroundTerminals/terminate"
         assert stop["params"] == {"threadId": thread, "processId": "shell"}
+        if content == "bg-terminal-killed":
+            send(method="item/completed", params=dict(**info, item=dict(
+                id="run", type="commandExecution", status="failed", exitCode=-1)))
         send(id=stop["id"], result={})
+        if content == "bg-terminal-killed":
+            return
         check = read()
         assert check["method"] == "thread/backgroundTerminals/list"
         assert "cursor" not in check["params"]
@@ -521,6 +570,8 @@ def codex_background(content, info):
     start("worker", "Check the cart totals")
     if content == "bg-siblings" or content.startswith("bg-shell-"):
         start("sibling", "Review the discount rules")
+    if content == "bg-reuse":
+        start("helper", "Look up the prices")
     if content.startswith("bg-shell-"):
         send(method="item/started", params=dict(threadId="sibling", turnId="turn-sibling",
              item=dict(type="commandExecution", id="command", status="inProgress")))
@@ -544,6 +595,11 @@ def codex_background(content, info):
         codex_interaction("question",dict(threadId="worker",turnId="turn-worker"))
     if content.startswith("bg-shell-"):
         codex_interrupted_shell(content)
+    if content == "bg-refused":
+        stop = read()
+        assert stop["params"] == dict(threadId="worker", turnId="turn-worker")
+        hold()
+        send(id=stop["id"], error=dict(code=-1, message="busy"))
     if content == "bg-siblings":
         stop = read()
         assert stop["method"] == "turn/interrupt"
@@ -559,6 +615,8 @@ def codex_background(content, info):
         expected = "Stay brief.\n\nFirst." if content == "bg-batch" else "Follow up now."
         assert follow["params"]["input"] == [dict(type="text",text=expected)]
         assert follow["id"] != 4
+        # A reply initd has stopped waiting for says nothing about this turn.
+        send(id=999, result={})
         send(id=follow["id"], result=dict(turn=dict(id="second")))
         send(method="turn/started", params=dict(threadId=thread,turn=dict(id="second")))
         # A previous root turn must not settle or leak into this one.
@@ -569,6 +627,11 @@ def codex_background(content, info):
         send(method="item/completed",params=dict(**info,item=dict(type="subAgentActivity",
              kind="completed",id="stale",agentThreadId="worker")))
         send(method="turn/started", params=dict(threadId="worker",turn=dict(id="turn-worker")))
+        if content == "bg-reuse":
+            # Work the parent waited for belongs to its own answer.
+            helper = dict(threadId="helper", turn=dict(id="turn-helper-2", status="completed"))
+            send(method="turn/started", params=helper)
+            send(method="turn/completed", params=helper)
         finish("second", "Same conversation.", 2)
         if content == "bg-batch":
             third = read()
@@ -591,7 +654,18 @@ def codex_background(content, info):
     send(method="thread/closed", params=dict(threadId="worker"))
     send(method="turn/started",params=dict(threadId=thread,turn=dict(id="wake")))
     finish("wake", "Review complete.", {"bg-reuse": 3, "bg-batch": 4}.get(content, 2))
+    if content == "bg-busy":
+        send(method="turn/started", params=dict(threadId=thread, turn=dict(id="more")))
+        send(method="item/completed", params=dict(threadId=thread, turnId="more",
+             item=dict(id="reply", type="agentMessage", text="Nothing to add.")))
+        hold()
+        finish("more", "Nothing to add.", 3)
+        send(id=read()["id"], result=dict(turn=dict(id="next")))
+        send(method="turn/started", params=dict(threadId=thread, turn=dict(id="next")))
+        finish("next", "Same conversation.", 4)
     if content == "bg-standby":
+        send(method="turn/started",params=dict(threadId=thread,turn=dict(id="again")))
+        finish("again", "Nothing to add.", 3)
         assert not sys.stdin.readline()
         Path("released").write_text("Codex")
 
@@ -724,7 +798,7 @@ def codex():
             if content == "steer-stop":
                 Path("ack").touch()
                 assert read()["method"] == "turn/interrupt"
-            else:
+            elif content == "steer-read":
                 send(method="item/started",params=dict(**info,item=dict(type="userMessage",
                      id="steer",clientId=params["clientUserMessageId"])))
         send(method="turn/completed",params=dict(**info,turn=dict(id="turn",status="completed",

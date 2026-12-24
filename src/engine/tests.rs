@@ -408,6 +408,7 @@ fn only_a_successful_foreground_result_releases_the_next_turn() -> Result<()> {
             "closed before finishing",
         ),
         (Provider::Claude, "never-started", false, "did not start"),
+        (Provider::Claude, "dropped", false, "cancelled the prompt"),
         (Provider::Claude, "foreign", true, "foreign"),
         (Provider::Claude, "retry", true, "retry"),
         (Provider::Claude, "tools", true, "tools"),
@@ -588,7 +589,30 @@ fn background_stop_addresses_one_native_run_without_cancelling_a_sibling() -> Re
             "completed"
         );
         assert_eq!(s.history.last().unwrap().body, "Review complete.");
+        assert!(!s.history.iter().any(|e| e.body.contains("could not stop")));
         assert!(!s.paused);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_stop_is_reported_while_the_agent_carries_on() -> Result<()> {
+    for p in BOTH {
+        let (f, ctx, mut s, mut job) = background_fixture(p, "bg-refused")?;
+        let target = job.sides[p as usize].targets["worker"].clone();
+        job.stop_agent(&target)?;
+        assert!(!wait_for(&mut job, &mut s, &ctx, |_| f
+            .root
+            .join("held")
+            .exists())?);
+        // A second click asks nothing new.
+        job.stop_agent(&target)?;
+        fs::write(f.root.join("acted"), "")?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        let said: Vec<_> = s.history.iter().map(|e| e.body.as_str()).collect();
+        assert!(said[1].contains("could not stop that agent"), "{said:?}");
+        assert_eq!(said[2..], ["Totals verified.", "Review complete."]);
+        assert_eq!(s.subsessions[0].status, "completed");
     }
     Ok(())
 }
@@ -686,20 +710,49 @@ fn background_stop_reaps_a_quiet_provider_and_does_not_finish_another_turn() -> 
 }
 
 #[test]
-fn background_follow_up_rejected_before_send_is_kept_for_retry() -> Result<()> {
+fn a_follow_up_waits_for_the_providers_own_reply_to_end() -> Result<()> {
     for p in BOTH {
+        let (f, ctx, mut s, mut job) = background_fixture(p, "bg-busy")?;
+        assert!(!wait_for(&mut job, &mut s, &ctx, |j| {
+            j.sides[p as usize].answer == "Nothing to add." && f.root.join("held").exists()
+        })?);
+        s.push(Pending::plain(s.order.clone(), "Follow up now."))?;
+        let next = s.take_turn().unwrap();
+        job.follow_up(Prepared::from(&next, &s, &f.providers)?, &next)?;
+        fs::write(f.root.join("acted"), "")?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        let said: Vec<_> = s.history.iter().map(|e| e.body.as_str()).collect();
+        assert!(
+            said.ends_with(&["Review complete.", "Nothing to add.", "Same conversation."]),
+            "{p:?} · {said:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn background_follow_up_rejected_before_send_is_kept_for_retry() -> Result<()> {
+    for (p, moved) in BOTH.into_iter().flat_map(|p| [(p, false), (p, true)]) {
         let (f, ctx, mut s, mut job) = background_fixture(p, "bg-stay")?;
+        let image = (!moved).then(|| f.root.join("vanished.png"));
         let task = Pending {
             order: s.order.clone(),
             draft: Draft {
-                text: "Send with the image.".into(),
-                images: vec![f.root.join("vanished.png")],
+                text: "Follow up now.".into(),
+                images: image.into_iter().collect(),
                 ..Draft::default()
             },
         };
         s.push(task.clone())?;
         let next = s.take_turn().unwrap();
-        job.follow_up(Prepared::from(&next, &s, &f.providers)?, &next)?;
+        let prepared = Prepared::from(&next, &s, &f.providers)?;
+        if moved {
+            // The chosen folder now leads somewhere else.
+            let away = f.root.with_extension("moved");
+            fs::rename(&f.root, &away)?;
+            std::os::unix::fs::symlink(&away, &f.root)?;
+        }
+        job.follow_up(prepared, &next)?;
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         assert!(job.background() && s.background[p as usize] && !s.interrupted && s.paused);
         assert_eq!(s.queue.front(), Some(&task));
@@ -750,7 +803,11 @@ fn idle_background_processes_release_stdin_after_the_last_follow_up() -> Result<
     for (p, (f, ctx, mut s, mut job)) in jobs {
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         assert_eq!(fs::read_to_string(f.root.join("released"))?, p.name());
-        assert_eq!(s.history.last().unwrap().body, "Review complete.");
+        let said: Vec<_> = s.history.iter().map(|e| e.body.as_str()).collect();
+        assert!(
+            said.ends_with(&["Review complete.", "Nothing to add."]),
+            "{said:?}"
+        );
         assert!(!s.background.contains(&true) && !s.interrupted && !s.paused);
     }
     Ok(())
@@ -760,23 +817,31 @@ fn idle_background_processes_release_stdin_after_the_last_follow_up() -> Result<
 fn codex_background_terminal_requires_a_matching_item_and_process() -> Result<()> {
     for prompt in [
         "bg-terminal",
+        "bg-terminal-killed",
         "bg-terminal-exit",
         "bg-terminal-stale",
         "bg-terminal-old",
     ] {
         let (_f, ctx, mut s, mut job) = background_fixture(Provider::Codex, prompt)?;
-        if prompt == "bg-terminal" {
+        if matches!(prompt, "bg-terminal" | "bg-terminal-killed") {
             assert!(!wait_for(&mut job, &mut s, &ctx, |j| !j.sides[1]
                 .targets
                 .is_empty())?);
             assert_eq!(job.sides[1].targets.len(), 1);
-            job.stop_agent(job.sides[1].targets.values().next().unwrap())?;
+            let target = job.sides[1].targets.values().next().unwrap();
+            job.stop_agent(target)?;
+            job.stop_agent(target)?;
         }
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         assert_eq!(s.ledger.records.len(), 1);
         assert!(!s.history[0].failed && !s.background[1] && !s.interrupted);
         match prompt {
             "bg-terminal" => assert_eq!(s.subsessions[0].status, "stopped"),
+            "bg-terminal-killed" => {
+                assert_eq!(s.subsessions[0].status, "stopped");
+                assert_eq!(s.history[1].body, "Background terminal stopped.");
+                assert!(!s.history[1].failed);
+            }
             "bg-terminal-exit" => {
                 assert_eq!(s.subsessions[0].status, "completed");
                 assert_eq!(s.history[1].body, "Background terminal completed.");
@@ -849,6 +914,17 @@ fn claude_background_snapshot_replaces_tasks_and_skips_ambient_watchers() -> Res
     assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
     assert_eq!(s.subsessions[0].status, "finished");
     assert_eq!(s.history.last().unwrap().body, "Review complete.");
+    Ok(())
+}
+
+#[test]
+fn claude_still_reports_on_a_task_that_ended_before_the_first_reply() -> Result<()> {
+    for prompt in ["bg-early", "bg-early-list"] {
+        let (_f, ctx, mut s, mut job) = background_fixture(Provider::Claude, prompt)?;
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert_eq!(s.history.last().unwrap().body, "Review complete.");
+        assert!(!s.interrupted && !s.background[0], "{prompt}");
+    }
     Ok(())
 }
 

@@ -335,7 +335,8 @@ mod tests {
     #[test]
     fn codex_shell_exit_and_returned_output_are_distinct() {
         let cancelled = AtomicBool::new(false);
-        for output in [None, Some("response from CLI")] {
+        // Claude can leave out the summary. The reply then arrives alone.
+        for (output, summary) in [(None, "Exit code 0"), (Some("response from CLI"), "")] {
             let result = std::cell::RefCell::new(None);
             let record = |signal| {
                 if let Signal::Report(report) = signal {
@@ -358,7 +359,7 @@ mod tests {
             tasks.hint("x", "Bash", &command);
             tasks.receive(&json!({"subtype":"task_started","task_id":"a","tool_use_id":"x","description":"Review","is_backgrounded":true}),&mut runs,&events);
             tasks.detach();
-            tasks.receive(&json!({"subtype":"task_notification","task_id":"a","status":"completed","summary":"Exit code 0", "output":output}),&mut runs,&events);
+            tasks.receive(&json!({"subtype":"task_notification","task_id":"a","status":"completed","summary":summary, "output":output}),&mut runs,&events);
             let report = result.take().unwrap();
             assert_eq!(report.name, "Codex CLI · Review");
             assert_eq!(
@@ -446,6 +447,7 @@ mod tests {
         tasks.detach();
         tasks.receive(&late, &mut runs, &events);
         assert!(!tasks.live());
+        assert!(last.borrow().is_none(), "offers to stop a finished run");
         tasks.receive(&start("new"), &mut runs, &events);
         let current = last.take().unwrap();
         assert_ne!(old, current);
@@ -454,6 +456,42 @@ mod tests {
         assert!(tasks.live() && tasks.current(&current) && !tasks.current(&old));
         assert!(tasks.owner("old").is_none());
         assert_eq!(tasks.owner("new"), Some("same"));
+    }
+
+    #[test]
+    fn a_task_first_named_by_its_tool_result_stays_live_and_reports() {
+        let cancelled = AtomicBool::new(false);
+        for launch in [
+            json!({"status":"async_launched","agentId":"a"}),
+            json!({"backgroundTaskId":"a"}),
+        ] {
+            let reports = std::cell::RefCell::new(vec![]);
+            let record = |signal| {
+                if let Signal::Report(report) = signal {
+                    reports.borrow_mut().push(report);
+                }
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut stream = Stream::default();
+            let output = |call: &str, text: &str| {
+                json!({"type":"user","message":{"content":[{"type":"tool_result",
+                    "tool_use_id":call,"content":text}]}})
+            };
+            let mut started = output("launch", "Started");
+            started["tool_use_result"] = launch;
+            stream.receive(&started, &events).unwrap();
+            assert!(stream.tasks.live());
+            stream.tasks.detach();
+            let mut found = output("search", "src/cart.ts:12");
+            found["parent_tool_use_id"] = json!("launch");
+            stream.receive(&found, &events).unwrap();
+            let ended = json!({"type":"system","subtype":"task_notification","task_id":"a",
+                "status":"completed"});
+            stream.receive(&ended, &events).unwrap();
+            assert!(!stream.tasks.live());
+            // It said nothing. The place it found is still worth a report.
+            assert_eq!(reports.take()[0].locations[0].line, 12);
+        }
     }
 
     #[test]

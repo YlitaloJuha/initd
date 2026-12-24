@@ -208,3 +208,65 @@ fn validate(t: &Turn, expected: &process::Fingerprint) -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_already_received_come_before_stop_and_the_next_prompt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        // Far more than a pipe holds. Once it is all written, both events
+        // have been read, though nobody has looked at them yet.
+        let banner = "starting\n".repeat(50_000);
+        std::fs::write(
+            dir.path().join("events"),
+            format!("{{\"n\":1}}\n{{\"n\":2}}\n{banner}"),
+        )?;
+        let mut cmd = process::command(Path::new("/bin/sh"));
+        cmd.current_dir(dir.path());
+        let mut pipe = Pipe::spawn(cmd.args(["-c", "cat events; : > written; cat"]))?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !dir.path().join("written").exists() {
+            ensure!(Instant::now() < deadline, "not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let mut turn = crate::provider::tests::sample_turn(Provider::Codex);
+        turn.exe = "/bin/sh".into();
+        turn.folders = vec![crate::model::normalise(dir.path())?];
+        let stamp = process::fingerprint(&turn.exe).unwrap();
+        let target = Target {
+            id: "agent".into(),
+            run: "1".into(),
+        };
+        let (send, commands) = mpsc::channel();
+        let mut runtime = Runtime::new(commands);
+        runtime.foreground = false;
+        let cancel = AtomicBool::new(false);
+        let asked = std::cell::RefCell::new(vec![]);
+        let ask = |signal| asked.borrow_mut().push(signal);
+        let events = Events::new(&ask, &cancel);
+        let mut requests = Requests::default();
+        let mut next =
+            |live, requests: &mut Requests| runtime.next(&mut pipe, requests, &events, live, live);
+
+        // The provider may just have started a reply of its own.
+        send.send(Control::Submit(Box::new(turn), stamp))?;
+        assert!(matches!(next(false, &mut requests)?, Input::Frame(v) if v["n"] == 1));
+        // Or a new run of the same agent, which this Stop never meant.
+        send.send(Control::Stop(target.clone()))?;
+        assert!(matches!(next(true, &mut requests)?, Input::Frame(v) if v["n"] == 2));
+        assert!(matches!(next(true, &mut requests)?, Input::Stop(stopped) if stopped == target));
+        // An open approval keeps the prompt waiting too.
+        let approval = "Approval".to_owned();
+        let key = ("agent", &json!(1));
+        requests.ask(&events, key, approval, ("Allow once", None), vec![], |_| {
+            Value::Null
+        })?;
+        assert!(matches!(next(false, &mut requests)?, Input::Tick));
+        requests.withdraw(&events, "agent", None);
+        assert!(matches!(next(false, &mut requests)?, Input::Submit(_)));
+        Ok(())
+    }
+}

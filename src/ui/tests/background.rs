@@ -137,10 +137,13 @@ fn background_notification_during_a_queued_claude_turn_is_metered_separately() -
             "Follow up now.",
             "Totals verified.",
             "Review complete.",
+            "Discounts checked.",
             "Same conversation."
         ]
     );
-    assert_eq!(s.history[4].author, "Claude · Background");
+    for entry in &s.history[4..6] {
+        assert!(entry.author == "Claude · Background" && !entry.failed);
+    }
     let records = &s.ledger.records;
     assert_eq!(records.len(), 3);
     assert!(!records[0].background && records[1].background && !records[2].background);
@@ -545,7 +548,13 @@ fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
 #[test]
 fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
     for p in BOTH {
-        for case in ["steer-read", "steer-reject", "steer-stop"] {
+        for case in [
+            "steer-read",
+            "steer-reject",
+            "steer-stop",
+            "steer-late",
+            "steer-exit",
+        ] {
             let (f, _dir, mut app, ctx) = stand_in()?;
             send(&mut app, &ctx, p, case)?;
             app.desk.session_mut().draft.text = "Use dry run".into();
