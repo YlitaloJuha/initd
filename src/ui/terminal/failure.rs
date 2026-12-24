@@ -54,62 +54,66 @@ impl Tracker {
                 }
                 self.folders.push(folder);
             }
-            b"begin" => {
-                self.failure = None;
-                self.current = None;
-                let command = text();
-                if !command.trim().is_empty()
-                    && command.chars().count() <= 2048
-                    && !command.contains(char::is_control)
-                {
-                    self.current = Some(Output {
-                        command,
-                        bytes: VecDeque::new(),
-                        truncated: false,
-                    });
-                }
-            }
+            b"begin" => self.begin(text()),
             b"end" => {
-                let Some(mut out) = self.current.take() else {
-                    return;
-                };
-                let Ok(code) = value.parse::<i32>() else {
-                    return;
-                };
-                if code == 0 {
-                    return;
+                if let Ok(code) = value.parse() {
+                    self.end(code);
                 }
-                // Replay only this command's output into a separate screen.
-                // The terminal's scroll position and earlier prompts are irrelevant.
-                let mut parser = vt100::Parser::new(160, 160, 0);
-                parser.process(out.bytes.make_contiguous());
-                let content = parser.screen().contents();
-                let mut text = content.trim_end();
-                let truncated = out.truncated
-                    || parser.screen().cursor_position().0 == 159
-                    || text.chars().count() > MAX_CHARS;
-                if let Some((i, _)) = text.char_indices().rev().nth(MAX_CHARS - 1) {
-                    text = &text[i..];
-                }
-                let command = out.command;
-                let status = if truncated {
-                    " · last part of output"
-                } else {
-                    ""
-                };
-                let log = if text.is_empty() { "(no output)" } else { text };
-                let report = format!(
-                    "Terminal · Exit {code}{status}\n    $ {command}\n    {}",
-                    log.replace('\n', "\n    ")
-                );
-                self.failure = Some(Failure {
-                    code,
-                    command,
-                    report,
-                });
             }
             _ => {}
         }
+    }
+
+    pub fn begin(&mut self, command: String) {
+        self.failure = None;
+        self.current = None;
+        if !command.trim().is_empty()
+            && command.chars().count() <= 2048
+            && !command.contains(char::is_control)
+        {
+            self.current = Some(Output {
+                command,
+                bytes: VecDeque::new(),
+                truncated: false,
+            });
+        }
+    }
+
+    pub fn end(&mut self, code: i32) {
+        let Some(mut out) = self.current.take() else {
+            return;
+        };
+        if code == 0 {
+            return;
+        }
+        // Replay only this command's output into a separate screen.
+        // The terminal's scroll position and earlier prompts are irrelevant.
+        let mut parser = vt100::Parser::new(160, 160, 0);
+        parser.process(out.bytes.make_contiguous());
+        let content = parser.screen().contents();
+        let mut text = content.trim_end();
+        let truncated = out.truncated
+            || parser.screen().cursor_position().0 == 159
+            || text.chars().count() > MAX_CHARS;
+        if let Some((i, _)) = text.char_indices().rev().nth(MAX_CHARS - 1) {
+            text = &text[i..];
+        }
+        let command = out.command;
+        let status = if truncated {
+            " · last part of output"
+        } else {
+            ""
+        };
+        let log = if text.is_empty() { "(no output)" } else { text };
+        let report = format!(
+            "Terminal · Exit {code}{status}\n    $ {command}\n    {}",
+            log.replace('\n', "\n    ")
+        );
+        self.failure = Some(Failure {
+            code,
+            command,
+            report,
+        });
     }
 
     fn extend(&mut self, chunk: &[u8]) {
