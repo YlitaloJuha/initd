@@ -1897,15 +1897,16 @@ mod tests {
             let day = (Local::now() - 10.days()).day_of_year().min(365);
             let other = (day + 180) % 365 + 1;
             for (start, end) in [(day, other), (other, day)] {
-                let status = std::process::Command::new(std::env::current_exe()?)
+                let run = std::process::Command::new(std::env::current_exe()?)
                     .args([
                         "--exact",
                         "ui::stats::tests::a_clock_change_keeps_every_turn_on_its_own_day",
                     ])
                     .env(CHILD, "1")
                     .env("TZ", format!("EET-2EEST,J{start},J{end}"))
-                    .status()?;
-                assert!(status.success());
+                    .output()?;
+                let report = String::from_utf8_lossy(&run.stdout);
+                assert!(report.contains(" 1 passed;"), "{report}");
             }
             return Ok(());
         }
