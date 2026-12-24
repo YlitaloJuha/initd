@@ -2,13 +2,11 @@ mod activity;
 
 use super::*;
 use crate::intelligence::{Index, Lookup, Mode, Results, Service};
+use egui::text_selection::text_cursor_state::byte_index_from_char_index;
 use std::sync::{Arc, Weak};
 
 pub(super) fn identifier(text: &str, cursor: usize) -> String {
-    let at = text
-        .char_indices()
-        .nth(cursor)
-        .map_or(text.len(), |(i, _)| i);
+    let at = byte_index_from_char_index(text, cursor);
     let separator = |c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$');
     let left = text[..at].rsplit(separator).next().unwrap_or_default();
     let right = text[at..].split(separator).next().unwrap_or_default();
