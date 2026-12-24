@@ -175,9 +175,9 @@ pub(super) fn control(ui: &Ui, offset: f32, column: Rect) -> Option<String> {
 /// Draws the control and returns whether it was pressed and whether it was
 /// clicked, by pointer, keyboard or assistive technology.
 fn pill(ui: &Ui, column: Rect, anchor: egui::Id, offset: f32) -> (bool, bool) {
-    let painter = ui.painter();
     let ink = colors().fg;
-    let caption = painter.layout_no_wrap("Quote".into(), egui::FontId::proportional(12.5), ink);
+    let font = egui::FontId::proportional(12.5);
+    let caption = ui.painter().layout_no_wrap("Quote".into(), font, ink);
     let size = vec2(caption.size().x + 42., 30.);
     let room = column.shrink2(vec2(6., 4.));
     // Just below the end of the selection, so the selected line stays visible.
@@ -197,37 +197,8 @@ fn pill(ui: &Ui, column: Rect, anchor: egui::Id, offset: f32) -> (bool, bool) {
         ),
     );
     let rect = Rect::from_center_size(center, size);
-    let response = ui.interact(rect, ui.id().with("quote"), egui::Sense::click());
-    let active = response.hovered() || response.has_focus();
-    painter.rect_filled(
-        rect,
-        6.,
-        if active {
-            colors().select
-        } else {
-            colors().bar
-        },
-    );
-    painter.rect_stroke(
-        rect,
-        6.,
-        Stroke::new(
-            1_f32,
-            if active {
-                colors().accent
-            } else {
-                colors().edge
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    Icon::Reply.draw(painter, rect.left_center() + vec2(17., 0.), 14., ink);
-    painter.galley(
-        rect.left_center() + vec2(29., -caption.size().y * 0.5),
-        caption,
-        ink,
-    );
-    let response = response
+    let edge = colors().accent;
+    let response = scroll::floating(ui, "quote", rect, Icon::Reply, Some(caption), ink, edge)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!(
             "Quote the selection in your reply · {}",

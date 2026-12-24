@@ -206,37 +206,44 @@ pub(super) fn jump_button(ui: &Ui, column: Rect, new_reply: bool) -> bool {
     let size = vec2(if compact { 30. } else { full }, 30.);
     let center = column.center_bottom() + vec2(0., -23.);
     let rect = Rect::from_center_size(center, size);
-    let response = ui.interact(rect, ui.id().with("latest"), egui::Sense::click());
-    let active = response.hovered() || response.has_focus();
-    painter.rect_filled(
-        rect,
-        if compact { 15. } else { 6. },
-        if active {
-            colors().select
-        } else {
-            colors().bar
-        },
-    );
-    painter.rect_stroke(
-        rect,
-        if compact { 15. } else { 6. },
-        Stroke::new(1_f32, if active { ink } else { colors().edge }),
-        egui::StrokeKind::Inside,
-    );
-    Icon::Down.draw(
-        painter,
-        rect.left_center() + vec2(if compact { 15. } else { 17. }, 0.),
-        14.,
-        ink,
-    );
-    if !compact {
-        painter.galley(
-            rect.left_center() + vec2(29., -caption.size().y * 0.5),
-            caption,
-            ink,
-        );
-    }
+    let caption = (!compact).then_some(caption);
+    let response = floating(ui, "latest", rect, Icon::Down, caption, ink, ink);
     art::named(response, "Jump to latest").clicked()
+}
+
+/// A control floating over the conversation, round when it has no caption.
+/// `edge` outlines it while it is active.
+pub(super) fn floating(
+    ui: &Ui,
+    id: &str,
+    rect: Rect,
+    icon: Icon,
+    caption: Option<std::sync::Arc<egui::Galley>>,
+    ink: Color32,
+    edge: Color32,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.id().with(id), egui::Sense::click());
+    let c = colors();
+    let (fill, edge) = if response.hovered() || response.has_focus() {
+        (c.select, edge)
+    } else {
+        (c.bar, c.edge)
+    };
+    let (radius, x) = if caption.is_some() {
+        (6., 17.)
+    } else {
+        (15., 15.)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, fill);
+    let stroke = Stroke::new(1_f32, edge);
+    painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
+    icon.draw(painter, rect.left_center() + vec2(x, 0.), 14., ink);
+    if let Some(caption) = caption {
+        let at = rect.left_center() + vec2(29., -caption.size().y * 0.5);
+        painter.galley(at, caption, ink);
+    }
+    response
 }
 
 #[cfg(test)]
