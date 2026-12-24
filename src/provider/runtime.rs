@@ -262,11 +262,9 @@ mod tests {
         assert!(matches!(next(true, &mut requests)?, Input::Frame(v) if v["n"] == 2));
         assert!(matches!(next(true, &mut requests)?, Input::Stop(stopped) if stopped == target));
         // An open approval keeps the prompt waiting too.
-        let approval = "Approval".to_owned();
+        let approval = interaction::Request::approval("Approval".into());
         let key = ("agent", &json!(1));
-        requests.ask(&events, key, approval, ("Allow once", None), vec![], |_| {
-            Value::Null
-        })?;
+        requests.ask(&events, key, approval, |_| Value::Null)?;
         assert!(matches!(next(false, &mut requests)?, Input::Tick));
         requests.withdraw(&events, "agent", None);
         assert!(matches!(next(false, &mut requests)?, Input::Submit(_)));

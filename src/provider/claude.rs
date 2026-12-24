@@ -248,9 +248,12 @@ fn control(
     requests.ask(
         events,
         (owner.map_or("", |o| o.key), &v["request_id"]),
-        detail,
-        (action, covers),
-        questions.unwrap(),
+        interaction::Request {
+            action,
+            covers,
+            questions: questions.unwrap(),
+            ..interaction::Request::approval(detail)
+        },
         encode,
     )?;
     Ok(None)

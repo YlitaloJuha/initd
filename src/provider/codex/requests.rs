@@ -235,9 +235,12 @@ impl Stream {
         queue.ask(
             events,
             (target, &v["id"]),
-            detail.trim().to_owned(),
-            (action, covers),
-            questions,
+            interaction::Request {
+                action,
+                covers,
+                questions,
+                ..interaction::Request::approval(detail.trim().to_owned())
+            },
             wire,
         )?;
         Ok(None)

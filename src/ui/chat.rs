@@ -34,6 +34,26 @@ impl Keyboard {
     }
 }
 
+// One line to type in. The first is the outlined area, the second the text box.
+fn answer_field(ui: &mut Ui, text: &mut String, hint: &str) -> (egui::Rect, Response) {
+    let field = Frame::new()
+        .inner_margin(5)
+        .fill(colors().bar)
+        .corner_radius(5)
+        .stroke(Stroke::new(1_f32, colors().edge))
+        .show(ui, |ui| {
+            ui.add(
+                TextEdit::singleline(text)
+                    .frame(false)
+                    .hint_text(hint)
+                    // Enter would drop the focus.
+                    .return_key(None)
+                    .desired_width(f32::INFINITY),
+            )
+        });
+    (field.response.rect, field.inner)
+}
+
 fn provider_request(
     ui: &mut Ui,
     provider: Provider,
@@ -181,23 +201,9 @@ fn provider_request(
                         } else {
                             "Other answer"
                         };
-                        let field = Frame::new()
-                            .inner_margin(5)
-                            .fill(colors().bar)
-                            .corner_radius(5)
-                            .stroke(Stroke::new(1_f32, colors().edge))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    TextEdit::singleline(&mut q.other)
-                                        .frame(false)
-                                        .hint_text(hint)
-                                        // Enter would drop the focus.
-                                        .return_key(None)
-                                        .desired_width(f32::INFINITY),
-                                )
-                            });
-                        keyboard.visit(ui, &field.inner, field.response.rect);
-                        if field.inner.changed() && !q.multiple && !q.other.is_empty() {
+                        let (area, field) = answer_field(ui, &mut q.other, hint);
+                        keyboard.visit(ui, &field, area);
+                        if field.changed() && !q.multiple && !q.other.is_empty() {
                             for o in &mut q.options {
                                 o.selected = false;
                             }

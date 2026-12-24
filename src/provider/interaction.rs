@@ -128,7 +128,7 @@ pub struct Request {
     // What the provider would stop asking about until its process ends.
     pub covers: Option<String>,
     pub questions: Vec<Question>,
-    reply: Sender<Reply>,
+    pub(super) reply: Sender<Reply>,
 }
 
 // Whether a person can check all of a text at a glance. escape_debug spells
@@ -141,15 +141,24 @@ pub(super) fn readable(text: &str) -> bool {
 }
 
 impl Request {
+    pub(super) fn approval(detail: String) -> Self {
+        Self {
+            id: 0,
+            detail,
+            action: "Allow once",
+            covers: None,
+            questions: vec![],
+            reply: mpsc::channel().0,
+        }
+    }
+
     #[cfg(test)]
     pub fn questionnaire(questions: Vec<Question>) -> Self {
         Self {
             id: 1,
-            detail: String::new(),
             action: "Send answers",
-            covers: None,
             questions,
-            reply: mpsc::channel().0,
+            ..Self::approval(String::new())
         }
     }
 
@@ -208,9 +217,7 @@ impl Requests {
         &mut self,
         events: &Events,
         key: (&str, &Value),
-        detail: String,
-        (action, covers): (&'static str, Option<String>),
-        questions: Vec<Question>,
+        mut request: Request,
         encode: impl FnOnce(Reply) -> Value + 'static,
     ) -> Result<()> {
         let (thread, native) = key;
@@ -233,6 +240,7 @@ impl Requests {
         );
         let (tx, rx) = mpsc::channel();
         self.sequence += 1;
+        (request.id, request.reply) = (self.sequence, tx);
         self.pending.push(Waiting {
             id: self.sequence,
             native: native.clone(),
@@ -240,14 +248,7 @@ impl Requests {
             reply: rx,
             encode: Box::new(encode),
         });
-        events.emit(Signal::Ask(Request {
-            id: self.sequence,
-            detail,
-            action,
-            covers,
-            questions,
-            reply: tx,
-        }));
+        events.emit(Signal::Ask(request));
         Ok(())
     }
 
@@ -394,9 +395,7 @@ mod tests {
         requests.ask(
             &events,
             ("child", &json!(1)),
-            "Approval".into(),
-            ("Allow once", None),
-            vec![],
+            Request::approval("Approval".into()),
             |_| Value::Null,
         )?;
         requests.check_timeout(start + Duration::from_secs(3600))?;
@@ -498,9 +497,7 @@ mod tests {
             requests.ask(
                 &events,
                 (thread, &json!(0)),
-                "Approval".into(),
-                ("Allow once", None),
-                vec![],
+                Request::approval("Approval".into()),
                 |_| Value::Null,
             )?;
         }
@@ -544,9 +541,7 @@ mod tests {
         requests.ask(
             &events,
             ("root", &json!("a")),
-            "Approval".into(),
-            ("Allow once", None),
-            vec![],
+            Request::approval("Approval".into()),
             |r| json!({"declined": matches!(r, Reply::Decline)}),
         )?;
         assert_eq!(requests.next(&mut pipe, &events)?["declined"], true);
