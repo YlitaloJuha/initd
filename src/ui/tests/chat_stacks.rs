@@ -20,11 +20,10 @@ pub(super) fn example(app: &mut App, ctx: &Context, root: &Path) -> Result<()> {
             changes: Default::default(),
             error: None,
         });
-    let mut q = Entry::output(
+    let mut q = asked(
         "You  ·  Claude",
         "Keep the original Flick as the app icon. Where should the other designs go?",
     );
-    q.input = true;
     for (size, art) in [
         ("128x128", "flick-app-icon.png"),
         ("32x32@2x", "flick-sidebar.png"),
@@ -44,11 +43,10 @@ pub(super) fn example(app: &mut App, ctx: &Context, root: &Path) -> Result<()> {
     reply.files = q.files.clone();
     s.history.push(q);
     s.history.push(reply);
-    let mut q = Entry::output(
+    let mut q = asked(
         "You  ·  Claude",
         "Can you show all the files and agents while I read?",
     );
-    q.input = true;
     q.files.push(root.join("Flick-128x128.png"));
     s.history.push(q);
     let mut reply = Entry::output(
@@ -308,8 +306,7 @@ fn a_new_image_is_offered_while_an_attachment_waits_in_the_draft() -> Result<()>
     assert!(!app.stacks.at_bottom);
     // Sending the attachment does not announce the user's own picture.
     let s = app.desk.session_mut();
-    let mut sent = Entry::output("You", "Match this sketch");
-    sent.input = true;
+    let mut sent = asked("You", "Match this sketch");
     sent.files = std::mem::take(&mut s.draft.images);
     s.history.push(sent);
     render(&mut app, &ctx, size, 1.8);
@@ -490,8 +487,7 @@ fn restored_attachments_and_completed_work_are_visible_in_a_chat_with_no_jobs() 
         std::fs::copy("assets/initd.iconset/icon_128x128.png", &path)?;
         let s = app.desk.session_mut();
         s.folders = vec![root.clone()];
-        let mut input = Entry::output("You", "What changed?");
-        input.input = true;
+        let mut input = asked("You", "What changed?");
         input.files.push(path);
         s.history.push(input);
         for n in 0..2 {

@@ -1346,6 +1346,11 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
 
 // What a provider says during a turn: four steps, one of them failed, and
 // then it waits for the model.
+fn asked(author: impl Into<String>, text: impl Into<String>) -> Entry {
+    let mut entry = Entry::output(author, text);
+    entry.input = true;
+    entry
+}
 // Give the active session a turn that began `secs` ago and has said this much.
 fn running(app: &mut App, ctx: &Context, p: Provider, said: Vec<Signal>, secs: u64) {
     let said = said.into_iter().map(|signal| (p, signal)).collect();
@@ -1398,9 +1403,8 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         let s = app.desk.session_mut();
         s.folders = vec![dir.path().to_owned()];
         s.order.route = Route::Single(p);
-        let mut prompt = Entry::output(format!("You · {}", p.name()), "Check cart totals");
-        prompt.input = true;
-        s.history.push(prompt);
+        let author = format!("You · {}", p.name());
+        s.history.push(asked(author, "Check cart totals"));
         running(&mut app, &ctx, p, working(), 72);
         let out = settled(&mut app, &ctx, size, 0.);
         let at = |out: &egui::FullOutput, text: &str| label_pos(out, text).y;
@@ -1822,9 +1826,7 @@ fn long_session() -> Result<()> {
     session.title = "Synthetic session".into();
     let message = "A paragraph of ordinary text for measuring layout and storage. ".repeat(24);
     for n in 0..5_000 {
-        let mut question = Entry::output("You", format!("Question {n}"));
-        question.input = true;
-        session.history.push(question);
+        session.history.push(asked("You", format!("Question {n}")));
         session
             .history
             .push(Entry::output("Claude", format!("Answer {n}\n{message}")));
@@ -2156,8 +2158,7 @@ export function total(cart: Cart) {
                 "A €55 cart with a €10 coupon now pays **€4.99** for shipping. All three checks pass.\n\n| After discounts | Shipping |\n|---|---|\n| €45.00 | €4.99 |\n| €49.99 | €4.99 |\n| €50.00 | Free |",
             ),
         ] {
-            let mut ask = Entry::output(format!("You · {}", p.name()), question);
-            ask.input = true;
+            let ask = asked(format!("You · {}", p.name()), question);
             s.history.extend([ask, Entry::output(p.name(), answer)]);
         }
         s.draft.text = "@Claude Add these cases to the test suite.".into();
@@ -2254,9 +2255,8 @@ export function total(cart: Cart) {
         let s = app.desk.session_mut();
         let p = Provider::Claude;
         s.order.route = Route::Single(p);
-        let mut ask = Entry::output("You · Claude", "Run the full cart test suite too.");
-        ask.input = true;
-        s.history.push(ask);
+        s.history
+            .push(asked("You · Claude", "Run the full cart test suite too."));
         let step = Signal::Step(StepUpdate {
             id: "cart".into(),
             doing: "Running cart tests".into(),
@@ -2537,12 +2537,10 @@ export function total(cart: Cart) {
             "Codex context cleared. The next prompt starts a new conversation.",
             false,
         );
-        let mut ask = Entry::output(
+        s.history.push(asked(
             "You  ·  Claude",
             "Now add free shipping for orders of €50 or more.\nKeep the totals in cents and cover the boundary in the cart tests.",
-        );
-        ask.input = true;
-        s.history.push(ask);
+        ));
         s.history.push(Entry::output(
             "Claude",
             "Orders of €50 or more now ship free.\n\n```rust\nconst FREE_SHIPPING_FROM: u32 = 5_000;\n```\n\nThe boundary test covers €49.99 and €50.00.",
@@ -2571,9 +2569,10 @@ export function total(cart: Cart) {
             ],
             ..Default::default()
         });
-        let mut ask = Entry::output("You  ·  Claude", "Cover the boundary in the cart tests.");
-        ask.input = true;
-        s.history.push(ask);
+        s.history.push(asked(
+            "You  ·  Claude",
+            "Cover the boundary in the cart tests.",
+        ));
         let p = Provider::Claude;
         running(&mut chat, &ctx, p, working(), 72);
         let job = chat.jobs.get_mut(&chat.desk.active).unwrap();
@@ -2788,11 +2787,10 @@ export function total(cart: Cart) {
         session.order.route = Route::Single(p);
         let mut job = fixture.launch(session, session.order.route, "bg-shell-stop", &ctx)?;
         assert!(wait_for(&mut job, session, &ctx, |_| false)?);
-        let mut prompt = model::Entry::output(
+        let prompt = asked(
             "You  ·  Codex",
             "Check the cart totals in the background. Let me know when the review is complete.",
         );
-        prompt.input = true;
         session.history.insert(0, prompt);
         live.background_jobs.insert((0, p), job);
         live.tab = Tab::Agents;

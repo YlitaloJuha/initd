@@ -59,9 +59,8 @@ pub(super) fn example(app: &mut App, root: PathBuf) {
             "Covered the exact threshold.",
         ),
     ] {
-        let mut user = Entry::output(format!("You  ·  {}", p.name()), question);
+        let mut user = asked(format!("You  ·  {}", p.name()), question);
         user.model = MODEL.into();
-        user.input = true;
         let mut reply = Entry::output(p.name(), answer);
         reply.work = Some(model::Work::default());
         s.history.extend([user, reply]);

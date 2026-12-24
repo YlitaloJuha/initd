@@ -1,9 +1,7 @@
 use super::*;
 
 fn prompt(text: &str, provider: Provider) -> Entry {
-    let mut entry = Entry::output(format!("You · {}", provider.name()), text);
-    entry.input = true;
-    entry
+    asked(format!("You · {}", provider.name()), text)
 }
 
 pub(super) fn example(app: &mut App, root: &Path) {

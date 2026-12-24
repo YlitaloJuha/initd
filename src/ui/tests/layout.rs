@@ -225,9 +225,7 @@ fn current_step_follows_the_stream_and_steer_failure_restores_order() -> Result<
         let s = app.desk.session_mut();
         s.folders = vec![dir.path().to_owned()];
         s.order.route = Route::Single(p);
-        let mut input = Entry::output("You", "Find the requirements");
-        input.input = true;
-        s.history.push(input);
+        s.history.push(asked("You", "Find the requirements"));
         let reply = "Checking the project files.";
         let tool = "Using ToolSearch";
         let said = vec![
