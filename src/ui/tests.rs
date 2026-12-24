@@ -2597,6 +2597,35 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("keys-")) {
+        use crate::store::Scheme;
+        let p = Provider::Claude;
+        app.desk.session_mut().draft.text = "Then update the shipping guide.".into();
+        for approval in [true, false] {
+            for (name, scheme) in [("dark", Scheme::Dark), ("light", Scheme::Light)] {
+                app.desk.appearance.scheme = scheme;
+                for (kind, size) in [("", [1130, 740]), ("small-", [790, 570])] {
+                    let what = if approval { "approval" } else { "question" };
+                    let name = format!("keys-{what}-{kind}{name}");
+                    questionnaire(&mut app, &ctx, p);
+                    draw(&mut app, &format!("unfocused-{name}"), size)?;
+                    let requests = &mut app.jobs.get_mut(&0).unwrap().sides[0].requests;
+                    if approval {
+                        let command = "cargo test --locked --manifest-path services/checkout/Cargo.toml --test cart_totals -- free_shipping_boundary mixed_currency_orders";
+                        let ask = &mut requests[0];
+                        ask.questions.clear();
+                        ask.detail = format!("Bash\n{{\n  \"command\": \"{command}\"\n}}");
+                        ask.action = "Allow once";
+                        ask.covers = Some(format!("Bash({command}:*)"));
+                    }
+                    app.focus_request = true;
+                    draw(&mut app, &name, size)?;
+                    draw(&mut app, &format!("shortcuts-{name}"), size)?;
+                }
+            }
+        }
+        return Ok(());
+    }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("find-")) {
         use crate::store::Scheme::{Dark, Light};
         let root = model::normalise(dir.path())?.join("Storefront");

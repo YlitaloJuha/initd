@@ -66,6 +66,7 @@ Use the same modifier with the keys below.
 | Enter | Queue the current prompt in the composer |
 | F | Find in the open file, or in the terminal when it has focus |
 | L | Focus the active browser address bar or the main prompt |
+| J | Go to the question or approval waiting in this chat. [Answer it from the keyboard](chat.md) |
 | O | Show Files and choose session folders |
 | 1 | Show Files |
 | 2 | Show Git changes |

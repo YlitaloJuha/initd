@@ -203,3 +203,221 @@ fn a_terminal_and_the_side_panel_keep_their_own_keys() -> Result<()> {
     assert_eq!(names(&app), ["a.txt"]);
     Ok(())
 }
+
+// Press a key and read which control has the focus after it.
+fn focus(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) -> String {
+    let out = press(app, ctx, k, mods);
+    let tree = out.platform_output.accesskit_update.unwrap();
+    let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    node.and_then(|(_, n)| n.label())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn approval(id: u64) -> Signal {
+    let mut ask = provider::interaction::Request::questionnaire(vec![]);
+    ask.id = id;
+    ask.detail = format!("Command {id}");
+    ask.action = "Allow once";
+    ask.covers = Some("Bash(cargo test:*)".into());
+    Signal::Ask(ask)
+}
+
+fn requests(app: &mut App) -> &mut std::collections::VecDeque<provider::interaction::Request> {
+    &mut app.jobs.get_mut(&0).unwrap().sides[0].requests
+}
+
+#[cfg(unix)]
+#[test]
+fn questions_and_approvals_are_answered_without_the_mouse() -> Result<()> {
+    use background::until;
+    let f = crate::engine::tests::Fixture::new()?;
+    let none = Modifiers::NONE;
+    for p in BOTH {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let s = app.desk.session_mut();
+        s.folders = vec![f.root.clone()];
+        s.order.route = Route::Single(p);
+        s.draft.text = "Later".into();
+        // The stand-in checks what each answer sends.
+        for (prompt, answers) in [
+            ("question", &["Send answers"][..]),
+            (
+                "run-grant",
+                &["Allow once", "Allow for this run", "Allow once"][..],
+            ),
+        ] {
+            let s = app.desk.session_mut();
+            let job = f.launch(s, Route::Single(p), prompt, &ctx)?;
+            app.jobs.insert(0, job);
+            for (n, button) in answers.iter().enumerate() {
+                let asked = |app: &App| app.jobs.get(&0).is_some_and(Job::waiting_on_user);
+                until(&mut app, &ctx, asked);
+                let first = focus(&mut app, &ctx, Key::J, command());
+                if prompt == "question" {
+                    // Claude lets you choose several.
+                    assert_eq!(first, "Src Only the source folder");
+                    if p == Provider::Claude {
+                        press(&mut app, &ctx, Key::Num1, none);
+                    }
+                    assert_ne!(focus(&mut app, &ctx, Key::Num2, none), first);
+                } else {
+                    assert_eq!(first, "Deny");
+                }
+                // Claude names the button of its plan.
+                let button = match (p, prompt, n) {
+                    (Provider::Claude, "run-grant", 2) => "Approve plan and exit plan mode",
+                    _ => button,
+                };
+                for _ in 0..4 {
+                    if focus(&mut app, &ctx, Key::Tab, none) == button {
+                        break;
+                    }
+                }
+                let key = [Key::Enter, Key::Space][n % 2];
+                assert_eq!(focus(&mut app, &ctx, key, none), "Message");
+            }
+            until(&mut app, &ctx, |app| app.jobs.is_empty());
+            let s = app.desk.session();
+            assert_eq!(s.history.last().unwrap().body, prompt);
+            assert_eq!(s.draft.text, "Later");
+            assert!(s.queue.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn digits_choose_options_and_still_type_in_the_answer_field() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let none = Modifiers::NONE;
+    app.focus_prompt = true;
+    settled(&mut app, &ctx, SIZE, 0.);
+    write(&mut app, &ctx, "Later");
+    // Asked for too early, nothing happens and nothing is kept for later.
+    app.hide_chat = true;
+    press(&mut app, &ctx, Key::J, command());
+    assert!(app.hide_chat);
+    app.focus_prompt = true;
+    questionnaire(&mut app, &ctx, Provider::Claude);
+    settled(&mut app, &ctx, SIZE, 1.);
+    requests(&mut app)[0].questions[0].multiple = true;
+    assert_eq!(focus(&mut app, &ctx, Key::Num1, none), "Message");
+
+    app.hide_chat = true;
+    assert!(focus(&mut app, &ctx, Key::J, command()).starts_with("Zone 1"));
+    // Held down, it is still one press.
+    for t in 1..5 {
+        let event = vec![key_with(Key::Num3, true, none)];
+        frame(&mut app, &ctx, SIZE, 2. + 0.05 * f64::from(t), event);
+    }
+    let chosen = |app: &mut App| {
+        let options = requests(app)[0].questions[0].options.iter();
+        options.map(|o| o.selected).collect::<Vec<_>>()
+    };
+    let third: Vec<_> = (1..=12).map(|n| n == 3).collect();
+    assert_eq!(chosen(&mut app), third);
+    // From the third option to the field after the twelfth.
+    for _ in 0..10 {
+        press(&mut app, &ctx, Key::Tab, none);
+    }
+    let t = ctx.input(|i| i.time) + 0.05;
+    let two = [vec![key(Key::Num2)], typed("2 days")].concat();
+    frame(&mut app, &ctx, SIZE, t, two);
+    press(&mut app, &ctx, Key::Enter, none);
+    write(&mut app, &ctx, "!");
+    assert_eq!(requests(&mut app)[0].questions[0].other, "2 days!");
+    assert_eq!(chosen(&mut app), third);
+    // The focused control is in view.
+    for (key, mods, zone) in [
+        (Key::Tab, Modifiers::SHIFT, "Zone 12"),
+        (Key::Num1, none, "Zone 1"),
+    ] {
+        press(&mut app, &ctx, key, mods);
+        let t = ctx.input(|i| i.time);
+        label_pos(&settled(&mut app, &ctx, SIZE, t + 0.5), zone);
+    }
+    assert_eq!(focus(&mut app, &ctx, Key::Escape, none), "Message");
+    write(&mut app, &ctx, "!");
+    assert_eq!(app.desk.session().draft.text, "Later!");
+    assert_eq!(requests(&mut app)[0].questions[0].other, "2 days!");
+    // With the chat hidden, Escape does not bring it back.
+    press(&mut app, &ctx, Key::J, command());
+    app.hide_chat = true;
+    press(&mut app, &ctx, Key::Escape, none);
+    assert!(app.hide_chat);
+    Ok(())
+}
+
+#[test]
+fn no_key_answers_a_request_by_accident() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let none = Modifiers::NONE;
+    let asked = (1..=6).map(approval).collect();
+    running(&mut app, &ctx, Provider::Claude, asked, 0);
+    app.focus_prompt = true;
+    settled(&mut app, &ctx, SIZE, 0.);
+    let ids = |app: &mut App| requests(app).iter().map(|r| r.id).collect::<Vec<_>>();
+    // The message box keeps what is typed in it.
+    for key in [Key::Num1, Key::Space, Key::Enter] {
+        assert_eq!(focus(&mut app, &ctx, key, none), "Message");
+    }
+    write(&mut app, &ctx, "1 y");
+    assert_eq!(app.desk.session().draft.text, "1 y");
+    assert_eq!(ids(&mut app).len(), 6);
+    // Going back from it does not arrive on a button that allows.
+    let mut back = (0..9).map(|_| focus(&mut app, &ctx, Key::Tab, Modifiers::SHIFT));
+    let reached = back.find(|name| name == "Deny" || name.starts_with("Allow"));
+    assert_eq!(reached.as_deref(), Some("Deny"));
+    assert_eq!(focus(&mut app, &ctx, Key::Escape, none), "Message");
+
+    // A key held down since before counts for nothing.
+    let hold = |app: &mut App, key, pressed| {
+        let mut events = vec![key_with(key, pressed, none)];
+        if key == Key::Space && pressed {
+            events.extend(typed(" "));
+        }
+        let t = ctx.input(|i| i.time) + 0.05;
+        frame(app, &ctx, SIZE, t, events);
+    };
+    app.desk.session_mut().draft.text.clear();
+    hold(&mut app, Key::Enter, true);
+    press(&mut app, &ctx, Key::J, command());
+    for _ in 0..3 {
+        hold(&mut app, Key::Enter, true);
+    }
+    hold(&mut app, Key::Enter, false);
+    // Nor does the key that queues a prompt.
+    press(&mut app, &ctx, Key::Enter, command());
+    assert_eq!(ids(&mut app).len(), 6);
+    // Held on, it answers one request and does not reach the message box either.
+    app.desk.session_mut().draft.text = "Later".into();
+    for _ in 0..5 {
+        hold(&mut app, Key::Space, true);
+    }
+    assert_eq!(ids(&mut app), [2, 3, 4, 5, 6]);
+    hold(&mut app, Key::Space, false);
+    write(&mut app, &ctx, "!");
+    assert!(["!Later", "Later!"].contains(&app.desk.session().draft.text.as_str()));
+    assert!(app.desk.session().queue.is_empty());
+
+    // The provider takes back what the keyboard was in, also behind a dialog.
+    for (dialog, left) in [(false, 5), (true, 4)] {
+        press(&mut app, &ctx, Key::J, command());
+        assert_eq!(focus(&mut app, &ctx, Key::Tab, none), "Allow once");
+        if dialog {
+            press(&mut app, &ctx, Key::K, command());
+        }
+        requests(&mut app).pop_front();
+        if dialog {
+            press(&mut app, &ctx, Key::Escape, none);
+        }
+        render(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.05);
+        assert_eq!(focus(&mut app, &ctx, Key::Space, none), "Message");
+        assert_eq!(ids(&mut app).len(), left - 1);
+    }
+    Ok(())
+}

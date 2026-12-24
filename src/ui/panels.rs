@@ -27,6 +27,20 @@ impl App {
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::L)) {
             self.focus_prompt = true;
         }
+        if keys
+            && hints::pressed(ctx, egui::Modifiers::COMMAND, Key::J)
+            && (self.session_jobs(self.desk.active)).any(Job::waiting_on_user)
+        {
+            self.focus_request = true;
+            self.hide_chat = false;
+        }
+        if keys
+            && self.asking.is_some()
+            && !self.hide_chat
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.focus_prompt = true;
+        }
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
             self.open_palette();
         }

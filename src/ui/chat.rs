@@ -6,12 +6,40 @@ use crate::model::{format_token_limit, token_count};
 use egui::{FontId, Response, vec2};
 pub(super) use queue::{editing_queue, queue_focused};
 
-pub(super) fn provider_request(
+/// Where the keyboard is in a request. It only gets there when the user asks.
+struct Keyboard {
+    enter: bool,
+    was_here: bool,
+    here: bool,
+}
+
+impl Keyboard {
+    /// Take the focus if it was asked for, outline it and keep it in view.
+    fn visit(&mut self, ui: &Ui, r: &Response, area: egui::Rect) {
+        if std::mem::take(&mut self.enter) {
+            r.request_focus();
+        }
+        if r.has_focus() {
+            self.here = true;
+            let stroke = Stroke::new(2_f32, colors().accent);
+            // Controls start at the edge of the column, which would cut it off.
+            let mut p = ui.painter().clone();
+            p.set_clip_rect(p.clip_rect().expand2(vec2(4., 0.)));
+            p.rect_stroke(area.expand(2.), 6, stroke, egui::StrokeKind::Outside);
+            if r.gained_focus() {
+                ui.scroll_to_rect(area, None);
+            }
+        }
+    }
+}
+
+fn provider_request(
     ui: &mut Ui,
     provider: Provider,
     request: &mut provider::interaction::Request,
     count: usize,
     max_question_height: f32,
+    keyboard: &mut Keyboard,
 ) -> Option<provider::interaction::Reply> {
     use provider::interaction::Reply;
     let question = !request.questions.is_empty();
@@ -27,6 +55,12 @@ pub(super) fn provider_request(
         }
         if count > 1 {
             ui.label(label(format!("1 of {count}")));
+        }
+        let options = request.questions.iter().map(|q| q.options.len()).max();
+        if keyboard.was_here
+            && let Some(n) = options.filter(|&n| n > 1)
+        {
+            ui.label(label(format!("1–{} to choose", n.min(9))));
         }
     });
     let (min_height, max_height) = if question {
@@ -88,6 +122,7 @@ pub(super) fn provider_request(
                         ui.spacing_mut().item_spacing.y = 2.;
                     }
                     let mut selected = None;
+                    let mut choices = vec![];
                     for (n, o) in q.options.iter().enumerate() {
                         use egui::AtomExt;
                         let describe = !o.description.is_empty() && o.description != o.label;
@@ -108,10 +143,22 @@ pub(super) fn provider_request(
                         if r.clicked() {
                             selected = Some(n);
                         }
+                        keyboard.visit(ui, &r, r.rect);
+                        choices.push(r);
                         if describe && !inline {
                             ui.indent(n, |ui| {
                                 ui.add(egui::Label::new(label(&o.description)).wrap());
                             });
+                        }
+                    }
+                    if choices.iter().any(Response::has_focus) {
+                        for (n, r) in choices.iter().enumerate().take(9) {
+                            let key = Key::from_name(&(n + 1).to_string()).unwrap();
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                                selected = Some(n);
+                                r.request_focus();
+                                r.scroll_to_me(None);
+                            }
                         }
                     }
                     if let Some(n) = selected {
@@ -123,7 +170,7 @@ pub(super) fn provider_request(
                         } else {
                             "Other answer"
                         };
-                        if Frame::new()
+                        let field = Frame::new()
                             .inner_margin(5)
                             .fill(colors().bar)
                             .corner_radius(5)
@@ -133,14 +180,13 @@ pub(super) fn provider_request(
                                     TextEdit::singleline(&mut q.other)
                                         .frame(false)
                                         .hint_text(hint)
+                                        // Enter would drop the focus.
+                                        .return_key(None)
                                         .desired_width(f32::INFINITY),
                                 )
-                            })
-                            .inner
-                            .changed()
-                            && !q.multiple
-                            && !q.other.is_empty()
-                        {
+                            });
+                        keyboard.visit(ui, &field.inner, field.response.rect);
+                        if field.inner.changed() && !q.multiple && !q.other.is_empty() {
                             for o in &mut q.options {
                                 o.selected = false;
                             }
@@ -176,18 +222,27 @@ pub(super) fn provider_request(
             i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button)
         });
     ui.horizontal_wrapped(|ui| {
-        if ui.button(if question { "Skip" } else { "Deny" }).clicked() {
-            return Some(Reply::Decline);
-        }
+        let no = ui.button(if question { "Skip" } else { "Deny" });
         let response = request.answer();
-        let button = primary(request.action);
-        if ui.add_enabled(response.is_some(), button).clicked() && !repeated {
-            return response;
+        let yes = ui.add_enabled(response.is_some(), primary(request.action));
+        let run = (request.covers.is_some()).then(|| ui.button("Allow for this run"));
+        for button in [Some(&no), Some(&yes), run.as_ref()].into_iter().flatten() {
+            keyboard.visit(ui, button, button.rect);
         }
-        if request.covers.is_some() && ui.button("Allow for this run").clicked() && !repeated {
-            return Some(Reply::ApproveRun);
+        // Shift+Tab from the message box reaches the buttons that allow first.
+        if !question && keyboard.here && !keyboard.was_here && !no.has_focus() {
+            no.request_focus();
+            return None;
         }
-        None
+        if no.clicked() {
+            Some(Reply::Decline)
+        } else if yes.clicked() && !repeated {
+            response
+        } else if run.is_some_and(|run| run.clicked()) && !repeated {
+            Some(Reply::ApproveRun)
+        } else {
+            None
+        }
     })
     .inner
 }
@@ -959,6 +1014,28 @@ impl App {
         let chat_size = self.desk.appearance.chat_size as f32;
         let idx = self.desk.active;
         let mut changed = false;
+        let mut enter = std::mem::take(&mut self.focus_request);
+        let asked = self.asking.take();
+        let mut waiting = false;
+        let mut badge = hints::workspace(ctx);
+        if asked.is_some() {
+            // A key that is still down was not pressed for this request, and
+            // ⌘Enter is for the message box. egui would press a button with both.
+            ctx.input_mut(|i| {
+                i.events.retain(|event| match event {
+                    egui::Event::Key {
+                        key: Key::Enter | Key::Space,
+                        repeat,
+                        modifiers,
+                        ..
+                    } => !repeat && modifiers.is_none(),
+                    egui::Event::Key { key, repeat, .. } => {
+                        !repeat || key.name().parse::<u8>().is_err()
+                    }
+                    _ => true,
+                });
+            });
+        }
         for p in BOTH {
             if let Some(job) = self
                 .jobs
@@ -969,16 +1046,38 @@ impl App {
                 let requests = &mut job.sides[p as usize].requests;
                 let count = requests.len();
                 if let Some(request) = requests.front_mut() {
-                    let reply = ui
-                        .push_id(("request", idx, p, request.id), |ui| {
-                            provider_request(ui, p, request, count, max_question_height)
-                        })
-                        .inner;
-                    if let Some(answer) = reply {
+                    let this = (idx, p, request.id);
+                    let mut keyboard = Keyboard {
+                        enter: std::mem::take(&mut enter),
+                        was_here: asked == Some(this),
+                        here: false,
+                    };
+                    let shown = ui.push_id(("request", this), |ui| {
+                        let height = max_question_height;
+                        provider_request(ui, p, request, count, height, &mut keyboard)
+                    });
+                    if std::mem::take(&mut badge) {
+                        let at = shown.response.rect.right_top() + vec2(-10., 9.);
+                        hints::badge(ctx, at, "J");
+                    }
+                    if let Some(answer) = shown.inner {
                         requests.pop_front().unwrap().respond(answer);
+                    } else {
+                        waiting |= keyboard.was_here;
+                        self.asking = self.asking.or(keyboard.here.then_some(this));
                     }
                     ui.separator();
                 }
+            }
+        }
+        // The next key must not answer a request that took this one's place.
+        if asked.is_some() && self.asking.is_none() {
+            let held = ctx.input(|i| i.key_down(Key::Enter) || i.key_down(Key::Space));
+            match (waiting, self.covered()) {
+                (false, true) => self.dialog_return_focus = Some(egui::Id::new(("prompt", idx))),
+                (false, false) if !held => self.focus_prompt = true,
+                (true, false) => {}
+                _ => self.asking = asked,
             }
         }
         if !self.desk.session().paused && self.waiting_for_background(idx) {
