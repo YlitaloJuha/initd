@@ -19,8 +19,22 @@ mod windows_renderer;
 mod workspace;
 
 pub fn run() -> eframe::Result {
-    // Setting up a window takes longer than reading the profile, so do both at once.
-    let profile = std::thread::spawn(|| store::Store::open(store::Store::path()?));
+    // Setting up a window takes longer than reading the profile, so do both at
+    // once. The file list takes longer still, so it starts before the window is there.
+    let profile = std::thread::spawn(|| {
+        let (store, desk) = store::Store::open(store::Store::path()?)?;
+        let args = std::env::args_os()
+            .skip(1)
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>();
+        let chosen = (!args.is_empty()).then(|| model::folders(&args));
+        let folders = match &chosen {
+            Some(chosen) => chosen.as_deref().unwrap_or_default(),
+            None => &desk.session().folders,
+        };
+        let files = workspace::scan_ahead(folders.to_vec());
+        Ok::<_, anyhow::Error>((store, desk, chosen, files))
+    });
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         renderer: windows_renderer::select(),
@@ -52,7 +66,7 @@ pub fn run() -> eframe::Result {
             #[cfg(target_os = "macos")]
             ui::deliver_control_tab();
             let dir = store::Store::path()?;
-            let (store, mut desk) = match profile.join().unwrap() {
+            let (store, mut desk, chosen, files) = match profile.join().unwrap() {
                 Ok(opened) => opened,
                 Err(error) => {
                     if dir.join("sessions.previous.json").is_file()
@@ -68,12 +82,8 @@ pub fn run() -> eframe::Result {
                     return Err(error.into());
                 }
             };
-            let args = std::env::args_os()
-                .skip(1)
-                .map(std::path::PathBuf::from)
-                .collect::<Vec<_>>();
-            if !args.is_empty() {
-                let folders = model::folders(&args)?;
+            if let Some(folders) = chosen {
+                let folders = folders?;
                 if !desk.session().folders.is_empty()
                     || desk.session().draft != model::Draft::default()
                     || desk.folders_locked(desk.active)
@@ -82,7 +92,9 @@ pub fn run() -> eframe::Result {
                 }
                 desk.session_mut().folders = folders;
             }
-            Ok(Box::new(ui::App::new(store, desk)))
+            let mut app = ui::App::new(store, desk);
+            app.files = Some(files);
+            Ok(Box::new(app))
         }),
     )
 }

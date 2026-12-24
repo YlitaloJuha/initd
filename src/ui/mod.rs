@@ -282,6 +282,8 @@ pub struct App {
     jobs: HashMap<usize, Job>,
     background_jobs: HashMap<(usize, Provider), Job>,
     setup: Setup,
+    /// The file list started before the window, for the first scan to use.
+    pub(crate) files: Option<workspace::Ahead>,
     palette: palette::Palette,
     stats: stats::View,
     commits: history::View,
@@ -356,6 +358,7 @@ impl App {
             jobs: HashMap::new(),
             background_jobs: HashMap::new(),
             setup: Setup::default(),
+            files: None,
             palette: Default::default(),
             stats: Default::default(),
             commits: Default::default(),
@@ -564,10 +567,19 @@ impl App {
             state.loading = false;
             return;
         }
+        let files = self.files.take();
+        if let Some(ws) = files.as_ref().and_then(|(files, _)| files.try_recv().ok())
+            && ws.roots == dirs
+        {
+            state.workspace = ws;
+            return;
+        }
         state.loading = true;
         self.refresh_documents(ctx, i);
         self.background(ctx, move || {
-            Message::Workspace(i, version, workspace::scan(dirs))
+            let ws = files.and_then(|(files, go)| go.send(()).ok().and(files.recv().ok()));
+            let ws = ws.filter(|ws| ws.roots == dirs);
+            Message::Workspace(i, version, ws.unwrap_or_else(|| workspace::scan(dirs)))
         });
     }
     fn refresh_documents(&self, ctx: &Context, i: usize) {

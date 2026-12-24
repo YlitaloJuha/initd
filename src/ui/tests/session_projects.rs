@@ -45,6 +45,33 @@ fn check_editor(app: &mut App, ctx: &Context, root: &Path, text: &str) {
 }
 
 #[test]
+fn files_read_before_the_window_fill_the_first_frame_of_their_own_folder_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let shop = project(dir.path(), "shop")?;
+    let attic = project(dir.path(), "attic")?;
+    fs::write(attic.join("old.rs"), "")?;
+    for (n, read) in [&shop, &attic].into_iter().enumerate() {
+        let mut app = open(dir.path().join(format!("store{n}")))?;
+        app.desk.session_mut().folders = vec![shop.clone()];
+        let (files, go) = workspace::scan_ahead(vec![read.clone()]);
+        let (tx, ready) = mpsc::channel();
+        tx.send(files.recv()?)?;
+        drop(tx);
+        app.files = Some((ready, go));
+        let ctx = Context::default();
+        configure(&ctx);
+        let first = render(&mut app, &ctx, [1120, 760], 0.);
+        assert_eq!(shows(&first, "main.rs"), n == 0);
+        assert_eq!(shows(&first, "Reading folders…"), n == 1);
+        assert!(!shows(&first, "old.rs"));
+        wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+        let out = render(&mut app, &ctx, [1120, 760], 1.);
+        assert!(shows(&out, "main.rs") && !shows(&out, "old.rs"));
+    }
+    Ok(())
+}
+
+#[test]
 fn reply_locations_prefer_the_root_then_a_unique_indexed_match() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let root = project(dir.path(), "shop")?;

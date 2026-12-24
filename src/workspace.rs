@@ -14,9 +14,14 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
 };
 
+pub type Ahead = (Receiver<Workspace>, Sender<()>);
 #[derive(Default)]
 pub struct Workspace {
     pub roots: Vec<PathBuf>,
@@ -310,16 +315,32 @@ pub fn line_changes(root: &Path, path: &Path) -> Result<LineChanges> {
     Ok(LineChanges::parse(&bytes))
 }
 
+/// Start on the file list before there is a window to show it in. Git's many
+/// threads would delay the window, so Git waits for the walk or for a word sent.
+pub fn scan_ahead(roots: Vec<PathBuf>) -> Ahead {
+    let (tx, rx) = mpsc::channel();
+    let (go, gate) = mpsc::channel();
+    let walked = go.clone();
+    thread::spawn(move || tx.send(walk(roots, walked, gate)));
+    (rx, go)
+}
 pub fn scan(roots: Vec<PathBuf>) -> Workspace {
+    let (go, gate) = mpsc::channel();
+    let _ = go.send(());
+    walk(roots, go, gate)
+}
+fn walk(roots: Vec<PathBuf>, walked: Sender<()>, gate: Receiver<()>) -> Workspace {
     let mut ws = Workspace {
         roots,
         ..Default::default()
     };
     let mut dirs = BTreeSet::new();
-    let (found, repos) = std::sync::mpsc::channel::<PathBuf>();
+    let (found, repos) = mpsc::channel::<PathBuf>();
     // Git reads one repository while the walk is still looking for more.
-    let statuses =
-        std::thread::spawn(move || repos.into_iter().map(Repo::read).collect::<Vec<_>>());
+    let statuses = thread::spawn(move || {
+        let _ = gate.recv();
+        repos.into_iter().map(Repo::read).collect::<Vec<_>>()
+    });
     for root in &ws.roots {
         // Prune dependency folders. Discover nested repositories including
         // linked worktrees, for which .git is a plain file.
@@ -360,6 +381,7 @@ pub fn scan(roots: Vec<PathBuf>) -> Workspace {
         }
     }
     drop(found);
+    let _ = walked.send(());
     ws.repos = statuses.join().unwrap();
     ws.repos.sort_by(|a, b| a.root.cmp(&b.root));
     for dir in ws.roots.iter().chain(ws.repos.iter().map(|r| &r.root)) {
