@@ -428,12 +428,41 @@ mod tests {
         assert_eq!(edit.target(&s), Ok(1));
         for command in ["/clear", "/new", "/compact", "/permissions"] {
             edit.text = command.into();
-            assert!(edit.target(&s).is_err());
+            assert_eq!(
+                edit.target(&s),
+                Err("Use the main composer for commands."),
+                "{command}"
+            );
         }
         edit.text = "Correction".into();
         s.queue.push_back(edit.original.clone());
-        assert!(edit.target(&s).is_err());
+        assert_eq!(
+            edit.target(&s),
+            Err("Queue changed. Cancel and select the prompt again.")
+        );
         assert_eq!(s.queue[1], edit.original);
+    }
+
+    #[test]
+    fn a_text_only_prompt_can_change_but_not_vanish_or_reach_someone_else() {
+        let mut s = example();
+        s.queue[0].draft.images.clear();
+        let mut edit = Edit::new(&s, 0).unwrap();
+        edit.text = "Correction".into();
+        assert_eq!(edit.target(&s), Ok(0));
+        edit.text = " \n".into();
+        assert_eq!(
+            edit.target(&s),
+            Err("Enter a prompt or remove it from the queue.")
+        );
+        for text in ["@Claude Correction", "Correction with @Claude"] {
+            edit.text = text.into();
+            assert_eq!(
+                edit.target(&s),
+                Err("Choose a different recipient in the main composer."),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -474,16 +503,31 @@ mod tests {
             .push(("totals.csv".into(), "Original totals".into()));
         let mut expected = s.queue[0].clone();
         let draft = s.draft.clone();
-        let open = |s: &mut Session| {
+        // Alt+Up from a caret position in the main draft.
+        let up = |s: &mut Session, at: usize| {
             ctx.memory_mut(|m| m.request_focus(prompt));
             let mut cursor = TextEdit::load_state(&ctx, prompt).unwrap();
-            cursor.cursor.set_char_range(Some(Default::default()));
+            let caret = egui::text::CCursorRange::one(egui::text::CCursor::new(at));
+            cursor.cursor.set_char_range(Some(caret));
             TextEdit::store_state(&ctx, prompt, cursor);
             frame(s, vec![key(Key::ArrowUp, Modifiers::ALT)], Modifiers::ALT);
+        };
+        let open = |s: &mut Session| {
+            up(s, 0);
             assert!(ctx.memory(|m| m.has_focus(id(s).with("text"))));
         };
         frame(&mut s, vec![], Modifiers::NONE);
+        // Inside the draft the key belongs to the text.
+        up(&mut s, 5);
+        assert!(!editing_queue(&ctx, &mut s));
         open(&mut s);
+        // Escape in the main draft is not meant for the open edit.
+        ctx.memory_mut(|m| m.request_focus(prompt));
+        frame(&mut s, vec![], Modifiers::NONE);
+        let escape = vec![key(Key::Escape, Modifiers::NONE)];
+        frame(&mut s, escape, Modifiers::NONE);
+        assert!(ctx.data(|d| d.get_temp::<Option<Edit>>(id(&s)).is_some()));
+        ctx.memory_mut(|m| m.request_focus(id(&s).with("text")));
         frame(&mut s, vec![Event::Text(" first".into())], Modifiers::NONE);
         frame(
             &mut s,

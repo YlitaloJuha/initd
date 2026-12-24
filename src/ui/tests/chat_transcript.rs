@@ -1047,3 +1047,72 @@ fn repeating_a_background_command_shows_the_run_still_without_a_reply() -> Resul
     assert_eq!(count(&out, "Background"), 1);
     Ok(())
 }
+
+// Controls that share a name, from the top left.
+fn controls(out: &egui::FullOutput, role: egui::accesskit::Role, name: &str) -> Vec<egui::Pos2> {
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let named = tree.nodes.iter().map(|(_, node)| node);
+    let named = named.filter(|n| n.role() == role && n.label() == Some(name));
+    let mut found: Vec<_> = named
+        .map(|node| {
+            let r = node.bounds().unwrap();
+            egui::pos2((r.x0 + r.x1) as f32 * 0.5, (r.y0 + r.y1) as f32 * 0.5)
+        })
+        .collect();
+    found.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    found
+}
+
+// Click and check, before a later frame can write it, that the change is due
+// to be saved and not only shown.
+fn change(app: &mut App, ctx: &Context, at: egui::Pos2) -> egui::FullOutput {
+    let size = [790, 570];
+    assert!(app.save_at.take().is_none());
+    tap(app, ctx, size, at, egui::PointerButton::Primary);
+    assert!(app.save_at.take().is_some());
+    render(app, ctx, size, ctx.input(|i| i.time) + 0.13)
+}
+
+#[test]
+fn waiting_prompts_are_edited_removed_and_released_from_their_rows() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    // A turn at work keeps released prompts in the queue.
+    running(&mut app, &ctx, Provider::Codex, vec![], 5);
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    for text in ["First prompt", "Second prompt", "Third prompt"] {
+        s.queue.push_back(Pending::plain(s.order.clone(), text));
+    }
+    s.staged = true;
+    let remove =
+        |out: &egui::FullOutput| controls(out, egui::accesskit::Role::Button, "Remove from queue");
+    let waiting = |app: &App| {
+        let queue = &app.desk.session().queue;
+        queue
+            .iter()
+            .map(|p| p.draft.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let out = settled(&mut app, &ctx, size, 0.);
+    click(&mut app, &ctx, size, label_pos(&out, "First prompt"));
+    let time = ctx.input(|i| i.time);
+    let out = frame(&mut app, &ctx, size, time + 0.1, typed(", revised"));
+    assert_eq!(waiting(&app)[0], "First prompt");
+    let out = change(&mut app, &ctx, label_pos(&out, "Save"));
+    let expected = ["First prompt, revised", "Second prompt", "Third prompt"];
+    assert_eq!(waiting(&app), expected);
+    let out = change(&mut app, &ctx, remove(&out)[0]);
+    assert_eq!(waiting(&app), expected[1..]);
+    assert!(app.desk.session().staged);
+    let out = change(&mut app, &ctx, label_pos(&out, "Start queue"));
+    assert!(!app.desk.session().staged);
+    app.desk.session_mut().staged = true;
+    let out = change(&mut app, &ctx, remove(&out)[0]);
+    change(&mut app, &ctx, remove(&out)[0]);
+    // An emptied queue holds nothing back.
+    let s = app.desk.session();
+    assert!(s.queue.is_empty() && !s.staged);
+    Ok(())
+}
