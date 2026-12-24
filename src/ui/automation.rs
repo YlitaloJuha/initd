@@ -87,15 +87,11 @@ impl Selection {
                 }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(valid, primary("Done")).clicked() {
+                        error.clear();
                         // Editing the time alone never changes or resolves the target paths.
-                        if draft.folders == self.folders {
-                            error.clear();
-                        } else {
+                        if draft.folders != self.folders {
                             match model::folders(&draft.folders) {
-                                Ok(paths) => {
-                                    draft.folders = paths;
-                                    error.clear();
-                                }
+                                Ok(paths) => draft.folders = paths,
                                 Err(e) => error = e.to_string(),
                             }
                         }
