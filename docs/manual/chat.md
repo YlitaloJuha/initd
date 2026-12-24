@@ -22,6 +22,8 @@ Start a prompt with `/` for commands. With Codex, type `$` to look up [enabled s
 
 Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss it. Enter completes a partial match. Enter on a complete command runs it. Use `/model`, `/effort`, `/permissions` and `/skills` without arguments for the corresponding controls. Commands marked **Terminal** show instructions for using the CLI.
 
+Press **↑** in an empty composer to bring back the prompts you sent in this chat, latest first. **↓** goes forward again and ends with the empty composer. Once you edit a prompt, the arrows move through its text. Only the text comes back, so attach images and documents again.
+
 Enable **Settings → Appearance → In chat → Suggest next reply** to see a grey draft when a provider offers one. Press **Tab** in the empty composer to insert it, then edit or send with **Enter**. Typing or pressing **Escape** dismisses the hint. Suggestions are off by default and can use extra tokens. If Claude supplies no suggestion within three seconds, initd asks in a temporary copy of the conversation with tools disabled. Codex uses a separate request in the same conversation.
 
 - **Enter** sends. **Shift+Enter** adds a line. **Ctrl+Enter** (**⌘Enter** on macOS) adds a waiting prompt. While a turn runs or the queue is on hold, Enter leaves the draft in place and shows the queue shortcut. If chat is idle, choose **Start queue** or send a new prompt with Enter to run it first. Waiting prompts run separately in order. **×** removes a row.

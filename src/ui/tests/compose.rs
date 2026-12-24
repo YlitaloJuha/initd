@@ -26,7 +26,7 @@ fn select_down(app: &mut App, ctx: &Context, lines: usize) {
 }
 
 // The start of a line in the open file, as it was drawn.
-fn line_at(out: &egui::FullOutput, line: &str) -> egui::Pos2 {
+pub(super) fn line_at(out: &egui::FullOutput, line: &str) -> egui::Pos2 {
     let (text, at) = texts(out)
         .find_map(|t| Some((t, t.galley.text().find(line)?)))
         .unwrap();
@@ -100,12 +100,16 @@ fn a_very_long_selection_leaves_only_its_lines() -> Result<()> {
 }
 
 // One frame while files are dragged over the window, or as they are dropped.
-fn files(app: &mut App, ctx: &Context, paths: &[PathBuf], drop: bool) -> egui::FullOutput {
+pub(super) fn files(
+    app: &mut App,
+    ctx: &Context,
+    size: [u32; 2],
+    paths: &[PathBuf],
+    drop: bool,
+) -> egui::FullOutput {
+    let size = egui::vec2(size[0] as f32, size[1] as f32);
     let mut input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(SIZE[0] as f32, SIZE[1] as f32),
-        )),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
         time: Some(ctx.input(|i| i.time) + 0.1),
         ..Default::default()
     };
@@ -149,7 +153,7 @@ fn dropped_files_join_the_draft_as_from_the_paperclip() -> Result<()> {
 
     app.hide_chat = true;
     assert!(!shows(&render(&mut app, &ctx, SIZE, 2.), DROP));
-    files(&mut app, &ctx, &paths, true);
+    files(&mut app, &ctx, SIZE, &paths, true);
     wait_while(&mut app, &ctx, |app| app.paint.busy());
     let folder = Path::new("src").display();
     let file = Path::new("src").join("cart.rs");
@@ -169,7 +173,7 @@ fn dropped_files_join_the_draft_as_from_the_paperclip() -> Result<()> {
     assert_eq!(draft(&app), format!("{text}now"));
 
     app.desk.session_mut().draft.images = vec!["old.png".into(); 7];
-    files(&mut app, &ctx, &[picture.clone(), picture], true);
+    files(&mut app, &ctx, SIZE, &[picture.clone(), picture], true);
     assert_eq!(app.notice, "Maximum of eight images per prompt.");
     wait_while(&mut app, &ctx, |app| app.paint.busy());
     assert_eq!(app.desk.session().draft.images.len(), 8);
@@ -182,8 +186,8 @@ fn a_drop_stays_out_of_dialogs_the_viewer_and_a_queued_prompt() -> Result<()> {
     let (dir, mut app, ctx) = opened(&[("cart.rs", "")])?;
     let path = [model::normalise(dir.path())?.join("cart.rs")];
     let refused = |app: &mut App, what: &str| {
-        assert!(!shows(&files(app, &ctx, &path, false), DROP));
-        files(app, &ctx, &path, true);
+        assert!(!shows(&files(app, &ctx, SIZE, &path, false), DROP));
+        files(app, &ctx, SIZE, &path, true);
         assert_eq!(app.desk.session().draft, Draft::default(), "{what}");
     };
     app.dialog = Dialog::Help;
@@ -212,9 +216,85 @@ fn a_drop_stays_out_of_dialogs_the_viewer_and_a_queued_prompt() -> Result<()> {
     let out = send(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, SIZE, label_pos(&out, "Cancel"));
 
-    label_pos(&files(&mut app, &ctx, &path, false), DROP);
-    files(&mut app, &ctx, &path, true);
+    label_pos(&files(&mut app, &ctx, SIZE, &path, false), DROP);
+    files(&mut app, &ctx, SIZE, &path, true);
     assert_eq!(draft(&app), "`cart.rs` ");
     assert!(!shows(&send(&mut app, &ctx, vec![]), DROP));
+    Ok(())
+}
+
+#[test]
+fn arrows_bring_back_earlier_prompts_until_one_is_edited() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let s = app.desk.session_mut();
+    for body in [
+        "Oldest",
+        "/compact",
+        "Two\nlines",
+        "",
+        "Two\nlines",
+        "See this",
+    ] {
+        let answer = Entry::output("Claude", "Answer");
+        s.history.extend([asked("You · Claude", body), answer]);
+    }
+    s.history[10].files = vec!["shot.png".into()];
+    app.focus_prompt = true;
+    render(&mut app, &ctx, SIZE, 0.);
+    let press = |app: &mut App, k| send(app, &ctx, vec![key(k)]);
+    let note = "Attachments not included";
+    let (up, down) = (Key::ArrowUp, Key::ArrowDown);
+    for (k, body) in [
+        (up, "See this"),
+        (up, "Two\nlines"),
+        (up, "/compact"),
+        (up, "Oldest"),
+        (up, "Oldest"),
+        (down, "/compact"),
+        (down, "Two\nlines"),
+        (down, "See this"),
+        (down, ""),
+        (down, ""),
+        (up, "See this"),
+        (up, "Two\nlines"),
+    ] {
+        let out = press(&mut app, k);
+        assert_eq!(draft(&app), body);
+        assert_eq!(shows(&out, note), body == "See this");
+        assert!(
+            !shows(&out, "Compact context"),
+            "a menu would take the arrows"
+        );
+    }
+    assert!(app.desk.session().draft.images.is_empty());
+    // Selecting text is not a step, and an edited prompt is a draft like any other.
+    let select = key_with(up, true, egui::Modifiers::SHIFT);
+    send(&mut app, &ctx, vec![select, key(Key::ArrowRight)]);
+    assert_eq!(draft(&app), "Two\nlines");
+    send(&mut app, &ctx, typed("!"));
+    press(&mut app, up);
+    send(&mut app, &ctx, typed("?"));
+    assert_eq!(draft(&app), "Two?\nlines!");
+
+    // The arrows still belong to an open menu, and Alt+Up to a waiting prompt.
+    app.desk.session_mut().draft.text.clear();
+    send(&mut app, &ctx, typed("/com"));
+    assert!(shows(&press(&mut app, up), "Compact context"));
+    assert_eq!(draft(&app), "/com");
+    let s = app.desk.session_mut();
+    s.draft.text.clear();
+    s.queue.push_back(Pending {
+        order: s.order.clone(),
+        draft: Draft {
+            text: "Waiting".into(),
+            ..Default::default()
+        },
+    });
+    s.staged = true;
+    render(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.1);
+    let edit = vec![key_with(up, true, egui::Modifiers::ALT)];
+    let out = send(&mut app, &ctx, edit);
+    assert!(mentions(&out, "Editing queued prompt"));
+    assert!(draft(&app).is_empty() && app.jobs.is_empty());
     Ok(())
 }

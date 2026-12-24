@@ -553,6 +553,29 @@ pub(super) fn caret(ctx: &Context, idx: usize) -> Option<usize> {
     Some(range.primary.index.max(range.secondary.index))
 }
 
+/// Step from the earlier prompt in an otherwise empty message box to an older
+/// or newer one. Of equal prompts only the last counts.
+fn recall(ctx: &Context, s: &model::Session, at: Option<usize>) -> Option<usize> {
+    if at.is_none() && !s.draft.text.is_empty() {
+        return None;
+    }
+    let sent = |&n: &usize| {
+        let e = &s.history[n];
+        let again = |later: &Entry| later.input && later.body == e.body;
+        e.input && !e.body.trim().is_empty() && !s.history[n + 1..].iter().any(again)
+    };
+    let pressed =
+        |key| ctx.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, key));
+    if pressed(Key::ArrowUp) {
+        let end = at.unwrap_or(s.history.len());
+        (0..end).rev().find(sent).or(at)
+    } else if pressed(Key::ArrowDown) {
+        (at? + 1..s.history.len()).find(sent)
+    } else {
+        at
+    }
+}
+
 // Keep short drafts compact. Longer drafts wrap with the same line spacing
 // as a message. The main and queue editors have independent scroll positions,
 // cursors and undo histories.
@@ -1068,6 +1091,24 @@ impl App {
             s.suggestion = None;
             ctx.memory_mut(|m| m.request_focus(session_id));
         }
+        // Editing a recalled prompt makes it an ordinary draft.
+        let key = session_id.with("recalled");
+        let at = ctx
+            .data_mut(|d| d.remove_temp::<usize>(key))
+            .filter(|&n| s.history.get(n).is_some_and(|e| e.body == s.draft.text));
+        let recalled = if keys && selected {
+            recall(ctx, s, at)
+        } else {
+            at
+        };
+        if recalled != at {
+            s.draft.text = recalled.map_or_else(String::new, |n| s.history[n].body.clone());
+            focus_end(ctx, idx);
+            changed = true;
+        }
+        if let Some(n) = recalled {
+            ctx.data_mut(|d| d.insert_temp(key, n));
+        }
         let escaped = ctx.memory(|m| m.had_focus_last_frame(session_id))
             && ctx.input(|i| i.key_pressed(Key::Escape));
         if keys && (selected || escaped) {
@@ -1080,13 +1121,16 @@ impl App {
                 focus_end(ctx, idx);
                 changed = true;
             }
-            changed |= self.suggestions.complete(
-                ui,
-                session_id,
-                s,
-                &self.explorer[&idx],
-                &self.setup.info,
-            );
+            // The arrows cannot serve the menu and earlier prompts at once.
+            if recalled.is_none() {
+                changed |= self.suggestions.complete(
+                    ui,
+                    session_id,
+                    s,
+                    &self.explorer[&idx],
+                    &self.setup.info,
+                );
+            }
             // Shift+Enter stays with the text box, which adds a line.
             enqueue = ctx.input_mut(|i| {
                 !i.modifiers.shift
@@ -1183,6 +1227,11 @@ impl App {
                         }
                         if freehand {
                             ui.label(label("FreeHand").color(colors().fg));
+                        }
+                        let attached = |p: &PathBuf| paint::is_image(p) || crate::markitdown::extension(p).is_some();
+                        if recalled.is_some_and(|n| s.history[n].files.iter().any(attached)) {
+                            ui.label(label("Attachments not included").color(colors().warn))
+                                .on_hover_text("Only the text of an earlier prompt comes back. Attach its images and documents again.");
                         }
                         changed |= self.documents.control(ui, s, &self.store.dir);
                     });
