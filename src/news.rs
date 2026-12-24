@@ -478,6 +478,39 @@ mod tests {
         assert_eq!(kept, (10..60).rev().chain([0]).collect::<Vec<_>>());
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_kept_from_an_earlier_run_does_not_hide_the_versions() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "INITD_TEST_RELEASE_TAG";
+        if std::env::var_os(CHILD).is_none() {
+            let bin = tempfile::tempdir()?;
+            let curl = bin.path().join("curl");
+            // Like the registry, send nothing to a caller who already has this tag.
+            std::fs::write(
+                &curl,
+                "#!/bin/sh\ncase \"$*\" in *--etag-compare*) ;; *) echo '{\"latest\":\"2.0.0\"}' ;; esac\n",
+            )?;
+            std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755))?;
+            let run = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "news::tests::a_tag_kept_from_an_earlier_run_does_not_hide_the_versions",
+                ])
+                .env(CHILD, "1")
+                .env("PATH", bin.path())
+                .output()?;
+            let report = String::from_utf8_lossy(&run.stdout);
+            assert!(report.contains(" 1 passed;"), "{report}");
+            return Ok(());
+        }
+        let cache = tempfile::tempdir()?;
+        for held in [false, false, true] {
+            let sent = versions(Provider::Codex, cache.path(), held)?;
+            assert_eq!(sent.map(|c| c.latest), (!held).then(|| "2.0.0".into()));
+        }
+        Ok(())
+    }
     #[test]
     #[ignore = "Read pre-downloaded RSS samples in build/"]
     fn public_samples() -> Result<()> {
