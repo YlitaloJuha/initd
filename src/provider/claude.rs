@@ -830,7 +830,9 @@ impl Stream {
                     turn,
                     usd: v["total_cost_usd"].as_f64().filter(|n| *n >= 0.),
                 }));
-                events.emit(Signal::Usage(self.usage.clone()));
+                if self.usage.used.is_some() {
+                    events.emit(Signal::Usage(self.usage.clone()));
+                }
                 if self.auth_failed
                     && v["api_error_status"].is_null()
                     && (v["terminal_reason"] == "api_error" || v["is_error"] == true)

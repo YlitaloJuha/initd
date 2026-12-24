@@ -569,8 +569,11 @@ impl Job {
                                 self.checkpoint_due = true;
                             }
                         }
-                        Signal::Usage(u) => {
-                            s.thread_mut(p, live.meter.freehand).usage = u;
+                        Signal::Usage(mut u) => {
+                            let usage = &mut s.thread_mut(p, live.meter.freehand).usage;
+                            // Claude only names its context window in a result.
+                            u.limit = u.limit.or(usage.limit);
+                            *usage = u;
                         }
                         Signal::Activity(a) => live.activity = a,
                         Signal::BackgroundResult => {
