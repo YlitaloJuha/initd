@@ -66,7 +66,7 @@ Use the same modifier with the keys below.
 | --- | --- |
 | K | Search files, sessions, messages and actions |
 | Enter | Queue the current prompt in the composer |
-| F | Find in the open file, in the terminal when it has focus, or in the chat when no file is open |
+| F | Find in the open file, in the terminal when it has focus, or in the chat when no file is showing |
 | L | Focus the active browser address bar or the main prompt |
 | J | Go to the question or approval waiting in this chat. [Answer it from the keyboard](chat.md) |
 | O | Show Files and choose session folders |
@@ -152,7 +152,7 @@ Press **⌘F** on macOS or **Ctrl+F** on Windows to find text in the open file, 
 
 Press **⇧⌘F** on macOS or **Ctrl+Shift+F** on Windows, or choose **Find in files** in search, to find text in all folders of the session. It is plain text and case does not matter. The lines are listed under their file. **Enter** or a click opens the file at that line. Press the shortcut again to go on with the same list, or type to replace the text.
 
-In Git repositories, including nested ones and submodules, this covers tracked and new files but not ignored ones. In other folders it covers the files that search lists, up to 2 MiB each. Binary files are left out. The list holds up to 200 lines, with 20 from each file, and says when there are more. A search stops after 20 seconds. The files are read as they are on disk, so save your edits to find them.
+In Git repositories, including nested ones and submodules, this covers tracked and new files but not ignored ones. A repository or submodule inside `vendor`, `node_modules` or another folder that search skips is left out. In other folders it covers the files that search lists, up to 2 MiB each. Binary files are left out, and so are files that `.gitattributes` marks as `binary` or `-diff`. The list holds up to 200 lines, with 20 from each file, and says when there are more. A search stops after 20 seconds. The files are read as they are on disk, so save your edits to find them.
 
 The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
 
