@@ -347,43 +347,71 @@ mod tests {
         let mut rule = Entry::output("You", "We decided on Rust.");
         rule.input = true;
         s.history.push(rule);
-        s.history.push(Entry::output("Claude", "Find NEEDLE here"));
+        assert_eq!(excerpt(&s, Codex, false), "#6 You · We decided on Rust.");
+        assert_eq!(excerpt(&s, Codex, true), "#4 Claude · private");
+        s.history
+            .push(Entry::output("Claude", "Always find NEEDLE here"));
         for i in 0..8 {
             s.history
                 .push(Entry::output("Claude", format!("Reply {i}")));
         }
         let text = excerpt(&s, Codex, false);
         assert!(
-            text.contains("decided on Rust")
-                && text.contains("Reply 4")
-                && !text.contains("Reply 3")
-                && !text.contains("private")
+            text.contains("(excerpts)\n#6 We decided on Rust.\n\n#12 Claude · Reply 4")
+                && !text.contains("NEEDLE"),
+            "{text}"
         );
-        let history = |args| read(&s, &json!({"name":"chat_history","arguments":args})).unwrap();
+        let history = |s: &Session, args| -> Value {
+            let page = read(s, &json!({"name":"chat_history","arguments":args})).unwrap();
+            serde_json::from_str(&page).unwrap()
+        };
         let search =
             |q: &str| read(&s, &json!({"name":"chat_search","arguments":{"query":q}})).unwrap();
         assert!(!search("private").contains("private"));
         assert!(search("needle").contains("NEEDLE"));
-        assert!(history(json!({"before":8})).contains("NEEDLE"));
-        assert!(!history(json!({"message":1})).contains("private"));
+        assert_eq!(
+            history(&s, json!({"message":1}))["quoted_messages"],
+            json!([])
+        );
+        for (args, expected) in [
+            (json!({}), &[12, 13, 14, 15][..]),
+            (json!({"before":12}), &[8, 9, 10, 11]),
+            (json!({"before":8}), &[6, 7]),
+        ] {
+            let page = history(&s, args);
+            let rows = page["quoted_messages"].as_array().unwrap();
+            let numbers: Vec<_> = rows
+                .iter()
+                .map(|m| m["message"].as_u64().unwrap())
+                .collect();
+            assert_eq!(numbers, expected);
+        }
+
+        // An existing conversation only gets what it has not seen.
         s.threads[1].id = Some("test".into());
         s.threads[1].seen = s.history.len();
         assert!(excerpt(&s, Codex, false).is_empty());
-        s.history.push(Entry::output("Claude", "🍎".repeat(9000)));
-        assert!(excerpt(&s, Codex, false).len() < 6800);
-        let page = read(
-            &s,
-            &json!({"name":"chat_history","arguments":{"message":16}}),
-        )
-        .unwrap();
-        assert!(page.contains("\"next_offset\":6000"));
-        assert!(
-            read(
-                &s,
-                &json!({"name":"chat_history","arguments":{"message":16,"offset":1}})
-            )
-            .is_err()
-        );
+        let mut rule = Entry::output("You", "Never drop the tax column.");
+        rule.input = true;
+        s.history.push(rule);
+        s.history.push(Entry::output("Codex", "My own answer"));
+        let long = "🍎".repeat(9000);
+        s.history.push(Entry::output("Claude", long.as_str()));
+        let text = excerpt(&s, Codex, false);
+        assert!(text.len() < 6800 && text.ends_with("🍎… [truncated]"));
+        assert!(text.contains("#16 Never drop the tax column.\n\n#18 Claude · 🍎"));
+        assert!(!text.contains("Reply 7") && !text.contains("My own answer"));
+
+        let mut whole = String::new();
+        let mut offset = json!(0);
+        for _ in 0..6 {
+            let page = history(&s, json!({"message":18,"offset":offset}));
+            whole.push_str(page["quoted_messages"][0]["text"].as_str().unwrap());
+            offset = page["quoted_messages"][0]["next_offset"].clone();
+        }
+        assert!(offset.is_null() && whole == long);
+        let split = json!({"name":"chat_history","arguments":{"message":18,"offset":1}});
+        assert_eq!(read(&s, &split), Err("Invalid UTF-8 byte offset".into()));
     }
 
     #[test]
@@ -416,14 +444,52 @@ mod tests {
                 assert!(!a.waiting());
                 let answer = result.try_recv().unwrap();
                 assert_eq!(answer.is_ok(), success);
+                assert_eq!(a.received(), success);
                 if success {
                     assert!(answer.as_ref().unwrap().contains("Real result"));
                 }
+
+                // The peer can finish before anyone asks.
+                let room = Room::default();
+                let (mut a, ga) = room.join(p, true, &ctx);
+                let (b, _gb) = room.join(other(p), true, &ctx);
+                b.finish(success.then_some(&line));
+                assert!(!a.received());
                 let late = wait(&ga);
                 a.serve(&s);
                 assert_eq!(late.try_recv().unwrap(), answer);
+                assert_eq!(a.received(), success);
+
+                // Alone, a wait would never end.
+                let (mut solo, grant) = Room::default().join(p, false, &ctx);
+                let refused = wait(&grant);
+                solo.serve(&s);
+                assert!(refused.try_recv().unwrap().is_err() && !solo.waiting());
             }
         }
+    }
+
+    #[test]
+    fn chat_tools_only_read_and_stop_after_sixteen_calls() {
+        // Codex asks the user to approve any tool that might write.
+        for tool in tools()["tools"].as_array().unwrap() {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+        }
+        let mut s = Session::new(vec![], Route::Single(Claude));
+        s.history.push(Entry::output("Claude", "Reply"));
+        let (mut inbox, grant) = Room::default().join(Codex, false, &egui::Context::default());
+        let mut ask = || {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let call = (json!({"name":"chat_history"}), tx, Weak::new());
+            grant.0.send(call).unwrap();
+            inbox.serve(&s);
+            rx.try_recv().unwrap()
+        };
+        for _ in 0..16 {
+            assert!(ask().unwrap().contains("Reply"));
+        }
+        assert_eq!(ask(), Err("Chat lookup limit reached".into()));
     }
 
     #[test]
