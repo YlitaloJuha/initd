@@ -1381,6 +1381,43 @@ mod tests {
         assert!(error_detail(&json!({"message":3})).is_none());
     }
     #[test]
+    fn a_usage_limit_that_links_to_upgrades_is_still_reported_as_one() -> Result<()> {
+        let error = json!({"codexErrorInfo":"usageLimitExceeded","message":"You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 3:05 PM."});
+        let reports = std::cell::RefCell::new(vec![]);
+        let collect = |signal| {
+            if let Signal::Report(report) = signal {
+                reports.borrow_mut().push(report.text);
+            }
+        };
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&collect, &cancel);
+        let mut queue = Requests::default();
+        let mut stream = Stream {
+            root: "root".into(),
+            listening: true,
+            ..Stream::default()
+        };
+        let mut send = |method: &str, thread: &str, status: &str| {
+            let turn = json!({"id":"turn","status":status,"error":error});
+            stream.receive(
+                method,
+                &json!({"threadId":thread,"turn":turn,"thread":{"id":"child","parentThreadId":"root"}}),
+                &events,
+                &mut queue,
+            )
+        };
+        send("thread/started", "child", "")?;
+        for thread in ["child", "root"] {
+            send("turn/started", thread, "inProgress")?;
+        }
+        send("turn/completed", "child", "failed")?;
+        let failure = send("turn/completed", "root", "failed").unwrap_err();
+        for text in [&failure.to_string(), &reports.borrow()[0]] {
+            assert!(text.contains("usage limit"), "{text}");
+        }
+        Ok(())
+    }
+    #[test]
     fn malformed_catalogue_rows_do_not_hide_valid_models() {
         let options = models(
             &json!({"data":[null,{"model":"  "},{"model":42},{"model":"ok","displayName":" "}]}),
