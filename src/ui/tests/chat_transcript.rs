@@ -907,6 +907,42 @@ fn viewer_annotates_a_new_copy_and_keeps_tools_in_place() -> Result<()> {
 }
 
 #[test]
+fn eraser_removes_a_quick_stroke_between_its_samples() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let original = image::RgbaImage::from_pixel(240, 140, image::Rgba([255; 4]));
+    let path = media::store(&app.store.media, original.clone())?;
+    app.preview(&ctx, path.clone(), Some(0));
+    app.paint
+        .loaded(&ctx, path, true, Ok(original), &mut app.notice);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    click(&mut app, &ctx, size, label_pos(&out, "Marker"));
+    // A flick across the picture covers about 60 points between two frames.
+    for (i, x) in [270., 330., 390., 450., 450.].into_iter().enumerate() {
+        let pos = egui::pos2(x, 300.);
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if i == 0 || i == 4 {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: i == 0,
+                modifiers: Default::default(),
+            });
+        }
+        frame(&mut app, &ctx, size, 1. + i as f64 / 60., events);
+    }
+    let out = render(&mut app, &ctx, size, 1.5);
+    assert_eq!(app.paint.editor.as_ref().unwrap().lines.len(), 1);
+    click(&mut app, &ctx, size, label_pos(&out, "Erase"));
+    click(&mut app, &ctx, size, egui::pos2(360., 330.));
+    assert_eq!(app.paint.editor.as_ref().unwrap().lines.len(), 1);
+    click(&mut app, &ctx, size, egui::pos2(360., 300.));
+    assert!(app.paint.editor.as_ref().unwrap().lines.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_caret_in_chat_does_not_offer_or_insert_a_quote() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     example(&mut app, dir.path());
