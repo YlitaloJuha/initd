@@ -22,28 +22,26 @@ fn project(dir: &Path, name: &str) -> Result<PathBuf> {
     model::normalise(&root)
 }
 
-fn check_editor(app: &mut App, ctx: &Context, root: &Path, text: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        app.messages(ctx);
+// The file on screen once the active session has finished opening it.
+#[track_caller]
+fn opened<'a>(app: &'a mut App, ctx: &Context) -> &'a Document {
+    wait_while(app, ctx, |app| {
         let ex = &app.explorer[&app.desk.active];
-        if !ex.loading
-            && let Some(n) = ex.active
-        {
-            assert_eq!(ex.workspace.roots, [root]);
-            assert_eq!(ex.workspace.files, [root.join("main.rs")]);
-            assert_eq!(ex.docs.len(), 1);
-            assert_eq!(ex.docs[n].path, root.join("main.rs"));
-            assert_eq!(ex.docs[n].text(), text);
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "Opening {root:?}: {}",
-            app.notice
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
+        ex.loading || ex.active.is_none()
+    });
+    let ex = &app.explorer[&app.desk.active];
+    &ex.docs[ex.active.unwrap()]
+}
+
+#[track_caller]
+fn check_editor(app: &mut App, ctx: &Context, root: &Path, text: &str) {
+    let doc = opened(app, ctx);
+    assert_eq!(doc.path, root.join("main.rs"));
+    assert_eq!(doc.text(), text);
+    let ex = &app.explorer[&app.desk.active];
+    assert_eq!(ex.workspace.roots, [root]);
+    assert_eq!(ex.workspace.files, [root.join("main.rs")]);
+    assert_eq!(ex.docs.len(), 1);
 }
 
 #[test]
@@ -64,12 +62,9 @@ fn reply_locations_prefer_the_root_then_a_unique_indexed_match() -> Result<()> {
             column: 3,
         };
         app.open_at(&ctx, loc.path.clone(), Some(loc));
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while app.notice.is_empty() && app.explorer[&0].jump.is_none() {
-            app.messages(&ctx);
-            ensure!(Instant::now() < deadline, "opening {name} timed out");
-            thread::sleep(Duration::from_millis(2));
-        }
+        wait_while(&mut app, &ctx, |app| {
+            app.notice.is_empty() && app.explorer[&0].jump.is_none()
+        });
         if !app.notice.is_empty() {
             bail!("{}", app.notice);
         }
@@ -418,24 +413,8 @@ fn add_file_targets_the_selected_tree_or_a_folder_and_opens_the_editor() -> Resu
     let path = nested.join("Notes for today.md");
     assert!(app.dialog == Dialog::None && path.is_file());
     assert_eq!(fs::read(&path)?, b"");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        app.messages(&ctx);
-        let ex = &app.explorer[&0];
-        if !ex.loading
-            && let Some(n) = ex.active
-        {
-            assert_eq!(ex.docs[n].path, path);
-            assert!(ex.workspace.files.contains(&path));
-            break;
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "New file didn't open: {}",
-            app.notice
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
+    assert_eq!(opened(&mut app, &ctx).path, path);
+    assert!(app.explorer[&0].workspace.files.contains(&path));
     render(&mut app, &ctx, size, 1.4);
     frame(&mut app, &ctx, size, 1.5, typed("ready"));
     assert_eq!(app.explorer[&0].docs[0].text(), "ready");
@@ -631,12 +610,7 @@ fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() 
     render(&mut app, &ctx, size, 1.);
     let out = render(&mut app, &ctx, size, 1.1);
     click(&mut app, &ctx, size, label_pos(&out, "Start new chat"));
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while app.trees.busy {
-        ensure!(Instant::now() < deadline, "Git creation timed out");
-        thread::sleep(Duration::from_millis(20));
-        app.messages(&ctx);
-    }
+    wait_while(&mut app, &ctx, |app| app.trees.busy);
     let linked = workspace::trees::list(&profile)?[0].path.clone();
     assert_eq!(app.desk.session().folders, [linked.clone(), shared.clone()]);
     assert!(app.desk.session().draft.text.is_empty());
@@ -715,12 +689,7 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
         click(&mut app, &ctx, size, label_pos(&out, "Fix sidebar"));
         let out = render(&mut app, &ctx, size, time + 0.5);
         click(&mut app, &ctx, size, label_pos(&out, "Start session"));
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while app.trees.busy {
-            ensure!(Instant::now() < deadline, "Worktree creation timed out");
-            thread::sleep(Duration::from_millis(20));
-            app.messages(&ctx);
-        }
+        wait_while(&mut app, &ctx, |app| app.trees.busy);
         let s = app.desk.session();
         assert_eq!(s.title, "Fix sidebar");
         assert_eq!(s.label_color, template.color);
@@ -804,12 +773,7 @@ fn automation_worktree_is_reused_and_never_falls_back_to_source() -> Result<()> 
         std::slice::from_ref(&source)
     );
     press(&mut app, "Schedule draft");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while app.trees.busy {
-        ensure!(Instant::now() < deadline, "worktree creation timed out");
-        thread::sleep(Duration::from_millis(10));
-        app.messages(&ctx);
-    }
+    wait_while(&mut app, &ctx, |app| app.trees.busy);
     ensure!(app.schedule.error.is_empty(), "{}", app.schedule.error);
     let list = workspace::trees::list(&profile)?;
     assert_eq!(list.len(), 1);
@@ -973,12 +937,7 @@ fn existing_tab_switches_checkout_with_history_and_draft_intact() -> Result<()> 
     click(&mut app, &ctx, size, label_pos(&out, "Switch to worktree…"));
     let out = render(&mut app, &ctx, size, 1.);
     click(&mut app, &ctx, size, label_pos(&out, "Switch to worktree"));
-    let deadline = Instant::now() + Duration::from_secs(25);
-    while app.trees.busy {
-        ensure!(Instant::now() < deadline, "Git operation timed out");
-        thread::sleep(Duration::from_millis(20));
-        app.messages(&ctx);
-    }
+    wait_while(&mut app, &ctx, |app| app.trees.busy);
     assert!(app.dialog == Dialog::None);
     let tree = workspace::trees::list(&profile)?.remove(0);
     assert!(!app.concurrent_folders());

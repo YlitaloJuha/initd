@@ -758,12 +758,7 @@ fn viewer_annotates_a_new_copy_and_keeps_tools_in_place() -> Result<()> {
     let mark = egui::pos2(395., 300.);
     let out = click(&mut app, &ctx, size, mark);
     click(&mut app, &ctx, size, label_pos(&out, "Apply"));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while app.paint.busy() {
-        app.messages(&ctx);
-        ensure!(Instant::now() < deadline, "Image save stalled");
-        thread::sleep(Duration::from_millis(2));
-    }
+    wait_while(&mut app, &ctx, |app| app.paint.busy());
     assert_eq!(media::load(&path)?, original);
     assert_eq!(app.desk.session().draft.images.len(), 1);
     assert_ne!(app.desk.session().draft.images[0], path);

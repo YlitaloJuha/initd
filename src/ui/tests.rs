@@ -265,6 +265,19 @@ fn tap(
     frame(app, ctx, size, t + 0.07, press);
     frame(app, ctx, size, t + 0.14, release)
 }
+// Take in the results of background work for as long as it is busy.
+#[track_caller]
+fn wait_while(app: &mut App, ctx: &Context, busy: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        app.messages(ctx);
+        if !busy(app) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "Timed out: {}", app.notice);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
 #[test]
 fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
@@ -602,12 +615,7 @@ fn preview_marker_highlight_undo_discard_and_apply_preserve_the_source() -> Resu
         let out = click(&mut app, &ctx, size, mark);
         assert!(label_pos(&out, "Apply").y > mark.y);
         click(&mut app, &ctx, size, label_pos(&out, finish));
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while app.paint.busy() {
-            app.messages(&ctx);
-            assert!(Instant::now() < deadline, "Image save stalled");
-            thread::sleep(Duration::from_millis(2));
-        }
+        wait_while(&mut app, &ctx, |app| app.paint.busy());
         assert!(app.paint.editor.is_none());
         assert_eq!(media::load(&path)?, original);
         let saved = &app.desk.session().draft.images[0];

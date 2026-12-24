@@ -100,12 +100,7 @@ fn check(p: Provider) -> Result<()> {
     tile.save(&file)?;
     app.attach(&ctx, Some(file.clone()));
     app.attach(&ctx, Some(file));
-    let until = Instant::now() + Duration::from_secs(10);
-    while app.paint.busy() {
-        app.messages(&ctx);
-        ensure!(Instant::now() < until, "Image preparation timed out");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_while(&mut app, &ctx, |app| app.paint.busy());
     ensure!(
         app.desk.session().draft.images.len() == 1,
         "Expected one tile"

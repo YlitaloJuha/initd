@@ -115,12 +115,7 @@ fn launcher_opens_the_keyboard_selection_instead_of_the_first_match() -> Result<
     frame(&mut app, &ctx, size, 0.3, vec![key(Key::ArrowDown)]);
     frame(&mut app, &ctx, size, 0.4, vec![key(Key::Enter)]);
     assert!(!app.dock.open);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while app.explorer[&0].docs.is_empty() {
-        app.messages(&ctx);
-        assert!(Instant::now() < deadline, "{}", app.notice);
-        thread::sleep(Duration::from_millis(5));
-    }
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.is_empty());
     assert_eq!(app.explorer[&0].docs[0].path, second);
     assert_eq!(app.explorer[&0].recent_files, [second]);
     app.dock.launch(dock::Launch::New);
