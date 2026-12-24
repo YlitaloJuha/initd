@@ -168,7 +168,9 @@ fn git(root: &Path) -> Result<Command> {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+        // Without this a diff still writes to the index.
+        .args(["-c", "diff.autoRefreshIndex=false"]);
     Ok(cmd)
 }
 
