@@ -133,7 +133,7 @@ fn discover(
             loop {
                 let v = pipe.next(deadline, &cancelled)?;
                 if let Some(msg) = v["error"]["message"].as_str() {
-                    bail!("{msg}")
+                    bail!("{}", process::failure_detail(msg))
                 }
                 if v["id"] == 1 {
                     pipe.send_owned(json!({"method":"initialized"}))?;
@@ -493,6 +493,22 @@ mod tests {
             changed.fingerprint.as_mut().unwrap().len += 1;
             assert!(run_update(&changed, Some(exe)).is_err());
         }
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_model_list_hides_credentials() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("codex");
+        let reply = json!({"id":1,"error":{"message":"Failed. Authorization: Bearer abc"}});
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\nread -r _\necho '{reply}'\nread -r _\n"),
+        )?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+        let error = discover(Provider::Codex, &exe, &mut vec![], || false).unwrap_err();
+        assert_eq!(error.to_string(), process::HIDDEN);
         Ok(())
     }
     #[test]
