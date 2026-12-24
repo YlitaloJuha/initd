@@ -705,6 +705,10 @@ pub struct Session {
     // Provider sessions may retain the original system instructions on resume.
     #[serde(default)]
     pub freehand_threads: [Thread; 2],
+    // Cleared conversations. The ledger still holds their usage, so a scan of
+    // local transcripts has to keep skipping them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past_threads: Vec<String>,
     // Historic entries are immutable after a successful checkpoint. Store
     // appends them separately so editing a draft does not rewrite a transcript.
     #[serde(default, skip_serializing)]
@@ -759,6 +763,7 @@ impl Session {
             order: Order::new(route),
             threads: Default::default(),
             freehand_threads: Default::default(),
+            past_threads: vec![],
             history: vec![],
             queue: VecDeque::new(),
             steering: None,
@@ -919,7 +924,8 @@ impl Session {
     // queue and the files stay as they are.
     pub fn clear_context(&mut self, order: &Order) {
         let route = order.route;
-        *self.thread_mut(route.provider(), order.freehand()) = Thread::default();
+        let past = std::mem::take(self.thread_mut(route.provider(), order.freehand()));
+        self.past_threads.extend(past.id);
         let mut note = Entry::output("initd", format!("{}{CLEAR_NOTE}", route.name()));
         note.freehand = order.freehand();
         self.history.push(note);

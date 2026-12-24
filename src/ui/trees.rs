@@ -206,8 +206,9 @@ impl App {
             }
         }
         s.folders = new;
-        s.threads = Default::default();
-        s.freehand_threads = Default::default();
+        for thread in s.threads.iter_mut().chain(&mut s.freehand_threads) {
+            s.past_threads.extend(std::mem::take(thread).id);
+        }
         s.suggestion = None;
         for p in BOTH {
             let profile = &mut s.order.profiles[p as usize];

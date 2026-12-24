@@ -568,8 +568,13 @@ impl App {
                     .desk
                     .sessions
                     .iter()
-                    .flat_map(|s| [s.thread(p, false), s.thread(p, true)])
-                    .filter_map(|thread| thread.id.clone())
+                    .flat_map(|s| {
+                        [s.thread(p, false), s.thread(p, true)]
+                            .into_iter()
+                            .filter_map(|thread| thread.id.as_ref())
+                            .chain(&s.past_threads)
+                    })
+                    .cloned()
                     .collect::<HashSet<_>>();
                 self.background(ctx, move || {
                     Message::Imported(
