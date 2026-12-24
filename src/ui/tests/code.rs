@@ -1,6 +1,13 @@
 use super::*;
 use crate::intelligence::Mode;
 
+fn index(app: &mut App, ctx: &Context) -> Result<()> {
+    let folders = app.desk.session().folders.clone();
+    let service = crate::intelligence::Service::start(folders, ctx.clone())?;
+    app.explorer.get_mut(&0).unwrap().code.service = Some(service);
+    Ok(())
+}
+
 fn ready(app: &mut App, ctx: &Context) -> egui::FullOutput {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -100,12 +107,8 @@ fn code_git_impact_filters_to_changed_declarations_and_finds_indirect_tests() ->
         ),
     )?;
     app.desk.session_mut().folders = vec![root.clone()];
-    let ex = app.explorer.get_mut(&0).unwrap();
-    ex.workspace = workspace::scan(vec![root.clone()]);
-    ex.code.service = Some(crate::intelligence::Service::start(
-        vec![root],
-        ctx.clone(),
-    )?);
+    app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(vec![root]);
+    index(&mut app, &ctx)?;
     app.explore_file(&ctx, path);
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -163,15 +166,12 @@ fn explore_button_and_status_bar_keep_the_cursor_after_the_editor_loses_focus() 
     ex.docs
         .push(Document::open(path.clone(), std::slice::from_ref(&root))?);
     ex.active = Some(0);
-    ex.code.service = Some(crate::intelligence::Service::start(
-        vec![root],
-        ctx.clone(),
-    )?);
     ex.jump = Some(crate::locations::Location {
         path,
         line: 2,
         column: 7,
     });
+    index(&mut app, &ctx)?;
     app.hide_chat = true;
     for t in [0.1, 0.2] {
         render(&mut app, &ctx, size, t);
@@ -229,11 +229,8 @@ fn code_sharing_switch_works_in_search_and_activity() -> Result<()> {
         let root = model::normalise(dir.path())?;
         let size = [790, 570];
         app.desk.appearance.scheme = scheme;
-        app.desk.session_mut().folders = vec![root.clone()];
-        app.explorer.get_mut(&0).unwrap().code.service = Some(crate::intelligence::Service::start(
-            vec![root],
-            ctx.clone(),
-        )?);
+        app.desk.session_mut().folders = vec![root];
+        index(&mut app, &ctx)?;
         app.explore_code(Mode::Definitions, String::new());
         let search = ready(&mut app, &ctx);
         let shared = |app: &App| {
@@ -279,9 +276,8 @@ fn code_activity_counts_a_settled_search_once_across_refreshes() -> Result<()> {
     let size = [790, 570];
     let root = model::normalise(dir.path())?;
     std::fs::write(root.join("save.rs"), "fn save() {}")?;
-    app.desk.session_mut().folders = vec![root.clone()];
-    let service = crate::intelligence::Service::start(vec![root], ctx.clone())?;
-    app.explorer.get_mut(&0).unwrap().code.service = Some(service);
+    app.desk.session_mut().folders = vec![root];
+    index(&mut app, &ctx)?;
     let usage = |app: &App| app.explorer[&0].code.service.as_ref().unwrap().activity();
     app.explore_code(Mode::Definitions, String::new());
     ready(&mut app, &ctx);
@@ -435,9 +431,8 @@ fn folder_filter_works_before_the_limit_on_both_layouts() -> Result<()> {
                 .collect::<String>();
             std::fs::write(root.join("file.rs"), text)?;
         }
-        app.desk.session_mut().folders = roots.clone();
-        app.explorer.get_mut(&0).unwrap().code.service =
-            Some(crate::intelligence::Service::start(roots, ctx.clone())?);
+        app.desk.session_mut().folders = roots;
+        index(&mut app, &ctx)?;
         app.explore_code(Mode::Definitions, String::new());
         ready(&mut app, &ctx);
         let mut out = settled(&mut app, &ctx, size, 1.);
