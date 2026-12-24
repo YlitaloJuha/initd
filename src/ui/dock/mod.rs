@@ -112,9 +112,11 @@ impl Dock {
     }
 
     #[cfg(test)]
-    pub(super) fn failed_terminal(&mut self) {
+    pub(super) fn failed_terminal(&mut self) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tab, typed) = terminal::fixture(true);
         self.open = true;
-        self.add(0, None, Kind::Terminal(Box::new(terminal::fixture(true).0)));
+        self.add(0, None, Kind::Terminal(Box::new(tab)));
+        typed
     }
     pub(super) fn toggle(&mut self) {
         self.open = !self.open;

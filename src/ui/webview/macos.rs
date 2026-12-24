@@ -205,6 +205,36 @@ fn shortcut(event: &NSEvent) -> Option<char> {
     browser_shortcut(key, flags.contains(Mods::Shift)).then_some(key)
 }
 
+/// AppKit takes Ctrl+Tab to step through native views and winit never hears
+/// of it. Hand it to the egui view while that has the focus. A page keeps it.
+pub(crate) fn deliver_control_tab() {
+    use NSEventModifierFlags as Mods;
+    const TAB: u16 = 48;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let handler = RcBlock::new(move |ptr: NonNull<NSEvent>| {
+        // The local AppKit monitor receives a live NSEvent on the main thread.
+        let event = unsafe { ptr.as_ref() };
+        let flags = event.modifierFlags();
+        if event.keyCode() == TAB
+            && flags.contains(Mods::Control)
+            && !flags.intersects(Mods::Command | Mods::Option)
+            && let Some(window) = event.window(mtm)
+            && let Some(view) = window.contentView()
+            && window.firstResponder().is_some_and(|r| *r == **view)
+        {
+            view.keyDown(event);
+            return ptr::null_mut();
+        }
+        ptr.as_ptr()
+    });
+    // Nothing removes it, so it lasts as long as the app.
+    unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler)
+    };
+}
+
 fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<AnyObject>> {
     let weak = Rc::downgrade(state);
     let view = view.clone();

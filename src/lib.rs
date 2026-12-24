@@ -47,6 +47,8 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|cc| {
             ui::configure(&cc.egui_ctx);
+            #[cfg(target_os = "macos")]
+            ui::deliver_control_tab();
             let dir = store::Store::path()?;
             let (store, mut desk) = match store::Store::open(dir.clone()) {
                 Ok(opened) => opened,

@@ -442,7 +442,7 @@ impl App {
         });
     }
 
-    pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool) {
+    pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool, mut close: bool) {
         self.request_lines(ui.ctx());
         let free = !self.covered() && !egui::Popup::is_any_open(ui.ctx());
         #[cfg(any(windows, target_os = "macos"))]
@@ -451,8 +451,11 @@ impl App {
         if free && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
             self.find_in_file();
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        let side = self.dock.open;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let side = false;
         let ex = self.explorer.get_mut(&self.desk.active).unwrap();
-        let mut close = false;
         let mut ask = false;
         let html = cfg!(any(windows, target_os = "macos"))
             && ex
@@ -539,7 +542,8 @@ impl App {
                 if tab.on_hover_text(d.path.display().to_string()).clicked() {
                     select = Some(n);
                 }
-                close |= x.is_some_and(|x| x.clicked());
+                // An open side panel keeps the key for its own tab.
+                close |= x.is_some_and(|x| if side { x } else { x.hint("W") }.clicked());
             }
             if overflow {
                 let more = Icon::Down.button(ui, 28., false, "All open files");
@@ -1333,10 +1337,11 @@ impl App {
         if close {
             ex.pages.remove(&doc.path);
             ex.git_lines.remove(&doc.path);
-            ex.docs.remove(i);
+            let path = ex.docs.remove(i).path;
             ex.find = None;
             ex.close_dirty = None;
             ex.active = ex.docs.len().checked_sub(1).map(|last| last.min(i));
+            self.remember_closed(self.desk.active, Some(path));
         }
         if let Some(mut pending) = snapshot {
             let session = self.desk.active;

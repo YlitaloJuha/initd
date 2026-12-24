@@ -123,6 +123,7 @@ impl App {
             return;
         };
         self.desk.open_tabs.remove(n);
+        self.remember_closed(i, None);
         if self.desk.open_tabs.is_empty() {
             self.new_chat(ctx, false);
         } else if self.desk.active == i {
@@ -134,6 +135,71 @@ impl App {
         self.changed(ctx);
     }
 
+    pub(super) fn remember_closed(&mut self, session: usize, file: Option<PathBuf>) {
+        if self.closed.len() == 20 {
+            self.closed.remove(0);
+        }
+        self.closed.push((session, file));
+    }
+
+    fn reopen(&mut self, ctx: &Context) {
+        while let Some((i, file)) = self.closed.pop() {
+            if let Some(path) = file {
+                let docs = self.explorer.get(&i).map_or(&[][..], |ex| &ex.docs);
+                let folders = &self.desk.sessions[i].folders;
+                if docs.iter().all(|d| d.path != path)
+                    && folders.iter().any(|dir| path.starts_with(dir))
+                    && path.is_file()
+                {
+                    if self.desk.active != i {
+                        self.activate(ctx, i);
+                    }
+                    return self.open_file(ctx, path);
+                }
+            } else if !self.desk.open_tabs.contains(&i) {
+                return self.activate(ctx, i);
+            }
+        }
+    }
+
+    /// Keys for the tabs of the whole window, wherever the focus is.
+    pub(super) fn tab_keys(&mut self, ctx: &Context) {
+        use egui::Modifiers as M;
+        let free = !self.covered();
+        // The side panel would take this for ⌘T.
+        if free && hints::pressed(ctx, M::COMMAND | M::SHIFT, Key::T) {
+            self.reopen(ctx);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if terminal::focused(ctx) {
+            return;
+        }
+        // egui moves the focus on every Tab, whatever is held with it.
+        let ours = |e: &egui::Event| match e {
+            egui::Event::Key { key, modifiers, .. } => *key == Key::Tab && modifiers.ctrl,
+            _ => false,
+        };
+        if ctx.input(|i| i.events.iter().any(ours)) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        for (mods, back) in [(M::CTRL, false), (M::CTRL | M::SHIFT, true)] {
+            if hints::pressed(ctx, mods, Key::Tab)
+                && free
+                && let Some(i) = self.tab_beside(back)
+            {
+                self.activate(ctx, i);
+            }
+        }
+    }
+
+    /// The next or previous open session, unless there is only one.
+    fn tab_beside(&self, back: bool) -> Option<usize> {
+        let tabs = &self.desk.open_tabs;
+        let n = tabs.iter().position(|&i| i == self.desk.active)?;
+        let step = if back { tabs.len() - 1 } else { 1 };
+        (tabs.len() > 1).then(|| tabs[(n + step) % tabs.len()])
+    }
+
     pub(super) fn session_tabs(&mut self, ctx: &Context) {
         let mut switch = None;
         let mut close = None;
@@ -141,6 +207,7 @@ impl App {
         let mut same = None;
         let mut isolate = None;
         let mut edit = None;
+        let next = self.tab_beside(false).filter(|_| hints::workspace(ctx));
         egui::TopBottomPanel::top("session tabs")
             .exact_height(HEIGHT)
             .frame(Frame::new())
@@ -255,6 +322,10 @@ impl App {
                                             color,
                                         );
                                         chrome::close_mark(&p, &dismiss, colors().muted);
+                                    }
+                                    let edge = target.center_bottom();
+                                    if next == Some(i) && ui.clip_rect().contains(edge) {
+                                        hints::badge(ctx, edge, hints::NEXT_TAB);
                                     }
                                     tab.widget_info(|| {
                                         egui::WidgetInfo::selected(

@@ -629,7 +629,7 @@ mod tests {
             ..Default::default()
         };
         ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.editor(ui, true));
+            egui::CentralPanel::default().show(ctx, |ui| app.editor(ui, true, false));
         })
     }
 

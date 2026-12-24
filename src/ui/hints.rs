@@ -7,6 +7,12 @@ const MOD: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl"
 };
+// Control on both systems, while the other badges leave out the key held.
+pub(super) const NEXT_TAB: &str = if cfg!(target_os = "macos") {
+    "⌃Tab"
+} else {
+    "Tab"
+};
 #[derive(Default, Clone, Copy)]
 struct Hints {
     pinned: bool,
@@ -42,11 +48,33 @@ pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool, writing: bool
     });
 }
 
+/// One press of exactly these keys, taken so that nothing else reacts to it.
+/// `consume_key` also accepts a held key, extra Shift and AltGr on Windows.
+pub(super) fn pressed(ctx: &Context, mods: egui::Modifiers, key: Key) -> bool {
+    ctx.input_mut(|i| {
+        let mut first = false;
+        i.events.retain(|event| match event {
+            egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } if *k == key && modifiers.matches_exact(mods) => {
+                first |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        first
+    })
+}
+
 fn keycap(p: &egui::Painter, center: Pos2, key: &str, active: bool) {
     let font = FontId::new(
         match key {
             "⌘" => 13.,
-            "Shift+B" => 9.5,
+            _ if key.starts_with("Shift+") => 9.5,
             _ => 11.5,
         },
         bold(),
@@ -110,7 +138,7 @@ impl KeyHint for Response {
     }
 }
 
-pub(super) fn status(ui: &mut Ui, find: bool) {
+pub(super) fn status(ui: &mut Ui, find: bool, closed: bool) {
     let current = state(ui.ctx());
     let (r, response) = ui.allocate_exact_size(vec2(137., 20.), Sense::click());
     let response =
@@ -163,13 +191,17 @@ pub(super) fn status(ui: &mut Ui, find: bool) {
         });
         ui.ctx().request_repaint();
     }
-    if current.visible && ui.available_width() > 610. {
+    let room = ui.available_width();
+    if current.visible && room > 610. {
         ui.add_space(6.);
         if current.workspace {
             legend(ui, "B", if current.writing { "Bold" } else { "Sidebar" });
         }
         if find {
             legend(ui, "F", "Find");
+        }
+        if closed && room > 720. {
+            legend(ui, "Shift+T", "Reopen");
         }
         #[cfg(any(windows, target_os = "macos"))]
         {
@@ -180,7 +212,8 @@ pub(super) fn status(ui: &mut Ui, find: bool) {
 }
 
 fn legend(ui: &mut Ui, key: &str, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(17., 16.), Sense::hover());
+    let width = if key.len() > 1 { 42. } else { 17. };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 16.), Sense::hover());
     keycap(ui.painter(), rect.center(), key, true);
     ui.label(label(text).size(11.5));
     ui.add_space(4.);

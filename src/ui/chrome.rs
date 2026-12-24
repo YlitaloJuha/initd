@@ -368,7 +368,7 @@ impl App {
                     #[cfg(any(windows, target_os = "macos"))]
                     let find = terminal::focused(ctx)
                         || self.dock.layout(false, find, self.hide_chat).1;
-                    hints::status(ui, find);
+                    hints::status(ui, find, !self.closed.is_empty());
                     let line = ex.line;
                     let has_git = !ex.workspace.repos.is_empty();
                     let repo = ex

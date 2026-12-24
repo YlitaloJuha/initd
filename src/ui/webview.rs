@@ -3,6 +3,8 @@ use eframe::egui::{Context, Rect};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+pub(crate) use macos::deliver_control_tab;
+#[cfg(target_os = "macos")]
 pub(super) use macos::{WebView, clear_website_data};
 #[cfg(windows)]
 mod win32;

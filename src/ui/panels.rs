@@ -2,6 +2,7 @@ use super::*;
 
 impl App {
     pub(super) fn frame(&mut self, ctx: &Context) {
+        self.tab_keys(ctx);
         let keys = !self.covered();
         #[cfg(any(windows, target_os = "macos"))]
         if keys {
@@ -72,6 +73,8 @@ impl App {
         self.status(ctx);
         let idx = self.desk.active;
         let editor = self.explorer[&idx].active.is_some() && !self.hide_editor;
+        // Before the message box, where Ctrl+W deletes a word on Windows.
+        let close = keys && editor && hints::pressed(ctx, egui::Modifiers::COMMAND, Key::W);
         let wide = ctx.content_rect().width() >= 1060.;
         let sidebar = self.sidebar && (!editor || wide || self.hide_chat);
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -123,7 +126,7 @@ impl App {
             }
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(colors().canvas))
-                .show(ctx, |ui| self.editor(ui, keys));
+                .show(ctx, |ui| self.editor(ui, keys, close));
         } else {
             egui::CentralPanel::default()
                 .frame(chat_frame())

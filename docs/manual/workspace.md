@@ -31,7 +31,7 @@ A warning names other sessions using the same files. Turn on **Use worktree** be
 
 Saved templates appear at the top of **New session**. Select one to fill in the name, color and folders, or choose **+ New template** to begin with the active tab’s folders. Use **−** to remove a folder and **+ Add folders** to browse. **Start session** uses your changes without updating the saved template.
 
-Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
+Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left, or press **⇧⌘T** on Mac or **Ctrl+Shift+T** on Windows for the last one. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
 
 Files and Git open on the left. Use **Add file** in the Files header to create a file at the selected project’s root, or hover over a folder and click its document-plus button to create one there. Selecting a file puts the editor in the centre and the conversation on the right.
 
@@ -80,9 +80,14 @@ Use the same modifier with the keys below.
 | N | New session |
 | U | Open Usage |
 | T | Open a side tab |
-| W | Close the current side tab |
+| W | Close the current side tab. With the side panel closed, close the open file |
+| Shift+T | Reopen the last closed session tab or file |
 | Shift+B | Toggle the side panel |
 | Backtick | Open a terminal. On macOS, Control + backtick also works |
+
+**Ctrl+Tab** goes to the next session tab and **Ctrl+Shift+Tab** to the previous one, with the Control key on Mac too. A terminal you are typing in keeps both, and so does a web page in the built-in browser.
+
+Closing a file with unsaved edits asks first, whichever way you close it. **Shift+T** goes back through the last 20 session tabs and files you closed since starting initd. It skips anything already open, deleted or outside the session's folders.
 
 ## Code intelligence
 

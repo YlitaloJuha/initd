@@ -14,6 +14,7 @@ mod code;
 mod commits;
 mod compose;
 mod find;
+mod keys;
 mod layout;
 mod live_chat;
 mod onboarding;
@@ -2579,6 +2580,20 @@ export function total(cart: Cart) {
         for (name, scheme) in schemes {
             app.desk.appearance.scheme = scheme;
             draw(&mut app, &format!("tabs-hover-{name}"), [1430, 640])?;
+        }
+        let ex = app.explorer.remove(&4).unwrap();
+        app.explorer.insert(5, ex).unwrap();
+        app.explorer.get_mut(&5).unwrap().active = Some(0);
+        app.closed = vec![(4, None)];
+        app.desk.open_tabs.remove(4);
+        for (name, scheme) in schemes {
+            app.desk.appearance.scheme = scheme;
+            draw(&mut app, &format!("shortcuts-tabs-{name}"), [1430, 640])?;
+            draw(
+                &mut app,
+                &format!("shortcuts-tabs-narrow-{name}"),
+                [790, 570],
+            )?;
         }
         return Ok(());
     }

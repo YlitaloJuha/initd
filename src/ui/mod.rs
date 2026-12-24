@@ -41,6 +41,8 @@ mod theme;
 mod transcript;
 #[cfg(any(windows, target_os = "macos"))]
 mod webview;
+#[cfg(target_os = "macos")]
+pub(crate) use webview::deliver_control_tab;
 
 use crate::{
     engine::{Job, Prepared},
@@ -309,6 +311,8 @@ pub struct App {
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
     dialog_return_focus: Option<egui::Id>,
+    /// Closed session tabs, and files with their session. The last goes first.
+    closed: Vec<(usize, Option<PathBuf>)>,
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
@@ -377,6 +381,7 @@ impl App {
             show_history: HashMap::new(),
             focus_prompt: false,
             dialog_return_focus: None,
+            closed: vec![],
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
