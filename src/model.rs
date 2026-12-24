@@ -416,6 +416,16 @@ pub struct Pending {
     pub order: Order,
     pub draft: Draft,
 }
+#[cfg(test)]
+impl Pending {
+    pub fn plain(order: Order, text: &str) -> Self {
+        let draft = Draft {
+            text: text.into(),
+            ..Default::default()
+        };
+        Self { order, draft }
+    }
+}
 impl Pending {
     pub fn guest(&self) -> Option<Self> {
         let (p, context) = self.draft.peer.as_ref()?;

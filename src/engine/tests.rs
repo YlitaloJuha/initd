@@ -85,13 +85,7 @@ pub(crate) fn wait_for(
 fn preflight_needs_only_the_selected_provider() -> Result<()> {
     let mut f = Fixture::new()?;
     let s = Session::new(vec![f.root.clone()], Route::Single(Provider::Codex));
-    let mut task = Pending {
-        order: s.order.clone(),
-        draft: Draft {
-            text: "Review".into(),
-            ..Default::default()
-        },
-    };
+    let mut task = Pending::plain(s.order.clone(), "Review");
     for p in BOTH {
         f.providers[p as usize].signed_in = false;
         task.order.route = Route::Single(p);
@@ -141,13 +135,7 @@ fn check_freehand_threads(f: &Fixture, folders: &[PathBuf]) -> Result<()> {
             let mut order = s.order.clone();
             order.profiles[p as usize].freehand = freehand;
             order.compact = text == "/compact";
-            let mut pending = Pending {
-                order,
-                draft: Draft {
-                    text: text.into(),
-                    ..Default::default()
-                },
-            };
+            let mut pending = Pending::plain(order, text);
             if freehand && s.thread(p, true).id.is_none() {
                 assert!(s.thread(p, false).id.is_some());
                 pending.order.compact = true;
@@ -356,13 +344,7 @@ fn only_a_successful_foreground_result_releases_the_next_turn() -> Result<()> {
         let route = Route::Single(p);
         let mut s = Session::new(vec![f.root.clone()], route);
         let mut job = f.launch(&mut s, route, prompt, &ctx)?;
-        s.push(Pending {
-            order: Order::new(route),
-            draft: Draft {
-                text: "waiting".into(),
-                ..Default::default()
-            },
-        })?;
+        s.push(Pending::plain(Order::new(route), "waiting"))?;
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         let line = s.history.last().unwrap();
         assert_eq!(!line.failed, ok, "{p:?} · {prompt} · {}", line.body);
@@ -669,13 +651,7 @@ fn background_agents_can_finish_after_a_parent_error_without_releasing_the_queue
         let route = Route::Single(p);
         let mut s = Session::new(vec![f.root.clone()], route);
         let mut job = f.launch(&mut s, route, "bg-parent-failed", &ctx)?;
-        s.push(Pending {
-            order: s.order.clone(),
-            draft: Draft {
-                text: "Wait.".into(),
-                ..Draft::default()
-            },
-        })?;
+        s.push(Pending::plain(s.order.clone(), "Wait."))?;
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         assert!(job.background() && s.history[0].failed && s.paused);
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
@@ -828,13 +804,7 @@ fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<(
     for provider in BOTH {
         let mut s = Session::new(vec![f.root.clone()], Route::Single(provider));
         let _browser = crate::browser_tools::Bridge::new(&s.id, ctx.clone())?;
-        let mut task = Pending {
-            order: s.order.clone(),
-            draft: Draft {
-                text: "code-and-browser".into(),
-                ..Default::default()
-            },
-        };
+        let mut task = Pending::plain(s.order.clone(), "code-and-browser");
         let plan = |task: &Pending| Prepared::from(task, &s, &f.providers);
         service.share(false);
         assert!(plan(&task)?.with_code(Some(&service)).code.is_none());
@@ -877,13 +847,7 @@ fn guidance_distinguishes_solo_mentions_and_paired_reviews() -> Result<()> {
     for p in BOTH {
         let peer = model::other(p);
         let s = Session::new(vec![f.root.clone()], Route::Single(p));
-        let mut task = Pending {
-            order: s.order.clone(),
-            draft: Draft {
-                text: "Review".into(),
-                ..Draft::default()
-            },
-        };
+        let mut task = Pending::plain(s.order.clone(), "Review");
         let single = Prepared::from(&task, &s, &f.providers)?.with_shared_folders(&[1]);
         let hint = single.turn.guidance;
         assert!(hint.contains(&format!("@{}", peer.name())));

@@ -259,13 +259,7 @@ fn current_step_follows_the_stream_and_steer_failure_restores_order() -> Result<
         );
         let s = app.desk.session_mut();
         for text in ["first", "correction", "last"] {
-            s.queue.push_back(Pending {
-                order: s.order.clone(),
-                draft: Draft {
-                    text: text.into(),
-                    ..Default::default()
-                },
-            });
+            s.queue.push_back(Pending::plain(s.order.clone(), text));
         }
         s.draft.text = "not queued".into();
         assert!(app.jobs[&0].steer_input(s, Some(1)).is_ok());

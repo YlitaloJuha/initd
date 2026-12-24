@@ -656,13 +656,7 @@ fn failed_edit_pauses_waiting_turns_in_every_overlapping_session() -> Result<()>
     app.desk.session_mut().folders = vec![root];
     app.desk.new_session(true);
     for session in &mut app.desk.sessions {
-        session.push(Pending {
-            order: session.order.clone(),
-            draft: Draft {
-                text: "Check lib.rs".into(),
-                ..Default::default()
-            },
-        })?;
+        session.push(Pending::plain(session.order.clone(), "Check lib.rs"))?;
     }
     app.explorer
         .get_mut(&0)
@@ -1305,13 +1299,7 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     let s = app.desk.session_mut();
     s.paused = true;
     for text in ["First waiting prompt", "Second\nwaiting prompt"] {
-        s.queue.push_back(Pending {
-            order: s.order.clone(),
-            draft: Draft {
-                text: text.into(),
-                ..Default::default()
-            },
-        });
+        s.queue.push_back(Pending::plain(s.order.clone(), text));
     }
     render(&mut app, &ctx, size, 0.4);
     let out = render(&mut app, &ctx, size, 0.5);
@@ -1350,13 +1338,8 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
     let s = app.desk.session_mut();
     s.folders = vec![dir.path().to_owned()];
     s.order.route = Route::Single(p);
-    s.queue.push_back(Pending {
-        order: s.order.clone(),
-        draft: Draft {
-            text: "Run the cart tests again".into(),
-            ..Default::default()
-        },
-    });
+    s.queue
+        .push_back(Pending::plain(s.order.clone(), "Run the cart tests again"));
     running(&mut app, &ctx, p, working(), 5);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
@@ -1671,13 +1654,7 @@ fn macro_is_an_explicit_provider_model_snapshot_and_commands_skip_it() -> Result
     app.save_macro(&ctx, Provider::Codex, "chosen");
     let s = app.desk.session_mut();
     for text in ["  a", "b\n"] {
-        s.push(Pending {
-            order: s.order.clone(),
-            draft: Draft {
-                text: text.into(),
-                ..Default::default()
-            },
-        })?;
+        s.push(Pending::plain(s.order.clone(), text))?;
     }
     let mut batch = s.take_turn().unwrap();
     assert_eq!(batch.for_provider(Provider::Claude).text, "  a");
@@ -1757,13 +1734,7 @@ fn schedule_for(s: &model::Session, now: &Local) -> Schedule {
     Schedule {
         worktrees: vec![],
         session: s.id.clone(),
-        task: Pending {
-            order: s.order.clone(),
-            draft: Draft {
-                text: "scheduled".into(),
-                ..Default::default()
-            },
-        },
+        task: Pending::plain(s.order.clone(), "scheduled"),
         hour: now.hour() as u32,
         minute: now.minute() as u32,
         repeat: model::Repeat::WeekdaysOnly(false),
@@ -2602,13 +2573,7 @@ export function total(cart: Cart) {
             "/clear",
             "Then update the README example\nwith the new shipping rule.",
         ] {
-            s.queue.push_back(Pending {
-                order: s.order.clone(),
-                draft: Draft {
-                    text: text.into(),
-                    ..Default::default()
-                },
-            });
+            s.queue.push_back(Pending::plain(s.order.clone(), text));
         }
         draw(&mut chat, "conversation", [1300, 960])?;
         draw(&mut chat, "conversation-small", [790, 570])?;
@@ -2963,13 +2928,7 @@ fn dispatch_leaves_queue_intact_until_autosave_finishes() -> Result<()> {
     s.folders = vec![dir.path().to_owned()];
     let mut order = s.order.clone();
     order.clear = true;
-    s.push(model::Pending {
-        order,
-        draft: model::Draft {
-            text: "/clear".into(),
-            ..Default::default()
-        },
-    })?;
+    s.push(Pending::plain(order, "/clear"))?;
     app.dispatch(&ctx);
     assert_eq!(app.desk.session().queue.len(), 1);
     assert!(app.store.autosave_busy());
@@ -3179,13 +3138,7 @@ fn clear_from_enter_or_send_keeps_waiting_messages_on_hold_after_reopen() -> Res
         }
         s.history.push(Entry::output(p.name(), "Earlier reply"));
         for text in ["Keep this message", "Then this one"] {
-            s.push(Pending {
-                order: s.order.clone(),
-                draft: Draft {
-                    text: text.into(),
-                    ..Default::default()
-                },
-            })?;
+            s.push(Pending::plain(s.order.clone(), text))?;
         }
         s.paused = !staged;
         s.staged = staged;
