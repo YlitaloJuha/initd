@@ -198,3 +198,39 @@ fn late_terminal_output_stays_with_its_background_report() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn an_unfinished_claude_turn_keeps_the_context_meter() -> Result<()> {
+    let known = crate::model::Usage {
+        used: Some(60_000),
+        limit: Some(200_000),
+    };
+    // Every turn starts a new process. Only its result names the window, and
+    // a refused request measures nothing.
+    for (frame, used) in [
+        (
+            json!({"type":"assistant","message":{"id":"m","model":"claude","content":[],
+                "usage":{"input_tokens":2,"cache_read_input_tokens":60_998}}}),
+            61_000,
+        ),
+        (
+            json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,
+                "terminal_reason":"api_error","usage":{"input_tokens":0},"modelUsage":{}}),
+            60_000,
+        ),
+    ] {
+        let signals = RefCell::new(vec![]);
+        let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&record, &cancel);
+        let _ = claude::Stream::default().receive(&frame, &events);
+        let route = Route::Single(Provider::Claude);
+        let mut s = crate::model::Session::new(vec![], route);
+        s.threads[0].usage = known.clone();
+        let ctx = eframe::egui::Context::default();
+        Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
+        let usage = &s.threads[0].usage;
+        assert_eq!((usage.used, usage.limit), (Some(used), known.limit));
+    }
+    Ok(())
+}
