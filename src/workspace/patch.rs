@@ -1,33 +1,22 @@
 //! Historical file changes are read from objects, independent of the working tree.
+use super::history;
 use crate::process;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::path::Path;
 
 pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
-    ensure!(
-        matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
-        "Invalid commit ID"
-    );
+    ensure!(history::object_id(id), "Invalid commit ID");
     ensure!(
         !path.contains(['\0', '\\'])
             && !matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
             && path.split('/').all(|s| !matches!(s, "" | "." | "..")),
         "Expected a repository-relative file path"
     );
-    let git = process::locate("git").context("Git is missing")?;
     let bytes = process::output(
-        process::command(&git)
-            .current_dir(root)
-            .env("LC_ALL", "C")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
+        history::git(root)?
             .env_remove("GIT_LITERAL_PATHSPECS")
             .env_remove("GIT_ICASE_PATHSPECS")
             .args([
-                "--no-optional-locks",
-                "--no-replace-objects",
-                "-c",
-                "core.fsmonitor=false",
                 "diff-tree",
                 "--root",
                 "--diff-merges=first-parent",

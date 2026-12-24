@@ -27,21 +27,11 @@ pub struct Details {
 }
 
 pub(super) fn git(root: &Path) -> Result<Command> {
-    let exe = process::locate("git").context("Git is missing")?;
-    let mut cmd = process::command(&exe);
-    cmd.current_dir(root)
-        .env("LC_ALL", "C")
-        .env("GIT_ALLOW_PROTOCOL", "")
-        .env("GIT_NO_LAZY_FETCH", "1")
+    let mut cmd = super::git(root)?;
+    cmd.env("GIT_ALLOW_PROTOCOL", "")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .args([
-            "--no-pager",
-            "--no-optional-locks",
-            "--no-replace-objects",
-            "-c",
-            "core.fsmonitor=false",
-        ]);
+        .args(["--no-pager", "--no-replace-objects"]);
     Ok(cmd)
 }
 
@@ -61,7 +51,7 @@ fn history(root: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-fn object_id(s: &str) -> bool {
+pub(super) fn object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 

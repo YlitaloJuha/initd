@@ -13,6 +13,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
 };
 
@@ -120,24 +121,26 @@ fn stored_name(root: &Path, path: PathBuf) -> PathBuf {
         .unwrap_or(path)
 }
 
+fn git(root: &Path) -> Result<Command> {
+    let exe = process::locate("git").context("Git is missing")?;
+    let mut cmd = process::command(&exe);
+    cmd.current_dir(root)
+        .env("LC_ALL", "C")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
+    Ok(cmd)
+}
+
 fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
-    let git = process::locate("git").context("Git is missing")?;
     let bytes = process::output(
-        process::command(&git)
-            .current_dir(dir)
-            .env("LC_ALL", "C")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .args([
-                "--no-optional-locks",
-                "-c",
-                "core.fsmonitor=false",
-                "status",
-                "--porcelain=v1",
-                "--branch",
-                "-z",
-                "--no-renames",
-                "--untracked-files=all",
-            ]),
+        git(dir)?.args([
+            "status",
+            "--porcelain=v1",
+            "--branch",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ]),
         12,
         2 * 1024 * 1024,
     )?;
@@ -253,17 +256,11 @@ fn file_pathspecs(path: &Path) -> [OsString; 2] {
 }
 
 pub fn line_changes(root: &Path, path: &Path) -> Result<LineChanges> {
-    let git = process::locate("git").context("Git is missing")?;
     let bytes = process::output(
-        process::command(&git)
-            .current_dir(root)
-            .env("GIT_NO_LAZY_FETCH", "1")
+        git(root)?
             .env_remove("GIT_LITERAL_PATHSPECS")
             .env_remove("GIT_ICASE_PATHSPECS")
             .args([
-                "--no-optional-locks",
-                "-c",
-                "core.fsmonitor=false",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
