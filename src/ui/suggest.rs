@@ -363,7 +363,7 @@ impl Suggestions {
             self.token = Some(t.clone());
         }
         let count = self.rows.len();
-        if count == 0 && !matches!(t.query.as_str(), "@" | "$") {
+        if count == 0 && t.query != "$" {
             return false;
         }
         let mut accept = false;
@@ -412,22 +412,6 @@ impl Suggestions {
                         .id_salt(id)
                         .max_height(rows * chrome::MENU_ROW_HEIGHT)
                         .show(ui, |ui| {
-                            if count == 0 {
-                                let hint = if t.query == "@" {
-                                    if s.folders.is_empty() {
-                                        "Choose a project folder first"
-                                    } else if ex.loading {
-                                        "Indexing workspace files…"
-                                    } else {
-                                        "No indexed files in this project"
-                                    }
-                                } else if self.catalog.as_ref().is_some_and(|c| c.rx.is_some()) {
-                                    "Checking Codex skills…"
-                                } else {
-                                    "No skills found. Check Codex in Providers."
-                                };
-                                ui.label(label(hint));
-                            }
                             for (n, item) in self.rows.iter().enumerate() {
                                 let (r, response) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), chrome::MENU_ROW_HEIGHT),
@@ -467,6 +451,23 @@ impl Suggestions {
                                     accept = true;
                                 }
                             }
+                            let files = self.rows.iter().any(|r| r.file.is_some());
+                            let hint = if t.query == "@" && !files {
+                                if s.folders.is_empty() {
+                                    "Choose a project folder first"
+                                } else if ex.loading {
+                                    "Indexing workspace files…"
+                                } else {
+                                    "No indexed files in this project"
+                                }
+                            } else if count > 0 {
+                                return;
+                            } else if self.catalog.as_ref().is_some_and(|c| c.rx.is_some()) {
+                                "Checking Codex skills…"
+                            } else {
+                                "No skills found. Check Codex in Providers."
+                            };
+                            ui.label(label(hint));
                         });
                 });
             });
@@ -681,5 +682,31 @@ mod tests {
             assert!(rows.contains(&hint.into()), "{rows:?}");
             assert_eq!(rows.contains(&missing.into()), hint == missing);
         }
+    }
+
+    #[test]
+    fn a_bare_at_sign_says_why_no_files_are_listed() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut s = model::Session::new(vec![], Route::Single(Provider::Codex));
+        s.draft.text = "@".into();
+        let mut ex = Explorer::default();
+        for (folders, loading, hint) in [
+            (vec![], false, "Choose a project folder first"),
+            (vec!["/shop".into()], true, "Indexing workspace files…"),
+            (
+                vec!["/shop".into()],
+                false,
+                "No indexed files in this project",
+            ),
+        ] {
+            (s.folders, ex.loading) = (folders, loading);
+            let (rows, _) = menu(&mut Suggestions::default(), &ctx, &mut s, &ex, None);
+            assert_eq!(rows.last().map(String::as_str), Some(hint), "{rows:?}");
+        }
+        ex.workspace.files = vec!["/shop/cart.rs".into()];
+        let (rows, _) = menu(&mut Suggestions::default(), &ctx, &mut s, &ex, None);
+        assert!(rows.contains(&"@cart.rs".into()), "{rows:?}");
+        assert!(!rows.iter().any(|r| r.contains("No indexed")), "{rows:?}");
     }
 }
