@@ -352,6 +352,31 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_answer_is_only_sent_where_the_provider_takes_one() {
+        for (p, other, multiple, typed, then_b) in [
+            (Provider::Claude, Value::Null, false, &["C"][..], &["B"][..]),
+            (
+                Provider::Claude,
+                Value::Null,
+                true,
+                &["C", "A"],
+                &["C", "A", "B"],
+            ),
+            (Provider::Codex, Value::Null, false, &["A"], &["B"]),
+            (Provider::Codex, json!(true), false, &["C"], &["B"]),
+        ] {
+            let ask = json!([{"id":"q","question":"Which?","isOther":other,"multiSelect":multiple,
+                "options":[{"label":"A"},{"label":"B"}]}]);
+            let mut q = Question::parse(p, &ask).unwrap().pop().unwrap();
+            q.select(0);
+            q.other = "C".into();
+            assert_eq!(q.answers().unwrap(), typed, "{p:?}");
+            q.select(1);
+            assert_eq!(q.answers().unwrap(), then_b, "{p:?}");
+        }
+    }
+
+    #[test]
     fn silence_deadlines_exclude_tools_and_pending_approvals() -> Result<()> {
         let mut requests = Requests::default();
         let start = requests.since;
@@ -431,6 +456,33 @@ mod tests {
             stream.receive(method, &params, &events, &mut requests)?;
             let end = requests.since + Duration::from_millis(1_200_000);
             assert_eq!(requests.check_timeout(end).is_ok(), outlasts, "{method}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_finished_agent_neither_lifts_nor_holds_the_silence_deadline() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut requests = Requests::default();
+        let mut stream = codex::Stream::default();
+        stream.root = "root".into();
+        let command = |id: &str| json!({"type":"commandExecution","id":id,"command":"make"});
+        for (thread, method, item, unlimited) in [
+            ("root", "turn/started", Value::Null, false),
+            ("child", "thread/started", Value::Null, false),
+            ("child", "turn/started", Value::Null, false),
+            ("root", "item/started", command("build"), true),
+            ("child", "item/started", command("left"), true),
+            ("child", "turn/completed", Value::Null, true),
+            ("root", "item/completed", command("build"), false),
+        ] {
+            let params = json!({"threadId":thread,"turn":{"id":thread},"item":item,
+                "thread":{"id":"child","parentThreadId":"root"}});
+            stream.receive(method, &params, &events, &mut requests)?;
+            let end = requests.since + Duration::from_secs(600);
+            let held = requests.check_timeout(end).is_ok();
+            assert_eq!(held, unlimited, "{thread} {method}");
         }
         Ok(())
     }
