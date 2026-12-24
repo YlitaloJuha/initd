@@ -84,23 +84,23 @@ fn reply_locations_prefer_the_root_then_a_unique_indexed_match() -> Result<()> {
     };
     follow("cart.rs")?;
     follow("main.rs")?;
-    assert!(follow("./cart.rs").is_err());
+    let mut refused = |name: &str, reason: &str| {
+        let error = follow(name).unwrap_err().to_string();
+        assert!(error.contains(reason), "{name}: {error}");
+    };
+    refused("./cart.rs", "Could not find");
     let other = project(&root, "tests")?;
     fs::write(other.join("cart.rs"), "test")?;
-    assert!(
-        follow("cart.rs")
-            .unwrap_err()
-            .to_string()
-            .contains("Several files")
-    );
+    refused("cart.rs", "Several files");
+    refused("missing/cart.rs", "Could not find");
+    for name in ["private.txt", "private.png"] {
+        fs::write(dir.path().join(name), "secret")?;
+        refused(&format!("../{name}"), "utside the session folders");
+        let full = model::normalise(dir.path())?.join(name);
+        refused(&full.display().to_string(), "utside the session folders");
+    }
     follow("src/cart.rs")?;
     follow("shop/src/cart.rs")?;
-    assert!(
-        follow("missing/cart.rs")
-            .unwrap_err()
-            .to_string()
-            .contains("Could not find")
-    );
     Ok(())
 }
 
@@ -158,8 +158,16 @@ fn removing_a_folder_protects_edits_and_only_detaches_it_from_one_session() -> R
     app.remove_folder(&ctx, &root);
     assert_eq!(app.desk.session().folders.len(), 2);
     app.explorer.get_mut(&1).unwrap().saving.clear();
+    let kept = ("beta/main.rs".to_owned(), keep.join("main.rs"));
+    app.desk.session_mut().draft.references =
+        vec![("alpha/main.rs".into(), file.clone()), kept.clone()];
     app.remove_folder(&ctx, &root);
     assert_eq!(app.desk.session().folders, std::slice::from_ref(&keep));
+    assert_eq!(app.desk.session().draft.references, [kept]);
+    // A file that was still opening stays closed.
+    let late = Document::open(file.clone(), std::slice::from_ref(&root))?;
+    app.tx.send(Message::Loaded(1, Ok(late), None))?;
+    app.messages(&ctx);
     assert!(app.explorer[&1].docs.is_empty() && app.explorer[&1].active.is_none());
     app.remove_folder(&ctx, &keep);
     assert!(app.desk.session().folders.is_empty());
@@ -287,6 +295,26 @@ fn top_tabs_switch_projects_and_reopen_closed_conversations() -> Result<()> {
     click(&mut app, &ctx, size, label_below(&out, "Build", 36.));
     assert_eq!(app.desk.open_tabs, [0, 1]);
     assert_eq!(app.desk.active, 1);
+    Ok(())
+}
+
+#[test]
+fn enter_in_search_opens_the_session_moved_to() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [990, 650];
+    app.desk.session_mut().title = "Cart plan".into();
+    for title in ["Cart build", "Notes"] {
+        app.new_chat(&ctx, false);
+        app.desk.session_mut().title = title.into();
+    }
+    app.open_palette();
+    settled(&mut app, &ctx, size, 0.);
+    let out = frame(&mut app, &ctx, size, 0.2, typed("cart"));
+    let row = |title| label_pos(&out, &format!("Session   /   {title}")).y;
+    assert!(row("Cart build") < row("Cart plan"));
+    frame(&mut app, &ctx, size, 0.3, vec![key(Key::ArrowDown)]);
+    frame(&mut app, &ctx, size, 0.4, vec![key(Key::Enter)]);
+    assert!(app.dialog == Dialog::None && app.desk.active == 0);
     Ok(())
 }
 
@@ -433,6 +461,7 @@ fn new_file_cannot_overwrite_or_leave_the_session() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = project(dir.path(), "app")?;
     let roots = std::slice::from_ref(&root);
+    fs::create_dir(root.join("src"))?;
     for name in [
         "main.rs",
         "",
@@ -441,7 +470,7 @@ fn new_file_cannot_overwrite_or_leave_the_session() -> Result<()> {
         "..",
         ".git",
         "../outside",
-        "src/main.rs",
+        "src/new.rs",
         "a\\b",
     ] {
         assert!(
@@ -499,6 +528,15 @@ fn tab_label_and_template_survive_restart() -> Result<()> {
     assert_eq!(app.desk.sessions[0].draft.text, "Private draft");
     let out = render(&mut app, &ctx, size, 4.);
     assert!(label_pos(&out, "Release").y < 36.);
+    // Clearing the name brings back the automatic one.
+    app.open_label_editor(0);
+    render(&mut app, &ctx, size, 5.);
+    let all = key_with(Key::A, true, command());
+    let clear = vec![all, key(Key::Delete)];
+    frame_at_scale(&mut app, &ctx, size, 5.1, clear, 1., command());
+    let out = settled(&mut app, &ctx, size, 5.2);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Save changes"));
+    assert!(label_pos(&out, "north +1").y < 36.);
     Ok(())
 }
 
@@ -585,6 +623,27 @@ fn template_strip_scrolls_and_reveals_saved_selection() -> Result<()> {
             && s.clip_rect.contains_rect(rect)
     }));
     assert_eq!(label_pos(&out, "+ New template"), pinned);
+
+    // Saving the selected template replaces it, and only it can be deleted.
+    let names = |app: &App| {
+        let templates = app.desk.session_templates.iter();
+        templates.map(|t| t.name.clone()).collect::<Vec<_>>()
+    };
+    let before = names(&app);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Save template"));
+    assert_eq!(names(&app), before);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Delete template…"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Cancel"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Delete template…"));
+    assert_eq!(names(&app), before);
+    click(&mut app, &ctx, size, label_pos(&out, "Confirm delete"));
+    assert_eq!(names(&app), before[..15]);
+    click(&mut app, &ctx, size, pinned);
+    let t = ctx.input(|i| i.time);
+    let out = frame(&mut app, &ctx, size, t + 0.1, typed("project NUMBER 3"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Save template"));
+    label_pos(&out, "A template with that name already exists");
+    assert_eq!(names(&app), before[..15]);
     Ok(())
 }
 
@@ -722,9 +781,21 @@ fn project_browser_keeps_session_setup_and_only_lists_on_request() -> Result<()>
         );
         assert!(!app.session_editor.finding_busy());
     }
-    let out = render(&mut app, &ctx, size, 10.);
+    // A token typed for one server must never go to another.
+    let below = egui::vec2(0., 20.);
+    let out = settled(&mut app, &ctx, size, 10.);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "GitLab"));
+    let token = label_pos(&out, "Personal access or API token") + below;
+    let server = label_pos(&out, "Server URL (HTTPS)") + below;
+    click(&mut app, &ctx, size, token);
+    let out = frame(&mut app, &ctx, size, 13., typed("secret"));
+    assert!(mentions(&out, "•"));
+    click(&mut app, &ctx, size, server);
+    frame(&mut app, &ctx, size, 14., typed("x"));
+    let out = render(&mut app, &ctx, size, 14.1);
+    assert!(!shows(&out, "https://gitlab.com") && !mentions(&out, "•"));
     click(&mut app, &ctx, size, label_pos(&out, "← Back to session"));
-    let out = render(&mut app, &ctx, size, 10.5);
+    let out = render(&mut app, &ctx, size, 15.);
     click(&mut app, &ctx, size, label_pos(&out, "Start session"));
     assert_eq!(app.desk.session().title, "Prototype");
     assert_eq!(app.desk.session().folders, [root]);
@@ -822,6 +893,16 @@ fn compact_session_menu_closes_only_the_target_tab() -> Result<()> {
     assert_eq!(app.desk.open_tabs, [1]);
     assert_eq!(app.desk.active, 1);
     assert_eq!(app.desk.sessions[0].draft.text, "keep this draft");
+    // Closing the tab in use moves to the one that takes its place.
+    for _ in 0..2 {
+        app.new_chat(&ctx, false);
+    }
+    app.activate(&ctx, 2);
+    app.close_tab(&ctx, 2);
+    assert_eq!(
+        (app.desk.open_tabs.as_slice(), app.desk.active),
+        (&[1, 3][..], 3)
+    );
     Ok(())
 }
 
