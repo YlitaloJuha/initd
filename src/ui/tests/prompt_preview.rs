@@ -24,6 +24,7 @@ fn preview_matches_the_selected_cli_and_the_queue_keeps_its_snapshot() -> Result
         s.order.profiles[other as usize].steering = "For another provider.".into();
         s.draft.text = "Add tests.".into();
 
+        ctx.enable_accesskit();
         let size = [790, 570];
         let out = settled(&mut app, &ctx, size, 0.);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Preview prompt"));
@@ -32,6 +33,9 @@ fn preview_matches_the_selected_cli_and_the_queue_keeps_its_snapshot() -> Result
         label_pos(&out, expected);
         label_pos(&out, "FreeHand instructions");
         assert!(!mentions(&out, "For another provider."));
+        let copy = button_pos(&out, "Copy prompt text");
+        let tapped = tap(&mut app, &ctx, size, copy, egui::PointerButton::Primary);
+        assert_eq!(copied(&tapped), Some(expected));
         click(&mut app, &ctx, size, label_pos(&out, "Close"));
         assert!(app.jobs.is_empty());
 

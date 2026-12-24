@@ -968,6 +968,7 @@ fn consultation_disclosures_are_local_to_each_reply_in_both_schemes() -> Result<
         (crate::store::Scheme::Light, Provider::Claude),
     ] {
         let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
         app.sidebar = false;
         app.desk.appearance.scheme = scheme;
         let to = crate::model::other(from);
@@ -999,6 +1000,14 @@ fn consultation_disclosures_are_local_to_each_reply_in_both_schemes() -> Result<
         assert!(mentions(&open, "Exactly fifty") && !mentions(&open, "Only the subtotal"));
         label_pos(&open, "Request");
         label_pos(&open, "Reply");
+        for (name, text) in [
+            ("Copy Request", "Test the boundary"),
+            ("Copy Reply", "Exactly fifty qualifies."),
+        ] {
+            let at = button_pos(&open, name);
+            let tapped = tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+            assert_eq!(copied(&tapped), Some(text));
+        }
         let closed = click(&mut app, &ctx, size, label_pos(&open, "Hide transcript"));
         assert!(!mentions(&closed, "Exactly fifty"));
         assert_eq!(app.desk.session().history[0].body, body);
