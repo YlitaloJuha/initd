@@ -319,17 +319,36 @@ mod tests {
 
     #[test]
     fn corrupt_code_usage_is_preserved_and_sessions_still_open() -> anyhow::Result<()> {
+        // The second one parses, but is larger than any real history.
+        let padding = " ".repeat(32 * 1024 * 1024);
+        for raw in ["broken".into(), r#"{"days":{}}"#.to_owned() + &padding] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join(FILE);
+            fs::write(&path, &raw)?;
+            let (mut store, mut desk) = crate::store::Store::open(dir.path().to_owned())?;
+            store.code_usage.recorder().updated(1_700_000_000);
+            let (data, error) = store.code_usage.snapshot();
+            assert!(error.is_some());
+            assert_eq!(data.days.len(), 1);
+            store.save(&mut desk)?;
+            drop(store);
+            assert!(fs::read_to_string(path)? == raw);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_save_is_reported() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join(FILE);
-        fs::write(&path, "broken")?;
-        let (mut store, mut desk) = crate::store::Store::open(dir.path().to_owned())?;
-        store.code_usage.recorder().updated(1_700_000_000);
-        let (data, error) = store.code_usage.snapshot();
-        assert!(error.is_some());
-        assert_eq!(data.days.len(), 1);
-        store.save(&mut desk)?;
-        drop(store);
-        assert_eq!(fs::read_to_string(path)?, "broken");
+        let mut ledger = Ledger::open(dir.path());
+        let recorder = ledger.recorder();
+        fs::create_dir(dir.path().join(FILE))?;
+        recorder.updated(1_700_000_000);
+        let state = ledger.state.clone();
+        // Closing waits for the writer.
+        drop(ledger);
+        let error = state.lock().unwrap().error.clone();
+        assert!(error.is_some_and(|e| e.starts_with("Could not save code usage.")));
         Ok(())
     }
 }

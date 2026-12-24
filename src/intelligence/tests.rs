@@ -63,6 +63,24 @@ fn impact_is_bounded_and_stops_at_ambiguous_names() -> Result<()> {
     let impact = next.query(Mode::Impact, "save");
     assert!(impact.ambiguous);
     assert_eq!(impact.hits.len(), 1);
+    assert!(next.query(Mode::Callers, "commit").ambiguous);
+    assert!(!next.query(Mode::Callers, "save").ambiguous);
+    Ok(())
+}
+
+#[test]
+fn definitions_list_exact_names_then_prefixes_then_fragments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = crate::model::normalise(dir.path())?;
+    fs::write(
+        root.join("lib.rs"),
+        "fn autosave() {}\nfn save_now() {}\nfn save() {}",
+    )?;
+    let hits = scan(&[root], None).query(Mode::Definitions, "save").hits;
+    assert_eq!(
+        hits.iter().map(|h| &*h.name).collect::<Vec<_>>(),
+        ["save", "save_now", "autosave"]
+    );
     Ok(())
 }
 
@@ -78,13 +96,15 @@ fn scans_obey_ignores_size_deletion_cancellation_and_worktree_scope() -> Result<
     for file in ["secret.rs", ".hidden.rs", "target/vendor.rs"] {
         fs::write(a.join(file), "fn invisible() {}")?;
     }
-    fs::write(a.join("large.rs"), vec![b'a'; MAX_FILE as usize + 1])?;
+    // The largest file that still counts, and one byte more.
+    fs::write(a.join("full.rs"), vec![b' '; MAX_FILE as usize])?;
+    fs::write(a.join("large.rs"), vec![b' '; MAX_FILE as usize + 1])?;
     fs::write(a.join("app.rs"), "fn red() {}")?;
     fs::write(b.join("app.rs"), "fn blue() { red(); }")?;
     #[cfg(unix)]
     std::os::unix::fs::symlink(b.join("app.rs"), a.join("escape.rs"))?;
     let first = scan(std::slice::from_ref(&a), None);
-    assert_eq!(first.file_count(), 1);
+    assert_eq!(first.file_count(), 2);
     assert_eq!(first.partial, 1);
     assert!(!first.by_name.contains_key("blue"));
     let roots = [a.clone(), b.clone()];
@@ -101,6 +121,70 @@ fn scans_obey_ignores_size_deletion_cancellation_and_worktree_scope() -> Result<
     assert!(after.by_name.contains_key("new"));
     assert!(!after.by_name.contains_key("red") && !after.by_name.contains_key("blue"));
     assert!(Index::scan(&roots, None, true, &AtomicBool::new(true)).is_none());
+    Ok(())
+}
+
+// The check every 30 seconds reads a file only if its date or size changed.
+#[test]
+fn timed_checks_find_edits_that_keep_the_date_or_the_size() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let roots = [crate::model::normalise(dir.path())?];
+    let path = roots[0].join("app.rs");
+    let check = |previous: &Index| {
+        Index::scan(&roots, Some(previous), true, &AtomicBool::new(false)).unwrap()
+    };
+    let mut index = Index::default();
+    for (seconds, name) in [(1, "one"), (2, "two"), (2, "three")] {
+        fs::write(&path, format!("fn {name}() {{}}"))?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))?;
+        index = check(&index);
+        assert!(index.by_name.contains_key(name), "{name}");
+    }
+    assert_eq!(check(&index).parsed, 0);
+    Ok(())
+}
+
+#[test]
+fn a_project_over_the_total_limit_is_cut_short_and_says_so() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = crate::model::normalise(dir.path())?;
+    let empty = Arc::new(Parsed {
+        digest: [0; 32],
+        items: vec![],
+        partial: false,
+    });
+    // A timed check trusts unchanged files, so these holes are never read.
+    let mut known = Index::default();
+    for i in 0..=MAX_BYTES / MAX_FILE {
+        let path = root.join(format!("{i}.rs"));
+        File::create(&path)?.set_len(MAX_FILE)?;
+        known.files.push(Source {
+            modified: path.metadata()?.modified().ok(),
+            path,
+            folder: 0,
+            size: MAX_FILE,
+            parsed: empty.clone(),
+        });
+    }
+    let index = Index::scan(&[root], Some(&known), true, &AtomicBool::new(false)).unwrap();
+    assert_eq!(index.file_count() as u64, MAX_BYTES / MAX_FILE);
+    assert!(index.query(Mode::Callers, "save").partial);
+    Ok(())
+}
+
+#[test]
+fn code_nested_too_deeply_is_reported_as_incomplete() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = crate::model::normalise(dir.path())?;
+    let [open, close] = ["[", "]"].map(|s| s.repeat(200));
+    fs::write(root.join("deep.js"), format!("{open}save(){close}"))?;
+    let report = scan(&[root], None)
+        .query(Mode::Callers, "save")
+        .report(Mode::Callers, "save");
+    assert!(report.ends_with("Index incomplete. No matches found."));
     Ok(())
 }
 
@@ -146,6 +230,9 @@ fn grants_are_revocable_bounded_and_do_not_return_source_or_absolute_paths() -> 
     let sharing = Sharing::new(state.clone());
     let grant = sharing.grant(crate::model::Provider::Claude);
     let request = json!({"name":"explore_code","arguments":{"mode":"callers","symbol":"save"}});
+    // A follow-up can join the running provider only with an equal grant.
+    assert!(grant == sharing.grant(crate::model::Provider::Claude));
+    assert!(grant != sharing.grant(crate::model::Provider::Codex));
     let answer = grant.answer(request.clone()).unwrap();
     assert!(answer.contains("lib.rs:3") && answer.contains("omitted"));
     assert!(
@@ -219,7 +306,7 @@ fn rust_assertions_count_as_calls_without_expanding_macros() -> Result<()> {
     let root = crate::model::normalise(dir.path())?;
     fs::write(
         root.join("lib.rs"),
-        "#[test]\nfn write_ok() { assert!(store.save(&data)?); assert_eq!(save(), 42); }\nfn run() { println!(\"save()\"); }",
+        "#[test]\nfn write_ok() { assert!(store.save(&data)?); assert_eq!(save(), 42); }\nfn run() { println!(\"save()\", save[0]); }",
     )?;
     let index = scan(&[root], None);
     let callers = index.query(Mode::Callers, "save");
@@ -240,6 +327,38 @@ fn rust_tests_with_several_attributes_are_labelled() -> Result<()> {
     let tests = callers.hits.iter().map(|h| h.test).collect::<Vec<_>>();
     // Tests sort after production code.
     assert_eq!(tests, [false, true]);
+    Ok(())
+}
+
+#[test]
+fn files_and_modules_named_as_tests_are_labelled() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = crate::model::normalise(dir.path())?;
+    let production = [
+        ("contest.py", "def check(): save()"),
+        ("latest.rs", "mod attests { fn check() { save(); } }"),
+    ];
+    let tests = [
+        ("cart.spec.ts", "const check = () => save();"),
+        ("cart.test.ts", "const check = () => save();"),
+        ("cart_test.go", "package cart\nfunc check() { save() }"),
+        ("cart_test.py", "def check(): save()"),
+        ("inline.rs", "mod tests { fn check() { save(); } }"),
+        ("test_cart.py", "def check(): save()"),
+        ("tests.rs", "fn check() { save(); }"),
+    ];
+    for (name, body) in production.into_iter().chain(tests) {
+        fs::write(root.join(name), body)?;
+    }
+    let hits = scan(&[root], None).query(Mode::Callers, "save").hits;
+    let labelled = |test: bool| {
+        let hits = hits.iter().filter(move |h| h.test == test);
+        hits.map(|h| h.location.trim_end_matches(char::is_numeric))
+            .map(|h| h.trim_end_matches(':'))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labelled(false), production.map(|(name, _)| name));
+    assert_eq!(labelled(true), tests.map(|(name, _)| name));
     Ok(())
 }
 
@@ -283,29 +402,44 @@ fn production_code_that_resembles_tests_stays_in_impact() -> Result<()> {
 }
 
 #[test]
-fn explicit_refresh_publishes_changes_and_revokes_on_drop() -> Result<()> {
+fn a_refresh_wakes_the_window_and_counts_only_real_updates() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    let usage = tempfile::tempdir()?;
     let root = crate::model::normalise(dir.path())?;
     let path = root.join("app.py");
     fs::write(&path, "def one(): pass")?;
-    let service = Service::start(vec![root], Default::default())?;
-    let wait = |name: &str| -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while !service
-            .snapshot()
-            .0
-            .is_some_and(|s| s.by_name.contains_key(name))
-        {
-            anyhow::ensure!(Instant::now() < deadline, "index did not update");
-            std::thread::sleep(Duration::from_millis(10));
+    let ctx = eframe::egui::Context::default();
+    let (tx, frames) = mpsc::channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = tx.send(());
+    });
+    let mut ledger = lifetime::Ledger::open(usage.path());
+    let service = Service::tracked(vec![root.clone()], ctx.clone(), ledger.recorder())?;
+    // The names found by the next scan, and the updates counted so far.
+    let next = || -> Result<(Arc<Index>, u64)> {
+        frames.recv_timeout(Duration::from_secs(8))?;
+        while ctx.has_requested_repaint() {
+            let _ = ctx.run(Default::default(), |_| {});
         }
-        Ok(())
+        frames.try_iter().for_each(drop);
+        let days = ledger.snapshot().0;
+        let builds = days.days.values().map(|day| day.builds).sum();
+        Ok((service.snapshot().0.unwrap(), builds))
     };
-    wait("one")?;
+    let (index, builds) = next()?;
+    assert!(index.by_name.contains_key("one") && builds == 1);
+    service.refresh();
+    assert_eq!(next()?.1, 1);
     fs::write(&path, "def two(): pass")?;
     service.refresh();
-    wait("two")?;
-    assert!(!service.snapshot().0.unwrap().by_name.contains_key("one"));
+    let (index, builds) = next()?;
+    assert!(index.by_name.contains_key("two") && !index.by_name.contains_key("one"));
+    assert_eq!(builds, 2);
+    // An unreadable file changes what the index covers, not what it holds.
+    fs::write(root.join("binary.py"), [0])?;
+    service.refresh();
+    let (index, builds) = next()?;
+    assert_eq!((index.partial, builds), (1, 3));
     #[cfg(any(windows, target_os = "macos"))]
     {
         let mut service = service;
@@ -315,8 +449,12 @@ fn explicit_refresh_publishes_changes_and_revokes_on_drop() -> Result<()> {
             .as_ref()
             .unwrap()
             .grant(crate::model::Provider::Claude);
+        let answer = || {
+            grant.answer(serde_json::json!({"name":"explore_code","arguments":{"mode":"definitions","symbol":"two"}}))
+        };
+        assert!(answer().is_ok());
         drop(service);
-        assert!(grant.answer(serde_json::json!({"name":"explore_code","arguments":{"mode":"definitions","symbol":"two"}})).is_err());
+        assert!(answer().is_err());
     }
     Ok(())
 }
