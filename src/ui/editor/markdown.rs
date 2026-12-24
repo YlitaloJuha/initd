@@ -656,6 +656,20 @@ mod tests {
     }
 
     #[test]
+    fn list_items_that_start_with_a_block_show_their_marker() -> Result<()> {
+        let source = "1. ```sh\n   make\n   ```\n2. > Wait\n\n-\n\nAfter";
+        let (_dir, _, mut app, ctx) = setup(source)?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(find(&out, "1.").y < find(&out, "make").y);
+        assert!((find(&out, "2.").y - find(&out, "Wait").y).abs() < 6.);
+        // The marker of an empty item must not move to the next paragraph.
+        let bullet = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "•");
+        assert!(!out.shapes.iter().any(bullet));
+        Ok(())
+    }
+
+    #[test]
     fn wide_markdown_keeps_headings_beside_preview_and_write() -> Result<()> {
         let (_dir, path, mut app, ctx) = setup("# Cart totals\n\n## Checkout\n\nBody text")?;
         let draw = |app: &mut App| render(&ctx, app, vec![], 1050.);
