@@ -106,10 +106,12 @@ fn claude_names(roots: &[PathBuf]) -> Vec<String> {
             if path.is_file() {
                 // A skill can opt out of the user-facing slash menu.
                 use std::io::Read;
-                let mut header = String::new();
+                let mut header = vec![];
                 if let Ok(f) = std::fs::File::open(path) {
-                    let _ = f.take(8192).read_to_string(&mut header);
+                    let _ = f.take(8192).read_to_end(&mut header);
                 }
+                // The limit can fall inside a character.
+                let header = String::from_utf8_lossy(&header);
                 if header.starts_with("---")
                     && header
                         .lines()
