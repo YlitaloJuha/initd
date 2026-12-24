@@ -132,6 +132,9 @@ fn git(root: &Path) -> Result<Command> {
     cmd.current_dir(root)
         .env("LC_ALL", "C")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"]);
     Ok(cmd)
 }
@@ -632,6 +635,18 @@ fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_inherited_repository_never_replaces_the_opened_folder() -> Result<()> {
+        // Git sets these for hooks and shell aliases, which can start initd.
+        let cmd = git(Path::new("."))?;
+        let removed = |key: &str| cmd.get_envs().any(|(k, v)| k == key && v.is_none());
+        assert!(
+            ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]
+                .into_iter()
+                .all(removed)
+        );
+        Ok(())
+    }
     #[cfg(unix)]
     #[test]
     fn scan_two_pages_and_clone_without_overwriting() -> Result<()> {

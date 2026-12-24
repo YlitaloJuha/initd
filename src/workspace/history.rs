@@ -29,8 +29,6 @@ pub struct Details {
 pub(super) fn git(root: &Path) -> Result<Command> {
     let mut cmd = super::git(root)?;
     cmd.env("GIT_ALLOW_PROTOCOL", "")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
         .args(["--no-pager", "--no-replace-objects"]);
     Ok(cmd)
 }
