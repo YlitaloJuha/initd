@@ -1657,7 +1657,11 @@ fn limit_bar(ui: &mut Ui, p: Provider, w: &Window, remaining: Option<f64>, now: 
         None => None,
     };
     if let Some(text) = chip {
-        spoken.push(format!("resets in {text}"));
+        spoken.push(if countdown == Some(Countdown::Passed) {
+            text.clone()
+        } else {
+            format!("resets in {text}")
+        });
         let galley = pen.layout_no_wrap(text, font(11.), colors().fg);
         let size = vec2(galley.size().x + 26., 20.);
         let at = Rect::from_min_size(
