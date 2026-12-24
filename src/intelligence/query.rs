@@ -142,14 +142,8 @@ impl Index {
         }
     }
 
-    pub fn query(
-        &self,
-        mode: Mode,
-        name: &str,
-        file: Option<&Path>,
-        changes: Option<&crate::workspace::LineChanges>,
-    ) -> Results {
-        self.query_in(mode, name, file, changes, None)
+    pub fn query(&self, mode: Mode, name: &str) -> Results {
+        self.query_in(mode, name, None, None, None)
     }
 
     pub fn query_in(

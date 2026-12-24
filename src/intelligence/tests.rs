@@ -28,11 +28,11 @@ fn syntax_across_languages_ignores_comments_and_literals() -> Result<()> {
     let index = scan(&[root], None);
     assert_eq!(index.partial, 0);
     for mode in [Mode::Callers, Mode::References] {
-        let hits = index.query(mode, "ship", None, None).hits;
+        let hits = index.query(mode, "ship").hits;
         assert_eq!(hits.len(), 6);
         assert!(hits.iter().all(|h| h.detail.starts_with("run ")));
     }
-    let definitions = index.query(Mode::Definitions, "run", None, None);
+    let definitions = index.query(Mode::Definitions, "run");
     assert!(definitions.ambiguous);
     assert_eq!(definitions.hits.len(), 6);
     Ok(())
@@ -48,12 +48,9 @@ fn impact_is_bounded_and_stops_at_ambiguous_names() -> Result<()> {
         "fn save() {}\nfn commit() { save(); }\n#[test]\nfn verify() { commit(); }\nfn entry() { verify(); }\nfn setup() { let _ = save; }",
     )?;
     let index = scan(std::slice::from_ref(&root), None);
-    assert_eq!(
-        index.query(Mode::References, "save", None, None).hits.len(),
-        2
-    );
-    assert_eq!(index.query(Mode::Callers, "save", None, None).hits.len(), 1);
-    let impact = index.query(Mode::Impact, "save", None, None);
+    assert_eq!(index.query(Mode::References, "save").hits.len(), 2);
+    assert_eq!(index.query(Mode::Callers, "save").hits.len(), 1);
+    let impact = index.query(Mode::Impact, "save");
     assert_eq!(impact.hits.len(), 2);
     assert!(impact.hits[1].test && impact.hits[1].indirect);
     assert_eq!(impact.hits[1].line, 4);
@@ -63,7 +60,7 @@ fn impact_is_bounded_and_stops_at_ambiguous_names() -> Result<()> {
     )?;
     let next = scan(&[root], Some(&index));
     assert_eq!(next.parsed, 1);
-    let impact = next.query(Mode::Impact, "save", None, None);
+    let impact = next.query(Mode::Impact, "save");
     assert!(impact.ambiguous);
     assert_eq!(impact.hits.len(), 1);
     Ok(())
@@ -93,7 +90,7 @@ fn scans_obey_ignores_size_deletion_cancellation_and_worktree_scope() -> Result<
     let roots = [a.clone(), b.clone()];
     let both = scan(&roots, Some(&first));
     assert_eq!(both.parsed, 1);
-    let uses = both.query(Mode::Callers, "red", None, None);
+    let uses = both.query(Mode::Callers, "red");
     assert_eq!(uses.hits[0].location, "2/app.rs:1");
     assert_eq!(uses.hits[0].path, b.join("app.rs"));
     fs::remove_file(b.join("app.rs"))?;
@@ -204,7 +201,7 @@ fn measure_index() -> Result<()> {
         "documents",
     ] {
         let start = Instant::now();
-        let hits = index.query(Mode::Callers, symbol, None, None);
+        let hits = index.query(Mode::Callers, symbol);
         println!(
             "{} in {:?}",
             hits.report(Mode::Callers, symbol),
@@ -225,7 +222,7 @@ fn rust_assertions_count_as_calls_without_expanding_macros() -> Result<()> {
         "#[test]\nfn write_ok() { assert!(store.save(&data)?); assert_eq!(save(), 42); }\nfn run() { println!(\"save()\"); }",
     )?;
     let index = scan(&[root], None);
-    let callers = index.query(Mode::Callers, "save", None, None);
+    let callers = index.query(Mode::Callers, "save");
     assert_eq!(callers.hits.len(), 1);
     assert!(callers.hits[0].test && callers.hits[0].detail.contains("write_ok"));
     Ok(())
@@ -239,7 +236,7 @@ fn rust_tests_with_several_attributes_are_labelled() -> Result<()> {
         root.join("lib.rs"),
         "#[test]\n#[should_panic(expected = \"full\")]\n// A comment\nfn rejects() { save(); }\n#[test]\nfn accepts() {}\nfn run() { save(); }",
     )?;
-    let callers = scan(&[root], None).query(Mode::Callers, "save", None, None);
+    let callers = scan(&[root], None).query(Mode::Callers, "save");
     let tests = callers.hits.iter().map(|h| h.test).collect::<Vec<_>>();
     // Tests sort after production code.
     assert_eq!(tests, [false, true]);
@@ -255,16 +252,11 @@ fn impact_follows_type_uses_and_their_enclosing_callers() -> Result<()> {
         "type Basket = string[];\nfunction total(items: Basket) {return items.length;}\nconst count = () => total([]);",
     )?;
     let index = scan(&[root], None);
-    let impact = index.query(Mode::Impact, "Basket", None, None);
+    let impact = index.query(Mode::Impact, "Basket");
     assert_eq!(impact.hits.len(), 2);
     assert_eq!(impact.hits[0].line, 2);
     assert!(impact.hits[1].indirect);
-    assert!(
-        index
-            .query(Mode::Callers, "Basket", None, None)
-            .hits
-            .is_empty()
-    );
+    assert!(index.query(Mode::Callers, "Basket").hits.is_empty());
     Ok(())
 }
 
@@ -280,7 +272,7 @@ fn production_code_that_resembles_tests_stays_in_impact() -> Result<()> {
         root.join("models.py"),
         "class Testimonial:\n    def publish(self): post()\ndef approve(t): t.publish()\n",
     )?;
-    let impact = scan(&[root], None).query(Mode::Impact, "post", None, None);
+    let impact = scan(&[root], None).query(Mode::Impact, "post");
     assert!(impact.hits.iter().all(|h| !h.test));
     let indirect = impact.hits.iter().filter(|h| h.indirect);
     assert_eq!(
