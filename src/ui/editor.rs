@@ -1197,7 +1197,27 @@ impl App {
                     .update(ui.ctx(), markdown::Pane { scroll, anchors }, preview.pane);
             }
             if let Cow::Owned(text) = body {
+                let (revision, start) = (pages.revision, pages.range().start);
                 doc.edit(|s| pages.replace(s, &text));
+                if pages.revision != revision {
+                    // New page boundaries come with a new text field. Move the
+                    // caret there, or the next keystrokes go nowhere.
+                    let caret = TextEdit::load_state(ui.ctx(), edit_id)
+                        .and_then(|state| state.cursor.char_range())
+                        .map_or(0, |r| r.primary.index);
+                    let before = text.chars().take(caret).map(char::len_utf8).sum::<usize>();
+                    let caret = pages.select_byte(doc.text(), start + before);
+                    let mut state = egui::text_edit::TextEditState::default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(
+                            egui::text::CCursor::new(caret),
+                        )));
+                    let id = pages.edit_id(self.desk.active, &doc.path);
+                    state.store(ui.ctx(), id);
+                    ui.memory_mut(|m| m.request_focus(id));
+                    pages.return_to_text = true;
+                }
             }
         }
         if let Some(result) = open_table {
