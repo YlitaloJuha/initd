@@ -503,6 +503,15 @@ pub(crate) mod tests {
         Ok(())
     }
     #[test]
+    fn tagging_a_release_branch_with_its_own_name_keeps_the_worktree() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        let t = Tree::create(&p, &s, "task")?;
+        run(&s, &["tag", "trunk"])?;
+        assert!(t.review()?.merged);
+        assert_eq!(Tree::create(&p, &s, "next")?.target, "trunk");
+        Ok(())
+    }
+    #[test]
     fn crash_after_git_add_before_session_save_recovers_checkout() -> Result<()> {
         const CHILD: &str = "INITD_TEST_WORKTREE_CRASH_CHILD";
         if let Some(dir) = std::env::var_os(CHILD) {
