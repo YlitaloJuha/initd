@@ -498,6 +498,24 @@ fn older_chat_saving_only_switches_preserves_newer_library_text() -> Result<()> 
     Ok(())
 }
 
+#[test]
+fn project_rules_can_be_turned_off_and_a_macro_removed() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    let s = app.desk.session_mut();
+    s.order.profiles[1].project_rules = s.folders.clone();
+    app.open_macro(Codex);
+    let rules = "Include approved model rules and the shared project skill";
+    press(&mut app, &ctx, rules);
+    press(&mut app, &ctx, "Save");
+    let profile = &app.desk.session().order.profiles[1];
+    assert!(profile.project_rules.is_empty() && profile.steering == WRITTEN);
+    app.open_macro(Codex);
+    press(&mut app, &ctx, "Remove macro");
+    assert!(app.desk.session().order.profiles[1].steering.is_empty());
+    assert!(saved(app)?.macros[1].is_empty());
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn confirmed_mixed_sources_reach_only_the_selected_fixture_and_require_review() -> Result<()> {
