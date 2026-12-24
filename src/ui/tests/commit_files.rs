@@ -23,7 +23,7 @@ pub(super) fn now(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOut
     settled(app, ctx, size, ctx.input(|i| i.time) + 0.1)
 }
 
-pub(super) fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::FullOutput {
+fn place(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::Pos2 {
     let out = now(app, ctx, size);
     let tree = out.platform_output.accesskit_update.as_ref().unwrap();
     let mut nodes = tree.nodes.iter().map(|(_, node)| node);
@@ -32,7 +32,11 @@ pub(super) fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) ->
         .unwrap_or_else(|| panic!("no {name}"))
         .bounds()
         .unwrap();
-    let at = egui::pos2((at.x0 + at.x1) as f32 / 2., (at.y0 + at.y1) as f32 / 2.);
+    egui::pos2((at.x0 + at.x1) as f32 / 2., (at.y0 + at.y1) as f32 / 2.)
+}
+
+pub(super) fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::FullOutput {
+    let at = place(app, ctx, size, name);
     click(app, ctx, size, at);
     now(app, ctx, size)
 }
@@ -142,6 +146,42 @@ fn what_a_commit_would_do_is_clear_before_it_is_made() -> Result<()> {
     assert_eq!(saved("price list.txt")?, "Rooibos");
     assert_eq!(saved("src/cart.ts")?, "export {};");
     assert!(!saved("src/checkout.ts")?.contains("mine"));
+    Ok(())
+}
+
+#[test]
+fn only_changes_that_were_on_the_screen_count_as_seen() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = shop()?;
+    let list = shop.join("price list.txt");
+    app.review_file(&list);
+    wait_for(&mut app, &ctx, "+Earl Grey");
+    press(&mut app, &ctx, SIZE, "src/checkout.ts");
+    wait_for(&mut app, &ctx, "+++ b/src/checkout.ts");
+    let [first, other] =
+        ["price list.txt", "src/checkout.ts"].map(|name| place(&mut app, &ctx, SIZE, name));
+    // Passed by so fast that its new text never came up.
+    fs::write(&list, "Rooibos\n")?;
+    for at in [first, other] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let t = ctx.input(|i| i.time) + 0.4;
+        let events = vec![egui::Event::PointerMoved(at), button(true), button(false)];
+        let out = frame(&mut app, &ctx, SIZE, t, events);
+        assert!(!mentions(&out, "Rooibos"));
+    }
+    wait_for(&mut app, &ctx, "+++ b/src/checkout.ts");
+    thread::sleep(Duration::from_millis(200));
+    press(&mut app, &ctx, SIZE, "Choose price list.txt");
+    write(&mut app, &ctx, SIZE, "List prices");
+    press(&mut app, &ctx, SIZE, "Commit 1 file");
+    wait_for(&mut app, &ctx, "Nothing was committed");
+    wait_for(&mut app, &ctx, "+Rooibos");
+    press(&mut app, &ctx, SIZE, "Commit 1 file");
+    wait_for(&mut app, &ctx, "Committed 1 file to main.");
     Ok(())
 }
 

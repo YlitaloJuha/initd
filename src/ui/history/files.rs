@@ -1,5 +1,6 @@
 //! Changed files beside the selected file's patch.
 use super::*;
+use crate::workspace::commit::Stamp;
 use std::collections::BTreeSet;
 
 pub(super) struct Reading<T> {
@@ -38,7 +39,8 @@ pub(super) struct Files {
     names: bool,
     reveal: bool,
     reread: bool,
-    patch: Option<Reading<Vec<String>>>,
+    /// The lines, and the file they were read from when it is one on disk.
+    patch: Option<Reading<(Stamp, Vec<String>)>>,
 }
 
 impl Files {
@@ -58,7 +60,8 @@ impl Files {
         self.reread
     }
 
-    pub(super) fn show<F: FnOnce() -> Result<Vec<String>> + Send + 'static>(
+    /// Returns what the file on the screen was like when it was read.
+    pub(super) fn show<F: FnOnce() -> Result<(Stamp, Vec<String>)> + Send + 'static>(
         &mut self,
         ui: &mut Ui,
         key: impl std::hash::Hash + Copy,
@@ -67,7 +70,7 @@ impl Files {
         mut ticks: Option<(&mut BTreeSet<String>, bool)>,
         note: Option<&str>,
         read: impl Fn(&str) -> F,
-    ) {
+    ) -> Option<Stamp> {
         let area = ui.available_rect_before_wrap();
         let split = area.left() + (area.width() * 0.32).clamp(210., 305.);
         let mut list = area;
@@ -184,12 +187,10 @@ impl Files {
             if let Some(note) = note {
                 ui.label(label(note).color(colors().warn));
             }
-            let Some(lines) = patch.show(ui, "Reading changes…") else {
-                return;
-            };
+            let (stamp, lines) = patch.show(ui, "Reading changes…")?;
             if lines.is_empty() {
                 ui.label(label("No patch available for this file."));
-                return;
+                return Some(*stamp);
             }
             ui.spacing_mut().item_spacing.y = 0.;
             ScrollArea::both()
@@ -219,6 +220,8 @@ impl Files {
                         );
                     }
                 });
-        });
+            Some(*stamp)
+        })
+        .inner
     }
 }

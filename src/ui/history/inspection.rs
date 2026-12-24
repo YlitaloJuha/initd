@@ -71,7 +71,7 @@ impl Inspection {
             let (dir, id, file) = (root.clone(), id.clone(), file.to_owned());
             move || {
                 let body = workspace::patch::patch(&dir, &id, &file)?;
-                Ok(body.lines().map(str::to_owned).collect())
+                Ok((None, body.lines().map(str::to_owned).collect()))
             }
         });
     }

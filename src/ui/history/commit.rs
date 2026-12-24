@@ -4,7 +4,7 @@ use crate::workspace::commit::{self, Order, Stamp};
 use std::{
     collections::BTreeSet,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -19,8 +19,8 @@ pub(super) enum Ask {
 pub(in crate::ui) struct Draft {
     pub(super) ticks: BTreeSet<String>,
     message: String,
-    /// Each file as it was when its changes were last read for the person.
-    pub(super) seen: Arc<Mutex<HashMap<String, Stamp>>>,
+    /// Each file as it was when its changes were last on the screen.
+    pub(super) seen: HashMap<String, Stamp>,
     /// Stops the commit that runs now.
     stop: Option<Arc<AtomicBool>>,
     said: Option<Reply<String>>,
@@ -86,12 +86,13 @@ impl Draft {
                     .add_enabled(missing.is_none(), primary(&text))
                     .on_disabled_hover_text(missing.unwrap_or_default());
                 if button.clicked() {
-                    let seen = self.seen.lock().unwrap();
                     let files = self.ticks.iter();
                     order = Some(Order {
                         root: repo.root.clone(),
                         branch: repo.branch.clone(),
-                        files: files.map(|f| (f.clone(), seen.get(f).copied())).collect(),
+                        files: files
+                            .map(|f| (f.clone(), self.seen.get(f).copied()))
+                            .collect(),
                         message: self.message.trim().into(),
                     });
                 }

@@ -97,24 +97,24 @@ impl Review {
                     ui.label(label("Working tree clean"));
                     return;
                 }
-                let seen = draft.seen.clone();
                 let enabled = !draft.running();
-                self.files.show(
+                let shown = self.files.show(
                     ui,
                     (root, self.opened),
                     &self.changes,
                     Some((&mut draft.ticks, enabled)),
                     note,
                     |file| {
-                        let (root, file, seen) = (root.clone(), file.to_owned(), seen.clone());
+                        let (root, file) = (root.clone(), file.to_owned());
                         move || {
                             let stamp = workspace::commit::stamp(&root.join(&file));
-                            let lines = workspace::patch::working(&root, &file)?;
-                            seen.lock().unwrap().insert(file, stamp);
-                            Ok(lines)
+                            Ok((stamp, workspace::patch::working(&root, &file)?))
                         }
                     },
                 );
+                if let Some(stamp) = shown {
+                    draft.seen.insert(self.files.selected.clone(), stamp);
+                }
             });
             order
         });
