@@ -12,6 +12,7 @@ mod chat_stacks;
 mod chat_transcript;
 mod code;
 mod commits;
+mod compose;
 mod find;
 mod layout;
 mod live_chat;

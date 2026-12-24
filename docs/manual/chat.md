@@ -14,6 +14,8 @@ Use **Preview prompt** to check the extracted text. Turning the button off leave
 
 Type `@` to find a workspace file or a provider. Start with `@Claude` or `@Codex` to address one provider directly. Mention the other inside the question to [invite both](workflows.md#group-chat). Look for **Shares chat text** above the draft when both will receive the request.
 
+Select lines in an open file and choose **Ask in Chat**, or right-click them and choose **Add to chat**. The draft gets a link to those lines and their text, ready for your remark. You can collect lines from several files before you send. Without a selection, **Ask in Chat** inserts only the file name. Agents read the saved file, so the draft says when yours has unsaved edits. For selections over 16 KiB only the link is added.
+
 Start a prompt with `/` for commands. With Codex, type `$` to look up [enabled skills](https://developers.openai.com/codex/app-server/) for the working directory. With Claude, use [slash skills](https://code.claude.com/docs/en/skills) such as `/review`. The app sends the visible skill name and arguments.
 
 Use the arrow keys to select a suggestion, Tab to insert it or Escape to dismiss it. Enter completes a partial match. Enter on a complete command runs it. Use `/model`, `/effort`, `/permissions` and `/skills` without arguments for the corresponding controls. Commands marked **Terminal** show instructions for using the CLI.

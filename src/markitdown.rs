@@ -23,7 +23,7 @@ fn extension(path: &Path) -> Option<String> {
     EXTENSIONS.contains(&ext.as_str()).then_some(ext)
 }
 
-fn fence_length(text: &str) -> usize {
+pub(crate) fn fence_length(text: &str) -> usize {
     let ticks = text
         .split(|c| c != '`')
         .map(str::len)

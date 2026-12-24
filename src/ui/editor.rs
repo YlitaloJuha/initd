@@ -352,6 +352,45 @@ impl Pages {
     }
 }
 
+const QUOTE_BYTES: usize = 16 * 1024;
+
+/// A link to the selected lines and their text, for the draft. The range is in
+/// characters on the page.
+fn quote(
+    doc: &Document,
+    pages: &Pages,
+    range: &std::ops::Range<usize>,
+    roots: &[PathBuf],
+) -> Result<String> {
+    let mut name = model::name_in(&doc.path, roots)?;
+    // A folder such as example.com needs an explicit path to read as a file.
+    if crate::locations::address_or_version(&name) {
+        name.insert_str(0, "./");
+    }
+    let start = pages.range().start;
+    let page = &doc.text()[pages.range()];
+    let [from, to] = [range.start, range.end].map(|n| byte(page, n));
+    // The line after a last line break only holds the caret.
+    let text = page[from..to].strip_suffix('\n').unwrap_or(&page[from..to]);
+    let first = doc.text()[..start + from].matches('\n').count() + 1;
+    let last = first + text.matches('\n').count();
+    let mut quote = format!("`{name}#L{first}");
+    if last > first {
+        quote.push_str(&format!("-L{last}"));
+    }
+    quote.push('`');
+    if doc.dirty() {
+        quote.push_str(" (unsaved edits, the saved file differs)");
+    }
+    if text.len() <= QUOTE_BYTES {
+        let fence = "`".repeat(crate::markitdown::fence_length(text));
+        let lang = doc.path.extension().unwrap_or_default().to_string_lossy();
+        quote.push_str(&format!("\n{fence}{lang}\n{text}\n{fence}"));
+    }
+    quote.push('\n');
+    Ok(quote)
+}
+
 impl App {
     pub(super) fn writing_markdown(&self, ctx: &Context) -> bool {
         let session = self.desk.active;
@@ -533,7 +572,7 @@ impl App {
                     ui,
                     Icon::Chat,
                     "Ask in Chat",
-                    "Insert this file in the draft",
+                    "Insert the selected lines or this file in the draft",
                     compact,
                     106.,
                 );
@@ -568,17 +607,6 @@ impl App {
                 self.notice = format!("Could not preview HTML · {e}");
             }
             ui.ctx().request_repaint();
-        }
-        if ask {
-            let session = self.desk.session_mut();
-            if let Err(e) = session.draft.mention(&doc.path, &session.folders) {
-                self.notice = e.to_string();
-            } else {
-                self.hide_chat = false;
-                chat::focus_end(ui.ctx(), self.desk.active);
-                self.save_at = Some(Instant::now());
-                ui.ctx().request_repaint();
-            }
         }
         if ex.stale.contains(&doc.path) {
             ui.colored_label(
@@ -889,6 +917,21 @@ impl App {
             pages.controls(ui, doc.text());
         }
         let edit_id = pages.edit_id(self.desk.active, &doc.path);
+        // Only what is highlighted, and that takes the focus.
+        let selected = Some(find::selected(ui.ctx(), edit_id))
+            .filter(|r| !r.is_empty() && ui.memory(|m| m.has_focus(edit_id)));
+        let mut add = ask && selected.is_some();
+        if ask && !add {
+            let session = self.desk.session_mut();
+            if let Err(e) = session.draft.mention(&doc.path, &session.folders) {
+                self.notice = e.to_string();
+            } else {
+                self.hide_chat = false;
+                chat::focus_end(ui.ctx(), self.desk.active);
+                self.save_at = Some(Instant::now());
+                ui.ctx().request_repaint();
+            }
+        }
         let roots = &self.desk.session().folders;
         let split = markdown && wide && pages.split && pages.view != View::Preview;
         if markdown && (split || pages.view == View::Preview) {
@@ -1141,16 +1184,25 @@ impl App {
                         .cursor
                         .range(&output.galley)
                         .map_or(0, |r| r.primary.index);
-                    if crate::intelligence::supported(&doc.path) {
-                        if explore {
-                            lookup = Some((
-                                crate::intelligence::Mode::Definitions,
-                                code::identifier(&body, cursor),
-                            ));
-                        }
-                        if let Some(request) = code::menu(&output, &body) {
-                            lookup = Some(request);
-                        }
+                    if supported && explore {
+                        lookup = Some((
+                            crate::intelligence::Mode::Definitions,
+                            code::identifier(&body, cursor),
+                        ));
+                    }
+                    // Every press moves the caret, but the right button only
+                    // opens the menu for what is selected.
+                    if let Some(range) = &selected
+                        && ui.input(|i| i.pointer.secondary_down())
+                        && find::selected(ui.ctx(), edit_id) != *range
+                    {
+                        find::select(ui.ctx(), edit_id, range.clone());
+                        ui.ctx().request_discard("keep the selection");
+                    }
+                    match code::menu(&output, &body, selected.is_some(), supported) {
+                        Some(code::Pick::Add) => add = true,
+                        Some(code::Pick::Look(mode, name)) => lookup = Some((mode, name)),
+                        None => {}
                     }
                     if let Some(offset) = jump {
                         let cursor = egui::text::CCursor::new(offset);
@@ -1269,6 +1321,9 @@ impl App {
                 Err(error) => self.notice = error.to_string(),
             }
         }
+        let quoted = selected
+            .filter(|_| add)
+            .map(|range| quote(doc, pages, &range, &self.desk.session().folders));
         let snapshot = if save && doc.dirty() && ex.saving.insert(doc.path.clone()) {
             Some(doc.clone())
         } else {
@@ -1292,6 +1347,11 @@ impl App {
                     .map_err(|e| format!("{e:#}"));
                 Message::Saved(session, path, result)
             });
+        }
+        match quoted {
+            Some(Ok(text)) => self.add_to_draft(ui.ctx(), &text),
+            Some(Err(e)) => self.notice = e.to_string(),
+            None => {}
         }
         if let Some((mode, name)) = lookup {
             self.explore_code(mode, name);

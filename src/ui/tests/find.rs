@@ -3,13 +3,14 @@ use super::*;
 
 const SIZE: [u32; 2] = [1240, 800];
 
-fn opened(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, App, Context)> {
+pub(super) fn opened(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, App, Context)> {
     let (dir, mut app, ctx) = app()?;
     let root = model::normalise(dir.path())?;
     app.sidebar = false;
     app.desk.session_mut().folders = vec![root.clone()];
     let ex = app.explorer.get_mut(&0).unwrap();
     for (name, text) in files {
+        std::fs::create_dir_all(root.join(name).parent().unwrap())?;
         std::fs::write(root.join(name), text)?;
         let doc = Document::open(root.join(name), std::slice::from_ref(&root))?;
         ex.docs.push(doc);
@@ -20,7 +21,7 @@ fn opened(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, App, Context)> {
 }
 
 // Long enough for the bar to answer and a scroll to finish.
-fn send(app: &mut App, ctx: &Context, events: Vec<egui::Event>) -> egui::FullOutput {
+pub(super) fn send(app: &mut App, ctx: &Context, events: Vec<egui::Event>) -> egui::FullOutput {
     let t = ctx.input(|i| i.time);
     let modifiers = events.iter().find_map(|e| match e {
         egui::Event::Key { modifiers, .. } => Some(*modifiers),

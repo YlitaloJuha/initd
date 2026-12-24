@@ -13,7 +13,22 @@ pub(super) fn identifier(text: &str, cursor: usize) -> String {
     format!("{left}{right}").chars().take(160).collect()
 }
 
-pub(super) fn menu(output: &egui::text_edit::TextEditOutput, text: &str) -> Option<(Mode, String)> {
+pub(super) enum Pick {
+    Add,
+    Look(Mode, String),
+}
+
+/// The menu of the open file. `selected` offers those lines for the chat and
+/// `indexed` looks up the name that was clicked.
+pub(super) fn menu(
+    output: &egui::text_edit::TextEditOutput,
+    text: &str,
+    selected: bool,
+    indexed: bool,
+) -> Option<Pick> {
+    if !selected && !indexed {
+        return None;
+    }
     let response = &output.response;
     let key = response.id.with("explore symbol");
     if response.secondary_clicked()
@@ -30,6 +45,16 @@ pub(super) fn menu(output: &egui::text_edit::TextEditOutput, text: &str) -> Opti
         .show(|ui| {
             ui.set_width(216.);
             ui.spacing_mut().item_spacing.y = 0.;
+            if selected && chrome::menu_row(ui, Icon::Chat, "Add to chat", None, false).clicked() {
+                result = Some(Pick::Add);
+                ui.close();
+            }
+            if !indexed {
+                return;
+            }
+            if selected {
+                chrome::menu_separator(ui);
+            }
             let name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
             if !name.is_empty() {
                 ui.horizontal(|ui| {
@@ -46,7 +71,7 @@ pub(super) fn menu(output: &egui::text_edit::TextEditOutput, text: &str) -> Opti
                 (Mode::Impact, Icon::Branch, "Explore impact"),
             ] {
                 if chrome::menu_row(ui, icon, action, None, false).clicked() {
-                    result = Some((mode, name.clone()));
+                    result = Some(Pick::Look(mode, name.clone()));
                     ui.close();
                 }
             }
