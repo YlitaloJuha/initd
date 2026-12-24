@@ -42,7 +42,7 @@ fn code_panel_indexes_on_request_and_only_appends_to_the_draft() -> Result<()> {
     )?;
     app.desk.session_mut().folders = vec![root.clone()];
     app.desk.session_mut().draft.text = "Review this".into();
-    app.explore_code(Mode::Definitions, "save_now".into());
+    app.explore_code(Mode::Definitions, "save_n".into());
     let out = settled(&mut app, &ctx, size, 0.1);
     assert!(app.explorer[&0].code.service.is_none());
     click(&mut app, &ctx, size, label_pos(&out, "Index this session"));
@@ -66,6 +66,9 @@ fn code_panel_indexes_on_request_and_only_appends_to_the_draft() -> Result<()> {
     let out = ready(&mut app, &ctx);
     click(&mut app, &ctx, size, label_pos(&out, "save.rs:2"));
     assert!(app.dialog == Dialog::None);
+    // Each search was used before typing would have settled.
+    let service = app.explorer[&0].code.service.as_ref().unwrap();
+    assert_eq!(service.activity().searches, 3);
     let deadline = Instant::now() + Duration::from_secs(4);
     // The click helper may already have rendered the frame that consumes the
     // jump. Wait for the editor to report the resulting cursor position.
@@ -98,25 +101,28 @@ fn code_git_impact_filters_to_changed_declarations_and_finds_indirect_tests() ->
     let root = model::normalise(dir.path())?.join("checkout");
     commits::fixture(&root)?;
     let path = root.join("src/cart.ts");
-    let old = std::fs::read_to_string(&path)?;
-    std::fs::write(
-        &path,
-        old.replace(
-            "item.price * item.quantity",
-            "item.price * item.quantity + 1",
-        ),
-    )?;
     app.desk.session_mut().folders = vec![root.clone()];
     app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(vec![root]);
     index(&mut app, &ctx)?;
+    app.explore_code(Mode::Definitions, String::new());
+    ready(&mut app, &ctx);
+    // Saved after the index was built, one line further down.
+    let old = std::fs::read_to_string(&path)?;
+    let new = old.replace(
+        "item.price * item.quantity",
+        "item.price * item.quantity + 1",
+    );
+    std::fs::write(&path, format!("// Cents\n{new}"))?;
     app.explore_file(&ctx, path);
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let out = ready(&mut app, &ctx);
-        if mentions(&out, "changed definition") {
+        if shows(&out, "src/cart.ts:12") {
             label_pos(&out, "3 matches   ·   2 changed definitions");
-            label_pos(&out, "src/cart.ts:11");
             label_pos(&out, "tests/cart.test.ts:5");
+            click(&mut app, &ctx, [790, 570], label_pos(&out, "All symbols"));
+            let out = ready(&mut app, &ctx);
+            assert!(mentions(&out, "Select a location to open it"));
             break;
         }
         ensure!(Instant::now() < deadline, "no change impact results");
@@ -139,6 +145,7 @@ fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
         .push(Document::open(path, std::slice::from_ref(&root))?);
     ex.active = Some(0);
     app.hide_chat = true;
+    index(&mut app, &ctx)?;
     let out = settled(&mut app, &ctx, size, 0.1);
     let text = texts(&out)
         .find(|t| t.galley.text() == source)
@@ -149,7 +156,10 @@ fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
     let out = settled(&mut app, &ctx, size, 0.5);
     label_pos(&out, "calculate");
     click(&mut app, &ctx, size, label_pos(&out, "Show callers"));
-    assert!(app.dialog == Dialog::Code && app.explorer[&0].code.service.is_none());
+    assert!(app.dialog == Dialog::Code);
+    let out = ready(&mut app, &ctx);
+    label_pos(&out, "1 match   ·   Direct calls by name");
+    label_pos(&out, "checkout  →  calculate");
     Ok(())
 }
 
@@ -180,8 +190,12 @@ fn explore_button_and_status_bar_keep_the_cursor_after_the_editor_loses_focus() 
     label_pos(&out, "Ln 2, Col 7");
     click(&mut app, &ctx, size, button_pos(&out, "Explore"));
     assert!(app.dialog == Dialog::Code);
-    label_pos(&ready(&mut app, &ctx), "calculate");
+    let out = ready(&mut app, &ctx);
+    label_pos(&out, "calculate");
     assert_eq!(app.explorer[&0].line, (2, 7));
+    assert!(!shows(&out, "Unsaved edits excluded"));
+    app.explorer.get_mut(&0).unwrap().docs[0].edit(|s| s.push('\n'));
+    label_pos(&ready(&mut app, &ctx), "Unsaved edits excluded");
     Ok(())
 }
 
@@ -447,6 +461,10 @@ fn folder_filter_works_before_the_limit_on_both_layouts() -> Result<()> {
         click(&mut app, &ctx, size, label_pos(&out, "Add to chat"));
         let draft = &app.desk.session().draft.text;
         assert!(draft.contains("2/file.rs:1") && !draft.contains("1/file.rs:"));
+        // A symbol picked in the editor is looked up everywhere.
+        app.explore_code(Mode::Definitions, "save_179".into());
+        ready(&mut app, &ctx);
+        assert!(mentions(&render(&mut app, &ctx, size, 4.), "file.rs:180"));
     }
     Ok(())
 }
