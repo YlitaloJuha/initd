@@ -520,7 +520,12 @@ impl Stream {
         if root
             && matches!(
                 method,
-                "turn/started" | "item/agentMessage/delta" | "item/plan/delta" | "error"
+                "turn/started"
+                    | "item/agentMessage/delta"
+                    | "item/plan/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/reasoning/textDelta"
+                    | "error"
             )
         {
             queue.waiting_for_model(self.running.is_empty());
