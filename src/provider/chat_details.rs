@@ -241,3 +241,32 @@ fn an_unfinished_claude_turn_keeps_the_context_meter() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_command_orphaned_by_an_earlier_process_keeps_its_name() -> Result<()> {
+    let signals = RefCell::new(vec![]);
+    let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
+    let cancel = AtomicBool::new(false);
+    // Claude Code reports it on the next resume, without the description.
+    claude::Stream::default().receive(
+        &json!({"type":"system","subtype":"task_notification","task_id":"b6hcbdfjd",
+            "tool_use_id":"toolu_1","status":"stopped","output_file":"",
+            "summary":"Orphaned by a previous Claude Code process exit and reported in an aggregate summary."}),
+        &Events::new(&record, &cancel),
+    )?;
+    let route = Route::Single(Provider::Claude);
+    let mut s = crate::model::Session::new(vec![], route);
+    s.subsessions.push_back(crate::model::Subsession {
+        provider: Provider::Claude,
+        id: "b6hcbdfjd".into(),
+        description: "Run dev server".into(),
+        status: "disconnected".into(),
+    });
+    let ctx = eframe::egui::Context::default();
+    let mut job = Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
+    assert!(job.end(Provider::Claude, &mut s, &ctx));
+    assert_eq!(s.subsessions.len(), 1);
+    assert_eq!(s.subsessions[0].status, "stopped");
+    assert_eq!(s.subsessions[0].description, "Run dev server");
+    Ok(())
+}
