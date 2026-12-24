@@ -1019,9 +1019,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         };
         request
     };
-    let mut stream = Stream {
-        ..Default::default()
-    };
+    let mut stream = Stream::default();
     let mut queue = Requests::default();
     let mut closing = false;
     let mut retried_resume = false;
