@@ -141,7 +141,6 @@ pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
                 && !known_extensionless_name(file.rsplit(['/', '\\']).next().unwrap_or_default()))
             || address_or_version(file)
             || line == 0
-            || column == 0
         {
             continue;
         }
@@ -155,7 +154,12 @@ pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
         {
             path = base.join(path);
         }
-        let loc = Location { path, line, column };
+        let loc = Location {
+            path,
+            line,
+            // Some tools count columns from zero.
+            column: column.max(1),
+        };
         if !hits.contains(&loc) {
             hits.push(loc);
         }
@@ -227,10 +231,12 @@ mod tests {
     #[test]
     fn file_and_line_in_any_language() {
         let hits = find(
-            "error (lib/a.rs:2:3) lib/a.rs:2:3 x.py:42: https://example.com:12 09:00",
+            "error (lib/a.rs:2:3) lib/a.rs:2:3 x.py:42: https://example.com:12 09:00 y.py:7:0:",
             None,
         );
-        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.len(), 3);
+        // Python tools count columns from zero.
+        assert_eq!((hits[2].line, hits[2].column), (7, 1));
         assert_eq!(hits[0].offset("á\nA文b"), 4);
         assert_eq!(hits[1].line, 42);
         assert_eq!(find(r"C:\src\app.ts:6:5", None)[0].column, 5);
