@@ -481,6 +481,13 @@ mod tests {
         let job = Live.compute((&source, Some((first.len(), source.len())), false));
         assert!(job.text.contains(second));
         assert!(!job.text.contains('#'));
+        // Only marks around text disappear, not the bullets, quotes and spaces before it.
+        let source = "> # Tea\n\n- `npm`\n- **two**\n- [link](https://example.com)\n\nSee\n`code`\n\n# End\n---";
+        let job = Live.compute((source, None, false));
+        assert_eq!(
+            job.text.replace('\u{2060}', ""),
+            "> Tea\n\n- npm\n- two\n- link\n\nSee\ncode\n\nEnd\n---"
+        );
     }
 
     #[test]
@@ -548,10 +555,18 @@ mod tests {
 
     #[test]
     fn inline_actions_respect_existing_markdown() {
-        let mut text = "__été__".to_owned();
+        // The selection may include the marks.
+        for edge in [0, 2] {
+            let mut text = "__été__".to_owned();
+            let cursor = selection(&text, edge..text.len() - edge);
+            apply(&mut text, cursor, BOLD);
+            assert_eq!(text, "été");
+        }
+        // Two characters on either side are not always bold marks.
+        let mut text = "*(note)*".to_owned();
         let cursor = selection(&text, 2..text.len() - 2);
         apply(&mut text, cursor, BOLD);
-        assert_eq!(text, "été");
+        assert_eq!(text, "*(**note**)*");
         let mut text = "*note*".to_owned();
         let cursor = selection(&text, 0..text.len());
         let cursor = apply(&mut text, cursor, BOLD);

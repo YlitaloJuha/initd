@@ -313,4 +313,17 @@ mod tests {
             assert_eq!(edit(&out, cursor, Key::Tab, true).unwrap().0, text);
         }
     }
+    #[test]
+    fn a_tab_moves_an_item_one_level_whatever_the_items_above_it() {
+        for (text, shift, moved) in [
+            ("- a\n  - b\n- c", false, "- a\n  - b\n  - c"),
+            ("- a\n  - b\n  - c", true, "- a\n  - b\n- c"),
+            ("- a\n  - b\n    - c", true, "- a\n  - b\n  - c"),
+            ("> - a\n- b", false, "> - a\n- b"),
+        ] {
+            let (out, cursor) = edit(text, end(text), Key::Tab, shift).unwrap();
+            assert_eq!(out, moved);
+            assert_eq!(cursor, end(&out));
+        }
+    }
 }
