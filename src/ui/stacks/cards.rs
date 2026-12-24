@@ -44,12 +44,8 @@ fn window(count: usize, len: usize, start: usize, focus: usize) -> usize {
     }
 }
 
-fn slots(area: Rect, count: usize, start: usize, wide: bool) -> Vec<Slot> {
-    let (size, extent, capacity) = fit(area, wide);
-    let len = count.min(capacity);
-    if len == 0 {
-        return vec![];
-    }
+fn slots(area: Rect, start: usize, len: usize, wide: bool) -> Vec<Slot> {
+    let (size, extent, _) = fit(area, wide);
     let card = if wide { size.y } else { size.x };
     let gaps = len.saturating_sub(1).max(1) as f32;
     let stride = ((extent - card) / gaps).min(card * 0.8);
@@ -116,9 +112,8 @@ impl App {
         let len = files.min(fit(f, wide).2);
         let start = window(files, len, self.stacks.start, focus);
         self.stacks.start = start;
-        let cards = slots(f, files, start, wide);
+        let cards = slots(f, start, len, wide);
         let mut hot = None;
-        let mut top = None;
         for (i, c) in cards.iter().enumerate() {
             let id = ui.id().with(("chat stack", self.desk.active, c.index));
             let resp = ui.interact(c.hit, id, Sense::click());
@@ -137,12 +132,9 @@ impl App {
             if art::named(resp, &hint).clicked() {
                 self.open_stack(Kind::Files, c.index, Some(id));
             }
-            if c.index == focus {
-                top = Some(i);
-            }
         }
-        let hidden = files - cards.len();
-        for i in (0..cards.len()).filter(|i| Some(*i) != hot).chain(hot) {
+        let hidden = files - len;
+        for i in (0..len).filter(|i| Some(*i) != hot).chain(hot) {
             let slot = &cards[i];
             let raised = Some(i) == hot;
             let lift = if self.desk.appearance.reduce_motion {
@@ -156,7 +148,7 @@ impl App {
             } else {
                 vec2(0., -3. * lift)
             });
-            let active = Some(i) == top;
+            let active = slot.index == focus;
             let p = ui.painter();
             p.rect_filled(
                 r.expand(1.5).translate(vec2(0., 1.5)),
@@ -178,7 +170,7 @@ impl App {
                 ),
                 egui::StrokeKind::Inside,
             );
-            if hidden > 0 && i + 1 == cards.len() {
+            if hidden > 0 && i + 1 == len {
                 let badge = Rect::from_min_size(r.right_bottom() - vec2(35., 19.), vec2(33., 17.));
                 p.rect_filled(badge, 4., colors().select);
                 p.text(
