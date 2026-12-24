@@ -290,6 +290,11 @@ fn tool_text(value: &Value) -> String {
     }
 }
 
+fn file_name(path: &str) -> String {
+    let name = Path::new(path).file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
 // A command or pattern as a few words on one line.
 pub(crate) fn brief(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");

@@ -204,7 +204,6 @@ fn control(
     Ok(None)
 }
 
-// A tool call in a few words, as it runs and once it is done.
 fn codex_command(name: &str, input: &Value) -> bool {
     matches!(name, "Bash" | "PowerShell")
         && input["command"]
@@ -212,14 +211,10 @@ fn codex_command(name: &str, input: &Value) -> bool {
             .is_some_and(|cmd| consultation::invocation(Provider::Codex, cmd).is_some())
 }
 
+// A tool call in a few words, as it runs and once it is done.
 fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
     let text = |key: &str| input[key].as_str().unwrap_or_default();
-    let file = |key: &str| {
-        Path::new(text(key))
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
+    let file = |key: &str| file_name(text(key));
     let (doing, done, what, detail) = match name {
         "Read" => ("Reading", "Read", file("file_path"), text("file_path")),
         "Edit" | "MultiEdit" => ("Editing", "Edited", file("file_path"), text("file_path")),

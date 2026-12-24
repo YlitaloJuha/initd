@@ -829,17 +829,7 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
             let paths: Vec<&str> = list(&item["changes"])
                 .filter_map(|change| change["path"].as_str())
                 .collect();
-            let mut names: Vec<String> = paths
-                .iter()
-                .take(3)
-                .map(|path| {
-                    Path::new(path)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect();
+            let mut names: Vec<_> = paths.iter().take(3).map(|path| file_name(path)).collect();
             if paths.len() > 3 {
                 names.push(format!("{} more", paths.len() - 3));
             }
