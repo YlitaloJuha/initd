@@ -59,7 +59,9 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         "worktree.useRelativePaths=false",
     ])
     .args(args);
-    let bytes = process::output(&mut cmd, 120, 2 * 1024 * 1024)?;
+    // The path list grows with the project, a patch is for reading.
+    let megabytes = if args[0] == "ls-files" { 64 } else { 2 };
+    let bytes = process::output(&mut cmd, 120, megabytes * 1024 * 1024)?;
     // A patch holds file contents in whatever encoding the project uses.
     Ok(String::from_utf8_lossy(&bytes)
         .trim_end_matches(['\r', '\n'])
