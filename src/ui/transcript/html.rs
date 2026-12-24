@@ -103,14 +103,9 @@ impl App {
             let page = Page::start(&text)?;
             let parent = self.dock.native_parent;
             let view = if parent != 0 {
-                let profile = if cfg!(target_os = "macos") {
-                    "WebKit"
-                } else {
-                    "WebView2"
-                };
                 let view = WebView::new(
                     parent,
-                    &self.store.dir.join(profile),
+                    &self.store.dir.join(webview::PROFILE),
                     ctx.clone(),
                     self.desk.session_cookies,
                 )?;

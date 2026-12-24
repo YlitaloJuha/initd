@@ -640,15 +640,10 @@ impl Browser {
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
         if self.view.is_none() && self.error.is_empty() && native_parent != 0 {
-            let profile = if cfg!(target_os = "macos") {
-                "WebKit"
-            } else {
-                "WebView2"
-            };
             self.session_cookies = app.desk.session_cookies;
             match WebView::new(
                 native_parent,
-                &app.store.dir.join(profile),
+                &app.store.dir.join(webview::PROFILE),
                 ctx.clone(),
                 self.session_cookies,
             ) {

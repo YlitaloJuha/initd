@@ -35,7 +35,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
             let ctx=ui.ctx().clone();
             ctx.data_mut(|d| d.insert_temp(key,"Clearing…".to_owned()));
             if let Err(e) = crate::store::Store::path().and_then(|dir|
-                webview::clear_website_data(&dir.join("WebKit"), move || {
+                webview::clear_website_data(&dir.join(webview::PROFILE), move || {
                     ctx.data_mut(|d| d.insert_temp(key,"Browser data cleared".to_owned()));
                     ctx.request_repaint();
                 })) {

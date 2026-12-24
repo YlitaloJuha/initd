@@ -9,6 +9,9 @@ mod win32;
 #[cfg(windows)]
 pub(super) use win32::WebView;
 
+/// Website data folder, shared by the Browser and previews in chat.
+pub(super) const PROFILE: &str = if cfg!(windows) { "WebView2" } else { "WebKit" };
+
 #[derive(Debug)]
 pub(super) enum Event {
     Ready,
