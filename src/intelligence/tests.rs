@@ -232,6 +232,21 @@ fn rust_assertions_count_as_calls_without_expanding_macros() -> Result<()> {
 }
 
 #[test]
+fn rust_tests_with_several_attributes_are_labelled() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = crate::model::normalise(dir.path())?;
+    fs::write(
+        root.join("lib.rs"),
+        "#[test]\n#[should_panic(expected = \"full\")]\n// A comment\nfn rejects() { save(); }\n#[test]\nfn accepts() {}\nfn run() { save(); }",
+    )?;
+    let callers = scan(&[root], None).query(Mode::Callers, "save", None, None);
+    let tests = callers.hits.iter().map(|h| h.test).collect::<Vec<_>>();
+    // Tests sort after production code.
+    assert_eq!(tests, [false, true]);
+    Ok(())
+}
+
+#[test]
 fn impact_follows_type_uses_and_their_enclosing_callers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = crate::model::normalise(dir.path())?;
