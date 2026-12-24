@@ -167,10 +167,9 @@ impl Window {
     /// The label without a leading provider name, which the heading already shows.
     pub fn title(&self, p: Provider) -> &str {
         self.label
-            .strip_prefix(p.name())
-            .and_then(|rest| rest.strip_prefix(" · "))
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(&self.label)
+            .split_once(" · ")
+            .filter(|(name, rest)| name.eq_ignore_ascii_case(p.name()) && !rest.is_empty())
+            .map_or(&self.label, |(_, rest)| rest)
     }
 }
 
