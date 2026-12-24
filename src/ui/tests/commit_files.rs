@@ -251,6 +251,14 @@ fn a_failed_or_stopped_commit_keeps_the_message_and_holds_up_nothing_else() -> R
     for text in ["Stopped.", "List prices", "Commit 1 file"] {
         label_pos(&out, text);
     }
+
+    // The question about closing the window takes the place of the dialog.
+    app.notice.clear();
+    press(&mut app, &ctx, SIZE, "Commit 1 file");
+    app.dialog = Dialog::Closing;
+    press(&mut app, &ctx, SIZE, "Stop the commit");
+    wait_while(&mut app, &ctx, |app| !app.ready_to_exit());
+    assert!(app.notice.starts_with("Nothing was committed"));
     Ok(())
 }
 

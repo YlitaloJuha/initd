@@ -255,7 +255,8 @@ impl App {
             }
             Err(e) => Err(e),
         };
-        if self.review.as_ref().is_none_or(|r| r.root != order.root) {
+        let shown = self.review.as_ref().is_some_and(|r| r.root == order.root);
+        if !shown || self.dialog != Dialog::Review {
             let name = file_name(&order.root);
             self.notice = match &said {
                 Ok(text) => text.clone(),
