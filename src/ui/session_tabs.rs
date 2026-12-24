@@ -198,8 +198,9 @@ impl App {
                                         let mut label = target;
                                         label.min.x += 31.;
                                         label.max.x -= 5.;
-                                        if self.jobs.contains_key(&i)
-                                            || s.background.contains(&true)
+                                        let working = self.jobs.contains_key(&i)
+                                            || s.background.contains(&true);
+                                        if working
                                             || self
                                                 .explorer
                                                 .get(&i)
@@ -208,9 +209,7 @@ impl App {
                                             p.circle_filled(
                                                 label.right_center(),
                                                 3.,
-                                                if self.jobs.contains_key(&i)
-                                                    || s.background.contains(&true)
-                                                {
+                                                if working {
                                                     colors().good
                                                 } else {
                                                     colors().warn

@@ -660,16 +660,11 @@ impl App {
                 if self.github.busy {
                     ui.label("Wait for the GitHub request to finish.");
                 }
-                let close_label = if self.dirty() || self.paint.editor.is_some() {
-                    "Discard unsaved edits and close"
-                } else {
-                    "Close initd"
-                };
                 ui.separator();
                 let exit = if self.dirty() || self.paint.editor.is_some() {
-                    danger(close_label)
+                    danger("Discard unsaved edits and close")
                 } else {
-                    primary(close_label)
+                    primary("Close initd")
                 };
                 if ui.add_enabled(self.ready_to_exit(), exit).clicked() && self.save_now() {
                     self.ready_to_close = true;
