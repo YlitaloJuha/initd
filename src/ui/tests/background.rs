@@ -112,6 +112,11 @@ fn separate_turns_reuse_a_background_session_with_their_own_macro() -> Result<()
         assert_eq!(s.history[2].macros, [(p, "Stay brief.".to_owned())]);
         assert_eq!(s.history[3].body, "Same conversation.");
         assert_eq!(s.ledger.records.len(), 4);
+        if p == Provider::Codex {
+            // The process named another model at its start, as after a reroute.
+            assert_eq!(s.ledger.records[0].charges[0].model, "fixture-codex");
+            assert_eq!(s.ledger.records[1].charges[0].model, "fixture");
+        }
     }
     Ok(())
 }
@@ -255,6 +260,11 @@ fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> 
         assert_eq!(app.keeper().1, "Waiting for you");
         assert!(app.desk.session().history.is_empty());
         app.activate(&ctx, 0);
+        // Another prompt must not reach the agent before the answer.
+        let s = app.desk.session_mut();
+        s.queue.push_back(Pending::plain(s.order.clone(), "Next"));
+        app.dispatch(&ctx);
+        assert!(app.jobs.is_empty() && app.desk.session_mut().queue.pop_front().is_some());
         let size = [790, 570];
         render(&mut app, &ctx, size, 0.);
         let mut out = render(&mut app, &ctx, size, 0.3);

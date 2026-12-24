@@ -113,6 +113,60 @@ fn cli_update_after_inspection_prevents_launch() -> Result<()> {
     Ok(())
 }
 #[test]
+fn a_queued_prompt_survives_a_missing_image_or_folder() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        for reason in ["A queued image is missing", "Session folders changed"] {
+            let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+            let mut task = Pending::plain(s.order.clone(), "Review");
+            if reason.contains("image") {
+                task.draft.images.push(f.root.join("deleted.png"));
+            } else {
+                s.folders = vec![f.root.join("../project with spaces")];
+            }
+            s.push(task.clone())?;
+            let sent = s.take_turn().unwrap();
+            let plan = Prepared::from(&sent, &s, &f.providers)?;
+            let mut job = Job::launch(plan, ctx.clone(), Some(Box::new(sent)));
+            assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+            assert!(s.history.last().unwrap().body.starts_with(reason));
+            assert!(s.paused && s.queue.len() == 1 && s.queue[0] == task);
+        }
+    }
+    Ok(())
+}
+#[test]
+fn a_chosen_model_runs_at_its_own_effort_and_speed() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        let i = p as usize;
+        f.providers[i].models.push(model::Model {
+            id: "sample".into(),
+            default_effort: Some("medium".into()),
+            fast: Some("priority".into()),
+            ..Default::default()
+        });
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        s.order.profiles[i].model = "sample".into();
+        for fast in [true, false] {
+            s.order.profiles[i].fast = fast;
+            s.push(Pending::plain(s.order.clone(), "Review"))?;
+            let task = s.take_turn().unwrap();
+            let plan = Prepared::from(&task, &s, &f.providers)?;
+            // A resumed Codex thread would keep the effort of its last model.
+            let effort = if p == Provider::Codex { "medium" } else { "" };
+            assert_eq!(plan.turn.profile.effort, effort);
+            let mut job = Job::start(plan, ctx.clone());
+            assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+            assert_eq!(s.history.last().unwrap().body, "Review");
+            assert_eq!(s.ledger.records.last().unwrap().fast, fast);
+        }
+    }
+    Ok(())
+}
+#[test]
 fn freehand_resumes_only_its_own_thread_and_preserves_literal_prompts() -> Result<()> {
     let f = Fixture::new()?;
     let web = f.root.with_file_name("web");
@@ -217,7 +271,11 @@ fn stop_interrupts_both_kinds_of_child_and_pauses_queue() -> Result<()> {
         }
         j.stop();
         assert!(wait_for(&mut j, &mut s, &ctx, |_| false)?);
-        assert!(s.paused && s.history.last().unwrap().failed);
+        let line = s.history.last().unwrap();
+        assert!(
+            s.paused && line.failed && line.body == "Stopped",
+            "{line:?}"
+        );
     }
     Ok(())
 }
@@ -311,6 +369,25 @@ fn native_stop_reaches_the_provider_even_in_a_quiet_turn() -> Result<()> {
         assert_eq!(fs::read_to_string(f.root.join("stopped"))?, p.name());
         if p == Provider::Codex {
             assert!(f.root.join("released").exists(), "Killed with stdin open");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn closing_a_session_stops_its_provider() -> Result<()> {
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        let f = Fixture::new()?;
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        let mut job = f.launch(&mut s, Route::Single(p), "native-stop", &ctx)?;
+        assert!(!wait_for(&mut job, &mut s, &ctx, |job| job.checkpoint_due)?);
+        assert!(s.threads[p as usize].id.is_some());
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while fs::read_to_string(f.root.join("stopped")).ok().as_deref() != Some(p.name()) {
+            ensure!(Instant::now() < deadline, "{} kept running", p.name());
+            thread::sleep(Duration::from_millis(5));
         }
     }
     Ok(())
@@ -717,7 +794,9 @@ fn codex_background_terminal_requires_a_matching_item_and_process() -> Result<()
 fn background_disconnect_preserves_foreground_success_and_marks_work_interrupted() -> Result<()> {
     for p in BOTH {
         let (_f, ctx, mut s, mut job) = background_fixture(p, "bg-disconnect")?;
+        s.queue.push_back(Pending::plain(s.order.clone(), "Next"));
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+        assert!(s.paused && s.queue.pop_front().is_some());
         assert!(!s.history[0].failed && s.history.last().unwrap().failed);
         assert_eq!(s.subsessions[0].status, "disconnected");
         assert_eq!(s.ledger.records.len(), 1);
@@ -776,7 +855,7 @@ fn claude_background_snapshot_replaces_tasks_and_skips_ambient_watchers() -> Res
 #[test]
 fn late_reply_after_stop_cannot_restart_a_background_turn() -> Result<()> {
     for p in BOTH {
-        let (f, ctx, mut s, mut job) = background_fixture(p, "bg-ask")?;
+        let (_f, ctx, mut s, mut job) = background_fixture(p, "bg-ask")?;
         let i = p as usize;
         assert!(!wait_for(&mut job, &mut s, &ctx, |j| !j.sides[i]
             .requests
@@ -785,12 +864,12 @@ fn late_reply_after_stop_cannot_restart_a_background_turn() -> Result<()> {
         stale.questions[0].select(1);
         let answer = stale.answer().unwrap();
         job.stop();
-        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         stale.respond(answer);
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         assert!(!s.background[i] && !job.background());
         assert_eq!(s.ledger.records.len(), 1);
-        assert!(!s.history.iter().any(|e| e.body == "Review complete."));
-        assert!(!f.root.join("review.txt").exists());
+        assert_eq!(s.history.last().unwrap().body, "Background work stopped.");
+        assert_eq!(s.history.len(), 2);
     }
     Ok(())
 }
@@ -812,6 +891,14 @@ fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<(
         task.order.profiles[provider as usize].freehand = true;
         let restricted = plan(&task)?.with_code(Some(&service));
         assert!(restricted.code.is_none() && restricted.browser.is_none());
+        // The index may still cover folders that the session has left.
+        let moved = Session::new(vec![f._temp.path().into()], Route::Single(provider));
+        let moved = Prepared::from(
+            &Pending::plain(moved.order.clone(), ""),
+            &moved,
+            &f.providers,
+        )?;
+        assert!(moved.with_code(Some(&service)).code.is_none());
         task.order.profiles[provider as usize].freehand = false;
         let shared = plan(&task)?.with_code(Some(&service));
         assert!(shared.code.is_some() && shared.browser.is_some());
@@ -871,4 +958,270 @@ fn guidance_distinguishes_solo_mentions_and_paired_reviews() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn replay(p: Provider, said: Vec<Signal>, s: &mut Session, ctx: &egui::Context) -> Job {
+    let said = said.into_iter().map(|signal| (p, signal)).collect();
+    Job::replay(Route::Single(p), said, Duration::ZERO, s, ctx)
+}
+
+#[test]
+fn streamed_output_stays_with_its_own_command() {
+    let ctx = egui::Context::default();
+    let start = |id: &str| {
+        Signal::Step(StepUpdate {
+            id: id.into(),
+            doing: format!("Running {id}"),
+            done: format!("Ran {id}"),
+            ..Default::default()
+        })
+    };
+    let output = |id: &str, text: &str| Signal::ToolDelta {
+        id: id.into(),
+        text: text.into(),
+    };
+    let said = vec![
+        start("build"),
+        start("tests"),
+        output("build", "Compiling"),
+        output("tests", "3 passed"),
+        // The provider leaves out what it already streamed.
+        Signal::Step(StepUpdate {
+            id: "build".into(),
+            result: Some((false, String::new())),
+            ..Default::default()
+        }),
+        output("build", " again"),
+    ];
+    let p = Provider::Codex;
+    let mut s = Session::new(vec![], Route::Single(p));
+    assert!(replay(p, said, &mut s, &ctx).end(p, &mut s, &ctx));
+    let line = s.history.last().unwrap();
+    assert_eq!(line.body, "Turn complete.");
+    let work = line.work.as_ref().unwrap();
+    let steps = [(false, "Ran build".into()), (true, "Running tests".into())];
+    assert_eq!(work.steps, steps);
+    assert_eq!(work.details[0].output, "Compiling");
+    assert_eq!(work.details[1].output, "3 passed");
+}
+
+#[test]
+fn background_reports_are_never_lost_or_repeated() {
+    let ctx = egui::Context::default();
+    let location = crate::locations::Location {
+        path: "tax.rs".into(),
+        line: 7,
+        column: 1,
+    };
+    let report = |name: &str, text: &str| {
+        Signal::Report(Report {
+            name: name.into(),
+            text: text.into(),
+            ..Default::default()
+        })
+    };
+    let said = vec![
+        report("Totals", "Checked."),
+        report("Totals", "Checked."),
+        report("Totals", "One mismatch."),
+        report("Rules", "One mismatch."),
+        // The same words again, but now with something to open.
+        Signal::Report(Report {
+            name: "Rules".into(),
+            text: "One mismatch.".into(),
+            files: vec!["rules.txt".into()],
+            locations: vec![location.clone()],
+            ..Default::default()
+        }),
+        // Failures count even without a word.
+        Signal::Report(Report {
+            name: "Rules".into(),
+            failed: true,
+            ..Default::default()
+        }),
+        // A notification turn can end without a word, or with only a summary.
+        Signal::Wake(None),
+        Signal::SummaryDelta("Compared both.".into()),
+        Signal::Wake(None),
+    ];
+    let p = Provider::Claude;
+    let mut s = Session::new(vec![], Route::Single(p));
+    let mut job = replay(p, said, &mut s, &ctx);
+    let rows: Vec<_> = s
+        .history
+        .iter()
+        .map(|e| (e.author.as_str(), e.body.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Claude · Totals", "Checked."),
+            ("Claude · Totals", "One mismatch."),
+            ("Claude · Rules", "One mismatch."),
+            ("Claude · Rules", "One mismatch."),
+            ("Claude · Rules", ""),
+            ("Claude · Background", ""),
+        ]
+    );
+    assert_eq!(s.history[3].files, [PathBuf::from("rules.txt")]);
+    assert_eq!(s.history[3].locations, [location]);
+    assert_eq!(
+        s.history[5].work.as_ref().unwrap().summary,
+        "Compared both."
+    );
+    job.stop();
+    assert!(job.end(p, &mut s, &ctx) && s.paused);
+    assert_eq!(s.history.last().unwrap().body, "Stopped.");
+}
+
+#[test]
+fn a_background_result_leaves_nothing_in_the_foreground_reply() {
+    let ctx = egui::Context::default();
+    let p = Provider::Claude;
+    let said = vec![
+        Signal::Step(StepUpdate {
+            id: "1".into(),
+            doing: "Reading rules.txt".into(),
+            ..Default::default()
+        }),
+        Signal::SummaryDelta("Checking the rules.".into()),
+        Signal::Delta("The rules match.".into()),
+        Signal::File("rules.txt".into()),
+        Signal::Locations(vec![crate::locations::Location {
+            path: "tax.rs".into(),
+            line: 7,
+            column: 1,
+        }]),
+        Signal::FollowUp(model::FollowUp {
+            title: "Apply them?".into(),
+            options: vec![],
+        }),
+        // Only now does Claude say that this was a background turn.
+        Signal::BackgroundResult,
+        Signal::Delta("Subtotal is €45.".into()),
+    ];
+    let mut s = Session::new(vec![], Route::Single(p));
+    assert!(replay(p, said, &mut s, &ctx).end(p, &mut s, &ctx));
+    let line = s.history.pop().unwrap();
+    assert_eq!(line.body, "Subtotal is €45.");
+    assert!(line.files.is_empty() && line.locations.is_empty() && line.questions.is_empty());
+    let work = line.work.unwrap();
+    assert!(work.steps.is_empty() && work.summary.is_empty());
+}
+
+#[test]
+fn a_resumed_codex_thread_is_charged_only_for_the_new_turn() -> Result<()> {
+    let f = Fixture::new()?;
+    let ctx = egui::Context::default();
+    let p = Provider::Codex;
+    let tokens = |input| {
+        Some(crate::usage::Tokens {
+            input,
+            ..Default::default()
+        })
+    };
+    for (thread, charged) in [(None, 500), (Some("codex-thread".to_owned()), 40)] {
+        let mut s = Session::new(vec![f.root.clone()], Route::Single(p));
+        s.threads[1].id = thread;
+        let mut job = f.launch(&mut s, Route::Single(p), "native-stop", &ctx)?;
+        // Codex reports the total of the whole thread, not of this process.
+        let (total, last) = (tokens(500), tokens(40));
+        job.tx
+            .send(Event::Stream(p, Signal::CodexUsage { total, last }))?;
+        assert!(job.end(p, &mut s, &ctx));
+        let charge = &s.ledger.records[0].charges[0];
+        assert_eq!(charge.tokens.unwrap().total(), charged);
+    }
+    Ok(())
+}
+
+#[test]
+fn background_turns_keep_the_model_price_and_mode_of_their_parent() {
+    let ctx = egui::Context::default();
+    let p = Provider::Codex;
+    let mut s = Session::new(vec![], Route::Single(p));
+    let mut job = replay(p, vec![], &mut s, &ctx);
+    let meter = &mut job.sides[1].meter;
+    (meter.fast, meter.freehand) = (true, true);
+    meter.model = "sample".into();
+    let count = |input| {
+        Some(crate::usage::Tokens {
+            input,
+            ..Default::default()
+        })
+    };
+    // The second total still includes the first turn.
+    for (total, end) in [(100, Signal::Detached(None)), (140, Signal::Wake(None))] {
+        let usage = Signal::CodexUsage {
+            total: count(total),
+            last: count(9),
+        };
+        for signal in [usage, Signal::Delta("Checked.".into()), end] {
+            job.tx.send(Event::Stream(p, signal)).unwrap();
+        }
+        job.drain(&mut s, &ctx);
+    }
+    let rows = &s.ledger.records;
+    assert_eq!(rows.len(), 2);
+    for (row, tokens, background) in [(&rows[0], 100, false), (&rows[1], 40, true)] {
+        assert!(row.fast && row.freehand && row.background == background);
+        assert_eq!(row.charges[0].model, "sample");
+        assert_eq!(row.charges[0].tokens.unwrap().total(), tokens);
+    }
+    assert!(s.history.len() == 2 && s.history.iter().all(|e| e.freehand));
+}
+
+#[test]
+fn a_live_process_is_only_reused_with_the_settings_it_started_with() -> Result<()> {
+    for p in BOTH {
+        let (mut f, ctx, mut s, mut job) = background_fixture(p, "bg-stay")?;
+        let i = p as usize;
+        f.providers[i].models.push(model::Model {
+            id: "sample".into(),
+            ..Default::default()
+        });
+        let same = |change: &dyn Fn(&mut model::Profile), s: &Session| -> Result<bool> {
+            let mut task = Pending::plain(s.order.clone(), "Next");
+            change(&mut task.order.profiles[i]);
+            Ok(job.compatible(&Prepared::from(&task, s, &f.providers)?))
+        };
+        assert!(same(&|_| (), &s)?);
+        assert!(!same(&|o| o.mode = p.modes()[1].0.into(), &s)?);
+        assert!(!same(&|o| o.compact = Some(200_000), &s)?);
+        assert!(!same(&|o| o.freehand = true, &s)?);
+        assert!(!same(&|o| o.model = "sample".into(), &s)?);
+        let other = f.root.with_file_name("web");
+        fs::create_dir(&other)?;
+        let first = s.folders.clone();
+        s.folders.push(other);
+        assert!(!same(&|_| (), &s)?);
+        s.folders = first;
+        let task = Pending::plain(s.order.clone(), "Next");
+        let shared = Prepared::from(&task, &s, &f.providers)?.with_shared_folders(&[1]);
+        assert!(!job.compatible(&shared));
+        job.stop();
+        assert!(!job.compatible(&Prepared::from(&task, &s, &f.providers)?));
+        assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_prompt_the_provider_never_received_returns_to_the_paused_queue() {
+    let ctx = egui::Context::default();
+    for p in BOTH {
+        let mut s = Session::new(vec![], Route::Single(p));
+        let mut job = replay(p, vec![Signal::Detached(None)], &mut s, &ctx);
+        let task = Pending::plain(s.order.clone(), "Follow up");
+        s.queue.push_back(Pending::plain(s.order.clone(), "Later"));
+        // Sent while the provider still had the turn, which then ended.
+        s.interrupted = true;
+        job.phase = Phase::Resuming(Box::new(task.clone()));
+        job.tx.send(Event::Finished(p, None)).unwrap();
+        assert!(job.drain(&mut s, &ctx));
+        assert!(s.paused && !s.interrupted && s.queue.len() == 2);
+        assert_eq!(s.queue[0], task);
+        let note = &s.history.last().unwrap().body;
+        assert!(note.contains("stopped before receiving the prompt"));
+    }
 }
