@@ -299,6 +299,7 @@ mod tests {
             ("- a\n- b", "- a\n  - b"),
             ("Intro\n\n1. a\n\n- b", "Intro\n\n1. a\n\n   - b"),
             ("- a\n\nIntro\n\n- b", "- a\n\nIntro\n\n- b"),
+            ("- a\n\t- b\n\t- c", "- a\n\t- b\n\t  - c"),
         ] {
             let (mut out, mut cursor) = (text.to_owned(), end(text));
             for _ in 0..3 {
