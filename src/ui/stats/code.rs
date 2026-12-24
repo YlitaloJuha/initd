@@ -115,14 +115,10 @@ impl Report {
 
 // Keys are local civil day numbers, not elapsed 24-hour windows.
 fn date(day: i32, format: &str) -> String {
-    let epoch = model::schedule_day(jiff::civil::date(1970, 1, 1));
-    jiff::Timestamp::from_second((i64::from(day) - i64::from(epoch)) * 86400)
-        .map(|t| {
-            jiff::tz::TimeZone::UTC
-                .to_datetime(t)
-                .strftime(format)
-                .to_string()
-        })
+    let since = jiff::SignedDuration::from_hours((i64::from(day) - 1) * 24);
+    jiff::civil::date(1, 1, 1)
+        .checked_add(since)
+        .map(|d| d.strftime(format).to_string())
         .unwrap_or_default()
 }
 
