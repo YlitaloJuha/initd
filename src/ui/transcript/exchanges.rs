@@ -411,7 +411,8 @@ fn cli_body(
     running: bool,
     action: &mut Option<Action>,
 ) {
-    if let Some(request) = invocation(other(p), input).filter(|s| !s.is_empty()) {
+    let request = invocation(other(p), input).unwrap_or_default();
+    if !request.is_empty() {
         message(ui, p, "Request", &request, action);
     }
     if !input.is_empty() {
@@ -438,13 +439,7 @@ fn cli_body(
         && let Some(reply) = cli_reply(other(p), output)
     {
         message(ui, other(p), "Reply", &reply, action);
-        direct(
-            ui,
-            other(p),
-            invocation(other(p), input).as_deref().unwrap_or_default(),
-            &reply,
-            action,
-        );
+        direct(ui, other(p), &request, &reply, action);
         ui.collapsing("Original CLI output", |ui| {
             details::result(ui, "", output, false, false)
         });
