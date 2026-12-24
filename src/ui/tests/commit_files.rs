@@ -23,7 +23,7 @@ pub(super) fn now(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOut
     settled(app, ctx, size, ctx.input(|i| i.time) + 0.1)
 }
 
-fn place(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::Pos2 {
+pub(super) fn place(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::Pos2 {
     let out = now(app, ctx, size);
     let tree = out.platform_output.accesskit_update.as_ref().unwrap();
     let mut nodes = tree.nodes.iter().map(|(_, node)| node);

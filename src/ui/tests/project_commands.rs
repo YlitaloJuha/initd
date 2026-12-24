@@ -1,5 +1,5 @@
 //! Commands saved for a project, run in terminals of the side panel.
-use super::commit_files::{now, press};
+use super::commit_files::{now, place, press};
 use super::commits::{SIZE, project, wait_for};
 use super::*;
 use crate::store::{NewWorktrees, ProjectCommand};
@@ -82,9 +82,19 @@ fn a_saved_command_runs_in_its_folder_and_only_when_chosen() -> Result<()> {
     );
     let ran = wait_for_file(&mut app, &ctx, &source.join("ran"));
     assert_eq!(Path::new(ran.trim_end()), source);
-    press(&mut app, &ctx, SIZE, "Interrupt running command · Ctrl+C");
-    wait_for(&mut app, &ctx, "Run again");
+    // The second half of a double-click does not start it again.
     fs::remove_file(source.join("ran"))?;
+    let at = place(&mut app, &ctx, SIZE, "Interrupt running command · Ctrl+C");
+    tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
+    let t = ctx.input(|i| i.time);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !shows(&render(&mut app, &ctx, SIZE, t + 0.01), "Run again") {
+        assert!(Instant::now() < deadline, "it was not stopped");
+        thread::sleep(Duration::from_millis(5));
+    }
+    tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
+    label_pos(&now(&mut app, &ctx, SIZE), "Run again");
+    assert!(!source.join("ran").exists());
     press(&mut app, &ctx, SIZE, "Run again");
     wait_for_file(&mut app, &ctx, &source.join("ran"));
 

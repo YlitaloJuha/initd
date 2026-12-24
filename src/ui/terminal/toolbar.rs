@@ -83,13 +83,18 @@ impl Terminal {
         let exit = exit.map(|(Ok(text) | Err(text))| text.as_str());
         ui.spacing_mut().item_spacing.x = 3.;
         ui.add_space(3.);
+        // A double-click on Ctrl+C must not also start again what it ended.
+        let repeated = ui.input(|i| {
+            let button = egui::PointerButton::Primary;
+            i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button)
+        });
         if exit.is_some() {
             let again = if self.job.is_some() {
                 "Run again"
             } else {
                 "Restart"
             };
-            if ui.button(again).clicked() {
+            if ui.button(again).clicked() && !repeated {
                 action = Action::Restart;
             }
         } else if interrupt(ui) {
