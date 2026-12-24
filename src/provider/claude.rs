@@ -133,9 +133,14 @@ fn prompt(t: &Turn) -> Result<Value> {
 // The allow rules the CLI itself suggests, as shown to the user and as sent
 // back. Anything else it suggests would reach further than the text says.
 fn run_rules(request: &Value) -> Option<(String, Value)> {
-    if ["suppress_always_allow_rule", "suppressAlwaysAllowRule"]
-        .iter()
-        .any(|key| request[key] == true)
+    if [
+        "suppress_always_allow_rule",
+        "suppressAlwaysAllowRule",
+        // The organisation accepts no rules but its own.
+        "managed_rules_only",
+    ]
+    .iter()
+    .any(|key| request[key] == true)
     {
         return None;
     }
@@ -1324,6 +1329,7 @@ mod tests {
             json!({"permission_suggestions":vec![cargo.clone(); 20]}),
             json!({"permission_suggestions":[cargo],"suppress_always_allow_rule":true}),
             json!({"permission_suggestions":[cargo],"suppressAlwaysAllowRule":true}),
+            json!({"permission_suggestions":[cargo],"managed_rules_only":true}),
             json!({"permission_suggestions":[cargo],"tool_name":"ExitPlanMode"}),
             json!({"permission_suggestions":[cargo],"tool_name":"AskUserQuestion",
                 "input":{"questions":[{"question":"Which?"}]}}),
