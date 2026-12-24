@@ -291,8 +291,8 @@ fn edits_update_the_matches_and_the_query_follows_to_another_file() -> Result<()
 
 #[test]
 fn only_a_selection_that_shows_becomes_the_query() -> Result<()> {
-    let source = "one two one";
-    let (_dir, mut app, ctx) = opened(&[("a.ts", source)])?;
+    let files = [("a.ts", "one two one"), ("b.txt", "one\r\none two\n")];
+    let (_dir, mut app, ctx) = opened(&files)?;
     let select = |app: &mut App, line: &str, from: usize, keys: usize| {
         let out = send(app, &ctx, vec![]);
         let text = texts(&out)
@@ -303,10 +303,14 @@ fn only_a_selection_that_shows_becomes_the_query() -> Result<()> {
         let right = key_with(Key::ArrowRight, true, egui::Modifiers::SHIFT);
         send(app, &ctx, vec![right; keys]);
     };
-    select(&mut app, source, 4, 3);
+    select(&mut app, files[0].1, 4, 3);
     let out = find(&mut app, &ctx);
     label_pos(&out, "1 / 1");
     assert_eq!(marked(&out), "two");
+    // Files with both kinds of line ending keep the invisible CR.
+    app.explorer.get_mut(&0).unwrap().active = Some(1);
+    select(&mut app, files[1].1, 0, 4);
+    label_pos(&find(&mut app, &ctx), "1 / 2");
     Ok(())
 }
 
