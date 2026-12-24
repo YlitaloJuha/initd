@@ -309,6 +309,10 @@ mod tests {
             estimate(&custom, Provider::Claude, false, &c).total(),
             2.
         ));
+        // Without a Fast rate, a Fast turn has no price rather than a price of zero.
+        let unpriced = Charge { usd: None, ..c };
+        let cost = estimate(&custom, Provider::Claude, true, &unpriced);
+        assert_eq!((cost.missing, cost.priced), (1, 0));
     }
     #[test]
     fn fast_cost_and_premium_are_parts_of_the_total() {

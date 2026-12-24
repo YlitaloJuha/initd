@@ -626,11 +626,11 @@ mod tests {
         let cheaper = vec![row("main", Some(140), Some(0.1)), idle(), helper()];
         assert_eq!(turn(cheaper, 0.35), [main(10, None)]);
         // A model gone from the totals means they no longer continue the old ones.
-        assert_eq!(turn(vec![row("main", Some(150), None)], 2.), own_counters);
+        let only_main = |n| row("main", Some(n), None);
+        assert_eq!(turn(vec![only_main(150)], 2.), own_counters);
         // With one model, the session total is that model's cost.
-        let only = vec![row("main", Some(160), None)];
-        assert_eq!(turn(only, 2.25), [main(10, Some(0.25))]);
-        let uncounted = vec![row("main", None, Some(2.5))];
+        assert_eq!(turn(vec![only_main(160)], 2.25), [main(10, Some(0.25))]);
+        let uncounted = vec![only_main(170), row("helper", None, Some(0.25))];
         assert_eq!(turn(uncounted, 2.5), own_counters);
     }
     #[test]

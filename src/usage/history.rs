@@ -528,10 +528,13 @@ mod tests {
         frames.extend(compress_to_vec(next.as_bytes(), CompressionLevel::Fastest));
         std::fs::write(archive.join("rollout-a.jsonl.zst"), frames)?;
         std::fs::write(archive.join("rollout-damaged.jsonl.zst"), b"invalid")?;
+        let mut altered = compress_to_vec(first.as_bytes(), CompressionLevel::Fastest);
+        *altered.last_mut().unwrap() ^= 1;
+        std::fs::write(archive.join("rollout-altered.jsonl.zst"), altered)?;
         let result = scan(Provider::Codex, &live, &HashSet::new(), now)?;
         assert_eq!(
             (result.rows.len(), result.scanned, result.skipped),
-            (2, 3, 1)
+            (2, 4, 2)
         );
         assert!(result.rows.iter().all(|r| r.fast));
         // The live rollout and its archive are one session.
@@ -626,13 +629,14 @@ mod tests {
                 .collect())
         };
         let counted = used(&[
-            total(1002, 800, 0),
+            request(1002, "parent", 90, 1),
+            total(1003, 800, 0),
             turn(3000),
             total(3001, 850, 0),
             request(4000, "a", 7, 2),
-            request(4001, "a", 7, 2),
-            total(4002, 900, 2),
+            total(4001, 900, 2),
             request(5000, "b", 4, 1),
+            request(5001, "b", 4, 1),
             turn(6000),
             total(6001, 914, 3),
         ])?;
@@ -672,18 +676,34 @@ mod tests {
         let d = tempfile::tempdir()?;
         let ts = "2026-12-16T12:00:00Z";
         let now = ts.parse::<jiff::Timestamp>()?.as_second();
-        let entry=json!({"type":"assistant","timestamp":ts,"costUSD":0.002,"requestId":"req","message":{
+        let entry = json!({"type":"assistant","timestamp":ts,"costUSD":0.002,"requestId":"req","message":{
             "model":"abc","id":"m","usage":{"input_tokens":6,"output_tokens":4,
                 "output_tokens_details":{"thinking_tokens":3},
                 "iterations":[{"type":"advisor_message","model":"advisor","input_tokens":9,"output_tokens":1}]}
-        }}).to_string();
-        std::fs::write(d.path().join("main.jsonl"), format!("{entry}\n{entry}"))?;
+        }});
+        let [mut free, mut negative, mut notice] = [0; 3].map(|_| entry.clone());
+        (free["message"]["id"], free["costUSD"]) = (json!("free"), json!(0));
+        free["message"]["usage"]["speed"] = json!("fast");
+        (negative["message"]["id"], negative["costUSD"]) = (json!("negative"), json!(-1));
+        // Claude Code writes its own messages into the transcript too.
+        (notice["message"]["id"], notice["message"]["model"]) =
+            (json!("notice"), json!("<synthetic>"));
+        std::fs::write(
+            d.path().join("main.jsonl"),
+            format!("{entry}\n{entry}\n{free}\n{negative}\n{notice}"),
+        )?;
         let result = scan(Provider::Claude, d.path(), &HashSet::new(), now)?;
-        assert_eq!(result.rows.len(), 1);
+        let costs = result
+            .rows
+            .iter()
+            .map(|r| (r.fast, r.charges[0].usd))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            costs,
+            [(false, Some(0.002)), (true, Some(0.)), (false, None)]
+        );
         let charges = &result.rows[0].charges;
         assert_eq!(charges.len(), 2);
-        assert_eq!(charges[0].usd, Some(0.002));
-        assert_eq!(charges[1].usd, None);
         assert_eq!(charges[0].tokens.unwrap().reasoning, 3);
         assert_eq!(charges[1].model, "advisor");
         assert_eq!(
@@ -713,6 +733,10 @@ mod tests {
             ]
             .join("\n"),
         )?;
+        // Claude keeps a session's agents in a folder named after it.
+        let agents = d.path().join("local/subagents");
+        std::fs::create_dir_all(&agents)?;
+        std::fs::write(agents.join("agent.jsonl"), row("c", "agent", 60))?;
         let history = scan(Provider::Claude, d.path(), &ignored, now)?;
         assert_eq!(history.rows.len(), 1);
         assert_eq!(history.rows[0].charges[0].tokens.unwrap().total(), 47);
