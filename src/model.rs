@@ -444,11 +444,7 @@ impl Pending {
     }
 
     pub fn macros(&self) -> Vec<(Provider, String)> {
-        self.order
-            .route
-            .providers()
-            .iter()
-            .copied()
+        std::iter::once(self.order.primary())
             .chain(self.draft.peer.as_ref().map(|(p, _)| *p))
             .filter_map(|p| {
                 let text = self.steering(p);
@@ -905,11 +901,7 @@ impl Session {
     }
 
     pub fn has_context(&self, order: &Order) -> bool {
-        order.route.providers().iter().any(|&p| {
-            self.thread(p, order.profiles[p as usize].freehand)
-                .id
-                .is_some()
-        })
+        self.thread(order.primary(), order.freehand()).id.is_some()
     }
 
     // `/clear`: the providers start again from nothing. The transcript, the
