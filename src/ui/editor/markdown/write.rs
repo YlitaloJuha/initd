@@ -51,7 +51,6 @@ impl egui::cache::ComputerMut<LayoutKey<'_>, LayoutJob> for Live {
         let mut job = LayoutJob::default();
         let mut style = Style::default();
         let mut linked = false;
-        let mut code = false;
         let mut pos = 0;
         // Only fold delimiters identified by the parser. Keep one zero-width
         // glyph per hidden character so selection, IME and undo use source
@@ -73,62 +72,36 @@ impl egui::cache::ComputerMut<LayoutKey<'_>, LayoutJob> for Live {
             let raw = &text[range.clone()];
             let start = range.start;
             let end = range.end;
-            let format = style.format(code, linked, false);
+            let format = style.format(style.code.is_some(), linked, false);
             let marker = TextFormat {
                 color: colors().faint,
                 underline: Stroke::NONE,
                 strikethrough: Stroke::NONE,
                 ..format.clone()
             };
+            style.event(&event);
             match event {
-                Event::Start(Tag::Heading { level, .. }) => {
+                Event::Start(Tag::Heading { .. }) => {
                     emit(start, format, false);
-                    style.heading = level as usize;
                     let prefix = raw.len() - raw.trim_start_matches('#').len();
                     if prefix > 0 {
                         let space = usize::from(raw[prefix..].starts_with(' '));
                         emit(start + prefix + space, marker, true);
                     }
                 }
-                Event::End(TagEnd::Heading(_)) => {
-                    emit(end, format, false);
-                    style.heading = 0;
-                }
-                Event::Start(Tag::BlockQuote(_)) => style.quote += 1,
-                Event::End(TagEnd::BlockQuote(_)) => style.quote -= 1,
-                Event::Start(Tag::CodeBlock(_)) => {
-                    emit(start, format, false);
-                    code = true;
-                }
-                Event::End(TagEnd::CodeBlock) => {
-                    emit(end, format, false);
-                    code = false;
-                }
+                Event::Start(Tag::CodeBlock(_)) => emit(start, format, false),
+                Event::End(TagEnd::Heading(_) | TagEnd::CodeBlock) => emit(end, format, false),
                 Event::Start(Tag::Strong | Tag::Emphasis | Tag::Strikethrough) => {
                     emit(start, format, false);
                     let width = match event {
-                        Event::Start(Tag::Strong) => {
-                            style.strong += 1;
-                            2
-                        }
-                        Event::Start(Tag::Emphasis) => {
-                            style.italic += 1;
-                            1
-                        }
-                        _ => {
-                            style.strike += 1;
-                            if raw.starts_with("~~") { 2 } else { 1 }
-                        }
+                        Event::Start(Tag::Strong) => 2,
+                        Event::Start(Tag::Strikethrough) if raw.starts_with("~~") => 2,
+                        _ => 1,
                     };
                     emit(start + width, marker, true);
                 }
                 Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
                     emit(end, marker, true);
-                    match event {
-                        Event::End(TagEnd::Strong) => style.strong -= 1,
-                        Event::End(TagEnd::Emphasis) => style.italic -= 1,
-                        _ => style.strike -= 1,
-                    }
                 }
                 Event::Start(Tag::Link { .. }) => {
                     emit(start, format, false);

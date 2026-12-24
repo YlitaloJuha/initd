@@ -18,7 +18,7 @@ pub(super) fn margin(width: f32) -> i8 {
     ((width - 780.) / 2.).clamp(14., 125.) as i8
 }
 
-fn options() -> Options {
+pub(in crate::ui) fn options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
 }
 
@@ -118,7 +118,7 @@ pub(super) fn show(
                             // delimiters, link destinations and escapes are absent from the galley.
                             if !split
                                 && page.table.is_empty()
-                                && page.code.is_none()
+                                && page.style.code.is_none()
                                 && let Event::Text(text) | Event::Code(text) = &event
                             {
                                 let raw = &source[range.clone()];
@@ -130,8 +130,10 @@ pub(super) fn show(
                                     range.end,
                                 ));
                             }
-                            if let Event::Start(Tag::Table(align)) = &event {
+                            if Style::ends_block(&event) {
                                 page.flush(ui);
+                            }
+                            if let Event::Start(Tag::Table(align)) = &event {
                                 if ui.button("Edit table").clicked() {
                                     page.edit = Some(Table::existing(source, range, align.clone()));
                                 }
@@ -246,16 +248,77 @@ impl Line {
     }
 }
 
+/// What surrounds the current text, for the preview, Write and the chat.
 #[derive(Default)]
-struct Style {
-    heading: usize,
-    quote: usize,
-    strong: usize,
-    italic: usize,
-    strike: usize,
+pub(in crate::ui) struct Style {
+    pub heading: usize,
+    pub quote: usize,
+    pub strong: usize,
+    pub italic: usize,
+    pub strike: usize,
+    pub lists: Vec<Option<u64>>,
+    pub marker: String,
+    pub code: Option<String>,
 }
 
 impl Style {
+    /// Whether the text before this event is complete. A list item can hold
+    /// text without a paragraph, so a block that starts inside it ends it too.
+    pub fn ends_block(event: &Event<'_>) -> bool {
+        matches!(
+            event,
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::CodeBlock(_) | Tag::Table(_))
+                | Event::End(
+                    TagEnd::BlockQuote(_)
+                        | TagEnd::Paragraph
+                        | TagEnd::Heading(_)
+                        | TagEnd::Item
+                        | TagEnd::CodeBlock
+                        | TagEnd::HtmlBlock
+                )
+                | Event::Rule
+        )
+    }
+
+    pub fn event(&mut self, event: &Event<'_>) {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => self.heading = *level as usize,
+            Event::End(TagEnd::Heading(_)) => self.heading = 0,
+            Event::Start(Tag::BlockQuote(_)) => self.quote += 1,
+            Event::End(TagEnd::BlockQuote(_)) => self.quote -= 1,
+            Event::Start(Tag::List(start)) => self.lists.push(*start),
+            Event::End(TagEnd::List(_)) => {
+                self.lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                self.marker = if let Some(Some(n)) = self.lists.last_mut() {
+                    let marker = format!("{n}.");
+                    *n += 1;
+                    marker
+                } else {
+                    "•".into()
+                };
+            }
+            Event::TaskListMarker(done) => self.marker = if *done { "☑" } else { "☐" }.into(),
+            Event::Start(Tag::Strong) => self.strong += 1,
+            Event::End(TagEnd::Strong) => self.strong -= 1,
+            Event::Start(Tag::Emphasis) => self.italic += 1,
+            Event::End(TagEnd::Emphasis) => self.italic -= 1,
+            Event::Start(Tag::Strikethrough) => self.strike += 1,
+            Event::End(TagEnd::Strikethrough) => self.strike -= 1,
+            Event::Start(Tag::CodeBlock(kind)) => {
+                self.code = Some(match kind {
+                    CodeBlockKind::Fenced(info) => {
+                        chrome::short(info.split_whitespace().next().unwrap_or("Code"), 24)
+                    }
+                    CodeBlockKind::Indented => "Code".into(),
+                });
+            }
+            Event::End(TagEnd::CodeBlock) => self.code = None,
+            _ => {}
+        }
+    }
+
     fn format(&self, mono: bool, linked: bool, table_head: bool) -> TextFormat {
         let heading = self.heading;
         let size = [14.5, 26., 22., 19., 17., 16., 15.][heading];
@@ -308,9 +371,6 @@ struct Page {
     style: Style,
     line: Line,
     headings: Vec<(String, egui::Rect)>,
-    lists: Vec<Option<u64>>,
-    marker: String,
-    code: Option<String>,
     target: Option<(usize, String)>,
     table: Vec<Vec<Line>>,
     alignment: Vec<pulldown_cmark::Alignment>,
@@ -326,51 +386,10 @@ impl Page {
     }
 
     fn event(&mut self, ui: &mut Ui, event: Event<'_>) {
+        self.style.event(&event);
         match event {
-            Event::Start(Tag::Heading { level, .. }) => self.style.heading = level as usize,
-            Event::Start(Tag::BlockQuote(_)) => {
-                self.flush(ui);
-                self.style.quote += 1;
-            }
-            Event::End(TagEnd::BlockQuote(_)) => {
-                self.flush(ui);
-                self.style.quote -= 1;
-            }
-            Event::Start(Tag::List(start)) => {
-                self.flush(ui);
-                self.lists.push(start);
-            }
-            Event::End(TagEnd::List(_)) => {
-                self.lists.pop();
-                if self.lists.is_empty() {
-                    ui.add_space(7.);
-                }
-            }
-            Event::Start(Tag::Item) => {
-                self.marker = if let Some(Some(n)) = self.lists.last_mut() {
-                    let marker = format!("{n}.");
-                    *n += 1;
-                    marker
-                } else {
-                    "•".into()
-                };
-            }
-            Event::TaskListMarker(done) => self.marker = if done { "☑" } else { "☐" }.into(),
-            Event::Start(Tag::Strong) => self.style.strong += 1,
-            Event::End(TagEnd::Strong) => self.style.strong -= 1,
-            Event::Start(Tag::Emphasis) => self.style.italic += 1,
-            Event::End(TagEnd::Emphasis) => self.style.italic -= 1,
-            Event::Start(Tag::Strikethrough) => self.style.strike += 1,
-            Event::End(TagEnd::Strikethrough) => self.style.strike -= 1,
-            Event::Start(Tag::CodeBlock(kind)) => {
-                self.flush(ui);
-                self.code = Some(match kind {
-                    CodeBlockKind::Fenced(language) => {
-                        chrome::short(language.split_whitespace().next().unwrap_or("Code"), 24)
-                    }
-                    CodeBlockKind::Indented => "Code".into(),
-                });
-            }
+            Event::End(TagEnd::List(_)) if self.style.lists.is_empty() => ui.add_space(7.),
+            Event::End(TagEnd::Item) => self.style.marker.clear(),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 self.target = Some((self.line.job.text.len(), dest_url.into_string()))
             }
@@ -388,7 +407,7 @@ impl Page {
                 }
             }
             Event::End(TagEnd::Table) => self.draw_table(ui),
-            Event::Text(text) if self.code.is_some() => self.line.job.text.push_str(&text),
+            Event::Text(text) if self.style.code.is_some() => self.line.job.text.push_str(&text),
             Event::Text(text) => self.span(&text, false),
             Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 self.span(&text, true)
@@ -396,16 +415,8 @@ impl Page {
             Event::SoftBreak => self.span(" ", false),
             Event::HardBreak => self.span("\n", false),
             Event::Rule => {
-                self.flush(ui);
                 ui.separator();
                 ui.add_space(8.);
-            }
-            Event::End(
-                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::HtmlBlock,
-            ) => self.flush(ui),
-            Event::End(TagEnd::Item) => {
-                self.flush(ui);
-                self.marker.clear();
             }
             _ => {}
         }
@@ -413,12 +424,12 @@ impl Page {
 
     fn flush(&mut self, ui: &mut Ui) {
         let line = std::mem::take(&mut self.line);
-        let heading = std::mem::take(&mut self.style.heading);
-        if line.job.text.is_empty() && line.images.is_empty() && self.code.is_none() {
+        let heading = self.style.heading;
+        if line.job.text.is_empty() && line.images.is_empty() && self.style.code.is_none() {
             return;
         }
-        let marker = std::mem::take(&mut self.marker);
-        let depth = (self.lists.len().min(5) * 21 + self.style.quote.min(2) * 14) as i8;
+        let marker = std::mem::take(&mut self.style.marker);
+        let depth = (self.style.lists.len().min(5) * 21 + self.style.quote.min(2) * 14) as i8;
         if heading != 0 && !self.headings.is_empty() {
             ui.add_space(10.);
         }
@@ -442,7 +453,7 @@ impl Page {
             })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if let Some(language) = self.code.take() {
+                if let Some(language) = &self.style.code {
                     Frame::new()
                         .fill(colors().code_bg)
                         .stroke(Stroke::new(1_f32, colors().edge))
@@ -461,7 +472,7 @@ impl Page {
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
                                             ui.add(
-                                                egui::Label::new(label(&language).monospace())
+                                                egui::Label::new(label(language).monospace())
                                                     .truncate(),
                                             )
                                             .on_hover_text(language);
@@ -509,7 +520,7 @@ impl Page {
                 colors().accent,
             );
         }
-        ui.add_space(if self.lists.is_empty() { 10. } else { 4. });
+        ui.add_space(if self.style.lists.is_empty() { 10. } else { 4. });
     }
 
     fn draw_table(&mut self, ui: &mut Ui) {

@@ -1,13 +1,13 @@
 //! Formatted replies. Parse once per version of a message, independently of
 //! the available width. Only explicit clicks leave the transcript.
 use super::*;
-use editor::markdown::link_at;
+use editor::markdown::{Style, link_at, options};
 use egui::{
     Align, Align2, FontId, Layout,
     text::{LayoutJob, TextFormat},
     vec2,
 };
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Debug)]
@@ -292,16 +292,9 @@ struct Builder {
     body: f32,
     code: f32,
     line: Line,
-    heading: usize,
-    lists: Vec<Option<u64>>,
-    marker: String,
-    quote: usize,
-    strong: usize,
-    italic: usize,
-    strike: usize,
+    style: Style,
     link: Option<(usize, Option<Target>)>,
     image: usize,
-    fence: Option<String>,
     table: Vec<Vec<Line>>,
 }
 
@@ -313,23 +306,23 @@ impl Builder {
         let size = if !self.table.is_empty() {
             self.body - 1.
         } else {
-            self.body + [0., 5., 3., 1., 0., 0., 0.][self.heading]
+            self.body + [0., 5., 3., 1., 0., 0., 0.][self.style.heading]
         };
         let font = if mono {
             FontId::monospace(self.code)
-        } else if self.heading > 0 || self.strong > 0 || self.table.len() == 1 {
+        } else if self.style.heading > 0 || self.style.strong > 0 || self.table.len() == 1 {
             FontId::new(size, bold())
         } else {
             FontId::proportional(size)
         };
         let ink = if linked {
             colors().accent
-        } else if self.quote > 0 {
+        } else if self.style.quote > 0 {
             colors().muted
         } else {
             colors().fg
         };
-        let height = (size * if self.heading > 0 { 1.35 } else { 1.6 }).round();
+        let height = (size * if self.style.heading > 0 { 1.35 } else { 1.6 }).round();
         let start = self.line.chars;
         self.line.chars += text.chars().count();
         let next_to_chip = self.line.chips.last().is_some_and(|r| r.end == start);
@@ -361,8 +354,8 @@ impl Builder {
                 } else {
                     Stroke::NONE
                 },
-                italics: self.italic > 0,
-                strikethrough: if self.strike > 0 {
+                italics: self.style.italic > 0,
+                strikethrough: if self.style.strike > 0 {
                     Stroke::new(1_f32, ink)
                 } else {
                     Stroke::NONE
@@ -444,66 +437,28 @@ impl Builder {
     fn push(&mut self, content: Content) {
         self.reply.blocks.push(Block {
             content,
-            heading: std::mem::take(&mut self.heading) != 0,
-            marker: std::mem::take(&mut self.marker),
-            list_depth: self.lists.len(),
-            quote: self.quote,
+            heading: self.style.heading != 0,
+            marker: std::mem::take(&mut self.style.marker),
+            list_depth: self.style.lists.len(),
+            quote: self.style.quote,
         });
     }
 
     fn flush(&mut self) {
         let line = std::mem::take(&mut self.line);
-        if let Some(language) = self.fence.take() {
+        if let Some(language) = self.style.code.take() {
             self.push(Content::Code(language, line.job.text));
         } else if !line.job.text.is_empty() {
             self.push(Content::Prose(line));
         }
-        self.heading = 0;
     }
 
     fn event(&mut self, event: Event<'_>) {
+        if Style::ends_block(&event) {
+            self.flush();
+        }
+        self.style.event(&event);
         match event {
-            Event::Start(Tag::Heading { level, .. }) => self.heading = level as usize,
-            Event::Start(Tag::BlockQuote(_)) => {
-                self.flush();
-                self.quote += 1;
-            }
-            Event::End(TagEnd::BlockQuote(_)) => {
-                self.flush();
-                self.quote -= 1;
-            }
-            Event::Start(Tag::List(start)) => {
-                self.flush();
-                self.lists.push(start);
-            }
-            Event::End(TagEnd::List(_)) => {
-                self.lists.pop();
-            }
-            Event::Start(Tag::Item) => {
-                self.marker = if let Some(Some(n)) = self.lists.last_mut() {
-                    let marker = format!("{n}.");
-                    *n += 1;
-                    marker
-                } else {
-                    "•".into()
-                };
-            }
-            Event::TaskListMarker(done) => self.marker = if done { "☑" } else { "☐" }.into(),
-            Event::Start(Tag::Strong) => self.strong += 1,
-            Event::End(TagEnd::Strong) => self.strong -= 1,
-            Event::Start(Tag::Emphasis) => self.italic += 1,
-            Event::End(TagEnd::Emphasis) => self.italic -= 1,
-            Event::Start(Tag::Strikethrough) => self.strike += 1,
-            Event::End(TagEnd::Strikethrough) => self.strike -= 1,
-            Event::Start(Tag::CodeBlock(kind)) => {
-                self.flush();
-                self.fence = Some(match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        chrome::short(info.split_whitespace().next().unwrap_or("Code"), 24)
-                    }
-                    CodeBlockKind::Indented => "Code".to_owned(),
-                });
-            }
             Event::Start(Tag::Link { dest_url, .. }) if self.image == 0 => {
                 self.link = Some((self.line.job.text.len(), Target::parse(&dest_url, true)));
             }
@@ -517,7 +472,6 @@ impl Builder {
                 self.append("Image · ", false, false);
             }
             Event::End(TagEnd::Image) => self.image -= 1,
-            Event::Start(Tag::Table(_)) => self.flush(),
             Event::Start(Tag::TableHead | Tag::TableRow) => self.table.push(Vec::new()),
             Event::End(TagEnd::TableCell) => {
                 if let Some(row) = self.table.last_mut() {
@@ -528,22 +482,12 @@ impl Builder {
                 let rows = std::mem::take(&mut self.table);
                 self.push(Content::Table(rows));
             }
-            Event::Text(text) if self.fence.is_some() => self.line.job.text.push_str(&text),
+            Event::Text(text) if self.style.code.is_some() => self.line.job.text.push_str(&text),
             Event::Text(text) => self.text(&text, false),
             Event::Code(text) => self.text(&text, true),
             Event::Html(text) | Event::InlineHtml(text) => self.append(&text, true, false),
             Event::HardBreak | Event::SoftBreak => self.append("\n", false, false),
-            Event::Rule => {
-                self.flush();
-                self.push(Content::Rule);
-            }
-            Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Heading(_)
-                | TagEnd::Item
-                | TagEnd::CodeBlock
-                | TagEnd::HtmlBlock,
-            ) => self.flush(),
+            Event::Rule => self.push(Content::Rule),
             _ => {}
         }
     }
@@ -569,9 +513,7 @@ impl Builder {
         if text.len() > 512 * 1024 {
             return literal();
         }
-        let options =
-            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-        for (i, event) in TextMergeStream::new(Parser::new_ext(text, options)).enumerate() {
+        for (i, event) in TextMergeStream::new(Parser::new_ext(text, options())).enumerate() {
             if i >= 32_768 {
                 return literal();
             }
