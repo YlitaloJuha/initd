@@ -696,6 +696,10 @@ def codex():
         assert stop["method"] == "turn/interrupt" and stop["params"] == info
         Path("stopped").write_text("Codex")
         send(method="turn/completed", params=dict(**info, turn=dict(id="turn", status="interrupted")))
+        # An interrupt leaves commands running in sessions of their own.
+        # The actual server ends them when its input closes.
+        assert not sys.stdin.readline()
+        Path("released").write_text("Codex")
         return
     if content in ("question", "cancel"):
         codex_interaction(content, info)

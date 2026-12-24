@@ -321,6 +321,9 @@ fn native_stop_reaches_the_provider_even_in_a_quiet_turn() -> Result<()> {
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         assert!(s.paused && s.history.last().unwrap().failed);
         assert_eq!(fs::read_to_string(f.root.join("stopped"))?, p.name());
+        if p == Provider::Codex {
+            assert!(f.root.join("released").exists(), "Killed with stdin open");
+        }
     }
     Ok(())
 }
