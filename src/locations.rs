@@ -11,6 +11,7 @@ pub struct Location {
 
 // Recognize the same names with and without a line suffix, while keeping
 // arbitrary words followed by a number (e.g. "step:42") out of file links.
+// Only files have a line anchor, so justfile#L3 needs no known name.
 pub(crate) fn known_extensionless_name(name: &str) -> bool {
     matches!(
         name,
@@ -124,9 +125,11 @@ pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
         let word = token
             .trim_start_matches(['(', '[', '"', '\'', '\x60'])
             .trim_end_matches([')', ']', '"', '\'', '\x60', ',', ';', '.', ':']);
+        let mut anchored = false;
         let (file, line, column) = if let Some((file, suffix)) = word.rsplit_once('#')
             && let Some((line, col)) = anchor(suffix)
         {
+            anchored = !file.is_empty();
             (file, line, col)
         } else if let Some(found) = numbered(word) {
             found
@@ -137,7 +140,8 @@ pub fn find(text: &str, cwd: Option<&Path>) -> Vec<Location> {
             || file.contains("://")
             || file.starts_with("//")
             || file.starts_with(r"\\")
-            || (Path::new(file).extension().is_none()
+            || (!anchored
+                && Path::new(file).extension().is_none()
                 && !known_extensionless_name(file.rsplit(['/', '\\']).next().unwrap_or_default()))
             || address_or_version(file)
             || line == 0
@@ -202,6 +206,7 @@ mod tests {
         assert_eq!(hits[3].path, Path::new("dir/a b.rs"));
         assert_eq!((hits[3].line, hits[3].column), (18, 3));
         assert_eq!(find("solver2.f90:10", None).len(), 1);
+        assert_eq!(find("`justfile#L3` step:42 #L4", None).len(), 1);
         // A host never starts with a dot, whatever the file's suffix.
         let hits = find(".env:1 .env.local:3 .env.example#L4 .env.test:5", None);
         assert_eq!(
