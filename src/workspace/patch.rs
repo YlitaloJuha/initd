@@ -113,4 +113,22 @@ mod tests {
         assert!(patch(root, &merge, "blob")?.is_empty());
         Ok(())
     }
+
+    #[test]
+    fn submodule_updates_show_both_commits() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |args: &[&str]| fixture_git(root, args);
+        run(&["init", "-q"])?;
+        for c in ["1", "2"] {
+            let link = format!("160000,{},lib", c.repeat(40));
+            run(&["update-index", "--add", "--cacheinfo", &link])?;
+            run(&["commit", "-qm", "bump"])?;
+        }
+        let changed = patch(root, &run(&["rev-parse", "HEAD"])?, "lib")?;
+        for line in ["-Subproject commit 1111", "+Subproject commit 2222"] {
+            assert!(changed.contains(line), "{changed:?}");
+        }
+        Ok(())
+    }
 }

@@ -668,7 +668,7 @@ else:
         run(&["config", "diff.interHunkContext", "4"])?;
         let src = root.join("src");
         let file = src.join("[a].rs");
-        let replacement = src.join("item");
+        let replacement = src.join("[i]tem");
         fs::create_dir_all(&replacement)?;
         fs::write(&file, "old\nkeep\nremove\nlast\n")?;
         fs::write(src.join("a.rs"), "unrelated\n")?;
@@ -686,7 +686,7 @@ else:
 
         fs::rename(&replacement, src.join("moved"))?;
         fs::write(&replacement, "now a file\n")?;
-        run(&["add", "src/item"])?;
+        run(&["add", "src/[i]tem"])?;
         let lines = line_changes(root, &replacement)?;
         assert_eq!((lines.added, lines.removed), (1, 0));
         assert_eq!(lines.at(1), Some(Mark::Added));
