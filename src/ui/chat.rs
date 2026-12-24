@@ -513,11 +513,17 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
     } else {
         live.activity.as_str()
     };
+    let working = !waiting && !stalled && !job.stopping();
+    // What holds the turn up, such as "Claude is retrying", comes before the list.
+    let held = ["Waiting", "Compacting", p.name()];
+    let held = !working || held.iter().any(|s| status.starts_with(s));
+    let todo = super::transcript::todos::progress(&live.todos).filter(|_| !held);
+    let doing = todo.as_deref().unwrap_or(status);
     // A queued turn can run on a different provider from the next draft.
-    let text = if route != job.route && !status.starts_with(p.name()) {
-        format!("{} · {status}", p.name())
+    let text = if route != job.route && !doing.starts_with(p.name()) {
+        format!("{} · {doing}", p.name())
     } else {
-        status.to_owned()
+        doing.to_owned()
     };
     let size = f32::from(prefs.chat_size);
     let ink = if waiting || stalled {
@@ -540,7 +546,7 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
         ui.painter()
             .layout_no_wrap(format!("{failures} failed"), meta, colors().red)
     });
-    let toggle = !waiting && !live.steps.is_empty();
+    let toggle = !waiting && !(live.steps.is_empty() && live.todos.is_empty());
     let expanded = activity_expanded(ui.ctx(), idx);
     let icon = if expanded { Icon::Down } else { Icon::Right };
     let trailing = time.size().x
@@ -553,7 +559,6 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
         .size()
         .x;
     // Keep space for the live step list on short windows.
-    let working = !waiting && !stalled && !job.stopping();
     let typing = working
         && ui.ctx().content_rect().height() >= 620.
         && ui.available_width() >= trailing + 140.;
@@ -607,7 +612,11 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
             colors().muted,
         );
         let verb = if expanded { "Hide" } else { "Show" };
-        let count = model::count(live.steps.len(), "step");
+        let count = if live.steps.is_empty() {
+            "task list".into()
+        } else {
+            model::count(live.steps.len(), "step")
+        };
         if art::named(response, &format!("{verb} {count}\n{}", hint.trim_end())).clicked() {
             ui.data_mut(|d| d.insert_temp(activity_id(idx), !expanded));
             ui.ctx().request_repaint();

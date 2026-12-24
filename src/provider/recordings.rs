@@ -24,6 +24,7 @@ struct Observed {
     notices: Vec<String>,
     models: Vec<String>,
     agents: BTreeMap<String, String>,
+    todos: Vec<Vec<crate::model::Todo>>,
 }
 
 impl Observed {
@@ -44,6 +45,7 @@ impl Observed {
                 self.agents.insert(id, status);
             }
             Signal::Ask(_) => self.requests += 1,
+            Signal::Todos(list) => self.todos.push(list),
             Signal::ClaudeUsage(_) | Signal::CodexUsage { .. } => self.usage += 1,
             _ => {}
         }
@@ -471,6 +473,12 @@ fn codex_recordings() -> Result<()> {
         if name == "codex_model_reroute" {
             assert_eq!(obs.models.len(), 1);
             assert_eq!(obs.notices.len(), 1);
+        }
+        if name == "todo_list" {
+            use crate::model::Stage::{Current, Done, Left};
+            let stages = |list: &Vec<_>| list.iter().map(|t: &(_, String)| t.0).collect::<Vec<_>>();
+            assert_eq!(stages(&obs.todos[0]), [Current, Left, Left]);
+            assert_eq!(stages(obs.todos.last().unwrap()), [Done; 3]);
         }
         if name == "subagent_v2_nested_approval" {
             assert_eq!(obs.agents.len(), 2);

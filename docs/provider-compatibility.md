@@ -16,6 +16,13 @@ The most consequential problems involved associating a result or approval with t
 - The adapter keeps full textual tool results, including command output, returned patch text, MCP text and structured results. Binary payloads are excluded. The provider may limit what it sends. A late Codex terminal result attaches to its background report.
 - Entries retain the existing step index. Results over 8 KiB are written to separate files in `history` before the log entry is committed. A missing file affects only its own disclosure. The retention preference controls new entries.
 
+### Task lists
+
+- Codex sends its whole plan with every `turn/plan/updated`, as `plan: [{step, status}]` with the status `pending`, `inProgress` or `completed`. T3’s `todo_list` recording confirms these fields and states, and `codex_recordings` replays it.
+- Claude’s `TodoWrite` also writes the whole list, as `todos: [{content, status}]`. A recording confirms only the name of the tool. The fields come from T3’s code and tests.
+- Claude’s `TaskCreate` (`subject`) and `TaskUpdate` (`taskId`, `status`, `subject`) change one entry. The number of a new one is in the text of the result, `Task #3 created successfully`, or in `tool_use_result.task.id`. No recording contains these tools. They too come from T3’s code and tests.
+- A call changes the list once its result arrives without an error. Calls with a `parent_tool_use_id` and plans of Codex child threads are ignored. A `TaskUpdate` for a number this process never created belongs to an older list, so initd shows no list rather than a wrong count.
+
 ### Allow for this run
 
 - [Claude](../src/provider/claude.rs) sends `permission_suggestions` with a `can_use_tool` request. initd offers the button when they include `addRules` updates that allow named tools. It shows every rule and returns only those updates in `updatedPermissions`, with the destination changed to `session` so the CLI writes nothing to its settings. Mode changes, added directories, other updates and unknown fields are left out. initd never makes up a rule. It honours `suppress_always_allow_rule` and `managed_rules_only`.

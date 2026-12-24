@@ -227,6 +227,70 @@ mod cli {
         );
         Ok(())
     }
+
+    #[test]
+    fn the_agents_list_is_followed_during_the_turn_and_kept_with_the_reply() -> Result<()> {
+        let rows = ["Read the rules", "Update the parser", "Write tests"];
+        let listed = |out: &egui::FullOutput| rows.map(|row| count(out, row));
+        for p in BOTH {
+            let (f, _dir, mut app, ctx) = stand_in()?;
+            send(&mut app, &ctx, p, "todos")?;
+            until(&mut app, &ctx, |a| {
+                let job = a.jobs.get(&0);
+                job.is_some_and(|j| j.sides[p as usize].todos.len() == 3)
+            });
+            let doing = "2 of 3 · Update the parser";
+            let out = settled(&mut app, &ctx, SIZE, 1.);
+            assert_eq!(listed(&out), [1; 3]);
+            let out = click(&mut app, &ctx, SIZE, label_pos(&out, doing));
+            assert_eq!(listed(&out), [0; 3]);
+            click(&mut app, &ctx, SIZE, label_pos(&out, doing));
+            std::fs::write(f.root.join("acted"), "")?;
+            until(&mut app, &ctx, idle);
+            let mut app = restart(app)?;
+            for shown in [[0; 3], [1; 3]] {
+                let t = ctx.input(|i| i.time) + 1.;
+                let out = settled(&mut app, &ctx, SIZE, t);
+                assert_eq!(listed(&out), shown, "{p:?}");
+                assert!(!mentions(&out, "2 of 3"));
+                let work = app.desk.session().history[1].work.clone().unwrap();
+                let time = model::span(work.secs);
+                let caption = ["6 steps · ", ""][p as usize].to_owned() + &time;
+                click(&mut app, &ctx, SIZE, label_pos(&out, &caption));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn what_holds_a_turn_up_is_named_before_its_list() -> Result<()> {
+    use model::Stage::{Current, Done, Left};
+    let list = |stages: [model::Stage; 2]| {
+        let row = |(n, stage)| (stage, format!("Task {n}"));
+        Signal::Todos(stages.into_iter().enumerate().map(row).collect())
+    };
+    let doing = |text: &str| Signal::Activity(text.into());
+    for (said, status) in [
+        (
+            vec![list([Done, Current]), doing("Bash")],
+            "2 of 2 · Task 1",
+        ),
+        (vec![list([Done, Left]), doing("Bash")], "1 of 2 done"),
+        (
+            vec![list([Done, Current]), doing("Claude is retrying")],
+            "Claude is retrying",
+        ),
+        (
+            vec![list([Done, Current]), Signal::Todos(vec![]), doing("Bash")],
+            "Bash",
+        ),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        running(&mut app, &ctx, Provider::Claude, said, 5);
+        label_pos(&settled(&mut app, &ctx, SIZE, 1.), status);
+    }
+    Ok(())
 }
 
 #[test]
@@ -398,6 +462,31 @@ pub(super) fn previews(draw: &mut Draw) -> Result<()> {
         ),
     ] {
         running(&mut app, &ctx, Provider::Claude, vec![asked], 42);
+        both(&mut app, draw, name)?;
+    }
+
+    use model::Stage::{Current, Done, Left};
+    let row = |stage, text: &str| (stage, text.to_owned());
+    let list = vec![
+        row(Done, "Read the shipping rules"),
+        row(Current, "Update the parser"),
+        row(Left, "Add a test for a subtotal of exactly the threshold"),
+        row(
+            Left,
+            "Run the tests of the cart, the shipping rules and the totals, and then write one line about the change into the changelog",
+        ),
+        row(Left, "Report back"),
+    ];
+    let long = (0..130).map(|n| match n {
+        0..60 => row(Done, &format!("Check rule {}", n + 1)),
+        60 => row(Current, "Compare the old and the new threshold of every country that ships from more than one warehouse"),
+        61..100 => row(Left, &format!("Check rule {}", n + 1)),
+        _ => row(Left, ""),
+    });
+    for (name, list) in [("list", list), ("list-long", long.collect())] {
+        let mut said = working();
+        said.push(Signal::Todos(list));
+        running(&mut app, &ctx, Provider::Claude, said, 42);
         both(&mut app, draw, name)?;
     }
     Ok(())

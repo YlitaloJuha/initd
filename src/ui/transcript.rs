@@ -9,6 +9,7 @@ mod markdown;
 mod quote;
 mod rows;
 mod scroll;
+pub(super) mod todos;
 
 pub(super) enum Action {
     #[cfg(any(windows, target_os = "macos"))]
@@ -881,6 +882,7 @@ enum Mark {
     Done,
     Failed,
     Running,
+    Left,
 }
 
 const LIVE_ROW: f32 = 26.;
@@ -931,6 +933,9 @@ fn step_row(
             Mark::Running => {
                 paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().accent));
                 paint.circle_filled(at, 1.8, colors().accent);
+            }
+            Mark::Left => {
+                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().faint));
             }
         }
         let mut line = r;
@@ -1062,12 +1067,15 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
         };
         reply_author(ui, &entry.author, ink, entry.freehand);
         match &entry.work {
-            Some(work) if work.steps.is_empty() => {
+            Some(work) if work.steps.is_empty() && work.todos.is_empty() => {
                 ui.label(label(model::span(work.secs)));
             }
             Some(work) => {
                 let duration = model::span(work.secs);
-                let caption = format!("{} · {duration}", model::count(work.steps.len(), "step"));
+                let caption = match work.steps.len() {
+                    0 => duration,
+                    n => format!("{} · {duration}", model::count(n, "step")),
+                };
                 details::toggle(ui, id, open, &caption);
                 let failures = work.steps.iter().filter(|(failed, _)| *failed).count();
                 if failures > 0 {
@@ -1080,6 +1088,7 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
     });
     if open && let Some(work) = &entry.work {
         ui.push_id("steps", |ui| {
+            todos::show(ui, &work.todos);
             ui.spacing_mut().item_spacing.y = 1.;
             for (n, (failed, name)) in work.steps.iter().enumerate() {
                 let mark = if *failed { Mark::Failed } else { Mark::Done };
@@ -1257,7 +1266,10 @@ fn active_turn(
                 exchanges::live(ui, p, live, action);
                 // The live step list follows streamed text. Tool output stays opt-in.
                 (details && live.requests.is_empty())
-                    .then(|| activity(ui, live, reduce_motion))
+                    .then(|| {
+                        todos::show(ui, &live.todos);
+                        activity(ui, live, reduce_motion)
+                    })
                     .flatten()
             })
             .inner

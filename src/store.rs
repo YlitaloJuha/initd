@@ -494,6 +494,7 @@ impl Store {
         if !keep {
             work.details.clear();
             work.summary.clear();
+            work.todos.clear();
             return Ok(());
         }
         for detail in &mut work.details {
@@ -1222,6 +1223,7 @@ mod tests {
                 ..Default::default()
             }],
             summary: "private".into(),
+            todos: vec![(crate::model::Stage::Done, "private".into())],
         });
         desk.appearance.keep_details = false;
         desk.session_mut().history.push(reply);
@@ -1234,7 +1236,7 @@ mod tests {
         assert!(!desk.appearance.keep_details);
         let work = desk.session().history[0].work.as_ref().unwrap();
         assert_eq!(work.steps[0].1, "Read file");
-        assert!(work.summary.is_empty() && work.details.is_empty());
+        assert!(work.summary.is_empty() && work.details.is_empty() && work.todos.is_empty());
         Ok(())
     }
 

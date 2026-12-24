@@ -9,6 +9,7 @@ mod recordings;
 pub(crate) mod runtime;
 pub(crate) mod setup;
 mod suggestion;
+mod todos;
 mod transcript;
 use crate::{
     locations::{self, Location},
@@ -340,6 +341,8 @@ pub enum Signal {
     },
     SignInRequired,
     Step(StepUpdate),
+    // Always the whole list. Empty when there is none, or it is not known.
+    Todos(Vec<crate::model::Todo>),
     Thread(String),
     Usage(Usage),
     Model(String),

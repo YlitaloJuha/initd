@@ -353,7 +353,9 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
             brief(text("description")),
             "",
         ),
-        "TodoWrite" => ("Updating the plan", "Updated the plan", String::new(), ""),
+        "TodoWrite" | "TaskCreate" | "TaskUpdate" => {
+            ("Updating the plan", "Updated the plan", String::new(), "")
+        }
         _ => {
             // mcp__server__tool reads as "server · tool".
             let tool = name.trim_start_matches("mcp__").replace("__", " · ");
@@ -459,6 +461,7 @@ pub(super) struct Stream {
     tools: HashMap<String, PathBuf>,
     running: HashSet<String>,
     tasks: tasks::Tasks,
+    todos: todos::Todos,
     runs: HashSet<String>,
     listening: bool,
     same_process: bool,
@@ -726,6 +729,10 @@ impl Stream {
                         if top {
                             self.running.remove(id);
                             let output = tool_text(&block["content"]);
+                            let result = &v["tool_use_result"];
+                            if let Some(list) = self.todos.answered(id, error, &output, result) {
+                                events.emit(Signal::Todos(list));
+                            }
                             events.emit(Signal::Step(StepUpdate {
                                 id: id.into(),
                                 result: Some((error, output)),
@@ -834,6 +841,7 @@ impl Stream {
                             let input = &part["input"];
                             if top {
                                 self.running.insert(id.to_owned());
+                                self.todos.called(id, name, input);
                                 events.emit(Signal::Step(step(id, name, input)));
                             }
                             if name == "Monitor" || input["run_in_background"] == true {

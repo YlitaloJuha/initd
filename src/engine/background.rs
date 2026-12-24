@@ -166,6 +166,7 @@ impl Live {
             steps,
             details,
             summary: std::mem::take(&mut self.summary),
+            todos: std::mem::take(&mut self.todos),
         })
     }
 

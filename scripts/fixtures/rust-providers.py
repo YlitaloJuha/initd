@@ -108,6 +108,28 @@ def claude_plan():
         said.append(answer["message"])
 
 
+TODOS = [("Read the rules", "completed"), ("Update the parser", "in_progress"), ("Write tests", "pending")]
+
+
+def claude_todos():
+    def call(name, said, **asked):
+        send(type="assistant", message=dict(id=said, content=[
+            dict(type="tool_use", id=said, name=name, input=asked)]))
+        send(type="user", message=dict(content=[
+            dict(type="tool_result", tool_use_id=said, content=said)]))
+
+    for n, (subject, status) in enumerate(TODOS, 1):
+        call("TaskCreate", f"Task #{n} created successfully: {subject}", subject=subject)
+        call("TaskUpdate", f"Updated task #{n} status", taskId=str(n), status=status)
+    hold()
+
+
+def codex_todos(info):
+    plan = [dict(step=step, status=status.replace("in_p", "inP")) for step, status in TODOS]
+    send(method="turn/plan/updated", params=dict(**info, explanation=None, plan=plan))
+    hold()
+
+
 def claude_background(content, req, thread_id):
     def finish(reply, total, **extra):
         send(type="result", subtype="success", is_error=False, result=reply,
@@ -385,6 +407,8 @@ def claude():
         claude_interaction(content)
     if content == "run-grant":
         claude_run_grant()
+    if content == "todos":
+        claude_todos()
     if content == "foreign":
         send(type="result", subtype="success", num_turns=0, origin={"kind": "task-notification"},
              result="stale")
@@ -916,6 +940,8 @@ def codex():
         codex_approvals(info)
     if content == "run-grant":
         codex_run_grant(info)
+    if content == "todos":
+        codex_todos(info)
     if content == "retry":
         send(method="item/completed", params=dict(**info, item=dict(
             type="agentMessage", id="progress", phase="commentary", text="Checking")))

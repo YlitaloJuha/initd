@@ -1505,6 +1505,7 @@ fn a_background_result_leaves_nothing_in_the_foreground_reply() {
             ..Default::default()
         }),
         Signal::SummaryDelta("Checking the rules.".into()),
+        Signal::Todos(vec![(model::Stage::Done, "Read the rules".into())]),
         Signal::Delta("The rules match.".into()),
         Signal::File("rules.txt".into()),
         Signal::Locations(vec![crate::locations::Location {
@@ -1526,7 +1527,7 @@ fn a_background_result_leaves_nothing_in_the_foreground_reply() {
     assert_eq!(line.body, "Subtotal is €45.");
     assert!(line.files.is_empty() && line.locations.is_empty() && line.questions.is_empty());
     let work = line.work.unwrap();
-    assert!(work.steps.is_empty() && work.summary.is_empty());
+    assert!(work.steps.is_empty() && work.summary.is_empty() && work.todos.is_empty());
 }
 
 #[test]

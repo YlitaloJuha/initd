@@ -61,6 +61,7 @@ pub struct Live {
     // Summaries and tool results are never part of a reply's message body.
     pub summary: String,
     pub steps: Vec<Step>,
+    pub todos: Vec<model::Todo>,
     // When the provider last said anything at all.
     pub heard: Option<Instant>,
     pub activity: String,
@@ -547,6 +548,7 @@ impl Job {
                         }
                         Signal::SignInRequired => live.sign_in_required = true,
                         Signal::Step(update) => live.step(update),
+                        Signal::Todos(list) => live.todos = list,
                         Signal::SummaryDelta(text) => live.summary.push_str(&text),
                         Signal::SummaryReplace(text) => live.summary = text,
                         Signal::ToolDelta { id, text } => live.tool_delta(id, &text),
@@ -601,6 +603,7 @@ impl Job {
                             live.locations.clear();
                             live.summary.clear();
                             live.steps.clear();
+                            live.todos.clear();
                             if !s.background[i] {
                                 live.agents.clear();
                                 live.since.clear();

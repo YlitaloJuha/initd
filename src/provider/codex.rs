@@ -690,6 +690,9 @@ impl Stream {
                     limit: u["modelContextWindow"].as_u64(),
                 }));
             }
+            "turn/plan/updated" if root => {
+                events.emit(Signal::Todos(todos::snapshot(&p["plan"], "step")));
+            }
             "thread/compacted" if root => self.compacted(events),
             "item/reasoning/summaryTextDelta" if root && !id.is_empty() => {
                 if let Some(text) = p["delta"].as_str() {
