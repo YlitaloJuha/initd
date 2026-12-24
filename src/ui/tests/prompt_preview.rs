@@ -32,7 +32,7 @@ fn preview_matches_the_selected_cli_and_the_queue_keeps_its_snapshot() -> Result
         let expected = "Check edge cases.\n\nAdd tests.";
         label_pos(&out, expected);
         label_pos(&out, "FreeHand instructions");
-        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("For another provider."))));
+        assert!(!mentions(&out, "For another provider."));
         click(&mut app, &ctx, size, label_pos(&out, "Close"));
         assert!(app.jobs.is_empty());
 
@@ -83,11 +83,6 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
     let f = Fixture::new()?;
     let file = f.root.join("Sales.xlsx");
     let size = [790, 570];
-    let visible = |out: &egui::FullOutput, name: &str| {
-        out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()==name))
-    };
     for provider in BOTH {
         let (_dir, mut app, ctx) = app()?;
         app.setup.info = f.providers.clone();
@@ -102,7 +97,7 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
         s.order.route = Route::Single(provider);
         s.draft.text = "Check the totals in".into();
         render(&mut app, &ctx, size, 0.);
-        assert!(!visible(&render(&mut app, &ctx, size, 0.1), "MarkItDown"));
+        assert!(!shows(&render(&mut app, &ctx, size, 0.1), "MarkItDown"));
         let s = app.desk.session_mut();
         s.draft.attach_document(&file, &s.folders)?;
         let plain = s.draft.text.clone();

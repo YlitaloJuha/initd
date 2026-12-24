@@ -154,11 +154,6 @@ fn preview_session_files_and_agents() -> Result<()> {
     // Running agents are lines of text in the right margin, above the
     // thumbnails. The completed subsession waits behind the finished line
     // until it is opened.
-    let shows = |out: &egui::FullOutput, text: &str| {
-        out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
-    };
     let out = render(&mut app, &ctx, size, 1.8);
     // Beside the 840 px chat column, above the thumbnails.
     let layout = label_pos(&out, "Layout");
@@ -402,17 +397,11 @@ fn the_wheel_over_a_long_agent_list_scrolls_the_list_and_not_the_chat() -> Resul
     let size = [1440, 900];
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
-    let finished = out
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().ends_with(" finished") => {
-                Some(t.galley.text().to_owned())
-            }
-            _ => None,
-        })
+    let finished = texts(&out)
+        .map(|t| t.galley.text())
+        .find(|t| t.ends_with(" finished"))
         .expect("finished agents fold into one row");
-    let fold = label_pos(&out, &finished);
+    let fold = label_pos(&out, finished);
     let out = click(&mut app, &ctx, size, fold);
     label_pos(&out, "Review 0");
     assert!(app.stacks.at_bottom);
@@ -440,10 +429,10 @@ fn the_wheel_over_a_long_agent_list_scrolls_the_list_and_not_the_chat() -> Resul
     };
     // Down first: the chat is already at its end, so only the list can move.
     let out = wheel(&mut app, -110.);
-    assert!(!visible(&out, &finished), "the list scrolled down");
+    assert!(!visible(&out, finished), "the list scrolled down");
     // Up is the direction the chat could also take.
     let out = wheel(&mut app, 110.);
-    assert!(visible(&out, &finished), "the list scrolled back up");
+    assert!(visible(&out, finished), "the list scrolled back up");
     assert!(app.stacks.at_bottom, "the chat stayed at its end");
     Ok(())
 }

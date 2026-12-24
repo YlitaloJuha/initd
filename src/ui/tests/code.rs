@@ -111,10 +111,10 @@ fn code_git_impact_filters_to_changed_declarations_and_finds_indirect_tests() ->
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let out = ready(&mut app, &ctx);
-        if out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("changed definition"))) {
-            label_pos(&out,"3 matches   ·   2 changed definitions");
-            label_pos(&out,"src/cart.ts:11");
-            label_pos(&out,"tests/cart.test.ts:5");
+        if mentions(&out, "changed definition") {
+            label_pos(&out, "3 matches   ·   2 changed definitions");
+            label_pos(&out, "src/cart.ts:11");
+            label_pos(&out, "tests/cart.test.ts:5");
             break;
         }
         ensure!(Instant::now() < deadline, "no change impact results");
@@ -139,22 +139,11 @@ fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
     app.hide_chat = true;
     render(&mut app, &ctx, size, 0.1);
     let out = render(&mut app, &ctx, size, 0.2);
-    let pos = out
-        .shapes
-        .iter()
-        .find_map(|s| {
-            if let egui::Shape::Text(t) = &s.shape
-                && t.galley.text() == source
-            {
-                let at = t
-                    .galley
-                    .pos_from_cursor(egui::text::CCursor::new(19))
-                    .center();
-                return Some(t.pos + at.to_vec2());
-            }
-            None
-        })
+    let text = texts(&out)
+        .find(|t| t.galley.text() == source)
         .context("Editor text")?;
+    let caret = text.galley.pos_from_cursor(egui::text::CCursor::new(19));
+    let pos = text.pos + caret.center().to_vec2();
     click_with(&mut app, &ctx, size, pos, egui::PointerButton::Secondary);
     render(&mut app, &ctx, size, 0.5);
     let out = render(&mut app, &ctx, size, 0.6);

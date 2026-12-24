@@ -46,10 +46,7 @@ fn permissions_keep_the_same_geometry_for_every_hint() -> Result<()> {
                 steady(bounds.min, actual.min);
                 steady(bounds.max, actual.max);
                 assert!(
-                    out.shapes
-                        .iter()
-                        .any(|s| matches!(&s.shape,egui::Shape::Text(t)
-                    if t.galley.text()==title && bounds.contains(t.pos))),
+                    texts(&out).any(|t| t.galley.text() == title && bounds.contains(t.pos)),
                     "No hint for {title}"
                 );
                 // Exercise each provider’s two-line description, including the
@@ -259,14 +256,10 @@ fn current_step_follows_the_stream_and_steer_failure_restores_order() -> Result<
         render(&mut app, &ctx, size, 0.);
         let out = render(&mut app, &ctx, size, 0.2);
         let y = label_pos(&out, reply).y;
-        let mut positions = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == tool => Some(t.pos.y),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let mut positions: Vec<_> = texts(&out)
+            .filter(|t| t.galley.text() == tool)
+            .map(|t| t.pos.y)
+            .collect();
         positions.sort_by(f32::total_cmp);
         assert!(
             positions.len() == 2
@@ -440,18 +433,12 @@ fn permission_button_fits_the_current_caption_and_keeps_its_right_edge() -> Resu
                         _ => None,
                     })
                     .expect("permission trigger");
-                let text = out
-                    .shapes
-                    .iter()
-                    .find_map(|s| match &s.shape {
-                        egui::Shape::Text(t)
-                            if t.galley.text() == caption && button.contains(t.pos) =>
-                        {
-                            Some(t.galley.size().x)
-                        }
-                        _ => None,
-                    })
-                    .expect("visible caption");
+                let text = texts(&out)
+                    .find(|t| t.galley.text() == caption && button.contains(t.pos))
+                    .expect("visible caption")
+                    .galley
+                    .size()
+                    .x;
                 assert!(
                     (button.width() - text - 45.).abs() < 1.,
                     "{caption} {button:?}"
@@ -491,11 +478,7 @@ fn installer_diagnostics_stay_out_of_provider_cards() -> Result<()> {
             let out = render(&mut app, &ctx, size, 0.3 + i as f64 * 0.2);
             steady(anchor, label_pos(&out, "Codex"));
             label_pos(&out, status);
-            assert!(
-                !out.shapes.iter().any(
-                    |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(log))
-                )
-            );
+            assert!(!mentions(&out, log));
             if i == 2 {
                 let opened = click(&mut app, &ctx, size, label_pos(&out, "Details"));
                 label_pos(&opened, log);

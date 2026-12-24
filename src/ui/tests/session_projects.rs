@@ -114,19 +114,13 @@ fn empty_session_folder_actions_only_appear_in_the_workspace_sidebar() -> Result
     let (_dir, mut app, ctx) = app()?;
     let check = |app: &mut App, time, visible: bool| {
         let out = render(app, &ctx, [1100, 720], time);
-        let count = |caption: &str| {
-            out.shapes
-                .iter()
-                .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == caption))
-                .count()
-        };
-        assert_eq!(count("Choose folders…"), usize::from(visible));
+        assert_eq!(count(&out, "Choose folders…"), usize::from(visible));
         if visible {
             assert!(label_pos(&out, "Choose folders…").x < 350.);
         }
-        assert_eq!(count("Clone from GitHub…"), 0);
+        assert_eq!(count(&out, "Clone from GitHub…"), 0);
         for caption in ["Session folders", "All sessions", "Choose session folders…"] {
-            assert_eq!(count(caption), 0, "{caption}");
+            assert_eq!(count(&out, caption), 0, "{caption}");
         }
     };
     assert!(app.sidebar && app.tab == Tab::Files);
@@ -330,7 +324,13 @@ fn chat_activity_controls_follow_active_session() -> Result<()> {
     app.new_chat(&ctx, false);
     let out = render(&mut app, &ctx, size, 1.);
     assert_eq!(app.stack_counts(), (0, 0));
-    assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "2 finished" | "Files and media   3   ·   main.rs, a.md" | "Review"))));
+    for text in [
+        "2 finished",
+        "Files and media   3   ·   main.rs, a.md",
+        "Review",
+    ] {
+        assert!(!shows(&out, text));
+    }
     Ok(())
 }
 
@@ -624,17 +624,10 @@ fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() 
     render(&mut app, &ctx, size, 0.5);
     let out = render(&mut app, &ctx, size, 0.6);
     // The non-Git row also has a disabled isolation button.
-    let first = out
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Isolate in Git" => {
-                Some(t.pos + egui::vec2(6., 6.))
-            }
-            _ => None,
-        })
+    let first = texts(&out)
+        .find(|t| t.galley.text() == "Isolate in Git")
         .context("Missing repository choice")?;
-    click(&mut app, &ctx, size, first);
+    click(&mut app, &ctx, size, first.pos + egui::vec2(6., 6.));
     render(&mut app, &ctx, size, 1.);
     let out = render(&mut app, &ctx, size, 1.1);
     click(&mut app, &ctx, size, label_pos(&out, "Start new chat"));
@@ -683,9 +676,8 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
     let out = render(&mut app, &ctx, size, 1.5);
     let count = |out: &egui::FullOutput, needle: &str| {
-        out.shapes
-            .iter()
-            .filter(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(needle)))
+        texts(out)
+            .filter(|t| t.galley.text().contains(needle))
             .count()
     };
     assert_eq!(count(&out, "Shared with “Original”"), 2);

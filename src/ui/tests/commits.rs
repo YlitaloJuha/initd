@@ -157,12 +157,7 @@ fn wait_for(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let out = render(app, ctx, SIZE, ctx.input(|i| i.time) + 0.04);
-        if out
-            .shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
-            || Instant::now() >= deadline
-        {
+        if shows(&out, text) || Instant::now() >= deadline {
             label_pos(&out, text);
             return out;
         }
@@ -184,16 +179,9 @@ fn repository_rows_open_an_inspectable_merge_and_file_diffs() -> Result<()> {
     render(&mut app, &ctx, SIZE, 0.);
     let out = wait_for(&mut app, &ctx, MERGE);
     let repo_row = |out: &egui::FullOutput, name: &str| {
-        out.shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t)
-                    if t.pos.x < 260. && t.pos.y > 36. && t.galley.text() == name =>
-                {
-                    Some(t.pos + t.galley.size() * 0.5)
-                }
-                _ => None,
-            })
+        texts(out)
+            .find(|t| t.pos.x < 260. && t.pos.y > 36. && t.galley.text() == name)
+            .map(|t| t.pos + t.galley.size() * 0.5)
             .expect("repository row")
     };
     let shop = repo_row(&out, "storefront");
@@ -223,11 +211,7 @@ fn repository_rows_open_an_inspectable_merge_and_file_diffs() -> Result<()> {
         &out,
         "-  return items.reduce((sum, item) => sum + item.price, 0);",
     );
-    assert!(
-        out.shapes.iter().any(
-            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().starts_with("@@ "))
-        )
-    );
+    assert!(texts(&out).any(|t| t.galley.text().starts_with("@@ ")));
     click(&mut app, &ctx, SIZE, label_pos(&out, "tests/cart.test.ts"));
     let out = wait_for(&mut app, &ctx, "+assert.equal(total(cart, 100), 880);");
     label_pos(&out, "+++ b/tests/cart.test.ts");

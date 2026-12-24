@@ -167,15 +167,9 @@ fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()
     app.dock.launch(dock::Launch::New);
     render(&mut app, &ctx, size, 1.8);
     let out = render(&mut app, &ctx, size, 1.9);
-    let tab = out
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Notes" && t.pos.y < 100. => {
-                Some(t.pos + t.galley.size() * 0.5)
-            }
-            _ => None,
-        })
+    let tab = texts(&out)
+        .find(|t| t.galley.text() == "Notes" && t.pos.y < 100.)
+        .map(|t| t.pos + t.galley.size() * 0.5)
         .expect("inactive note tab");
     let out = click_with(&mut app, &ctx, size, tab, egui::PointerButton::Middle);
     label_pos(&out, "Discard this note?");
@@ -243,14 +237,7 @@ fn terminal_and_agents_use_outlined_icons_on_light_surfaces() {
                 .any(|v| v.color == Color32::from_gray(55)),
             scheme == crate::store::Scheme::Light
         );
-        let icon = out
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.pos.x > 30. => Some(t),
-                _ => None,
-            })
-            .expect("terminal icon");
+        let icon = texts(&out).find(|t| t.pos.x > 30.).expect("terminal icon");
         assert_eq!(icon.fallback_color, colors().fg);
         assert_eq!(
             icon.galley.job.sections[0].format.font_id.family,

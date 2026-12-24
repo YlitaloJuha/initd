@@ -12,13 +12,6 @@ fn screen(app: &mut App, ctx: &Context) -> egui::FullOutput {
     render(app, ctx, SIZE, now + 0.2)
 }
 
-fn shows(output: &egui::FullOutput, text: &str) -> bool {
-    output
-        .shapes
-        .iter()
-        .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(text)))
-}
-
 fn wait_for(app: &mut App, ctx: &Context, text: &str) {
     let start = Instant::now();
     let deadline = start + Duration::from_secs(12);
@@ -26,7 +19,7 @@ fn wait_for(app: &mut App, ctx: &Context, text: &str) {
     loop {
         polls += 1;
         let out = screen(app, ctx);
-        if shows(&out, text) && !shows(&out, "Checking") {
+        if mentions(&out, text) && !mentions(&out, "Checking") {
             break;
         }
         if Instant::now() >= deadline {
@@ -35,8 +28,8 @@ fn wait_for(app: &mut App, ctx: &Context, text: &str) {
                 start.elapsed(),
                 app.setup.checking,
                 app.setup.connections.each_ref().map(|c| c.running()),
-                shows(&out, text),
-                shows(&out, "Checking")
+                mentions(&out, text),
+                mentions(&out, "Checking")
             );
             label_pos(&out, text); // include visible controls in the failure
             panic!("Timed out waiting for {text}");
@@ -86,8 +79,8 @@ fn first_run_installs_signs_in_and_prepares_the_selected_chat() -> Result<()> {
         assert!(app.setup.info[i].exe.is_file());
         app.inspect(p, true, &ctx); // must not race an in-flight sign-in
         let out = screen(&mut app, &ctx);
-        assert!(!shows(&out, "fixture-private"));
-        assert_eq!(shows(&out, "Paste code"), p == Provider::Claude);
+        assert!(!mentions(&out, "fixture-private"));
+        assert_eq!(mentions(&out, "Paste code"), p == Provider::Claude);
         let pos = label_pos(&out, "Open sign-in page");
         let release = tap(&mut app, &ctx, SIZE, pos, egui::PointerButton::Primary);
         let expected = format!("https://{host}/oauth/authorize?state=fixture-private");
@@ -136,7 +129,7 @@ fn settings_recovers_from_install_failure_and_cancel_then_accepts_a_private_clau
     press(&mut app, &ctx, "Install & sign in");
     wait_for(&mut app, &ctx, "Retry setup");
     let out = screen(&mut app, &ctx);
-    assert!(shows(&out, "installer failed") && !shows(&out, "fixture-private"));
+    assert!(mentions(&out, "installer failed") && !mentions(&out, "fixture-private"));
     assert!(app.setup.info[0].exe.as_os_str().is_empty());
     fs::remove_file(root.join("fail-install"))?;
     press(&mut app, &ctx, "Retry setup");
@@ -161,7 +154,7 @@ fn settings_recovers_from_install_failure_and_cancel_then_accepts_a_private_clau
         time + 0.1,
         vec![egui::Event::Paste("fixture-otp-123".into())],
     );
-    assert!(!shows(&out, "fixture-otp-123"));
+    assert!(!mentions(&out, "fixture-otp-123"));
     press(&mut app, &ctx, "Submit code");
     wait_for(&mut app, &ctx, "Use Claude");
     assert!(app.setup.info[0].signed_in);
@@ -193,15 +186,15 @@ fn existing_signed_out_clis_need_only_sign_in_and_model_retries_do_not_repeat_it
         assert_eq!(calls(root, p)?, "version status");
         press(&mut app, &ctx, &action);
         let out = screen(&mut app, &ctx);
-        assert!(!shows(&out, "Install & sign in"));
+        assert!(!mentions(&out, "Install & sign in"));
         fs::write(root.join("approve"), "")?;
         fs::write(root.join("fail-models"), "")?;
         press(&mut app, &ctx, "Sign in");
         wait_for(&mut app, &ctx, "Retry setup");
         let out = screen(&mut app, &ctx);
-        assert!(shows(&out, "model list") && !shows(&out, "fixture-private"));
-        assert!(!shows(&out, "Sign in with"));
-        assert!(!shows(&out, "Ready") && !app.setup.info[p as usize].signed_in);
+        assert!(mentions(&out, "model list") && !mentions(&out, "fixture-private"));
+        assert!(!mentions(&out, "Sign in with"));
+        assert!(!mentions(&out, "Ready") && !app.setup.info[p as usize].signed_in);
         fs::remove_file(root.join("fail-models"))?;
         press(&mut app, &ctx, "Retry setup");
         wait_for(&mut app, &ctx, "Ready · 1 model available");
@@ -234,7 +227,7 @@ fn startup_with_a_valid_login_and_unavailable_models_recovers_without_another_lo
     assert!(!app.setup.ready(p) && app.setup.info[p as usize].signed_in);
     press(&mut app, &ctx, "Codex");
     let out = screen(&mut app, &ctx);
-    assert!(!shows(&out, "Sign in with") && !shows(&out, "Install & sign in"));
+    assert!(!mentions(&out, "Sign in with") && !mentions(&out, "Install & sign in"));
     fs::remove_file(root.join("fail-models"))?;
     press(&mut app, &ctx, "Load models");
     wait_for(&mut app, &ctx, "Use Codex");

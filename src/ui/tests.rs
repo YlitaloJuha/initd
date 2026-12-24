@@ -93,6 +93,21 @@ fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui:
 fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
     pointer(pos, egui::PointerButton::Primary, pressed)
 }
+fn texts(out: &egui::FullOutput) -> impl DoubleEndedIterator<Item = &egui::epaint::TextShape> {
+    out.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) => Some(t),
+        _ => None,
+    })
+}
+fn count(out: &egui::FullOutput, caption: &str) -> usize {
+    texts(out).filter(|t| t.galley.text() == caption).count()
+}
+fn shows(out: &egui::FullOutput, caption: &str) -> bool {
+    count(out, caption) > 0
+}
+fn mentions(out: &egui::FullOutput, part: &str) -> bool {
+    texts(out).any(|t| t.galley.text().contains(part))
+}
 fn copied(out: &egui::FullOutput) -> Option<&str> {
     out.platform_output.commands.iter().find_map(|c| match c {
         egui::OutputCommand::CopyText(text) => Some(text.as_str()),
@@ -129,11 +144,6 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     app.desk.appearance.scheme = crate::store::Scheme::Light;
     let size = [790, 570];
-    let shown = |out: &egui::FullOutput| {
-        out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "N"))
-    };
     render(&mut app, &ctx, size, 0.);
     let idle = render(&mut app, &ctx, size, 0.1);
     let hint = label_pos(
@@ -144,15 +154,12 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
             "Ctrl"
         },
     );
-    assert!(!shown(&idle));
+    assert!(!shows(&idle, "N"));
     let held = frame_at_scale(&mut app, &ctx, size, 0.2, vec![], 1., command());
     for caption in ["Hold", "for shortcuts"] {
-        assert!(
-            held.shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
-            if t.galley.text() == caption && t.pos.x >= 16. && t.fallback_color == colors().fg))
-        );
+        assert!(texts(&held).any(|t| t.galley.text() == caption
+            && t.pos.x >= 16.
+            && t.fallback_color == colors().fg));
     }
     for key in ["N", "K", "O", "1", "2", "3", "U", "L", "B"] {
         label_pos(&held, key);
@@ -170,21 +177,14 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
         1.,
         command() | egui::Modifiers::ALT,
     );
-    assert!(!shown(&alt));
-    assert!(!shown(&render(&mut app, &ctx, size, 0.4)));
-    assert!(shown(&click(&mut app, &ctx, size, hint)));
+    assert!(!shows(&alt, "N"));
+    assert!(!shows(&render(&mut app, &ctx, size, 0.4), "N"));
+    assert!(shows(&click(&mut app, &ctx, size, hint), "N"));
     let out = frame(&mut app, &ctx, size, 0.9, vec![key(Key::Escape)]);
-    assert!(!shown(&out));
+    assert!(!shows(&out, "N"));
     app.dialog = Dialog::Setup;
-    assert!(!shown(&frame_at_scale(
-        &mut app,
-        &ctx,
-        size,
-        1.,
-        vec![],
-        1.,
-        command()
-    )));
+    let held = frame_at_scale(&mut app, &ctx, size, 1., vec![], 1., command());
+    assert!(!shows(&held, "N"));
     Ok(())
 }
 // Exercise the real popup widgets and hit regions in an in-memory egui
@@ -233,17 +233,7 @@ fn label_below(out: &egui::FullOutput, caption: &str, top: f32) -> egui::Pos2 {
             }
         })
         .unwrap_or_else(|| {
-            let visible = out
-                .shapes
-                .iter()
-                .filter_map(|s| {
-                    if let egui::Shape::Text(t) = &s.shape {
-                        Some((t.galley.text(), t.pos))
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
+            let visible: Vec<_> = texts(out).map(|t| (t.galley.text(), t.pos)).collect();
             panic!("Missing label {caption} in {visible:?}")
         })
 }
@@ -293,11 +283,7 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     );
     let out = click(&mut app, &ctx, size, label_pos(&out, "Done"));
     // Ctrl+Enter is the only way to queue, so the composer has no Queue button.
-    assert!(
-        !out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Queue")))
-    );
+    assert!(!mentions(&out, "Queue"));
     let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
     let out = click(&mut app, &ctx, size, button_pos(&menu, "Claude models"));
     assert_eq!(
@@ -325,9 +311,7 @@ fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
     assert_eq!(app.desk.session().folders, [project]);
     assert!(app.desk.session().draft.text.is_empty());
     assert!(app.desk.session().history.is_empty());
-    assert!(!out.shapes.iter().any(
-        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Search everywhere")
-    ));
+    assert!(!shows(&out, "Search everywhere"));
     // The second icon on the left rail opens the same palette as Ctrl+K.
     let out = click(&mut app, &ctx, size, egui::pos2(20., 90.));
     assert!(app.dialog == Dialog::Palette);
@@ -362,15 +346,10 @@ fn the_model_picker_and_attachment_menu_preserve_the_draft() -> Result<()> {
     );
     let row = label_below(&out, "Claude", 360.);
     // The paperclip is the first 30-point control below the draft.
-    let left = out
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == request => Some(t.pos.x),
-            _ => None,
-        })
+    let draft = texts(&out)
+        .find(|t| t.galley.text() == request)
         .expect("draft text");
-    let paperclip = egui::pos2(left + 15., row.y);
+    let paperclip = egui::pos2(draft.pos.x + 15., row.y);
     let menu = click(&mut app, &ctx, size, paperclip);
     label_pos(&menu, "Commands");
     assert_eq!(app.desk.session().draft.text, request);
@@ -508,15 +487,11 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     let target = label_pos(&menu, "FreeHand");
     let explanation = label_pos(&menu, "Separate conversation");
     assert!((explanation.y - target.y).abs() < 2. && explanation.x > target.x);
-    let hint = |out: &egui::FullOutput| {
-        out.shapes.iter().any(
-            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == chat::FREEHAND_HINT),
-        )
-    };
-    assert!(!hint(&menu));
+    assert!(!shows(&menu, chat::FREEHAND_HINT));
     frame(&mut app, &ctx, size, 0.5, hover(target));
     render(&mut app, &ctx, size, 1.5);
-    assert!(hint(&render(&mut app, &ctx, size, 1.7)));
+    let out = render(&mut app, &ctx, size, 1.7);
+    assert!(shows(&out, chat::FREEHAND_HINT));
     let menu = click(&mut app, &ctx, size, target);
     assert!(app.desk.chat_order(app.desk.session()).freehand());
     assert!(app.desk.freehand_models[0].contains(""));
@@ -819,15 +794,10 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     let scanned = loop {
-        let found = render(&mut app, &ctx, size, 1.)
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text().contains("files scanned") => {
-                    Some(t.galley.text().to_owned())
-                }
-                _ => None,
-            });
+        let found = texts(&render(&mut app, &ctx, size, 1.))
+            .map(|t| t.galley.text())
+            .find(|t| t.contains("files scanned"))
+            .map(str::to_owned);
         if found.is_some() || Instant::now() > deadline {
             break found.unwrap_or_default();
         }
@@ -920,12 +890,8 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     label_pos(&out, "Up to date");
     label_pos(&out, "Update available");
     let updates = |out: &egui::FullOutput| {
-        out.shapes
-            .iter()
-            .filter(|s| {
-                matches!(&s.shape, egui::Shape::Text(t)
-            if t.galley.text().starts_with("Update to "))
-            })
+        texts(out)
+            .filter(|t| t.galley.text().starts_with("Update to "))
             .count()
     };
     assert_eq!(updates(&out), 1);
@@ -936,12 +902,7 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     app.setup.info[1].version = "codex-cli 0.178.0".into();
     let invalid = render(&mut app, &ctx, size, 0.6);
     label_pos(&invalid, "Cancel");
-    assert!(
-        !invalid
-            .shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Run updater"))
-    );
+    assert!(!shows(&invalid, "Run updater"));
     app.setup.confirm_update = None;
     app.setup.info[1].version = "codex-cli 0.177.4".into();
     app.setup.versions[1] = VersionCheck::Checking;
@@ -999,11 +960,7 @@ fn idle_agents_focus_the_existing_draft_and_make_room_for_recent_work() -> Resul
     assert!(label_pos(&out, "No agents running").y < recent.y);
     assert!(recent.y < label_pos(&out, "Review cart totals").y);
     label_pos(&out, "Codex · completed");
-    assert!(
-        !out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Go to chat"))
-    );
+    assert!(!shows(&out, "Go to chat"));
     Ok(())
 }
 
@@ -1139,15 +1096,8 @@ fn clean_marks_the_break_and_only_dims_the_cleared_conversation() -> Result<()> 
         assert!(label_pos(&out, "Earlier reply").y < cut.y);
         assert!(cut.y < label_pos(&out, "Fresh reply").y);
         let opacity = |text| {
-            out.shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text() == text => {
-                        Some(t.galley.rows[0].visuals.mesh.vertices[0].color.a())
-                    }
-                    _ => None,
-                })
-                .unwrap()
+            let t = texts(&out).find(|t| t.galley.text() == text).unwrap();
+            t.galley.rows[0].visuals.mesh.vertices[0].color.a()
         };
         assert!((180..255).contains(&opacity("Earlier reply")));
         assert_eq!(opacity("Still active"), 255);
@@ -1307,11 +1257,7 @@ fn escape_dismisses_completions_and_keeps_the_composer_focused() -> Result<()> {
     frame(&mut app, &ctx, size, 0.2, vec![key(Key::Escape)]);
     let out = render(&mut app, &ctx, size, 0.3);
     assert!(ctx.memory(|m| m.has_focus(egui::Id::new(("prompt", 0usize)))));
-    assert!(
-        !out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "@notes.md"))
-    );
+    assert!(!shows(&out, "@notes.md"));
     // Enter now sends the text as typed. No provider is installed here.
     frame(&mut app, &ctx, size, 0.4, vec![key(Key::Enter)]);
     assert_eq!(app.desk.session().draft.text, "Read @no");
@@ -1353,16 +1299,10 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     let first = label_pos(&out, "First waiting prompt");
     assert!(label_pos(&out, "Second waiting prompt").y > first.y);
     // Each row reads at the chat's own text size, not a smaller caption.
-    let font = out
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "First waiting prompt" => {
-                Some(t.galley.job.sections[0].format.font_id.size)
-            }
-            _ => None,
-        })
+    let text = texts(&out)
+        .find(|t| t.galley.text() == "First waiting prompt")
         .expect("the first waiting prompt");
+    let font = text.galley.job.sections[0].format.font_id.size;
     assert_eq!(font, app.desk.appearance.chat_size as f32);
     let row = out
         .shapes
@@ -1400,11 +1340,6 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
     });
     let job = Job::replay(s.order.route, working(p), Duration::from_secs(5), s, &ctx);
     app.jobs.insert(0, job);
-    let shows = |out: &egui::FullOutput, caption: &str| {
-        out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == caption))
-    };
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     assert!(shows(&out, "1 waiting"));
@@ -1482,26 +1417,17 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         let at = |out: &egui::FullOutput, text: &str| label_pos(out, text).y;
         // The step list starts open. Its command and output start closed.
         label_pos(&out, "Ran the cart tests");
-        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "cargo test cart" || t.galley.text().contains("free_shipping_boundary"))));
+        assert!(!shows(&out, "cargo test cart") && !mentions(&out, "free_shipping_boundary"));
         let out = click(&mut app, &ctx, size, label_pos(&out, "1 failed"));
-        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Ran the cart tests" || t.galley.text().contains("last activity"))));
+        assert!(!shows(&out, "Ran the cart tests") && !mentions(&out, "last activity"));
         let out = click(&mut app, &ctx, size, label_pos(&out, "1 failed"));
         let ran = label_pos(&out, "Ran the cart tests");
         assert!(at(&out, "Read cart.rs") < at(&out, "Edited cart.rs"));
         assert!(at(&out, "Edited cart.rs") < ran.y);
         // The clock shares a single line with the current action and errors.
         assert!(at(&out, "Edited tests.rs") < at(&out, "Requesting the next response"));
-        let clock = out
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t)
-                    if t.galley.text().starts_with("1m 1") && t.galley.text().ends_with('s') =>
-                {
-                    Some(t)
-                }
-                _ => None,
-            })
+        let clock = texts(&out)
+            .find(|t| t.galley.text().starts_with("1m 1") && t.galley.text().ends_with('s'))
             .expect("No clock for the running turn");
         assert!((at(&out, "Requesting the next response") - at(&out, "1 failed")).abs() < 2.);
         assert_eq!(clock.galley.job.sections[0].format.font_id.size, 12.);
@@ -1514,10 +1440,7 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         // Full output can push later rows below the fold. Closing restores them.
         let folded = click(&mut app, &ctx, size, label_pos(&out, "Ran the cart tests"));
         assert!(at(&folded, "Ran the cart tests") < at(&folded, "Edited tests.rs"));
-        assert!(out.shapes.iter().any(|s| matches!(
-            &s.shape,
-            egui::Shape::Text(t) if t.galley.text().contains("free_shipping_boundary")
-        )));
+        assert!(mentions(&out, "free_shipping_boundary"));
 
         let mut job = app.jobs.remove(&0).unwrap();
         let s = app.desk.session_mut();
@@ -1549,10 +1472,7 @@ fn the_send_button_stops_a_running_turn() -> Result<()> {
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     // The status line keeps no Stop of its own.
-    assert!(!out.shapes.iter().any(|s| matches!(
-        &s.shape,
-        egui::Shape::Text(t) if t.galley.text() == "Stop"
-    )));
+    assert!(!shows(&out, "Stop"));
     let square = out
         .shapes
         .iter()
@@ -1634,15 +1554,8 @@ fn questionnaire_uses_the_chat_column_and_resizes_with_it() -> Result<()> {
                     assert!(choice.y > top && choice.y < bottom);
                 }
             }
-            let text = out
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text().starts_with("Which delivery") => {
-                        Some(t)
-                    }
-                    _ => None,
-                })
+            let text = texts(&out)
+                .find(|t| t.galley.text().starts_with("Which delivery"))
                 .unwrap();
             // Both tool strips are the same width, with chat centered between them.
             let column = size[0] as f32 - 2. * text.pos.x;
@@ -2066,6 +1979,7 @@ fn previews() -> Result<()> {
             if name.starts_with("chapters") && marker.is_none() {
                 marker = chat_transcript::chapter_marks(&out).get(3).copied();
             }
+            let missing = expected.filter(|text| !shows(&out, text));
             for (id, delta) in out.textures_delta.set {
                 let ImageData::Color(img) = delta.image;
                 if let Some([x, y]) = delta.pos {
@@ -2089,12 +2003,7 @@ fn previews() -> Result<()> {
             {
                 continue;
             }
-            if let Some(text) = expected
-                && !out
-                    .shapes
-                    .iter()
-                    .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==text))
-            {
+            if let Some(text) = missing {
                 ensure!(
                     Instant::now() < deadline,
                     "Preview timed out waiting for {text}"

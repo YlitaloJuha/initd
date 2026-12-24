@@ -206,12 +206,6 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
     render(&mut app, &ctx, size, 0.);
     let idle = render(&mut app, &ctx, size, 0.1);
     let heading = label_pos(&idle, "Boundary tests");
-    let count = |out: &egui::FullOutput, text: &str| {
-        out.shapes
-            .iter()
-            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
-            .count()
-    };
     assert_eq!(count(&idle, "cart.rs:42"), 0, "already linked inline");
     assert_eq!(count(&idle, "Codex"), 1, "provider only on reply");
     assert_eq!(count(&idle, "Wrap"), 0, "short code fits on one line");
@@ -250,17 +244,11 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
 }
 
 fn text_rect(out: &egui::FullOutput, part: &str) -> (egui::Rect, String) {
-    out.shapes
-        .iter()
-        .rev()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().contains(part) => Some((
-                egui::Rect::from_min_size(t.pos, t.galley.size()),
-                t.galley.text().to_owned(),
-            )),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("Missing text {part}"))
+    let t = texts(out)
+        .rfind(|t| t.galley.text().contains(part))
+        .unwrap_or_else(|| panic!("Missing text {part}"));
+    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+    (rect, t.galley.text().to_owned())
 }
 
 // Drag from one point to another like a mouse selecting text.
@@ -312,9 +300,7 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     assert!(
-        !out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Quote")),
+        !shows(&out, "Quote"),
         "no Quote control without a selection"
     );
 
@@ -529,16 +515,11 @@ fn messages_show_when_they_were_sent_and_older_ones_show_nothing() -> Result<()>
         .extend([old_prompt, old_reply, earlier, ask, answer]);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
-    let times: Vec<_> = out
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().contains(':') => {
-                let text = t.galley.text();
-                let digits = text.chars().filter(char::is_ascii_digit).count();
-                (digits + 1 == text.len()).then(|| text.to_owned())
-            }
-            _ => None,
+    let times: Vec<_> = texts(&out)
+        .map(|t| t.galley.text())
+        .filter(|t| {
+            let digits = t.chars().filter(char::is_ascii_digit).count();
+            t.contains(':') && digits + 1 == t.len()
         })
         .collect();
     assert_eq!(times, ["09:05", "09:06"], "only today's messages, no date");
@@ -558,12 +539,9 @@ fn messages_show_when_they_were_sent_and_older_ones_show_nothing() -> Result<()>
         (prompt_time.y - bubble.y).abs() < 4. && prompt_time.x < bubble.x,
         "{prompt_time:?} {bubble:?}"
     );
-    let muted = out.shapes.iter().all(|s| match &s.shape {
-        egui::Shape::Text(t) if t.galley.text() == "09:05" || t.galley.text() == year => {
-            t.galley.rows[0].visuals.mesh.vertices[0].color == colors().muted
-        }
-        _ => true,
-    });
+    let muted = texts(&out)
+        .filter(|t| t.galley.text() == "09:05" || t.galley.text() == year)
+        .all(|t| t.galley.rows[0].visuals.mesh.vertices[0].color == colors().muted);
     assert!(muted, "times use the muted theme colour");
     Ok(())
 }
@@ -625,13 +603,7 @@ fn flick_uses_spare_space_after_a_reply_and_yields_to_work() -> Result<()> {
     let reply = label_pos(&asleep, "Tests passed.");
     let caption = "No agents running";
     assert!(label_pos(&asleep, caption).y > reply.y + 72.);
-    let awake = |out: &egui::FullOutput| {
-        assert!(
-            !out.shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()==caption))
-        );
-    };
+    let awake = |out: &egui::FullOutput| assert!(!shows(out, caption));
     app.desk.session_mut().draft.text = "Follow up".into();
     let draft = render(&mut app, &ctx, size, 0.2);
     awake(&draft);
@@ -708,18 +680,8 @@ fn saved_replies_show_their_provider_and_original_freehand_mode() -> Result<()> 
     let tag = label_pos(&out, "FreeHand mode");
     // The composer now begins with the same provider marks as the feed.
     let composer = label_pos(&out, "@Claude").y;
-    assert!(
-        !out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Group chat"))
-    );
-    assert_eq!(
-        out.shapes
-            .iter()
-            .filter(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="FreeHand mode"))
-            .count(),
-        1
-    );
+    assert!(!shows(&out, "Group chat"));
+    assert_eq!(count(&out, "FreeHand mode"), 1);
     for (mark, expected) in [("Claude mark", 2), ("OpenAI mark", 1)] {
         let texture = ctx
             .data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(mark)))
@@ -855,11 +817,7 @@ fn a_caret_in_chat_does_not_offer_or_insert_a_quote() -> Result<()> {
         let keyed = frame(&mut app, &ctx, size, t + 0.2, vec![shortcut]);
         for frame in [pressed, settled, keyed] {
             assert!(copied(&frame).is_none());
-            assert!(
-                !frame.shapes.iter().any(
-                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Quote")
-                )
-            );
+            assert!(!shows(&frame, "Quote"));
         }
         assert!(app.desk.session().draft.text.is_empty());
     }
@@ -943,11 +901,7 @@ fn html_messages_offer_both_preview_targets() -> Result<()> {
         assert!(app.html.is_none() && !app.dock.open);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Preview here"));
         assert!(app.html.is_some() && !app.dock.open);
-        assert!(
-            !out.shapes.iter().any(
-                |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Preview here")
-            )
-        );
+        assert!(!shows(&out, "Preview here"));
         let out = click(&mut app, &ctx, size, label_pos(&out, "Close preview"));
         assert!(app.html.is_none());
         click(&mut app, &ctx, size, label_pos(&out, "Show as web page"));
@@ -1006,11 +960,7 @@ fn only_actual_index_calls_earn_the_database_summary() -> Result<()> {
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.2);
     label_pos(&out, "File links   ·   1 location in 1 file");
-    assert!(
-        !out.shapes.iter().any(
-            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("1 lookup"))
-        )
-    );
+    assert!(!mentions(&out, "1 lookup"));
     app.desk.session_mut().history[0]
         .work
         .as_mut()
@@ -1060,12 +1010,7 @@ fn consultation_disclosures_are_local_to_each_reply_in_both_schemes() -> Result<
             .history
             .push(Entry::output(from.name(), &body));
         let out = render(&mut app, &ctx, size, 0.);
-        let has = |out: &egui::FullOutput, part: &str| {
-            out.shapes
-                .iter()
-                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(part)))
-        };
-        assert!(!has(&out, "View transcript"));
+        assert!(!mentions(&out, "View transcript"));
         let entry = &mut app.desk.session_mut().history[0];
         entry.exchanges.push(model::Exchange {
             from,
@@ -1081,13 +1026,13 @@ fn consultation_disclosures_are_local_to_each_reply_in_both_schemes() -> Result<
         });
         *entry = serde_json::from_str(&serde_json::to_string(entry)?)?;
         let out = render(&mut app, &ctx, size, 0.3);
-        assert!(!has(&out, "Exactly fifty"));
+        assert!(!mentions(&out, "Exactly fifty"));
         let open = click(&mut app, &ctx, size, label_pos(&out, "View transcript"));
-        assert!(has(&open, "Exactly fifty") && !has(&open, "Only the subtotal"));
+        assert!(mentions(&open, "Exactly fifty") && !mentions(&open, "Only the subtotal"));
         label_pos(&open, "Request");
         label_pos(&open, "Reply");
         let closed = click(&mut app, &ctx, size, label_pos(&open, "Hide transcript"));
-        assert!(!has(&closed, "Exactly fifty"));
+        assert!(!mentions(&closed, "Exactly fifty"));
         assert_eq!(app.desk.session().history[0].body, body);
     }
     Ok(())
@@ -1162,13 +1107,7 @@ fn repeating_a_background_command_shows_the_run_still_without_a_reply() -> Resul
     app.desk.session_mut().history.push(entry);
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.2);
-    let rows = |status: &str| {
-        let texts = out
-            .shapes
-            .iter()
-            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == status));
-        texts.count()
-    };
-    assert_eq!((rows("View output"), rows("Background")), (1, 1));
+    assert_eq!(count(&out, "View output"), 1);
+    assert_eq!(count(&out, "Background"), 1);
     Ok(())
 }

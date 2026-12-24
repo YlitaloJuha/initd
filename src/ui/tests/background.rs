@@ -166,7 +166,7 @@ fn individual_stop_button_targets_the_selected_agent_from_another_session() -> R
         let count = label_pos(&out, "2 active");
         let toggle = count + egui::vec2(34., 0.);
         let folded = click(&mut app, &ctx, size, toggle);
-        assert!(!folded.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Review the discount rules")));
+        assert!(!shows(&folded, "Review the discount rules"));
         assert_eq!(app.desk.active, 1);
         let out = click(&mut app, &ctx, size, toggle);
         let selected = label_pos(&out, "Review the discount rules");

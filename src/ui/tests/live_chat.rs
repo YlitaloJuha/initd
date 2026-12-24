@@ -527,7 +527,7 @@ fn accept_hint(app: &mut App, ctx: &Context, text: &str) {
     app.focus_prompt = true;
     render(app, ctx, size, 0.);
     let out = render(app, ctx, size, 0.1);
-    assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(text) && t.galley.text().contains("Tab"))));
+    assert!(texts(&out).any(|t| t.galley.text().contains(text) && t.galley.text().contains("Tab")));
     assert!(app.desk.session().draft.text.is_empty());
     let before = app.desk.session().history.len();
     frame(app, ctx, size, 0.2, vec![key(Key::Tab)]);

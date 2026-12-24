@@ -128,11 +128,7 @@ fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> 
     label_pos(&out, "My custom theme");
     let close = settings_close_pos(&out);
     for name in ["Close", "Create theme", "Copy theme", "Import"] {
-        assert!(
-            !out.shapes
-                .iter()
-                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==name))
-        );
+        assert!(!shows(&out, name));
     }
     let origin = label_pos(&out, "Settings");
     assert!(close.x - origin.x > 1100.);
@@ -144,7 +140,9 @@ fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> 
             label_pos(&out, "Check now");
             assert!(label_pos(&out, "Provider updates").x > origin.x + 180.);
             label_pos(&out, "Check again");
-            assert!(!out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if matches!(t.galley.text(), "New chats" | "FreeHand" | "Use custom defaults"))));
+            for text in ["New chats", "FreeHand", "Use custom defaults"] {
+                assert!(!shows(&out, text));
+            }
         }
     }
     Ok(())
@@ -466,13 +464,8 @@ fn appearance_rows_align_and_the_footer_stays_visible() -> Result<()> {
             render(&mut app, &ctx, size, time);
             let out = render(&mut app, &ctx, size, time + 0.25);
             let left = |text: &str| {
-                out.shapes
-                    .iter()
-                    .find_map(|s| match &s.shape {
-                        egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
-                        _ => None,
-                    })
-                    .unwrap()
+                let t = texts(&out).find(|t| t.galley.text() == text);
+                t.unwrap().pos.x
             };
             let restore = label_pos(&out, "Restore defaults");
             assert!(restore.y < size[1] as f32 - 24.);
