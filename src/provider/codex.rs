@@ -80,30 +80,35 @@ pub(super) fn init() -> Value {
         }),
     )
 }
-// Query the local catalog without starting a conversation or submitting a turn.
-pub fn skills(info: &Installation, root: &Path) -> Result<Vec<String>> {
-    ensure!(
-        info.fingerprint.is_some() && info.fingerprint == process::fingerprint(&info.exe),
-        "Check Codex again in Providers"
-    );
+// Ask a private app-server without starting a conversation or submitting a turn.
+fn query(exe: &Path, seconds: u64, method: &str, params: Value) -> Result<Value> {
     let dir = tempfile::tempdir()?;
-    let mut pipe = Pipe::spawn(cli(&info.exe).current_dir(dir.path()).args(SERVER))?;
-    let deadline = Some(Instant::now() + Duration::from_secs(12));
+    let mut pipe = Pipe::spawn(cli(exe).current_dir(dir.path()).args(SERVER))?;
+    let deadline = Some(Instant::now() + Duration::from_secs(seconds));
     pipe.send(&init())?;
     loop {
-        let v = pipe.next(deadline, || false)?;
+        let mut v = pipe.next(deadline, || false)?;
         if let Some(msg) = v["error"]["message"].as_str() {
             bail!("{}", process::failure_detail(msg))
         }
         match v["id"].as_u64() {
             Some(1) => {
                 pipe.send(&json!({"method":"initialized"}))?;
-                pipe.send(&request(2, "skills/list", json!({"cwds":[root]})))?;
+                pipe.send(&request(2, method, params.clone()))?;
             }
-            Some(2) => return Ok(skill_names(&v["result"])),
+            Some(2) => return Ok(v["result"].take()),
             _ => {}
         }
     }
+}
+
+pub fn skills(info: &Installation, root: &Path) -> Result<Vec<String>> {
+    ensure!(
+        info.fingerprint.is_some() && info.fingerprint == process::fingerprint(&info.exe),
+        "Check Codex again in Providers"
+    );
+    let result = query(&info.exe, 12, "skills/list", json!({"cwds":[root]}))?;
+    Ok(skill_names(&result))
 }
 
 fn skill_names(result: &Value) -> Vec<String> {
@@ -128,44 +133,22 @@ fn disabled_skills_are_not_offered() {
 }
 
 pub fn limits(exe: &Path) -> Result<Vec<crate::usage::Window>> {
-    let dir = tempfile::tempdir()?;
-    let mut pipe = Pipe::spawn(cli(exe).current_dir(dir.path()).args(SERVER))?;
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
-    pipe.send(&init())?;
-    loop {
-        let v = pipe.next(deadline, || false)?;
-        if let Some(msg) = v["error"]["message"].as_str() {
-            bail!("{}", process::failure_detail(msg))
-        }
-        match v["id"].as_u64() {
-            Some(1) => {
-                pipe.send(&json!({"method":"initialized"}))?;
-                pipe.send(&request(2, "account/rateLimits/read", json!({})))?;
-            }
-            Some(2) => {
-                let result = &v["result"];
-                let now = jiff::Timestamp::now().as_second();
-                let mut windows = vec![];
-                if let Some(map) = result["rateLimitsByLimitId"].as_object() {
-                    for snapshot in map.values() {
-                        crate::usage::merge_windows(
-                            &mut windows,
-                            crate::usage::codex_windows(snapshot, now),
-                        );
-                    }
-                }
-                if windows.is_empty() {
-                    windows = crate::usage::codex_windows(&result["rateLimits"], now);
-                }
-                ensure!(
-                    !windows.is_empty(),
-                    "Codex returned no subscription windows"
-                );
-                return Ok(windows);
-            }
-            _ => {}
+    let result = query(exe, 30, "account/rateLimits/read", json!({}))?;
+    let now = jiff::Timestamp::now().as_second();
+    let mut windows = vec![];
+    if let Some(map) = result["rateLimitsByLimitId"].as_object() {
+        for snapshot in map.values() {
+            crate::usage::merge_windows(&mut windows, crate::usage::codex_windows(snapshot, now));
         }
     }
+    if windows.is_empty() {
+        windows = crate::usage::codex_windows(&result["rateLimits"], now);
+    }
+    ensure!(
+        !windows.is_empty(),
+        "Codex returned no subscription windows"
+    );
+    Ok(windows)
 }
 
 fn additional_context(mut note: &str) -> Value {
