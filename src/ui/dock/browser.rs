@@ -45,6 +45,93 @@ pub(super) fn page_name(source: &str) -> String {
         .map(|p| format!("{}{}", p.origin().ascii_serialization(), p.path()))
         .unwrap_or_default()
 }
+/// What the address bar shows at rest. The parser leaves internationalized
+/// hosts in their ASCII form, so a lookalike letter cannot pose as another.
+fn site(source: &str) -> String {
+    let Ok(url) = Url::parse(source) else {
+        return source.to_owned();
+    };
+    let host = url.host_str().unwrap_or_default();
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
+}
+
+const PILL: f32 = 31.;
+const TOOL: f32 = 27.;
+
+fn pill_edge() -> Stroke {
+    if colors().light {
+        Stroke::new(1_f32, colors().edge)
+    } else {
+        Stroke::NONE
+    }
+}
+
+fn pill(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .inner_margin((PILL - TOOL) / 2.)
+        .corner_radius(PILL / 2.)
+        .fill(colors().select)
+        .stroke(pill_edge())
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 1.;
+            draw(ui);
+        });
+}
+
+/// A round button inside a pill.
+fn tool(
+    ui: &mut Ui,
+    icon: Icon,
+    caption: Option<&str>,
+    ink: Color32,
+    name: &str,
+) -> egui::Response {
+    let c = colors();
+    let font = FontId::proportional(13.);
+    let caption = caption.map(|s| ui.painter().layout_no_wrap(s.to_owned(), font, c.fg));
+    let width = caption.as_ref().map_or(TOOL, |g| TOOL + g.size().x + 9.);
+    let (r, resp) = ui.allocate_exact_size(vec2(width, TOOL), Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    if hot {
+        let edge = if resp.has_focus() {
+            Stroke::new(1.5_f32, c.accent)
+        } else {
+            Stroke::NONE
+        };
+        let fill = c.fg.gamma_multiply(0.1);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect(r, TOOL / 2., fill, edge, inside);
+    }
+    let ink = if hot && ink == c.muted { c.fg } else { ink };
+    let at = r.left_center() + vec2(TOOL / 2., 0.);
+    icon.draw(ui.painter(), at, 15., ink);
+    if let Some(caption) = caption {
+        let at = r.left_center() + vec2(TOOL - 1., -0.5 * caption.size().y);
+        ui.painter().galley(at, caption, c.fg);
+    }
+    art::named(resp, name)
+}
+
+/// A line that runs along the lower edge of the toolbar while a page loads.
+fn progress(ui: &Ui, y: f32, across: egui::Rangef) {
+    let ink = Stroke::new(2_f32, colors().accent);
+    if ui.style().animation_time == 0. {
+        ui.painter().hline(across, y, ink);
+        return;
+    }
+    ui.ctx().request_repaint();
+    let step = ui.input(|i| i.time / 1.4).fract() as f32;
+    let length = across.span() * 0.3;
+    let from = across.min + (across.span() + length) * step - length;
+    let from = from.max(across.min);
+    let to = (across.min + (across.span() + length) * step).min(across.max);
+    ui.painter().hline(from..=to, y, ink);
+}
+
 fn script(source: &str, request: Value) -> String {
     format!(
         "({})({},{})",
@@ -80,6 +167,24 @@ fn local_addresses_and_web_only_policy() {
         "about:blank",
     ] {
         assert!(url(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_address_at_rest_names_the_site_it_belongs_to() {
+    for (address, shown) in [
+        (
+            "https://www.example.org/cart?code=demo#total",
+            "example.org",
+        ),
+        ("http://localhost:5173/", "localhost:5173"),
+        ("https://example.org:443/", "example.org"),
+        ("https://docs.example.org/", "docs.example.org"),
+        // A Cyrillic letter in place of the first one.
+        ("https://\u{435}xample.org/", "xn--xample-2of.org"),
+        ("https://example.org.pay.test/", "example.org.pay.test"),
+    ] {
+        assert_eq!(site(address), shown);
     }
 }
 
@@ -392,108 +497,203 @@ impl Browser {
             }
         }
     }
-    fn navigation(&mut self, ui: &mut Ui, id: u64, active_pane: bool, engine: SearchEngine) {
+    /// Page controls in two pills with the address between them, so that the
+    /// page keeps everything below.
+    fn toolbar(
+        &mut self,
+        ui: &mut Ui,
+        id: u64,
+        active_pane: bool,
+        engine: SearchEngine,
+        granted: bool,
+    ) {
         let c = colors();
-        ui.horizontal(|ui| {
-            ui.set_height(42.);
-            ui.spacing_mut().item_spacing.x = 1.;
-            if Icon::Back.button(ui, 26., false, "Back").clicked()
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.), Sense::hover());
+        let line = Rect::from_center_size(row.center(), vec2(row.width() - 4., PILL));
+        let side = |ui: &mut Ui, layout| {
+            ui.new_child(egui::UiBuilder::new().max_rect(line).layout(layout))
+        };
+        let wide = row.width() >= 480.;
+        let page = !self.source.is_empty();
+        let mut left = side(ui, Layout::left_to_right(Align::Center));
+        // In a narrow pane, an address being typed takes their place.
+        let roomy = wide || !ui.memory(|m| m.has_focus(edit_id(id)));
+        if roomy {
+            pill(&mut left, |ui| self.travel(ui));
+            if page {
+                left.add_space(6.);
+                pill(&mut left, |ui| self.annotate(ui, wide));
+            }
+            left.add_space(8.);
+        }
+        let mut right = side(ui, Layout::right_to_left(Align::Center));
+        pill(&mut right, |ui| {
+            let ink = if granted { c.good } else { c.muted };
+            let hint = "Browser settings";
+            if tool(ui, Icon::Adjustments, None, ink, hint)
+                .on_hover_text("Search, cookies and agent access")
+                .clicked()
+            {
+                self.settings_open = !self.settings_open;
+                self.settings_reset = self.settings_open;
+            }
+            if page {
+                self.copy_link(ui);
+            }
+        });
+        let (from, to) = (left.min_rect().right(), right.min_rect().left() - 8.);
+        let mut field = Rect::from_x_y_ranges(from..=to, line.y_range());
+        // In the middle of the pane, as long as that leaves it wide enough.
+        let middle = row.center().x;
+        let half = (middle - field.left())
+            .min(field.right() - middle)
+            .min(300.);
+        if roomy && half >= 110. {
+            field = Rect::from_x_y_ranges(middle - half..=middle + half, line.y_range());
+        }
+        self.address(ui, field, id, active_pane, engine);
+    }
+
+    fn travel(&mut self, ui: &mut Ui) {
+        let c = colors();
+        let (back, forward) = self.view.as_ref().map_or((false, false), WebView::history);
+        ui.add_enabled_ui(back, |ui| {
+            if tool(ui, Icon::Back, None, c.muted, "Back").clicked()
                 && let Some(view) = &self.view
             {
                 view.back();
             }
-            if Icon::Right.button(ui, 26., false, "Forward").clicked()
+        });
+        ui.add_enabled_ui(forward, |ui| {
+            if tool(ui, Icon::Right, None, c.muted, "Forward").clicked()
                 && let Some(view) = &self.view
             {
                 view.forward();
             }
-            if Icon::Refresh.button(ui, 26., false, "Reload").clicked()
+        });
+        let (icon, hint) = if self.loading {
+            (Icon::Close, "Stop loading")
+        } else {
+            (Icon::Refresh, "Reload")
+        };
+        ui.add_enabled_ui(self.loading || !self.source.is_empty(), |ui| {
+            if tool(ui, icon, None, c.muted, hint).clicked()
                 && let Some(view) = &self.view
             {
-                view.reload();
+                if self.loading {
+                    view.stop();
+                } else {
+                    view.reload();
+                }
             }
-            ui.add_space(4.);
-            let go = !self.address.trim().is_empty() && self.address != self.source;
-            let focused = ui.memory(|m| m.has_focus(edit_id(id)));
-            Frame::new()
-                .outer_margin(egui::Margin::symmetric(0, 5))
-                .inner_margin(egui::Margin {
-                    left: 10,
-                    right: if go { 3 } else { 10 },
-                    top: 2,
-                    bottom: 2,
-                })
-                .corner_radius(6)
-                .fill(c.bar)
-                .stroke(Stroke::new(1_f32, if focused { c.accent } else { c.edge }))
-                .show(ui, |ui| {
-                    let hint = active_pane
-                        && hints::visible(ui.ctx())
-                        && (cfg!(target_os = "macos") || !terminal::focused(ui.ctx()));
-                    let width = ui.available_width()
-                        - if go { 27. } else { 0. }
-                        - if hint { 23. } else { 0. };
-                    let edit = ui.add(
-                        TextEdit::singleline(&mut self.address)
-                            .id(edit_id(id))
-                            .frame(false)
-                            .margin(egui::Margin::ZERO)
-                            .desired_width(width)
-                            .hint_text("Search or enter an address")
-                            .font(FontId::proportional(13.)),
-                    );
-                    art::field_name(&edit, "Address");
-                    if hint {
-                        // Keep the Go button's widget ID stable when Cmd/Ctrl is released.
-                        hints::badge(ui.ctx(), edit.rect.right_center() + vec2(12., 0.), "L");
-                        ui.add_space(23.);
-                    }
-                    if std::mem::take(&mut self.focus) {
-                        edit.request_focus();
-                        if let Some(mut state) = TextEdit::load_state(ui.ctx(), edit.id) {
-                            use egui::text::{CCursor, CCursorRange};
-                            state.cursor.set_char_range(Some(CCursorRange::two(
-                                CCursor::new(0),
-                                CCursor::new(self.address.chars().count()),
-                            )));
-                            state.store(ui.ctx(), edit.id);
-                        }
-                    }
-                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if enter
-                        || (go
-                            && Icon::Right
-                                .button(ui, 26., false, "Go to address")
-                                .clicked())
-                    {
-                        self.settings_open = false;
-                        self.navigate(search::destination(&self.address, engine));
-                    }
-                });
         });
     }
 
-    fn page_actions(&mut self, ui: &mut Ui, granted: bool) {
+    fn address(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        id: u64,
+        active_pane: bool,
+        engine: SearchEngine,
+    ) {
         let c = colors();
-        let editing = self.annotation.is_some();
-        let live = self.ready && !self.source.is_empty() && !self.loading;
-        let can_mark = !self.settings_open
-            && live
-            && !editing
+        let key = edit_id(id);
+        let focused = ui.memory(|m| m.has_focus(key));
+        let edge = if focused {
+            Stroke::new(1_f32, c.accent)
+        } else {
+            pill_edge()
+        };
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect(area, PILL / 2., c.select, edge, inside);
+        // At rest, only the site shows. The whole address is one click away.
+        let rest = !focused && !self.source.is_empty() && self.address == self.source;
+        let go = !self.address.trim().is_empty() && self.address != self.source;
+        let hint = active_pane
+            && hints::visible(ui.ctx())
+            && (cfg!(target_os = "macos") || !terminal::focused(ui.ctx()));
+        let mut line = area.shrink2(vec2(13., 0.));
+        if go {
+            line.max.x = area.right() - 31.;
+        }
+        if hint {
+            line.max.x -= 23.;
+        }
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let mut site = site(&self.source);
+        let text = if rest { &mut site } else { &mut self.address };
+        let edit = TextEdit::singleline(text)
+            .id(key)
+            .frame(false)
+            .margin(egui::Margin::ZERO)
+            .hint_text("Search or enter an address")
+            .horizontal_align(if focused || go {
+                Align::Min
+            } else {
+                Align::Center
+            })
+            .vertical_align(Align::Center)
+            .font(FontId::proportional(13.));
+        let edit = ui.put(line, edit);
+        art::field_name(&edit, "Address");
+        // The text on show is not the one to edit, so a click selects all of
+        // the address instead of placing the cursor.
+        let open = rest.then(|| {
+            ui.interact(area, key.with("open"), Sense::CLICK | Sense::DRAG)
+                .on_hover_cursor(egui::CursorIcon::Text)
+                .on_hover_text(&self.source)
+        });
+        if open.is_some_and(|r| r.clicked()) || (rest && edit.gained_focus()) {
+            self.focus = true;
+            ui.ctx().request_repaint();
+        }
+        if hint {
+            let at = egui::pos2(line.right() + 12., area.center().y);
+            hints::badge(ui.ctx(), at, "L");
+        }
+        if std::mem::take(&mut self.focus) {
+            edit.request_focus();
+            let mut state = TextEdit::load_state(ui.ctx(), edit.id).unwrap_or_default();
+            use egui::text::{CCursor, CCursorRange};
+            state.cursor.set_char_range(Some(CCursorRange::two(
+                CCursor::new(0),
+                CCursor::new(self.address.chars().count()),
+            )));
+            state.store(ui.ctx(), edit.id);
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let mut submit = enter;
+        if go {
+            let side =
+                Rect::from_center_size(area.right_center() - vec2(PILL / 2., 0.), vec2(TOOL, TOOL));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(side));
+            submit |= tool(&mut ui, Icon::Right, None, c.fg, "Go to address").clicked();
+        }
+        if submit {
+            self.settings_open = false;
+            self.navigate(search::destination(&self.address, engine));
+        }
+    }
+
+    /// Whether a page is there to be copied, marked or shared.
+    fn live(&self) -> bool {
+        self.ready && !self.source.is_empty() && !self.loading && !self.settings_open
+    }
+
+    fn annotate(&mut self, ui: &mut Ui, caption: bool) {
+        let can_mark = self.live()
+            && self.annotation.is_none()
             && self.capture.is_none()
             && self.pending.is_none()
             && self.running.is_none();
-        let font = FontId::proportional(12.5);
         ui.add_enabled_ui(can_mark, |ui| {
-            let annotate = chrome::tinted(
-                ui,
-                Some((Icon::Pen, c.muted)),
-                "Annotate",
-                c.fg,
-                false,
-                font.clone(),
-            );
-            if annotate
+            let caption = caption.then_some("Annotate");
+            if tool(ui, Icon::Pen, caption, colors().muted, "Annotate")
                 .on_hover_text("Select part of this page and add a comment")
                 .clicked()
                 && let Some(view) = &self.view
@@ -503,51 +703,24 @@ impl Browser {
                 view.screenshot(self.serial);
             }
         });
-        ui.add_enabled_ui(live && !self.settings_open, |ui| {
-            let copied = ui.input(|i| i.time) < self.copied_until;
-            let (icon, caption, ink) = if copied {
-                (Icon::Check, "Copied", c.good)
+    }
+
+    fn copy_link(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(self.live(), |ui| {
+            let (icon, ink, name) = if ui.input(|i| i.time) < self.copied_until {
+                (Icon::Check, colors().good, "Copied")
             } else {
-                (Icon::Link, "Copy link", c.muted)
+                (Icon::Link, colors().muted, "Copy link")
             };
-            if chrome::tinted_reserved(
-                ui,
-                Some((icon, ink)),
-                caption,
-                ink,
-                false,
-                font,
-                "Copy link",
-            )
-            .on_hover_text("Copy the current page address, including query and fragment")
-            .clicked()
+            if tool(ui, icon, None, ink, name)
+                .on_hover_text("The current page address, including query and fragment")
+                .clicked()
             {
                 // Both webviews send validated HTTP(S) sources. The editable
                 // address may already contain the user's next destination.
                 ui.ctx().copy_text(self.source.clone());
                 self.copied_until = ui.input(|i| i.time) + 1.2;
                 ui.ctx().request_repaint_after(Duration::from_millis(1200));
-            }
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let ink = if granted || self.settings_open {
-                c.accent
-            } else {
-                c.muted
-            };
-            if chrome::tinted(
-                ui,
-                Some((Icon::Adjustments, ink)),
-                "Settings",
-                ink,
-                false,
-                FontId::proportional(12.5),
-            )
-            .on_hover_text("Browser settings · Search, cookies and agent access")
-            .clicked()
-            {
-                self.settings_open = !self.settings_open;
-                self.settings_reset = self.settings_open;
             }
         });
     }
@@ -660,22 +833,18 @@ impl Browser {
             return Some(a);
         }
         let granted = grant.as_ref().is_some_and(|g| g.tab == id);
-        self.navigation(ui, id, active_pane, app.desk.search_engine);
+        self.toolbar(ui, id, active_pane, app.desk.search_engine, granted);
         let editing = self.annotation.is_some();
-
-        // A native child view paints over egui. Reserve the action row before
-        // measuring the page, including in short split panes.
+        // The line stays clear of the page, which a native view paints over.
+        let across = ui.max_rect().x_range();
+        let y = ui.min_rect().bottom();
+        ui.painter()
+            .hline(across, y, Stroke::new(1_f32, colors().edge));
+        if self.loading {
+            progress(ui, y, across);
+        }
         let mut page = ui.available_rect_before_wrap();
-        let mut footer = page;
-        footer.min.y = (footer.max.y - 36.).max(page.min.y);
-        page.max.y = (footer.min.y - 3.).max(page.min.y);
-        let mut controls = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(footer.shrink2(vec2(3., 0.)))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        controls.set_clip_rect(footer.intersect(ui.clip_rect()));
-        self.page_actions(&mut controls, granted);
+        page.min.y = y + 2.;
         let mut content = ui.new_child(egui::UiBuilder::new().max_rect(page));
         content.set_clip_rect(page.intersect(ui.clip_rect()));
         let ui = &mut content;
@@ -708,19 +877,12 @@ impl Browser {
             ctx.request_repaint();
             return None;
         }
-        if self.loading || !self.error.is_empty() || granted {
+        if !self.error.is_empty() || granted {
             ScrollArea::vertical()
                 .id_salt("browser notices")
                 .min_scrolled_height(24.)
                 .max_height(ui.available_height())
                 .show(ui, |ui| {
-                    if self.loading {
-                        ui.add(
-                            egui::ProgressBar::new(0.65)
-                                .desired_height(2.)
-                                .animate(true),
-                        );
-                    }
                     if !self.error.is_empty() {
                         ui.horizontal(|ui| {
                             if ui
@@ -790,13 +952,6 @@ impl Browser {
             if !r.is_positive() {
                 return None;
             }
-            ui.painter().rect_filled(r, 6., colors().bar);
-            ui.painter().rect_stroke(
-                r,
-                6.,
-                Stroke::new(1_f32, colors().edge),
-                egui::StrokeKind::Inside,
-            );
             if self.source.is_empty() {
                 let center = r.center();
                 Icon::Globe.draw(ui.painter(), center - vec2(0., 22.), 28., colors().muted);
@@ -814,7 +969,7 @@ impl Browser {
                     colors().muted,
                 );
             } else {
-                self.area = Some(r.shrink(1.));
+                self.area = Some(r);
             }
         }
         None

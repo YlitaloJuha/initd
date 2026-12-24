@@ -2884,6 +2884,16 @@ export function total(cart: Cart) {
         app.dock.launch(dock::Launch::Browser);
         draw(&mut app, "browser-tab", [1100, 720])?;
         app.dock = dock::Dock::default();
+        app.dock
+            .loaded_browser("https://www.example.org/cart?code=demo#total");
+        // A pane of the default width for this window, not the last one.
+        ctx.data_mut(|d| d.remove::<egui::panel::PanelState>(egui::Id::new("workbench")));
+        draw(&mut app, "browser-page", [1500, 720])?;
+        draw(&mut app, "browser-page-small", [790, 570])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut app, "browser-page-light", [1500, 720])?;
+        app.desk.appearance.scheme = crate::store::Scheme::Dark;
+        app.dock = dock::Dock::default();
     }
     provider_versions(&mut app);
     app.dialog = Dialog::Setup;

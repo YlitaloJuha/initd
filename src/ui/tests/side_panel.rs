@@ -20,7 +20,7 @@ fn shortcut_badges_launch_the_tools_they_label() -> Result<()> {
     }
     let browser = press(&mut app, 0.2, Key::Num6);
     assert!(app.dock.browser_selected());
-    label_pos(&browser, "Settings");
+    label_pos(&browser, "Starting browser…");
     let address = frame_at_scale(&mut app, &ctx, size, 0.3, vec![], 1., command());
     assert!(label_pos(&address, "L").x > 380.);
     press(&mut app, 0.4, Key::W);
@@ -41,7 +41,7 @@ fn launcher_and_split_work_at_minimum_width() -> Result<()> {
         label_pos(&out, name);
     }
     let out = click(&mut app, &ctx, size, label_pos(&out, "Browser"));
-    label_pos(&out, "Settings");
+    label_pos(&out, "Starting browser…");
     let tabs = label_pos(&out, "Browser");
     let out = click(
         &mut app,
@@ -51,7 +51,7 @@ fn launcher_and_split_work_at_minimum_width() -> Result<()> {
     );
     let note = label_below(&out, "Notes", tabs.y + 100.);
     let out = click(&mut app, &ctx, size, note);
-    label_pos(&out, "Settings");
+    label_pos(&out, "Starting browser…");
     label_pos(&out, "Temporary note");
     app.dock.launch(dock::Launch::Notes);
     let out = settled(&mut app, &ctx, size, 1.2);
@@ -63,7 +63,7 @@ fn launcher_and_split_work_at_minimum_width() -> Result<()> {
     let at = egui::pos2(button_pos(&out, &hide).x, lower);
     let out = click(&mut app, &ctx, size, at);
     label_pos(&out, "Keep this note");
-    assert!(!shows(&out, "Settings"));
+    assert!(!shows(&out, "Starting browser…"));
     assert_eq!(label_pos(&out, "Notes").y, tabs.y);
     // So does the tab in use when one to its left closes.
     let empty = texts(&out)
@@ -285,32 +285,41 @@ fn lined_notes_copy_and_append_keep_the_original_plain_text() -> Result<()> {
 }
 
 #[test]
-fn browser_actions_fit_and_copy_the_loaded_address() -> Result<()> {
+fn browser_controls_fit_beside_the_address_and_copy_the_loaded_one() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
     let size = [790, 570];
     let url = "https://example.org/cart?code=demo#total";
     app.dock.loaded_browser(url);
     let out = settled(&mut app, &ctx, size, 0.);
-    let at = label_pos(&out, "Copy link");
-    let annotate = label_pos(&out, "Annotate");
-    let settings = label_pos(&out, "Settings");
+    // One row, left to right, with the site between the controls.
+    let site = label_pos(&out, "example.org");
+    let names = ["Back", "Forward", "Reload", "Annotate"];
+    let left = names.map(|name| button_pos(&out, name));
+    let right = ["Copy link", "Browser settings"].map(|name| button_pos(&out, name));
+    let row = [&left[..], &[site], &right[..]].concat();
     assert!(
-        (annotate.y - at.y).abs() < 2. && (settings.y - at.y).abs() < 2.,
-        "{annotate:?} {at:?} {settings:?}"
+        row.windows(2)
+            .all(|p| p[0].x < p[1].x && (p[0].y - p[1].y).abs() < 2.)
     );
-    assert!(annotate.x < at.x && at.x < settings.x && settings.x < 750.);
-    let location = label_pos(&out, url);
-    assert!(at.y > location.y + 300.);
-    click(&mut app, &ctx, size, location);
+    assert!(left[0].x > 380. && right[1].x < 750.);
+    assert!(!shows(&out, url));
+    // A click selects the whole address, so typing replaces it.
+    let out = click(&mut app, &ctx, size, site);
+    assert!(shows(&out, url));
     frame(&mut app, &ctx, size, 0.5, typed("another"));
     let out = render(&mut app, &ctx, size, 0.6);
+    assert!(shows(&out, "another") && !shows(&out, url));
     let go = button_pos(&out, "Go to address");
-    assert!(go.y < at.y && go.x < 750.);
+    let at = button_pos(&out, "Copy link");
+    assert!(go.x < at.x);
     let out = tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
     assert_eq!(copied(&out), Some(url));
-    label_pos(&render(&mut app, &ctx, size, 0.9), "Copied");
-    label_pos(&render(&mut app, &ctx, size, 2.1), "Copy link");
+    button_pos(&render(&mut app, &ctx, size, 0.9), "Copied");
+    let out = render(&mut app, &ctx, size, 2.1);
+    button_pos(&out, "Copy link");
+    // What was typed stays until it is sent.
+    assert!(shows(&out, "another"));
     assert!(app.desk.session().draft.text.is_empty() && app.jobs.is_empty());
     Ok(())
 }
@@ -319,11 +328,12 @@ fn browser_actions_fit_and_copy_the_loaded_address() -> Result<()> {
 fn browser_agent_switch_only_shares_the_visible_tab() -> Result<()> {
     use crate::browser_tools::Grant;
     let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
     let size = [790, 570];
     let session = app.desk.session().id.clone();
     app.dock.loaded_browser("https://example.org/");
     let out = settled(&mut app, &ctx, size, 0.);
-    let settings = label_pos(&out, "Settings");
+    let settings = button_pos(&out, "Browser settings");
     let out = click(&mut app, &ctx, size, settings);
     let agent = label_pos(&out, "Agent");
     assert!(Grant::for_turn(&session).is_none());
@@ -341,7 +351,7 @@ fn browser_agent_switch_only_shares_the_visible_tab() -> Result<()> {
     render(&mut app, &ctx, size, 2.5);
     assert!(Grant::for_turn(&session).is_none());
     let out = click(&mut app, &ctx, size, label_pos(&out, "Browser"));
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Settings"));
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     click(&mut app, &ctx, size, label_pos(&out, "Agent"));
     assert!(Grant::for_turn(&session).is_some());
     app.new_chat(&ctx, false);
@@ -358,7 +368,7 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     let size = [790, 570];
     app.dock.loaded_browser("https://example.org/");
     let out = settled(&mut app, &ctx, size, 0.);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Settings"));
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     click(&mut app, &ctx, size, label_pos(&out, "Agent"));
     let grant = Grant::for_turn(&app.desk.session().id).context("Not shared")?;
     let host = Host::start(&grant, Provider::Claude)?;
@@ -435,7 +445,7 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     assert_eq!(app.desk.search_engine, SearchEngine::System);
     app.dock.loaded_browser("");
     let out = settled(&mut app, &ctx, size, 0.);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Settings"));
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     label_pos(&out, "Browser settings");
     label_pos(&out, "Agent");
     assert!(!app.desk.session_cookies);

@@ -186,6 +186,22 @@ impl WebView {
         self.state.command(|view| unsafe { view.Reload() });
     }
 
+    pub(in crate::ui) fn stop(&self) {
+        self.state.command(|view| unsafe { view.Stop() });
+    }
+
+    /// Whether there is a page to go back to, and one to go forward to.
+    pub(in crate::ui) fn history(&self) -> (bool, bool) {
+        let (mut back, mut forward) = (BOOL::default(), BOOL::default());
+        if let Some((_, view)) = self.state.native.get() {
+            unsafe {
+                let _ = view.CanGoBack(&mut back);
+                let _ = view.CanGoForward(&mut forward);
+            }
+        }
+        (back.as_bool(), forward.as_bool())
+    }
+
     pub(in crate::ui) fn execute(&self, id: u64, script: &str) {
         let weak = Rc::downgrade(&self.state);
         let completed = ExecuteScriptCompletedHandler::create(Box::new(move |status, json| {

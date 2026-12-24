@@ -446,7 +446,7 @@ impl Pane {
             let width = ((room - 2. * (count - 1.)) / count).clamp(100., 196.);
             egui::ScrollArea::horizontal()
                 .id_salt(("tabs", n))
-                .auto_shrink([false, true])
+                .auto_shrink([true, true])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .max_width(room)
                 .show(ui, |ui| {
@@ -495,6 +495,13 @@ impl Pane {
                         }
                     });
                 });
+            if Icon::Add
+                .button(ui, 25., false, &format!("New tab · {}", shortcut("T")))
+                .panel_hint("T", active_pane)
+                .clicked()
+            {
+                action = Some(Action::Add);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if n == 0
                     && Icon::Split
@@ -518,13 +525,6 @@ impl Pane {
                     .clicked()
                 {
                     action = Some(Action::Split);
-                }
-                if Icon::Add
-                    .button(ui, 25., false, &format!("New tab · {}", shortcut("T")))
-                    .panel_hint("T", active_pane)
-                    .clicked()
-                {
-                    action = Some(Action::Add);
                 }
             });
         });

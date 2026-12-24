@@ -419,6 +419,17 @@ impl WebView {
         }
     }
 
+    pub(in crate::ui) fn stop(&self) {
+        unsafe {
+            self.view.stopLoading();
+        }
+    }
+
+    /// Whether there is a page to go back to, and one to go forward to.
+    pub(in crate::ui) fn history(&self) -> (bool, bool) {
+        unsafe { (self.view.canGoBack(), self.view.canGoForward()) }
+    }
+
     pub(in crate::ui) fn execute(&self, id: u64, script: &str) {
         let weak = Rc::downgrade(self.delegate.ivars());
         let completed = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
