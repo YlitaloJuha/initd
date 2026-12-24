@@ -54,13 +54,18 @@ impl Binding {
 impl Live {
     fn checkpoint(&self, session: &mut Session, provider: Provider) {
         for (id, (name, status)) in &self.agents {
-            session
-                .subsessions
-                .retain(|a| a.id != *id || a.provider != provider);
+            let mut description: String = name.chars().take(180).collect();
+            session.subsessions.retain_mut(|a| {
+                let same = a.id == *id && a.provider == provider;
+                if same && description.is_empty() {
+                    description = std::mem::take(&mut a.description);
+                }
+                !same
+            });
             session.subsessions.push_front(model::Subsession {
                 provider,
                 id: id.clone(),
-                description: name.chars().take(180).collect(),
+                description,
                 status: status.clone(),
             });
         }
