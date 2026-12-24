@@ -176,6 +176,10 @@ mod tests {
             "/Users/me/a.txt",
             r"C:\Users\me",
             "127.0.0.1",
+            // As ping and connection errors print them.
+            "192.0.2.46:",
+            "10.0.0.5:443:",
+            "[2001:db8::1]:443",
             "https://example.test/a",
         ] {
             let text = format!("Mention {sample} later.");
