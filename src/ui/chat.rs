@@ -1047,7 +1047,9 @@ impl App {
             s.suggestion = None;
             ctx.memory_mut(|m| m.request_focus(session_id));
         }
-        if keys && selected {
+        let escaped = ctx.memory(|m| m.had_focus_last_frame(session_id))
+            && ctx.input(|i| i.key_pressed(Key::Escape));
+        if keys && (selected || escaped) {
             if let Some(text) = &ghost
                 && s.suggestion.is_some()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab))

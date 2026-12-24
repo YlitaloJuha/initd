@@ -390,6 +390,8 @@ impl Suggestions {
                     && input.consume_key(egui::Modifiers::NONE, Key::Enter));
         });
         if self.dismissed {
+            // egui drops focus on Escape before the popup sees the key.
+            ctx.memory_mut(|m| m.request_focus(id));
             return false;
         }
         let anchor = ui.cursor().min - egui::vec2(0., 6.);
