@@ -149,6 +149,8 @@ impl App {
                 }
                 for (key, days) in [
                     (Key::Num1, 1),
+                    // Shift turns the 1 of most layouts into this key.
+                    (Key::Exclamationmark, 1),
                     (Key::Num2, 7),
                     (Key::Num3, 30),
                     (Key::Num4, 90),
