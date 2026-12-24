@@ -51,6 +51,7 @@ use crate::{
     news, process,
     provider::{self, Installation},
     store::{Desk, Store},
+    text,
     workspace::{self, Document, Page, Workspace},
 };
 use anyhow::{Context as _, Result, bail, ensure};

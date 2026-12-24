@@ -12,6 +12,7 @@ mod process;
 mod provider;
 pub mod sleep;
 mod store;
+mod text;
 mod ui;
 mod usage;
 #[cfg(windows)]

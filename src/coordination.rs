@@ -1,6 +1,9 @@
 //! A turn-scoped mailbox. Only user mentions create turns. Tools can read
 //! visible messages or await a peer, never schedule more provider calls.
-use crate::model::{BOTH, Entry, Provider, Session, other};
+use crate::{
+    model::{BOTH, Entry, Provider, Session, other},
+    text,
+};
 use eframe::egui;
 use serde_json::{Value, json};
 use std::sync::{
@@ -167,8 +170,7 @@ fn read(s: &Session, params: &Value) -> Answer {
                 .as_str()
                 .map(str::trim)
                 .filter(|q| !q.is_empty() && q.len() <= 640)
-                .ok_or("Supply a short search query")?
-                .to_lowercase(),
+                .ok_or("Supply a short search query")?,
         ),
         _ => return Err("Unknown chat tool".into()),
     };
@@ -196,17 +198,10 @@ fn read(s: &Session, params: &Value) -> Answer {
             continue;
         };
         let start = if let Some(q) = &search {
-            let Some(pos) = e.body.to_lowercase().find(q) else {
+            let Some(hit) = text::matches(&e.body, q).into_iter().next() else {
                 continue;
             };
-            // A letter can take more or fewer bytes in lowercase.
-            let mut lower = 0;
-            let found = e.body.char_indices().find(|(_, c)| {
-                lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-                lower > pos
-            });
-            let at = found.map_or(0, |(i, _)| i);
-            cut(&e.body, at.saturating_sub(120)).len()
+            cut(&e.body, hit.start.saturating_sub(120)).len()
         } else if id != 0 {
             offset
         } else {
