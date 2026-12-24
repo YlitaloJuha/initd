@@ -29,6 +29,7 @@ enum Step {
     Setup,
     Changed,
     Running(Receiver<Reply<Converted>>, bool),
+    Ready(Converted),
     Failed(String),
 }
 
@@ -79,6 +80,19 @@ impl Documents {
         if self.jobs.is_empty() && s.draft.markdown.is_empty() {
             return false;
         }
+        // One chat's reader setup holds back the install button in the others.
+        for job in self.jobs.values_mut() {
+            if let Step::Running(rx, _) = &job.step {
+                job.step = match rx.try_recv() {
+                    Ok(Ok(files)) => Step::Ready(files),
+                    Ok(Err(message)) => Step::Failed(message),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Step::Failed("Conversion interrupted".into())
+                    }
+                    Err(mpsc::TryRecvError::Empty) => continue,
+                };
+            }
+        }
         let paths = s.draft.documents();
         let n = s.draft.markdown.len();
         if paths.is_empty() {
@@ -107,22 +121,12 @@ impl Documents {
             );
             return n > 0;
         }
-        let Some(job) = self.jobs.get_mut(&s.id) else {
-            return false;
-        };
-        if let Step::Running(rx, _) = &job.step {
-            match rx.try_recv() {
-                Ok(Ok(files)) => {
-                    s.draft.markdown = files;
-                    self.jobs.remove(&s.id);
-                    return true;
-                }
-                Ok(Err(message)) => job.step = Step::Failed(message),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    job.step = Step::Failed("Conversion interrupted".into())
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
+        if let Some(job) = self.jobs.get_mut(&s.id)
+            && let Step::Ready(files) = &mut job.step
+        {
+            s.draft.markdown = std::mem::take(files);
+            self.jobs.remove(&s.id);
+            return true;
         }
         false
     }
@@ -164,6 +168,7 @@ impl Documents {
                         "Converting…"
                     }));
                 }
+                Step::Ready(_) => {}
                 Step::Changed => {
                     ui.label(label("Documents changed"));
                     if ui.button("Convert again").clicked() {
