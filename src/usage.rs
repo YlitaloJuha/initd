@@ -219,34 +219,29 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
         .collect()
 }
 pub fn claude_windows(v: &Value, now: i64) -> Vec<Window> {
-    let mut windows = vec![];
-    if let Some(kind) = v["rateLimitType"].as_str() {
-        let label = match kind {
-            "five_hour" => "5 h".into(),
-            "seven_day" => "Weekly".into(),
-            _ => kind.replace('_', " "),
-        };
-        // The window's kind names its length; other kinds have no clock.
-        let minutes = if kind == "five_hour" {
-            Some(300)
-        } else if kind.starts_with("seven_day") {
-            Some(10080)
-        } else {
-            None
-        };
-        windows.push(Window {
-            label,
-            used: v["utilization"]
-                .as_f64()
-                .map(|n| 100. * n)
-                .filter(|n| n.is_finite() && *n >= 0.),
-            state: v["status"].as_str().unwrap_or("").replace('_', " "),
-            reset: v["resetsAt"].as_i64(),
-            seen: now,
-            minutes,
-        });
-    }
-    windows
+    let Some(kind) = v["rateLimitType"].as_str() else {
+        return vec![];
+    };
+    // The window's kind names its length; other kinds have no clock.
+    let (label, minutes) = match kind {
+        "five_hour" => ("5 h".into(), Some(300)),
+        "seven_day" => ("Weekly".into(), Some(10080)),
+        _ => (
+            kind.replace('_', " "),
+            kind.starts_with("seven_day").then_some(10080),
+        ),
+    };
+    vec![Window {
+        label,
+        used: v["utilization"]
+            .as_f64()
+            .map(|n| 100. * n)
+            .filter(|n| n.is_finite() && *n >= 0.),
+        state: v["status"].as_str().unwrap_or("").replace('_', " "),
+        reset: v["resetsAt"].as_i64(),
+        seen: now,
+        minutes,
+    }]
 }
 
 pub fn merge_windows(dest: &mut Vec<Window>, incoming: impl IntoIterator<Item = Window>) {
