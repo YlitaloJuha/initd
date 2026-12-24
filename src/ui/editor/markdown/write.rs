@@ -273,7 +273,12 @@ fn unmark(text: &str, range: &Range<usize>, mark: &str) -> Option<(Range<usize>,
                     1
                 }
             }
-            (Event::Code(_), "`") => raw.len() - raw.trim_start_matches('`').len(),
+            (Event::Code(_), "`") => {
+                let ticks = raw.len() - raw.trim_start_matches('`').len();
+                let body = &raw[ticks..raw.len() - ticks];
+                let padded = body.starts_with(' ') && body.ends_with(' ');
+                ticks + usize::from(padded && !body.trim().is_empty())
+            }
             _ => continue,
         };
         if *range == span || *range == (span.start + width..span.end - width) {
@@ -316,14 +321,18 @@ fn apply(text: &mut String, cursor: CCursorRange, action: Action) -> CCursorRang
                 } else {
                     selected
                 };
-                let delimiter = if mark == "`" {
+                let (delimiter, pad) = if mark == "`" {
                     let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-                    "`".repeat(longest + 1)
+                    let edge = body.starts_with('`') || body.ends_with('`');
+                    ("`".repeat(longest + 1), if edge { " " } else { "" })
                 } else {
-                    mark.to_owned()
+                    (mark.to_owned(), "")
                 };
-                let n = delimiter.len();
-                (format!("{delimiter}{body}{delimiter}"), n..n + body.len())
+                let n = delimiter.len() + pad.len();
+                (
+                    format!("{delimiter}{pad}{body}{pad}{delimiter}"),
+                    n..n + body.len(),
+                )
             }
         }
         Action::Link => {
