@@ -10,7 +10,7 @@ import zipfile
 TARGET = "aarch64-pc-windows-gnullvm"
 
 
-def package(dest, rust_notice):
+def package(dest, rust_notice, paths):
     meta = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", TARGET
     ]))
@@ -18,7 +18,7 @@ def package(dest, rust_notice):
     sdk, = [p for p in meta["packages"] if p["name"] == "webview2-com-sys"]
     loader = Path(sdk["manifest_path"]).parent / "arm64/WebView2Loader.dll"
     build = subprocess.check_output([
-        "cargo", "build", "--locked", "--release", "--target", TARGET,
+        "cargo", "build", "--config", paths, "--locked", "--release", "--target", TARGET,
         "--bin", "initd", "--message-format=json-render-diagnostics"
     ])
     binary, = [Path(m["executable"]) for m in map(json.loads, build.splitlines())
@@ -32,6 +32,8 @@ def package(dest, rust_notice):
             stream.seek(int.from_bytes(stream.read(4), "little"))
             if stream.read(6) != b"PE\0\0\x64\xaa":
                 raise ValueError(f"Expected an ARM64 Windows image: {image}")
+    if f"{Path.home()}/".encode() in binary.read_bytes():
+        raise ValueError("A build path names this account")
     files = {"initd.exe": binary, "WebView2Loader.dll": loader,
              "LICENSE.txt": Path("LICENSE"),
              "THIRD-PARTY.txt": Path("licenses/THIRD-PARTY.txt"),
@@ -48,4 +50,4 @@ def package(dest, rust_notice):
 
 
 if __name__ == "__main__":
-    package(*map(Path, sys.argv[1:]))
+    package(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

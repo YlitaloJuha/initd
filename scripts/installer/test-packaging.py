@@ -40,7 +40,7 @@ class Packaging(unittest.TestCase):
                 dict(msg, package_id="other", executable="wrong.exe"), msg])
             with patch.object(subprocess, "check_output",
                               side_effect=[json.dumps(meta), build]):
-                GNU["package"](out, rust)
+                GNU["package"](out, rust, "")
             with zipfile.ZipFile(archive) as zip_file:
                 self.assertEqual(set(zip_file.namelist()), {
                     "initd.exe", "WebView2Loader.dll", "THIRD-PARTY.txt", "LICENSE.txt", rust.name})
@@ -50,10 +50,10 @@ class Packaging(unittest.TestCase):
             binary.write_bytes(header[:-2] + b"\x64\x86")
             with patch.object(subprocess, "check_output", side_effect=[json.dumps(meta), build]):
                 with self.assertRaisesRegex(ValueError, "ARM64"):
-                    GNU["package"](out, rust)
+                    GNU["package"](out, rust, "")
             with patch.object(subprocess, "check_output", side_effect=[json.dumps(meta), b""]):
                 with self.assertRaises(ValueError):
-                    GNU["package"](out, rust)
+                    GNU["package"](out, rust, "")
 
     def test_site_license(self):
         self.assertEqual((ROOT / "LICENSE").read_bytes(), (ROOT / "website/assets/LICENSE.txt").read_bytes())
@@ -68,6 +68,8 @@ class Packaging(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 subprocess.run(["aa", "extract", "-d", tmp], input=outer.read(resources + "initd.aar"), check=True)
                 contents = Path(tmp) / "initd Rust.app/Contents"
+                for program in (outer.read("initd Setup.app/Contents/MacOS/setup"), (contents / "MacOS/initd").read_bytes()):
+                    self.assertNotIn(f"{Path.home()}/".encode(), program, "A build path names this account")
                 info = plistlib.loads((contents / "Info.plist").read_bytes())
                 self.assertEqual(info["NSHumanReadableCopyright"], "© 2026 Juha Ylitalo")
                 self.assertEqual((contents / "Resources/Credits.html").read_bytes(),

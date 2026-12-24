@@ -12,6 +12,9 @@ fi
 rust_notice="$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
 test -s "$rust_notice" || { echo "Missing Rust standard library notices" >&2; exit 1; }
 
+# Panic messages name source files. Keep the account name out of their paths.
+paths="target.'cfg(all())'.rustflags=['--remap-path-prefix=$HOME=~']"
+
 case "${1:-mac}" in
   mac|mac-universal)
     export MACOSX_DEPLOYMENT_TARGET=12.0
@@ -63,7 +66,7 @@ case "${1:-mac}" in
         arch=universal
         for cpu in aarch64 x86_64; do
             target="$cpu-apple-darwin"
-            cargo build --locked --release --target "$target"
+            cargo build --config "$paths" --locked --release --target "$target"
             INITD_VERSION="$version" rustc --edition 2024 -C opt-level=s -C lto -C strip=symbols --target "$target" \
                 scripts/installer/macos.rs -o "$dest/setup-$cpu"
         done
@@ -76,7 +79,7 @@ case "${1:-mac}" in
         done
     else
         arch=$(uname -m)
-        cargo build --locked --release
+        cargo build --config "$paths" --locked --release
         cp "$target_dir/release/initd" "$app_bin"
         INITD_VERSION="$version" rustc --edition 2024 -C opt-level=s -C lto -C strip=symbols \
             scripts/installer/macos.rs -o "$setup_bin"
@@ -121,7 +124,7 @@ case "${1:-mac}" in
         exit 1
     }
     export CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=aarch64-w64-mingw32-clang
-    python3 scripts/installer/windows-gnu.py "$dest" "$rust_notice"
+    python3 scripts/installer/windows-gnu.py "$dest" "$rust_notice" "$paths"
     ;;
   *) echo "usage: sh scripts/package-rust.sh [mac|mac-universal|windows-arm64]" >&2; exit 2 ;;
 esac
