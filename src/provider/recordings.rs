@@ -513,11 +513,12 @@ mod harness_probe {
             stream.receive(method, &p, &events, &mut queue)
         };
         send("turn/started", json!({"turn":{"id":"t"}}))?;
-        for _ in 0..2 {
+        // The run id names the hook, which fires again for a steered message.
+        for text in ["Check configuration", "Check configuration", "Use dry run"] {
             send(
                 "hook/completed",
-                json!({"run":{"id":"hook","eventName":"userPromptSubmit",
-                "status":"completed","entries":[{"kind":"warning","text":"\u{1b}[33mCheck configuration\u{1b}[0m"}]}}),
+                json!({"run":{"id":"user-prompt-submit:0:/w/.codex/hooks.json","eventName":"userPromptSubmit",
+                "status":"completed","entries":[{"kind":"warning","text":format!("\u{1b}[33m{text}\u{1b}[0m")}]}}),
             )?;
         }
         send(
@@ -581,9 +582,15 @@ mod harness_probe {
     }
 
     #[test]
-    fn hook_warning_is_visible() -> Result<()> {
+    fn each_hook_warning_is_visible_once() -> Result<()> {
         let notices = codex_case("completed", true)?.notices;
-        assert_eq!(notices, ["Codex hook warning · Check configuration"]);
+        assert_eq!(
+            notices,
+            [
+                "Codex hook warning · Check configuration",
+                "Codex hook warning · Use dry run"
+            ]
+        );
         Ok(())
     }
 
