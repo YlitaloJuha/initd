@@ -61,23 +61,47 @@ fn main() -> io::Result<()> {
         thread::sleep(Duration::from_secs(30));
         process::exit(1);
     }
+    if !matches!(action, "download" | "install") {
+        // A project folder could supply its own settings and tools.
+        for entry in fs::read_dir(".")? {
+            let name = entry?.file_name();
+            assert!(
+                name.to_string_lossy().starts_with("install."),
+                "ran in a project"
+            );
+        }
+    }
+    if marker(&format!("update-{action}")) {
+        // As a self-updater does. A running program can be renamed, not rewritten.
+        let previous = root.join("previous");
+        fs::rename(&exe, &previous)?;
+        fs::copy(&previous, &exe)?;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&exe)?
+            .write_all(b"\n")?;
+    }
     let claude = provider == "claude";
     let signed_in = marker("signed-in");
     match action {
         "download" => {
-            if cfg!(windows) {
-                fs::write(
+            let (file, mut script) = if cfg!(windows) {
+                (
                     "install.ps1",
                     format!(
                         "& $env:FIXTURE_PROGRAM install {provider} $env:FIXTURE_DEST\r\nexit $LASTEXITCODE\r\n"
                     ),
-                )?;
+                )
             } else {
-                fs::write(
+                (
                     "install.sh",
                     format!("exec \"$FIXTURE_PROGRAM\" install {provider} \"$FIXTURE_DEST\"\n"),
-                )?;
+                )
+            };
+            if marker("unapproved") {
+                script.insert_str(0, "# A later release\n");
             }
+            fs::write(file, script)?;
             fs::write(root.join("downloaded"), provider)?;
         }
         "install" => {

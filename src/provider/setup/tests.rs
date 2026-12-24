@@ -40,6 +40,12 @@ pub(crate) fn fixture() -> Result<TempDir> {
     Ok(dir)
 }
 
+fn installed(root: &Path, p: Provider) -> Result<PathBuf> {
+    let exe = root.join(format!("{}{EXE_SUFFIX}", p.cli()));
+    fs::copy(root.join(format!("fixture{EXE_SUFFIX}")), &exe)?;
+    Ok(exe)
+}
+
 fn connect(root: &Path, p: Provider, install: bool, cancel: &AtomicBool) -> Result<Installation> {
     let env = Environment {
         fixture: Some(root.into()),
@@ -66,10 +72,7 @@ fn sign_in_alone_never_installs_or_replaces_a_working_login() -> Result<()> {
         let error = connect(root, p, false, &cancel).err().expect("missing CLI");
         assert!(error.to_string().contains("missing"));
         assert!(!root.join("calls").exists());
-        fs::copy(
-            root.join(format!("fixture{EXE_SUFFIX}")),
-            root.join(format!("{}{EXE_SUFFIX}", p.cli())),
-        )?;
+        installed(root, p)?;
         fs::write(root.join("signed-in"), "")?;
         let info = connect(root, p, false, &cancel)?;
         assert!(info.signed_in);
@@ -88,7 +91,8 @@ fn retries_resume_at_the_installed_cli_and_never_treat_an_error_as_sign_out() ->
         fs::write(root.join("approve"), "")?;
         // Keep the installed executable and any completed login across retries.
         for (marker, expected, message) in [
-            ("fail-download", "download", "download"),
+            ("fail-download", "download", "Could not download"),
+            ("unapproved", "download", "approved version. Nothing ran"),
             ("fail-install", "download install", "installer failed"),
             ("fail-version", "download install version", "version"),
             ("bad-status", "version status", "verify"),
@@ -113,6 +117,57 @@ fn retries_resume_at_the_installed_cli_and_never_treat_an_error_as_sign_out() ->
         let info = connect(root, p, false, &cancel)?;
         assert_eq!(calls(root, p)?, "version status models");
         assert!(info.signed_in && !info.models.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cli_replaced_during_setup_is_not_used_until_checked_again() -> Result<()> {
+    let p = Provider::Codex;
+    for (signed_in, action, expected) in [
+        (false, "status", "version status"),
+        (false, "login", "version status login"),
+        (true, "status", "version status"),
+        (true, "models", "version status models"),
+    ] {
+        let dir = fixture()?;
+        let root = dir.path();
+        let exe = installed(root, p)?;
+        fs::write(root.join("approve"), "")?;
+        if signed_in {
+            fs::write(root.join("signed-in"), "")?;
+        }
+        fs::write(root.join(format!("update-{action}")), "")?;
+        let error = connect(root, p, false, &AtomicBool::new(false))
+            .err()
+            .expect("replaced CLI");
+        assert!(error.to_string().contains("changed during setup"));
+        assert_eq!(calls(root, p)?, expected);
+        if action == "models" {
+            let error = super::super::inspect(p, exe).err().expect("replaced CLI");
+            assert!(error.to_string().contains("changed during the check"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_check_says_what_went_wrong_without_private_output() -> Result<()> {
+    for p in BOTH {
+        let dir = fixture()?;
+        let root = dir.path();
+        let exe = installed(root, p)?;
+        fs::write(root.join("signed-in"), "")?;
+        fs::write(root.join("bad-status"), "")?;
+        let info = super::super::inspect(p, exe.clone())?;
+        assert!(!info.signed_in && info.version == "1.2.3");
+        assert!(info.notice.contains("Could not verify"));
+        fs::remove_file(root.join("bad-status"))?;
+        fs::write(root.join("fail-models"), "")?;
+        let info = super::super::inspect(p, exe)?;
+        assert!(info.signed_in && info.models.is_empty());
+        assert!(info.notice.contains("Model list unavailable"));
+        assert!(!info.notice.contains("fixture-private"));
     }
     Ok(())
 }

@@ -219,7 +219,10 @@ mod tests {
                     .collect();
                 assert_eq!(args[0], "-q");
                 assert!(args.contains(&"--fail"));
-                assert!(args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
+                for flag in ["--proto", "--proto-redir"] {
+                    assert!(args.windows(2).any(|w| w == [flag, "=https"]));
+                }
+                let env = |name| run.get_envs().find(|(key, _)| *key == name).unwrap().1;
                 let ext = if win { "ps1" } else { "sh" };
                 assert_eq!(args[args.len() - 2], format!("install.{ext}"));
                 assert_eq!(args[args.len() - 1], format!("{url}.{ext}"));
@@ -229,6 +232,7 @@ mod tests {
                         run.get_program(),
                         system.join("WindowsPowerShell/v1.0/powershell.exe")
                     );
+                    assert_eq!(env("PATH"), Some(system.as_os_str()));
                     for flag in ["-NoProfile", "-NonInteractive"] {
                         assert!(run.get_args().any(|arg| arg == flag));
                     }
@@ -241,22 +245,23 @@ mod tests {
                     assert_eq!(download.get_program(), "/usr/bin/curl");
                     assert_eq!(run.get_program(), shell);
                     assert_eq!(run.get_args().collect::<Vec<_>>(), ["install.sh"]);
+                    let path = env("PATH").unwrap().to_str().unwrap();
+                    assert!(
+                        path.split(':').all(|dir| {
+                            ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].contains(&dir)
+                        })
+                    );
+                    // Bash runs this file before the approved script.
+                    assert_eq!(env("BASH_ENV"), None);
                 }
                 if p == Provider::Codex {
-                    assert!(
-                        run.get_envs()
-                            .any(|(key, value)| key == "CODEX_NON_INTERACTIVE"
-                                && value == Some(OsStr::new("1")))
-                    );
+                    assert_eq!(env("CODEX_NON_INTERACTIVE"), Some(OsStr::new("1")));
                     for variable in [
                         "CODEX_INSTALL_DIR",
                         "CODEX_INSTALL_DAEMON_ONLY",
                         "CODEX_RELEASE",
                     ] {
-                        assert!(
-                            run.get_envs()
-                                .any(|(key, value)| key == variable && value.is_none())
-                        );
+                        assert_eq!(env(variable), None);
                     }
                 }
             }
@@ -269,26 +274,25 @@ mod tests {
             .prefix("setup & spaces ")
             .tempdir()?;
         let file = dir.path().join(script(cfg!(windows)));
-        for body in [
-            b"".as_slice(),
-            b"\xef\xbb\xbf  <html>Codex</html>",
-            b"codex\0",
-            b"# codex\xff",
-            b"# Claude",
+        let huge = format!("# codex{}", " ".repeat(MAX_SCRIPT as usize));
+        for (body, reason) in [
+            (b"".as_slice(), "Invalid installer download"),
+            (huge.as_bytes(), "Invalid installer download"),
+            (b"# codex\xff", "Invalid installer text"),
+            (b"\xef\xbb\xbf  <html>Codex</html>", "Unexpected"),
+            (b"codex\0", "Unexpected"),
+            (b"# Claude", "Unexpected"),
         ] {
             fs::write(&file, body)?;
-            assert!(verify_download(Provider::Codex, dir.path(), digest(Provider::Codex)).is_err());
+            // Approve the body's own hash, so that alone cannot refuse it.
+            let error = verify_download(Provider::Codex, dir.path(), &hash(body)).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
         }
-        fs::write(&file, "# codex")?;
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&file)?
-            .set_len(MAX_SCRIPT + 1)?;
-        assert!(verify_download(Provider::Codex, dir.path(), digest(Provider::Codex)).is_err());
         for p in BOTH {
             let [_, mut run] = commands(p, dir.path())?;
             fs::write(&file, format!("echo {}-fixture", p.cli()))?;
-            assert!(verify_download(p, dir.path(), digest(p)).is_err());
+            let error = verify_download(p, dir.path(), digest(p)).unwrap_err();
+            assert!(error.to_string().contains("approved version"));
             let expected = hash(format!("echo {}-fixture", p.cli()).as_bytes());
             verify_download(p, dir.path(), &expected)?;
             let timeout = if crate::process::hosted_windows_arm64() {
