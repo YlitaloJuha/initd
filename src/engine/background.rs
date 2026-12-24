@@ -377,21 +377,18 @@ impl Job {
         } else {
             &report.name
         };
-        let mut entry = Entry::output(format!("{} · {name}", p.name()), report.text);
-        entry.freehand = freehand;
+        let author = format!("{} · {name}", p.name());
+        let mut live = Live {
+            answer: report.text,
+            files: report.files,
+            locations: report.locations,
+            ..Default::default()
+        };
+        live.meter.freehand = freehand;
         if let Some(step) = report.step {
-            let mut background = Live::default();
-            background.step(*step);
-            entry.work = background.take_work(None);
+            live.step(*step);
         }
-        entry.files = report.files;
-        entry.failed = report.failed;
-        for location in report.locations {
-            if !entry.locations.contains(&location) {
-                entry.locations.push(location);
-            }
-        }
-        push_report(s, entry);
+        push_report(s, live.take_output(author, None, report.failed, None));
     }
 }
 
