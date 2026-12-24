@@ -183,9 +183,10 @@ fn preview_accepts_only_local_workspace_images() -> Result<()> {
     for dest in [
         "https://example.org/a.png",
         "file:///a.png",
-        "data:image/png",
+        "data:a.png",
         "//share/a.png",
-        "C:\\a.png",
+        "C:a.png",
+        r"\\server\a.png",
         "/a.png",
     ] {
         assert!(relative(dest).is_none());
@@ -204,10 +205,53 @@ fn preview_accepts_only_local_workspace_images() -> Result<()> {
         [5, 3]
     );
     assert!(decode(&doc, roots, Path::new("../external.png")).is_err());
+    // Pasted images are written beside the document, so its folder counts too.
+    assert_eq!(directory(&doc, roots)?, root);
+    assert!(directory(&base.join("guide.md"), roots).is_err());
     #[cfg(unix)]
     {
+        std::os::unix::fs::symlink(&base, root.join("linked"))?;
+        assert!(directory(&root.join("linked/guide.md"), roots).is_err());
         std::os::unix::fs::symlink(base.join("external.png"), root.join("link.png"))?;
         assert!(decode(&doc, roots, Path::new("link.png")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn images_belong_to_their_document_and_stay_bounded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = model::normalise(dir.path())?;
+    let ctx = Context::default();
+    let mut images = Images::default();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    for width in [5, 7] {
+        let root = base.join(width.to_string());
+        std::fs::create_dir(&root)?;
+        image::RgbaImage::new(width, 3).save(root.join("logo.png"))?;
+        let (doc, page) = (root.join("guide.md"), egui::Id::new(width));
+        let logo = loop {
+            images.scope(&doc, std::slice::from_ref(&root), page, &ctx);
+            if let Some(texture) = images.texture(&ctx, "logo.png") {
+                break texture;
+            }
+            ensure!(Instant::now() < deadline, "no image");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(logo.size(), [width as usize, 3]);
+        // Missing files count towards the limit as well.
+        loop {
+            images.scope(&doc, std::slice::from_ref(&root), page, &ctx);
+            for i in 0..40 {
+                images.texture(&ctx, &format!("{i}.png"));
+            }
+            if images.pending.is_empty() {
+                break;
+            }
+            ensure!(Instant::now() < deadline, "images still loading");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(images.entries.len(), 24);
     }
     Ok(())
 }
