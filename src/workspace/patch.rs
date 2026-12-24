@@ -78,41 +78,39 @@ pub fn working(root: &Path, path: &str) -> Result<Vec<String>> {
 
 fn compare(root: &Path, path: &Path) -> Result<String> {
     let files = super::file_pathspecs(path);
-    if !history::head(root)?.is_empty() {
-        let args = [
-            &["-c", "core.quotePath=false", "diff"][..],
-            &FORMAT,
-            &["HEAD"],
-        ]
-        .concat();
-        let mut text = String::from_utf8_lossy(&git(root, &args, &files)?).into_owned();
-        // Git diff leaves out untracked files.
-        let untracked = |files| -> Result<bool> {
-            let args = ["ls-files", "--others", "--exclude-standard", "-z"];
-            Ok(!git(root, &args, files)?.is_empty())
-        };
-        if !text.is_empty() {
-            if text.contains("\ndeleted file mode") && untracked(&files)? {
-                text.insert_str(0, "Git no longer tracks this file. It is still on disk.\n");
-            }
-            return Ok(text);
-        }
-        if !untracked(&files[..1])? {
-            let args = ["diff", "--cached", "--name-only", "HEAD"];
-            if !git(root, &args, &files)?.is_empty() {
-                text = "Only the staged version differs from the last commit.".into();
-            }
-            return Ok(text);
-        }
+    let mut base = history::head(root)?;
+    if base.is_empty() {
+        // Before the first commit every file is new. Git knows the empty tree.
+        let id = git(root, &["hash-object", "-t", "tree", "--stdin"], &[])?;
+        base = String::from_utf8(id)?.trim().to_owned();
     }
-    // A folder replaced by a link can lead out of the repository.
-    let linked = path
-        .ancestors()
-        .skip(1)
-        .any(|dir| root.join(dir).is_symlink());
+    let args = [
+        &["-c", "core.quotePath=false", "diff"][..],
+        &FORMAT,
+        &[&base],
+    ]
+    .concat();
+    let mut text = String::from_utf8_lossy(&git(root, &args, &files)?).into_owned();
+    // Git diff leaves out untracked files.
+    let untracked = |files| -> Result<bool> {
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        Ok(!git(root, &args, files)?.is_empty())
+    };
+    if !text.is_empty() {
+        if text.contains("\ndeleted file mode") && untracked(&files)? {
+            text.insert_str(0, "Git no longer tracks this file. It is still on disk.\n");
+        }
+        return Ok(text);
+    }
+    if !untracked(&files[..1])? {
+        let args = ["diff", "--cached", "--name-only", &base];
+        if !git(root, &args, &files)?.is_empty() {
+            text = "Only the staged version has changes.".into();
+        }
+        return Ok(text);
+    }
     let file = root.join(path);
     match file.symlink_metadata() {
-        _ if linked => Ok(String::new()),
         Ok(m) if m.is_symlink() => {
             let target = fs::read_link(&file)?;
             Ok(added(path, "new symbolic link", &target.to_string_lossy()))
@@ -280,6 +278,8 @@ mod tests {
         assert!(shown("first")?.ends_with(first), "no commits yet");
         run(&["add", "first"])?;
         assert!(shown("first")?.ends_with(first), "staged, no commits yet");
+        fs::remove_file(root.join("first"))?;
+        assert_eq!(shown("first")?, "Only the staged version has changes.");
 
         fs::create_dir(root.join("src"))?;
         for (name, text) in [
@@ -331,10 +331,7 @@ mod tests {
         fs::write(root.join("staged"), "y\n")?;
         run(&["add", "staged"])?;
         fs::write(root.join("staged"), "x\n")?;
-        assert_eq!(
-            shown("staged")?,
-            "Only the staged version differs from the last commit."
-        );
+        assert_eq!(shown("staged")?, "Only the staged version has changes.");
         assert_eq!(shown("same")?, "No changes since the last commit.");
         assert_eq!(shown("missing")?, "No changes since the last commit.");
         Ok(())
