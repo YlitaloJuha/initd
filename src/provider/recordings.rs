@@ -446,7 +446,7 @@ fn codex_recordings() -> Result<()> {
                 continue;
             }
             if !v["id"].is_null() {
-                let response = stream.respond(&task, v, &stream.root, &events, &mut queue)?;
+                let response = stream.respond(&task, v, &events, &mut queue)?;
                 assert!(response.is_none(), "{name} · unexpectedly refused {method}");
                 continue;
             }

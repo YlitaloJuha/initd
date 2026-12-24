@@ -1117,7 +1117,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         };
         if let Some(method) = v["method"].as_str() {
             if !v["id"].is_null() {
-                if let Some(response) = stream.respond(t, &v, &stream.root, events, &mut queue)? {
+                if let Some(response) = stream.respond(t, &v, events, &mut queue)? {
                     pipe.send_owned(response)?;
                 }
                 continue;

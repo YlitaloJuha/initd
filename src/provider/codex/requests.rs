@@ -43,7 +43,6 @@ impl Stream {
         &self,
         t: &Turn,
         v: &Value,
-        id: &str,
         events: &Events,
         queue: &mut Requests,
     ) -> Result<Option<Value>> {
@@ -54,18 +53,18 @@ impl Stream {
             .as_str()
             .unwrap_or("");
         let turn = params["turnId"].as_str();
-        let current = if id == target {
+        let current = if self.root == target {
             self.turn.as_deref()
         } else {
             self.children
                 .get(target)
                 .and_then(|child| child.turn.as_deref())
         };
-        let matching = !id.is_empty()
+        let matching = !self.root.is_empty()
             && current.is_some()
-            && (turn == current || (legacy && id == target && turn.is_none()));
+            && (turn == current || (legacy && self.root == target && turn.is_none()));
         let can_approve = matching && policy(t).1 != "never";
-        let mut detail = if id == target {
+        let mut detail = if self.root == target {
             String::new()
         } else {
             let path = self
@@ -269,7 +268,7 @@ mod tests {
             params["threadId"] = json!("a");
             params["turnId"] = json!("t");
             let v = json!({"id":"callback","method":method,"params":params});
-            let reply = stream.respond(&task, &v, &stream.root, &events, &mut queue)?;
+            let reply = stream.respond(&task, &v, &events, &mut queue)?;
             assert_eq!(
                 reply,
                 Some(json!({"id":"callback","result":expected})),
