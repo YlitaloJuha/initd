@@ -1310,6 +1310,7 @@ impl App {
                             proposed.hour = selection.hour;
                             proposed.minute = selection.minute;
                             proposed.repeat = model::Repeat::from_days(selection.days);
+                            proposed.keep_last_run(a);
                             if let Some(target) = selection.target(source, &a.worktrees) {
                                 pending = Some(automation::Change {
                                     index: Some(i),

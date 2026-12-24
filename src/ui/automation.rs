@@ -338,7 +338,7 @@ impl App {
             let Some(saved) = self.desk.schedules.get_mut(index) else {
                 return;
             };
-            change.schedule.last_day = saved.last_day;
+            change.schedule.keep_last_run(saved);
             change.schedule.status.clone_from(&saved.status);
             *saved = change.schedule;
         } else {

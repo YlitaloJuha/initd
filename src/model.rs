@@ -1039,6 +1039,12 @@ impl Schedule {
             && self.last_day != Some(crate::model::schedule_day(now.date()))
             && self.repeat.days()[now.weekday().to_monday_zero_offset() as usize]
     }
+
+    /// Today's run at the old time says nothing about a new one.
+    pub fn keep_last_run(&mut self, saved: &Self) {
+        let same = (self.hour, self.minute) == (saved.hour, saved.minute);
+        self.last_day = saved.last_day.filter(|_| same);
+    }
 }
 
 /// Describe the provider's folder order without sending parent paths.
