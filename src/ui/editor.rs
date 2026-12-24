@@ -88,13 +88,13 @@ const TYPE: Color32 = Color32::from_rgb(0x16, 0xba, 0xac);
 
 fn token(input: &str, lang: &str) -> (usize, Color32) {
     let c = input.chars().next().unwrap();
-    if input.starts_with("//")
-        || (c == '#' && matches!(lang, "Python" | "TOML" | "Shell" | "YAML"))
+    let hash = matches!(lang, "Python" | "TOML" | "Shell" | "YAML");
+    if input.starts_with(if hash { "#" } else { "//" })
         || (lang == "SQL" && input.starts_with("--"))
     {
         return (input.find('\n').unwrap_or(input.len()), COMMENT);
     }
-    if let Some(body) = input.strip_prefix("/*") {
+    if !hash && let Some(body) = input.strip_prefix("/*") {
         return (body.find("*/").map_or(input.len(), |i| i + 4), COMMENT);
     }
     if matches!(c, '"' | '\'' | '\x60') {
