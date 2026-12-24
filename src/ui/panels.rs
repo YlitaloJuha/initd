@@ -238,21 +238,7 @@ impl App {
             self.notice = "Save or close unsaved files before removing a folder.".into();
             return;
         }
-        let active = ex
-            .active
-            .and_then(|i| ex.docs.get(i))
-            .map(|d| d.path.clone());
-        ex.docs.retain(|d| !d.path.starts_with(root));
-        ex.active = ex
-            .docs
-            .iter()
-            .position(|d| Some(&d.path) == active.as_ref())
-            .or_else(|| ex.docs.len().checked_sub(1));
-        ex.close_dirty = None;
-        ex.stale.retain(|p| !p.starts_with(root));
-        ex.pages.retain(|p, _| !p.starts_with(root));
-        ex.workspace = Workspace::default();
-        ex.repo = 0;
+        ex.forget_folders(|path| path.starts_with(root));
         if ex.active.is_none() {
             self.hide_chat = false;
         }

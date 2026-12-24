@@ -224,6 +224,26 @@ struct Explorer {
     line: (usize, usize),
     wrap: Option<bool>,
 }
+impl Explorer {
+    /// Close files in folders that left the session, keeping the active one if it stays.
+    fn forget_folders(&mut self, gone: impl Fn(&Path) -> bool) {
+        let active = self
+            .active
+            .and_then(|i| self.docs.get(i))
+            .map(|d| d.path.clone());
+        self.docs.retain(|d| !gone(&d.path));
+        self.active = self
+            .docs
+            .iter()
+            .position(|d| Some(&d.path) == active.as_ref())
+            .or_else(|| self.docs.len().checked_sub(1));
+        self.close_dirty = None;
+        self.stale.retain(|path| !gone(path));
+        self.pages.retain(|path, _| !gone(path));
+        self.workspace = Workspace::default();
+        self.repo = 0;
+    }
+}
 #[derive(Default)]
 struct ScheduleForm {
     error: String,

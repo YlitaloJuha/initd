@@ -169,23 +169,9 @@ impl App {
                 .any(|(a, b)| a != b && path.starts_with(a))
         };
         if let Some(ex) = self.explorer.get_mut(&i) {
-            let active = ex
-                .active
-                .and_then(|n| ex.docs.get(n))
-                .map(|d| d.path.clone());
-            ex.docs.retain(|d| !changed(&d.path));
-            ex.active = ex
-                .docs
-                .iter()
-                .position(|d| Some(&d.path) == active.as_ref())
-                .or_else(|| ex.docs.len().checked_sub(1));
-            ex.pages.retain(|path, _| !changed(path));
+            ex.forget_folders(changed);
             ex.recent_files.retain(|path| !changed(path));
-            ex.stale.retain(|path| !changed(path));
-            ex.close_dirty = None;
             ex.jump = None;
-            ex.repo = 0;
-            ex.workspace = Workspace::default();
             ex.code = Default::default();
         }
         for (reference, path) in &mut s.draft.references {
