@@ -224,7 +224,7 @@ struct Cursor {
     bytes: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Snapshot<T> {
     #[serde(flatten)]
     desk: T,
@@ -403,11 +403,7 @@ impl Store {
                 format!("Cannot read {}. The original is unchanged.", path.display())
             })?
         } else {
-            Snapshot {
-                desk: Desk::default(),
-                history_index: HashMap::new(),
-                usage_index: HashMap::new(),
-            }
+            Snapshot::default()
         };
         ensure!(desk.active < desk.sessions.len(), "Invalid session index");
         let mut seen = HashSet::new();
