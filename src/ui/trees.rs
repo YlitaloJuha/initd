@@ -506,21 +506,9 @@ impl App {
                                 branch
                             };
                             if git_root {
-                                let (checkout, target) = if isolated {
-                                    let (folder, target) =
-                                        git::preview_destination(p, &self.trees.label);
-                                    (folder, target)
-                                } else {
-                                    (
-                                        if linked {
-                                            "Existing worktree"
-                                        } else {
-                                            "Same files on disk"
-                                        }
-                                        .to_owned(),
-                                        source.to_owned(),
-                                    )
-                                };
+                                let new = isolated
+                                    .then(|| git::preview_destination(p, &self.trees.label));
+                                let target = new.as_ref().map_or(source, |(_, branch)| branch);
                                 ui.horizontal(|ui| {
                                     let col = (ui.available_width() - 36.) / 2.;
                                     ui.allocate_ui_with_layout(
@@ -544,22 +532,20 @@ impl App {
                                         } else {
                                             "Shared branch"
                                         }));
-                                        tree_value(ui, Icon::Branch, &target);
+                                        tree_value(ui, Icon::Branch, target);
                                     });
                                 });
-                                ui.add(
-                                    egui::Label::new(label(if isolated {
-                                        format!("New folder · {checkout}")
-                                    } else {
-                                        "Edits in either chat affect the same files.".to_owned()
-                                    }))
-                                    .truncate(),
-                                )
-                                .on_hover_text(if isolated {
-                                    p.with_file_name(&checkout).display().to_string()
-                                } else {
-                                    p.display().to_string()
-                                });
+                                let (note, path) = match &new {
+                                    Some((folder, _)) => {
+                                        (format!("New folder · {folder}"), p.with_file_name(folder))
+                                    }
+                                    None => (
+                                        "Edits in either chat affect the same files.".to_owned(),
+                                        p.clone(),
+                                    ),
+                                };
+                                ui.add(egui::Label::new(label(note)).truncate())
+                                    .on_hover_text(path.display().to_string());
                             } else {
                                 ui.label(label(
                                     "This folder is shared because it isn’t a Git root.",
