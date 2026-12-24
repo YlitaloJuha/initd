@@ -1148,6 +1148,16 @@ mod tests {
         assert_eq!(draft.inputs(), roots);
         draft.text = "Review".into();
         assert!(draft.inputs().is_empty());
+        // A file in another folder is named with that folder.
+        let other = tempfile::tempdir()?;
+        let file = other.path().join("cart.rs");
+        std::fs::write(&file, "")?;
+        let roots = folders(&[dir.path().to_owned(), other.path().to_owned()])?;
+        draft.mention(&file, &roots)?;
+        let name = roots[1].file_name().unwrap().to_str().unwrap();
+        let path = Path::new(name).join("cart.rs");
+        assert_eq!(draft.text, format!("Review `{}` ", path.display()));
+        assert!(draft.mention(&file, &roots[..1]).is_err());
         Ok(())
     }
 
@@ -1238,6 +1248,21 @@ mod tests {
         assert_eq!(s.take_turn().unwrap().draft.text, "three");
     }
     #[test]
+    fn prompts_that_cannot_run_are_refused_instead_of_queued() {
+        let mut s = session();
+        let task = |text: &str| Pending::plain(Order::new(Route::Single(Provider::Codex)), text);
+        assert!(s.push(task(" \n")).is_err());
+        s.folders.clear();
+        assert!(s.push(task("Check totals")).is_err());
+        assert!(s.queue.is_empty() && s.title.is_empty());
+        s.folders = vec!["dir".into()];
+        for _ in 0..100 {
+            enqueue(&mut s, "Check totals");
+        }
+        assert!(s.push(task("One more")).is_err());
+        assert_eq!(s.queue.len(), 100);
+    }
+    #[test]
     fn turns_keep_active_model_and_compaction_boundaries() {
         let mut s = session();
         let codex = Provider::Codex as usize;
@@ -1269,6 +1294,43 @@ mod tests {
             s.finish(true);
         }
         assert!(s.queue.is_empty());
+    }
+    #[test]
+    fn freehand_reads_only_its_own_providers_last_turn() {
+        use crate::usage::{Charge, Record, Tokens};
+        let mut s = session();
+        let row = |provider, freehand, background, ms: u64| Record {
+            at: 0,
+            provider,
+            fast: false,
+            freehand,
+            background,
+            ms,
+            failed: false,
+            charges: vec![Charge {
+                model: "sample".into(),
+                tokens: Some(Tokens {
+                    input: ms * 2,
+                    ..Default::default()
+                }),
+                usd: Some(0.5),
+            }],
+        };
+        s.ledger.records = vec![
+            row(Provider::Codex, true, false, 10),
+            row(Provider::Codex, false, false, 20),
+            row(Provider::Codex, true, true, 30),
+            row(Provider::Claude, true, false, 40),
+        ];
+        assert_eq!(s.freehand_meter(Provider::Codex), "");
+        let thread = s.thread_mut(Provider::Codex, true);
+        thread.id = Some("thread".into());
+        (thread.usage.used, thread.usage.limit) = (Some(700), Some(9000));
+        assert_eq!(
+            s.freehand_meter(Provider::Codex),
+            "At draft time, context 700/9000 tokens, last turn 10 ms, 20 tokens, USD 0.5000."
+        );
+        assert_eq!(s.freehand_meter(Provider::Claude), "");
     }
     #[test]
     fn clear_is_a_queue_boundary_that_forgets_only_the_selected_provider() {
@@ -1440,6 +1502,21 @@ mod tests {
         }
         let result = check("small", false, &|p| p.mode = "read-only".into());
         assert_eq!(result.unwrap_err(), "Unknown Claude permission mode");
+        // A macro goes in front of the prompt, so it must not turn it into a command.
+        let project = vec![PathBuf::from("shop")];
+        for (text, rules, allowed) in [
+            ("x".repeat(4000), vec![], true),
+            ("x".repeat(4001), vec![], false),
+            ("x".repeat(12004), project.clone(), true),
+            ("x".repeat(12005), project, false),
+            (" /compact".into(), vec![], false),
+        ] {
+            let result = check("small", false, &|p| {
+                p.steering = text.clone();
+                p.project_rules = rules.clone();
+            });
+            assert_eq!(result.is_ok(), allowed, "{}", text.len());
+        }
     }
     #[test]
     fn work_reads_as_a_duration_and_old_entries_load_without_it() {
