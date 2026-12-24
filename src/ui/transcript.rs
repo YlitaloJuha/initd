@@ -309,8 +309,14 @@ fn before_clear(entry: &Entry, n: usize, cleared: [usize; 2]) -> bool {
     } else {
         parts.next()
     };
-    BOTH.iter()
-        .any(|&p| name == Some(p.name()) && n < cleared[p as usize])
+    let name = name.unwrap_or_default();
+    // "Steered Claude" or "Claude + Codex" for a group chat.
+    name.trim_start_matches("Steered ")
+        .split(" + ")
+        .all(|name| {
+            BOTH.iter()
+                .any(|&p| p.name() == name && n < cleared[p as usize])
+        })
 }
 
 // The provider behind an entry such as "Claude" or "Claude · Background".
@@ -1203,4 +1209,24 @@ fn active_turn(
                 }
             });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompts_fade_once_every_provider_they_name_is_cleared() {
+        for (author, by_claude, by_both) in [
+            ("You  ·  Claude", true, true),
+            ("You  ·  Codex", false, true),
+            ("You · Steered Claude", true, true),
+            ("You  ·  Claude + Codex", false, true),
+        ] {
+            let mut entry = Entry::output(author, "Check the totals");
+            entry.input = true;
+            assert_eq!(before_clear(&entry, 0, [1, 0]), by_claude, "{author}");
+            assert_eq!(before_clear(&entry, 0, [1, 1]), by_both, "{author}");
+        }
+    }
 }
