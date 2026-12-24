@@ -864,6 +864,11 @@ pub(super) fn print(tab: &Terminal, text: &str) {
     let text = text.replace("{tag}", &parser.callbacks().tracker.tag);
     failure::feed(&mut parser, text.as_bytes());
 }
+#[cfg(test)]
+pub(super) fn resize(tab: &Terminal, rows: u16, cols: u16) {
+    let mut parser = tab.shell.as_ref().unwrap().screen.lock().unwrap();
+    parser.screen_mut().set_size(rows, cols);
+}
 
 #[cfg(test)]
 mod tests {

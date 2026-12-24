@@ -210,6 +210,29 @@ pub(super) mod links {
     }
 
     #[test]
+    fn a_narrower_panel_leaves_no_link_to_a_cut_address() -> Result<()> {
+        let (_dir, _root, mut app, ctx) = shell()?;
+        // Half of the wide letter stays in view.
+        let address = format!("https://shop.example/{}漢{0}end", "x".repeat(18));
+        app.dock
+            .print(&format!("{address}\r\nhttps://ci.example/ "));
+        assert_eq!(link(&mut app, &ctx, "shop").unwrap().0, address);
+        app.dock.resize(8, 40);
+        assert_eq!(link(&mut app, &ctx, "shop"), None);
+        assert!(link(&mut app, &ctx, "ci.example").is_some());
+        // The history keeps what is out of sight in the middle of an address.
+        app.dock.resize(8, 48);
+        app.dock
+            .print(&format!("\x1b[2J\x1b[H{address}{}$ ", "\r\n".repeat(9)));
+        app.dock.resize(8, 40);
+        let out = step(&mut app, &ctx, vec![], false);
+        let wheel = scroll(at(&out, "$"), egui::vec2(0., 140.));
+        step(&mut app, &ctx, wheel, false);
+        assert_eq!(link(&mut app, &ctx, "shop"), None);
+        Ok(())
+    }
+
+    #[test]
     fn only_a_plain_web_address_opens_and_its_real_host_shows_first() -> Result<()> {
         let (_dir, _root, mut app, ctx) = shell()?;
         for text in [

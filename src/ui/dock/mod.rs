@@ -112,12 +112,19 @@ impl Dock {
     }
 
     #[cfg(test)]
-    pub(super) fn print(&self, text: &str) {
-        let tool = self.panes[0].tabs.last().unwrap();
-        let Kind::Terminal(tab) = &tool.kind else {
+    fn terminal(&self) -> &terminal::Terminal {
+        let Kind::Terminal(tab) = &self.panes[0].tabs.last().unwrap().kind else {
             panic!("no terminal");
         };
-        terminal::print(tab, text);
+        tab
+    }
+    #[cfg(test)]
+    pub(super) fn print(&self, text: &str) {
+        terminal::print(self.terminal(), text);
+    }
+    #[cfg(test)]
+    pub(super) fn resize(&self, rows: u16, cols: u16) {
+        terminal::resize(self.terminal(), rows, cols);
     }
     #[cfg(test)]
     pub(super) fn failed_terminal(&mut self) -> std::sync::mpsc::Receiver<Vec<u8>> {

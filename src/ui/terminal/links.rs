@@ -25,6 +25,7 @@ pub(super) fn at(
     let row = i32::from(r) - back as i32;
     let line = joined(screen, row, REACH / cols + 1);
     screen.set_scrollback(back);
+    let line = line?;
     let cell = row * cols + i32::from(c);
     let byte = (line.cells.iter()).position(|h| (h.start..=h.end).contains(&cell))?;
     let (range, mut target) = links(&line.text, false).find(|(range, _)| range.contains(&byte))?;
@@ -37,14 +38,17 @@ pub(super) fn at(
         start: line.cells[range.start].start,
         end: line.cells[range.end - 1].end,
     };
-    // A program that draws its own screen may cut a link at the edge.
-    let cut = screen.alternate_screen() && (cells.end + 1) % cols == 0;
+    // What reaches the edge may go on beyond it. Programs cut their own lines,
+    // and a panel that got narrower has cut everything.
+    let cut = !line.text[range.end..].contains(char::is_whitespace)
+        && (line.cells.last()).is_some_and(|h| (h.start..=h.end).any(|c| (c + 1) % cols == 0));
     (!cut).then_some(Link { cells, target })
 }
 
 /// The row and what it wraps to and from, including rows out of view. History
 /// has negative rows. A link that `reach` rows cut off is too long anyway.
-fn joined(screen: &mut vt100::Screen, row: i32, reach: i32) -> find::Line {
+/// Nothing if a narrower panel hides the end of a row in the middle.
+fn joined(screen: &mut vt100::Screen, row: i32, reach: i32) -> Option<find::Line> {
     let visible = |screen: &mut vt100::Screen, n: i32| {
         screen.set_scrollback(n.min(0).unsigned_abs() as usize);
         let r = u16::try_from(n + screen.scrollback() as i32).ok()?;
@@ -61,8 +65,11 @@ fn joined(screen: &mut vt100::Screen, row: i32, reach: i32) -> find::Line {
         if !screen.row_wrapped(r) {
             break;
         }
+        if screen.cell(r, screen.size().1).is_some() {
+            return None;
+        }
     }
-    line
+    Some(line)
 }
 
 /// The only file that the path can mean. The same name in two folders, or one
