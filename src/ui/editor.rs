@@ -614,14 +614,7 @@ impl App {
             );
         }
         let mut save = keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
-        let path = self
-            .desk
-            .session()
-            .folders
-            .iter()
-            .filter(|d| doc.path.starts_with(d))
-            .find_map(|r| r.parent().and_then(|p| doc.path.strip_prefix(p).ok()))
-            .unwrap_or(&doc.path);
+        let path = rank::listed(&self.desk.session().folders, &doc.path);
         let parts = path.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>();
         let pages = ex.pages.entry(doc.path.clone()).or_default();
         pages.prepare(doc.text());

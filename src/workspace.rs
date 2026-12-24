@@ -3,6 +3,8 @@ pub(crate) mod projects;
 pub(crate) mod replace;
 pub(crate) mod trees;
 const DOCUMENT_LIMIT: u64 = 2 * 1024 * 1024;
+/// Files and folders to go through in each session folder.
+const ENTRIES: usize = 50_000;
 pub mod patch;
 use crate::{model::normalise, process};
 use anyhow::{Context, Result, bail, ensure};
@@ -321,15 +323,39 @@ pub fn scan_ahead(roots: Vec<PathBuf>) -> Ahead {
     let (tx, rx) = mpsc::channel();
     let (go, gate) = mpsc::channel();
     let walked = go.clone();
-    thread::spawn(move || tx.send(walk(roots, walked, gate)));
+    thread::spawn(move || tx.send(gather(roots, walked, gate)));
     (rx, go)
 }
+
+/// Everything in a folder except Git's own data, dependencies, build output and what to `skip`.
+fn walk(root: &Path, skip: impl Fn(&Path) -> bool) -> impl Iterator<Item = walkdir::DirEntry> {
+    let wanted = move |e: &walkdir::DirEntry| {
+        let name = e.file_name().to_str();
+        let pruned = matches!(
+            name,
+            Some(
+                ".git"
+                    | "target"
+                    | "node_modules"
+                    | ".cache"
+                    | ".venv"
+                    | "DerivedData"
+                    | "vendor"
+                    | ".build"
+            )
+        );
+        e.depth() == 0 || !pruned && !skip(e.path())
+    };
+    let walk = walkdir::WalkDir::new(root).max_depth(15).into_iter();
+    walk.filter_entry(wanted).flatten()
+}
+
 pub fn scan(roots: Vec<PathBuf>) -> Workspace {
     let (go, gate) = mpsc::channel();
     let _ = go.send(());
-    walk(roots, go, gate)
+    gather(roots, go, gate)
 }
-fn walk(roots: Vec<PathBuf>, walked: Sender<()>, gate: Receiver<()>) -> Workspace {
+fn gather(roots: Vec<PathBuf>, walked: Sender<()>, gate: Receiver<()>) -> Workspace {
     let mut ws = Workspace {
         roots,
         ..Default::default()
@@ -342,32 +368,10 @@ fn walk(roots: Vec<PathBuf>, walked: Sender<()>, gate: Receiver<()>) -> Workspac
         repos.into_iter().map(Repo::read).collect::<Vec<_>>()
     });
     for root in &ws.roots {
-        // Prune dependency folders. Discover nested repositories including
-        // linked worktrees, for which .git is a plain file.
-        let mut count = 0;
-        for e in walkdir::WalkDir::new(root)
-            .max_depth(15)
-            .into_iter()
-            .filter_entry(|e| {
-                e.depth() == 0
-                    || !matches!(
-                        e.file_name().to_str(),
-                        Some(
-                            ".git"
-                                | "target"
-                                | "node_modules"
-                                | ".cache"
-                                | ".venv"
-                                | "DerivedData"
-                                | "vendor"
-                                | ".build"
-                        )
-                    )
-            })
-            .flatten()
-        {
-            count += 1;
-            if count > 50_000 || dirs.len() >= 64 {
+        // Discover nested repositories including linked worktrees, for which
+        // .git is a plain file.
+        for (n, e) in walk(root, |_| false).enumerate() {
+            if n == ENTRIES || dirs.len() >= 64 {
                 ws.truncated = true;
                 break;
             }
@@ -375,7 +379,7 @@ fn walk(roots: Vec<PathBuf>, walked: Sender<()>, gate: Receiver<()>) -> Workspac
                 if dirs.insert(e.path().to_owned()) {
                     let _ = found.send(e.into_path());
                 }
-            } else if e.file_type().is_file() && ws.files.len() < 50000 {
+            } else if e.file_type().is_file() && ws.files.len() < ENTRIES {
                 ws.files.push(e.into_path());
             }
         }

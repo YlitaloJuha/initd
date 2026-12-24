@@ -15,6 +15,13 @@ pub(super) fn shown(path: &Path) -> Cow<'_, str> {
     }
 }
 
+/// The path of a file from the session folder that holds it, with the name of that folder.
+pub(super) fn listed<'a>(roots: &[PathBuf], path: &'a Path) -> &'a Path {
+    let mut roots = roots.iter().filter(|r| path.starts_with(r));
+    let name = roots.find_map(|r| path.strip_prefix(r.parent()?).ok());
+    name.unwrap_or(path)
+}
+
 /// What someone typed, in the form `rank` compares with.
 pub(super) fn query(text: &str) -> String {
     shown(Path::new(text.trim())).to_lowercase()

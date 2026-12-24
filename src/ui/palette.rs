@@ -148,9 +148,7 @@ impl App {
         }
         let ws = &ex.workspace;
         let files = ws.files.iter().filter_map(|path| {
-            let mut roots = ws.roots.iter().filter(|r| path.starts_with(r));
-            let name = roots.find_map(|r| r.parent().and_then(|p| path.strip_prefix(p).ok()));
-            let name = shown(name.unwrap_or(path));
+            let name = shown(rank::listed(&ws.roots, path));
             Some((rank(&name, &query)?, (name, path)))
         });
         for ((tier, length), (name, path)) in best(files, 75) {
