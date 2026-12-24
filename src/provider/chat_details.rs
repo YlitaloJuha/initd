@@ -205,9 +205,16 @@ fn an_unfinished_claude_turn_keeps_the_context_meter() -> Result<()> {
         used: Some(60_000),
         limit: Some(200_000),
     };
-    // Every turn starts a new process. Only its result names the window, and
-    // a refused request measures nothing.
+    // Every turn starts a new process. Only its result names the window. A
+    // refused request and Claude Code's own messages measure nothing.
     for (frame, used) in [
+        (
+            json!({"type":"assistant","local_command_source":"Not enough messages to compact.",
+                "message":{"id":"local","model":"<synthetic>","content":[{"type":"text",
+                "text":"Not enough messages to compact."}],"usage":{"input_tokens":0,
+                "cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}),
+            60_000,
+        ),
         (
             json!({"type":"assistant","message":{"id":"m","model":"claude","content":[],
                 "usage":{"input_tokens":2,"cache_read_input_tokens":60_998}}}),
