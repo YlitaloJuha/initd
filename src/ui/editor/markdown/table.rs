@@ -416,6 +416,23 @@ mod tests {
     }
 
     #[test]
+    fn table_opens_from_the_start_of_an_indented_header_line() -> Result<()> {
+        for text in [
+            "> | A | B |\n> |---|---|\n> | 1 | 2 |",
+            "- Options\n\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n\nAfter",
+        ] {
+            let line = text[..text.find('|').unwrap()]
+                .rfind('\n')
+                .map_or(0, |i| i + 1);
+            let table = Table::at(text, line)?;
+            assert_eq!(table.rows, [["A", "B"], ["1", "2"]]);
+        }
+        let code = "- ```\n  a | b\n  ```\n";
+        assert!(Table::at(code, 0).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn repeated_grid_updates_replace_only_the_inserted_table() -> Result<()> {
         let mut text = "Before\nAfter".to_owned();
         let mut table = Table::at(&text, 1)?;
