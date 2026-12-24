@@ -107,9 +107,17 @@ impl Tasks {
         self.by_tool.get(tool).map(String::as_str)
     }
 
-    pub fn attachment(&mut self, parent: &Value) -> Option<&mut Report> {
-        let id = self.by_tool.get(parent.as_str()?)?;
-        let task = self.entries.get_mut(id)?;
+    pub fn attachment(&mut self, frame: &Value) -> Option<&mut Report> {
+        let parent = frame["parent_tool_use_id"].as_str()?;
+        let task = if let Some(id) = self.by_tool.get(parent) {
+            self.entries.get_mut(id)?
+        } else {
+            // A resumed agent still names the call that first launched it.
+            let name = frame["task_description"].as_str()?;
+            self.entries
+                .values_mut()
+                .find(|t| t.background && !t.done && t.name == name)?
+        };
         (task.detached && !task.notified).then_some(&mut task.report)
     }
 

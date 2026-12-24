@@ -635,7 +635,7 @@ impl Stream {
                         if let Some(file) = self.tools.remove(id)
                             && !error
                         {
-                            if let Some(report) = self.tasks.attachment(&v["parent_tool_use_id"]) {
+                            if let Some(report) = self.tasks.attachment(v) {
                                 if report.files.len() < 500 && !report.files.contains(&file) {
                                     report.files.push(file);
                                 }
@@ -655,7 +655,7 @@ impl Stream {
                     if let Some(output) = block["content"].as_str() {
                         let paths = crate::locations::find(output, None);
                         if !paths.is_empty() {
-                            if let Some(report) = self.tasks.attachment(&v["parent_tool_use_id"]) {
+                            if let Some(report) = self.tasks.attachment(v) {
                                 report.locations.extend(
                                     paths
                                         .into_iter()
