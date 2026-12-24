@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
-use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage, imageops::FilterType,
+    metadata::Orientation,
+};
 use sha2::{Digest, Sha256};
 use std::{
     io::{Cursor, Write},
@@ -8,6 +11,7 @@ use std::{
 
 const MAX_EDGE: u32 = 2048;
 const BYTES: usize = 5 * 1024 * 1024;
+const MAX_DECODED: u64 = 128 * 1024 * 1024;
 
 pub fn paste() -> Result<RgbaImage> {
     let mut clipboard = arboard::Clipboard::new()?;
@@ -32,9 +36,15 @@ pub fn load(path: &Path) -> Result<RgbaImage> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_000);
     limits.max_image_height = Some(16_000);
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_alloc = Some(MAX_DECODED);
     reader.limits(limits);
-    fit(reader.decode()?.into_rgba8())
+    let mut decoder = reader.into_decoder()?;
+    ensure!(decoder.total_bytes() <= MAX_DECODED, "Image too large");
+    // Attachments are stored as PNG without Exif, so apply its rotation here.
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from(fit(DynamicImage::from_decoder(decoder)?.into_rgba8())?);
+    img.apply_orientation(turn);
+    Ok(img.into_rgba8())
 }
 fn fit(img: RgbaImage) -> Result<RgbaImage> {
     ensure!(img.width() > 0 && img.height() > 0, "Empty image");
