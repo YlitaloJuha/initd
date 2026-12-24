@@ -17,7 +17,7 @@ impl Bar {
         ui: &mut Ui,
         id: Id,
         hint: &str,
-        (current, count): (usize, usize),
+        (current, count): (Option<usize>, usize),
         focus: bool,
     ) -> bool {
         let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
@@ -33,7 +33,24 @@ impl Bar {
             });
         }
         let c = colors();
-        let width = (ui.available_width() - 210.).max(60.);
+        let caption = if self.query.is_empty() {
+            String::new()
+        } else if count == 0 {
+            "No results".to_owned()
+        } else if let Some(i) = current {
+            format!("{} / {count}", i + 1)
+        } else {
+            format!("{count} found")
+        };
+        // Never shorten the count. Part of a number reads as a smaller one.
+        let count_text = egui::WidgetText::from(label(caption)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        let room = count_text.size().x.max(68.);
+        let width = (ui.available_width() - 142. - room).max(60.);
         let edit = Frame::new()
             .fill(c.canvas)
             .corner_radius(6)
@@ -61,15 +78,7 @@ impl Bar {
             return true;
         }
         self.edited = edit.changed();
-        let caption = if self.query.is_empty() {
-            String::new()
-        } else if count == 0 {
-            "No results".to_owned()
-        } else {
-            format!("{} / {count}", current + 1)
-        };
-        ui.add_sized(vec2(68., 22.), egui::Label::new(label(&caption)).truncate())
-            .on_hover_text(caption);
+        ui.add_sized(vec2(room, 22.), egui::Label::new(count_text));
         ui.spacing_mut().button_padding.x = 4.;
         for (glyph, name, step) in [
             ("↑", "Previous match · Shift+Enter", -1),

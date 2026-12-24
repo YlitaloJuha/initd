@@ -20,7 +20,7 @@ pub(super) struct Find {
 
 impl Find {
     pub fn bar(&mut self, ui: &mut Ui, id: Id, focus: bool) -> bool {
-        let found = (self.current, self.hits.len());
+        let found = (Some(self.current), self.hits.len());
         let close = self.bar.show(ui, id, "Find in terminal", found, focus);
         if self.bar.edited {
             self.scanned = None;

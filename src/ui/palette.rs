@@ -12,12 +12,14 @@ enum Target {
     ProviderUpdates,
     New,
     Prompt,
+    Find,
 }
 
 impl Target {
     fn presentation(&self) -> (Icon, Option<&'static str>) {
         match self {
             Self::Prompt => (Icon::Chat, Some("L")),
+            Self::Find => (Icon::Search, Some("F")),
             Self::New => (Icon::Add, Some("N")),
             Self::Panel(Tab::Files) => (Icon::Folder, Some("1")),
             Self::Panel(Tab::Changes) => (Icon::Branch, Some("2")),
@@ -70,10 +72,12 @@ impl App {
     fn search(&self, query: &str) -> Vec<(String, Target)> {
         let q = query.to_lowercase();
         let mut results = vec![];
+        let ex = &self.explorer[&self.desk.active];
         let matches = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
         for (name, target) in [
             ("Message", Target::Prompt),
             ("New session", Target::New),
+            ("Find in file", Target::Find),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
             ("Sessions", Target::Panel(Tab::Sessions)),
@@ -116,7 +120,7 @@ impl App {
             #[cfg(any(windows, target_os = "macos"))]
             ("Open notes", Target::Side(dock::Launch::Notes)),
         ] {
-            if matches(name) {
+            if matches(name) && (ex.active.is_some() || !matches!(target, Target::Find)) {
                 results.push((name.to_owned(), target));
             }
         }
@@ -131,7 +135,7 @@ impl App {
         {
             results.push((format!("Session   /   {}", s.name()), Target::Session(i)));
         }
-        let ws = &self.explorer[&self.desk.active].workspace;
+        let ws = &ex.workspace;
         for path in &ws.files {
             let display = ws
                 .roots
@@ -287,6 +291,10 @@ impl App {
                     self.dialog = Dialog::Setup;
                 }
                 Target::New => self.open_session_setup(),
+                Target::Find => {
+                    self.show_editor();
+                    self.find_in_file();
+                }
                 Target::Prompt => {
                     self.hide_chat = false;
                     self.focus_prompt = true;

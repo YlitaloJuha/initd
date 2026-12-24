@@ -225,6 +225,7 @@ struct Explorer {
     git_lines: HashMap<PathBuf, workspace::LineChanges>,
     line: (usize, usize),
     wrap: Option<bool>,
+    find: Option<editor::Find>,
 }
 impl Explorer {
     /// Close files in folders that left the session, keeping the active one if it stays.
@@ -233,6 +234,9 @@ impl Explorer {
             .active
             .and_then(|i| self.docs.get(i))
             .map(|d| d.path.clone());
+        if active.as_deref().is_some_and(&gone) {
+            self.find = None;
+        }
         self.docs.retain(|d| !gone(&d.path));
         self.active = self
             .docs

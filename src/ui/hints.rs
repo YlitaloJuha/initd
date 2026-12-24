@@ -110,7 +110,7 @@ impl KeyHint for Response {
     }
 }
 
-pub(super) fn status(ui: &mut Ui) {
+pub(super) fn status(ui: &mut Ui, find: bool) {
     let current = state(ui.ctx());
     let (r, response) = ui.allocate_exact_size(vec2(137., 20.), Sense::click());
     let response =
@@ -167,6 +167,9 @@ pub(super) fn status(ui: &mut Ui) {
         ui.add_space(6.);
         if current.workspace {
             legend(ui, "B", if current.writing { "Bold" } else { "Sidebar" });
+        }
+        if find {
+            legend(ui, "F", "Find");
         }
         #[cfg(any(windows, target_os = "macos"))]
         {

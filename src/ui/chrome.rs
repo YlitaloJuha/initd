@@ -370,13 +370,17 @@ impl App {
                                 .shrink(4.),
                         );
                     }
-                    hints::status(ui);
                     let ex = &self.explorer[&self.desk.active];
                     let doc = ex
                         .active
                         .and_then(|i| ex.docs.get(i))
                         .filter(|_| !self.hide_editor)
                         .map(|d| super::editor::kind(&d.path));
+                    let find = doc.is_some();
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let find = terminal::focused(ctx)
+                        || (find && (self.hide_chat || self.dock.fits(655.)));
+                    hints::status(ui, find);
                     let line = ex.line;
                     let has_git = !ex.workspace.repos.is_empty();
                     let repo = ex

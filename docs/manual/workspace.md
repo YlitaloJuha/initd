@@ -62,6 +62,7 @@ Use the same modifier with the keys below.
 | --- | --- |
 | K | Search files, sessions and actions |
 | Enter | Queue the current prompt in the composer |
+| F | Find in the open file, or in the terminal when it has focus |
 | L | Focus the active browser address bar or the main prompt |
 | O | Show Files and choose session folders |
 | 1 | Show Files |
@@ -133,6 +134,8 @@ In **Write**, select text and use the toolbar for bold, italics, strikethrough, 
 - Choose **Edit table** in Preview or put the cursor in a table and choose **Table** in Write. Outside a table, **Table** inserts one below the current line. Edit the cells, use **+ Row** and **+ Column** to expand the grid, or use the × beside a row or column to remove it. The menus above the columns set text alignment. Changes go directly into the unsaved file. Choose **Done** to return to Write, where you can undo the grid edits together.
 
 Return to **Preview** to see rendered tables or follow a link. Web links open in the built-in browser. Relative file links open within the workspace.
+
+Press **⌘F** on macOS or **Ctrl+F** on Windows to find text in the open file, or choose **Find in file** with **⌘K** or **Ctrl+K**. The search ignores case and covers all pages of a long file. It starts at the cursor, and text selected on one line becomes the search text. **Enter** goes to the next match, **Shift+Enter** goes back, and **Esc** returns to the text at that match. When you move the cursor away from a match, the bar shows how many there are. In **Preview**, the first match opens **Source**. The search text stays when you switch files. Closing the file closes the bar.
 
 The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
 

@@ -14,7 +14,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 #[derive(Default)]
@@ -549,6 +549,11 @@ impl Document {
     }
     pub fn text(&self) -> &str {
         &self.text
+    }
+    /// Tells whether the text is still the same without comparing it. While
+    /// this is held, an edit has to move the text to a new allocation.
+    pub fn revision(&self) -> Weak<String> {
+        Arc::downgrade(&self.text)
     }
 
     // Sharing an unchanged revision keeps open tabs and in-flight saves

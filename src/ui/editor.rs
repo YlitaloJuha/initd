@@ -6,7 +6,9 @@ use egui::{
     vec2,
 };
 use std::borrow::Cow;
+mod find;
 pub(super) mod markdown;
+pub(super) use find::Find;
 pub(super) use markdown::Images;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +368,11 @@ impl App {
             })
     }
 
+    pub(super) fn find_in_file(&mut self) {
+        let ex = self.explorer.get_mut(&self.desk.active).unwrap();
+        ex.find.get_or_insert_default().focus = true;
+    }
+
     // Load only the active tracked file. Never invoke Git from a paint
     // callback or wait for a diff before opening an editor.
     fn request_lines(&mut self, ctx: &Context) {
@@ -395,6 +402,15 @@ impl App {
 
     pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool) {
         self.request_lines(ui.ctx());
+        let free = self.dialog == Dialog::None
+            && self.paint.editor.is_none()
+            && !egui::Popup::is_any_open(ui.ctx());
+        #[cfg(any(windows, target_os = "macos"))]
+        let free = free && !terminal::focused(ui.ctx());
+        // A search in the terminal is drawn first and takes the key itself.
+        if free && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+            self.find_in_file();
+        }
         let ex = self.explorer.get_mut(&self.desk.active).unwrap();
         let mut close = false;
         let mut ask = false;
@@ -838,6 +854,15 @@ impl App {
                 }
             });
         }
+        let mut reveal = false;
+        if let Some(find) = &mut ex.find {
+            let closed;
+            (closed, reveal) = find.show(ui, self.desk.active, doc, pages);
+            if closed {
+                ex.find = None;
+                focus_edit = true;
+            }
+        }
         let mut preview_jump = None;
         let (mut document, selected) =
             if markdown && pages.table.is_none() && outline_open(pages, ui) {
@@ -957,6 +982,9 @@ impl App {
             }
         } else {
             let mut body = Cow::Borrowed(&doc.text()[pages.range()]);
+            let found = ex.find.as_ref().map_or_else(Default::default, |find| {
+                find.marks(ui.ctx(), edit_id, doc, pages.range())
+            });
             // Both editable views use source character offsets and the same undo history.
             focus_edit |= std::mem::take(&mut pages.return_to_text);
             let write = markdown && pages.view == View::Write;
@@ -999,6 +1027,8 @@ impl App {
             } else {
                 ui.add_space(12.);
             }
+            // Unfold the Markdown around a match like a selection does.
+            let active = found.current().or(active);
             let mut anchors = Vec::new();
             let mut preview_ui = None;
             let mut left;
@@ -1043,6 +1073,7 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let edge = ui.max_rect().left();
+                    let under = ui.painter().add(egui::Shape::Noop);
                     let output = Frame::new()
                         .inner_margin(egui::Margin {
                             left: gutter as i8,
@@ -1078,6 +1109,15 @@ impl App {
                             })
                         });
                         anchors.extend(starts.zip(ys));
+                    }
+                    found.paint(ui, under, &output, reveal);
+                    if free
+                        && ex.find.is_some()
+                        && output.response.lost_focus()
+                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+                    {
+                        ex.find = None;
+                        output.response.request_focus();
                     }
                     if focus_edit || formatted {
                         output.response.request_focus();
@@ -1232,6 +1272,7 @@ impl App {
             ex.pages.remove(&doc.path);
             ex.git_lines.remove(&doc.path);
             ex.docs.remove(i);
+            ex.find = None;
             ex.close_dirty = None;
             ex.active = ex.docs.len().checked_sub(1).map(|last| last.min(i));
         }

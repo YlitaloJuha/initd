@@ -10,6 +10,7 @@ mod chat_stacks;
 mod chat_transcript;
 mod code;
 mod commits;
+mod find;
 mod layout;
 mod live_chat;
 mod onboarding;
@@ -2025,9 +2026,13 @@ fn previews() -> Result<()> {
             } else if pass == 0 && name.starts_with("tabs-hover") {
                 let x = if name.ends_with("dark") { 60. } else { 560. };
                 hover(egui::pos2(x, 18.))
+            } else if name.starts_with("find") && matches!(pass, 1 | 2) {
+                [typed("shipping"), vec![key(Key::Enter)]][pass - 1].clone()
             } else if let Some(at) = marker {
                 let mut events = hover(at);
-                if (activity || name == "automation-picker") && matches!(pass, 3 | 4) {
+                if (activity || matches!(name, "automation-picker" | "find-write"))
+                    && matches!(pass, 3 | 4)
+                {
                     events.push(primary(at, pass == 3));
                 }
                 events
@@ -2037,6 +2042,9 @@ fn previews() -> Result<()> {
             let out = frame_at_scale(app, &ctx, size, time, events, scale, modifiers);
             if activity && pass == 2 {
                 marker = Some(label_pos(&out, "Index activity"));
+            }
+            if name == "find-write" && pass == 2 {
+                marker = Some(label_pos(&out, "Write"));
             }
             if name == "automation-picker" && pass == 2 {
                 marker = Some(label_pos(&out, "09:00 · Weekdays"));
@@ -2066,7 +2074,8 @@ fn previews() -> Result<()> {
                 continue;
             }
             if pass < 3
-                || ((activity || name == "automation-picker") && pass < 8)
+                || ((activity || name == "automation-picker" || name.starts_with("find"))
+                    && pass < 8)
                 || ((name == "freehand-tooltip" || name.starts_with("tabs-hover")) && pass < 12)
             {
                 continue;
@@ -2319,6 +2328,37 @@ export function total(cart: Cart) {
         for (name, scheme) in schemes {
             app.desk.appearance.scheme = scheme;
             draw(&mut app, &format!("tabs-hover-{name}"), [1430, 640])?;
+        }
+        return Ok(());
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("find-")) {
+        use crate::store::Scheme::{Dark, Light};
+        let root = model::normalise(dir.path())?.join("Storefront");
+        std::fs::create_dir(&root)?;
+        let row = "// Shipping rates by region. Anything heavier than a parcel goes through the freight desk first, and the freight desk quotes shipping per pallet.\nexport function shipping(cart: Cart, region: Region) {\n  const net = cart.subtotal - cart.discount;\n  return net >= FREE_FROM ? 0 : shippingRates[region];\n}\n\n";
+        let guide = "# Shipping\n\nOrders over **€50** ship free. See the [rates](https://example.invalid/shipping/rates) before you quote a price.\n\n- Standard shipping takes three days\n- *Express* shipping takes one\n";
+        app.sidebar = false;
+        app.desk.session_mut().folders = vec![root.clone()];
+        let ex = app.explorer.get_mut(&0).unwrap();
+        for (name, text) in [
+            ("checkout.ts", row.repeat(30)),
+            ("Shipping.md", guide.to_owned()),
+        ] {
+            std::fs::write(root.join(name), text)?;
+            let doc = Document::open(root.join(name), std::slice::from_ref(&root))?;
+            ex.docs.push(doc);
+        }
+        for (name, scheme, file, size) in [
+            ("find-long-line", Dark, 0, [1240, 800]),
+            ("find-light", Light, 0, [1240, 800]),
+            ("find-dark", Dark, 0, [1240, 800]),
+            ("find-small", Dark, 0, [790, 570]),
+            ("find-write", Light, 1, [1240, 800]),
+        ] {
+            app.desk.appearance.scheme = scheme;
+            app.explorer.get_mut(&0).unwrap().active = Some(file);
+            app.find_in_file();
+            draw(&mut app, name, size)?;
         }
         return Ok(());
     }
