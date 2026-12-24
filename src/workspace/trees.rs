@@ -428,7 +428,8 @@ pub(crate) mod tests {
         run(&t.path, &["commit", "-am", "update"])?;
         let r = t.review()?;
         assert!(r.forward && r.summary.contains("+update"));
-        assert!(t.finish(&p, &r, false).is_err());
+        let error = t.finish(&p, &r, false).unwrap_err().to_string();
+        assert!(error.starts_with("Save or move pending files before"));
         assert_eq!(fs::read(s.join("file"))?, b"private");
         fs::write(s.join("file"), "base\n")?;
         assert!(t.finish(&p, &r, true).is_err());
@@ -447,6 +448,11 @@ pub(crate) mod tests {
             fs::remove_file(t.path.join(file))?;
         }
         run(&t.path, &["restore", "file"])?;
+        // Git refuses to remove a locked worktree. Keep managing it.
+        run(&s, &["worktree", "lock", path_str(&t.path)?])?;
+        assert!(t.finish(&p, &r, true).is_err());
+        assert_eq!(list(&p)?.len(), 1);
+        run(&s, &["worktree", "unlock", path_str(&t.path)?])?;
         t.finish(&p, &r, true)?;
         assert!(!t.path.exists() && list(&p)?.is_empty());
         assert_eq!(git(&s, &["rev-parse", &t.branch])?, head(&s)?);

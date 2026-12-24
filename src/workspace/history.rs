@@ -196,8 +196,19 @@ mod tests {
         assert!(log.commits[1].parents.is_empty());
         assert!(!log.more);
         assert!(parse_log(&data, &id, 1)?.more);
-        for bad in ["HEAD", "--all", "aabbcc", &"z".repeat(40)] {
+        let option = format!("{:a<40}", "--output=");
+        for bad in ["HEAD", "--all", "aabbcc", &"z".repeat(40), &option] {
             assert!(!object_id(bad));
+        }
+        let short = "b".repeat(40);
+        for (id, parent) in [
+            (&option, ""),
+            (&id, &option),
+            (&id, &"z".repeat(64)),
+            (&id, &short),
+        ] {
+            let row = format!("{id}\0{parent}\0subject\0author\01\0\0");
+            assert!(parse_log(&row, id, 2).is_err(), "{id} {parent}");
         }
         Ok(())
     }

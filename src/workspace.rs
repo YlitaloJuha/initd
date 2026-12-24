@@ -681,13 +681,15 @@ else:
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o700))?;
         let first = github_with(&gh, true, None)?;
         assert!(first.items[0].private);
+        assert_eq!(first.cursor.as_deref(), Some("next"));
         assert!(github_with(&gh, true, first.cursor)?.cursor.is_none());
         let mut all = github_with(&gh, false, None)?;
         let remote = all.items.remove(0);
         assert!(!remote.private);
         let cloned = clone_with(&gh, remote.clone(), dir.path().into())?;
         assert_eq!(cloned, normalise(dir.path())?.join("lib"));
-        assert!(clone_with(&gh, remote, dir.path().into()).is_err());
+        let again = clone_with(&gh, remote, dir.path().into());
+        assert!(again.unwrap_err().to_string().contains("already exists"));
         Ok(())
     }
     #[test]

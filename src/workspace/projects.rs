@@ -418,15 +418,32 @@ mod tests {
             assert!(auth.starts_with(header));
             if host != Azure {
                 assert!(url.query_pairs().any(|(k, v)| k == "page" && v == "2"));
+                // A page is full at 50 rows, so the server has to use the same size.
+                assert!(url.query_pairs().any(|(_, v)| v == "50"));
             }
             let out = account.parse(response.as_bytes(), 2)?;
             let Source::Git(actual) = &out.items[0].source else {
                 panic!("missing clone URL")
             };
             assert_eq!(actual.as_str(), clone);
-            if host == Bitbucket {
-                assert_eq!(out.next.as_deref(), Some("3"));
-            }
+            let more = matches!(host, Bitbucket | Forgejo | Gitea);
+            assert_eq!(out.next.as_deref(), more.then_some("3"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_page_offers_the_next_and_an_empty_one_ends_the_list() -> Result<()> {
+        for (host, rows, more) in [
+            (GitHub, 50, true),
+            (GitHub, 49, false),
+            (Gitea, 1, true),
+            (Gitea, 0, false),
+        ] {
+            let page = vec![r#"{"full_name":"a/b"}"#; rows].join(",");
+            let out = account(host).parse(format!("[{page}]").as_bytes(), 1)?;
+            assert_eq!(out.items.len(), rows);
+            assert_eq!(out.next.as_deref(), more.then_some("2"));
         }
         Ok(())
     }
@@ -444,8 +461,17 @@ mod tests {
             assert!(Project::direct(raw).is_err());
         }
         let mut a = account(Forgejo);
-        a.token = "token\nHeader: value".into();
-        assert!(a.endpoint(1).is_err());
+        // GitHub without a token goes through the GitHub CLI. Nothing else does.
+        for (host, token) in [
+            (Forgejo, "token\nHeader: value"),
+            (GitLab, ""),
+            (GitHub, "a b"),
+        ] {
+            (a.host, a.token) = (host, token.into());
+            let error = a.list(None).err().unwrap().to_string();
+            assert_eq!(error, "Enter a valid API token");
+        }
+        a = account(Forgejo);
         for body in [
             r#"[{"full_name":"x/.."}]"#,
             r#"[{"full_name":"x/../y"}]"#,
@@ -467,11 +493,9 @@ mod tests {
         let mut page = local(&root)?;
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items.pop().unwrap().add(PathBuf::new())?, repo);
-        assert!(
-            Project::direct("https://example.invalid/team/site.git")?
-                .add(root)
-                .is_err()
-        );
+        let clone = Project::direct("https://example.invalid/team/site.git")?.add(root);
+        let error = clone.unwrap_err().to_string();
+        assert!(error.contains("without an existing"), "{error}");
         assert_eq!(fs::read(repo.join("pending"))?, b"safe");
         Ok(())
     }
