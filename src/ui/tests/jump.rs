@@ -264,9 +264,10 @@ pub(super) mod links {
         let row = format!("{}漢end", "x".repeat(39));
         // Another program's screen covers one of them.
         app.dock
-            .print(&format!("{row}\x1b[?1049h\x1b[H{row}\r\nstill"));
+            .print(&format!("{row}\x1b[?1049h\x1b[H{row}\r\nstill\x1b["));
         app.dock.resize(8, 40);
-        app.dock.print(" busy");
+        // The rest of what it was sending.
+        app.dock.print("1m busy");
         let shown = |app: &mut App| cells(&step(app, &ctx, vec![], false)).0;
         assert!(shown(&mut app).contains("still busy"));
         app.dock

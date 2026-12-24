@@ -221,12 +221,12 @@ fn run(
 // vt100 forgets which rows wrapped. Where the panel gets wider, note the ones
 // that no longer reach its edge.
 fn set_size(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16) {
-    let back = parser.screen().scrollback();
-    parser.screen_mut().set_scrollback(0);
-    if cols < parser.screen().size().1 {
-        trim_wide(parser, cols);
-    }
     let screen = parser.screen_mut();
+    let back = screen.scrollback();
+    screen.set_scrollback(0);
+    if cols < screen.size().1 {
+        trim_wide(screen, cols);
+    }
     let old = screen.size();
     let mut full = vec![];
     for r in (0..old.0).filter(|_| cols > old.1) {
@@ -245,7 +245,10 @@ fn set_size(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16) {
 
 // vt100 panics on the next change to a wide letter that lost its second half.
 // Put another in its place, also on the screen behind another program's.
-fn trim_wide(parser: &mut vt100::Parser<Replies>, cols: u16) {
+fn trim_wide(shown: &mut vt100::Screen, cols: u16) {
+    // The shell's own parser may be in the middle of a sequence.
+    let mut parser = vt100::Parser::default();
+    std::mem::swap(parser.screen_mut(), shown);
     let both: &[_] = if parser.screen().alternate_screen() {
         &["\x1b[?47l", "\x1b[?47h"]
     } else {
@@ -263,6 +266,7 @@ fn trim_wide(parser: &mut vt100::Parser<Replies>, cols: u16) {
             parser.process(format!("{halves}\x1b[{};{}H", r + 1, c + 1).as_bytes());
         }
     }
+    std::mem::swap(parser.screen_mut(), shown);
 }
 
 // A foreground command often runs in its own process group. Closing the
