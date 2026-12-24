@@ -7,6 +7,7 @@ mod exchanges;
 pub(super) mod html;
 mod markdown;
 mod quote;
+mod rows;
 mod scroll;
 
 enum Action {
@@ -117,7 +118,7 @@ impl App {
                     &self.tx,
                     &mut action,
                     jump,
-                    prefs.reduce_motion,
+                    prefs,
                     &mut anchors,
                 );
                 if let Some(job) = self.jobs.get_mut(&index) {
@@ -349,7 +350,7 @@ fn history(
     tx: &Sender<Message>,
     action: &mut Option<Action>,
     jump: Option<usize>,
-    reduce_motion: bool,
+    prefs: crate::store::Appearance,
     anchors: &mut scroll::Anchors,
 ) -> Option<usize> {
     let anchor = ui.clip_rect().top() + ui.clip_rect().height() * 0.4;
@@ -369,9 +370,11 @@ fn history(
         }
     }
     let background = exchanges::Background::collect(&s.history[start..]);
+    let mut rows = rows::Rows::begin(ui, prefs, background.answered());
     for (n, entry) in visible {
-        let row = ui
-            .push_id(n, |ui| {
+        let row = rows
+            // Lay out only what is near the view.
+            .show(ui, n, entry, |ui| {
                 if let Some(providers) = entry.cleared_providers() {
                     context_divider(ui, providers, entry);
                     return;
@@ -406,11 +409,9 @@ fn history(
                     ui.add_space(8.);
                     let lost = BOTH.into_iter().find(|&p| lost[p as usize] == Some(n));
                     let offer = lost.map(|p| Action::StartOver(p, n));
-                    reply(ui, s, dir, entry, offer, action, reduce_motion, &background);
+                    reply(ui, s, dir, entry, offer, action, prefs.reduce_motion, &background);
                 }
-            })
-            .response
-            .rect;
+            });
         anchors.row(n, row);
         if row.top() <= anchor || reading.is_none() {
             reading = Some(n);
@@ -422,6 +423,7 @@ fn history(
             );
         }
     }
+    rows.end(ui);
     reading
 }
 

@@ -1424,3 +1424,95 @@ fn stop_ends_the_invited_provider_and_leaves_other_background_work() -> Result<(
     }
     Ok(())
 }
+
+// A screen reader needs every message, so its window is drawn in full. The
+// other one skips what is out of view and must look and act the same.
+#[test]
+fn skipping_messages_out_of_view_changes_nothing_to_see_or_reach() -> Result<()> {
+    let window = |reader: bool| -> Result<_> {
+        let (dir, mut app, ctx) = app()?;
+        if reader {
+            ctx.enable_accesskit();
+        }
+        app.sidebar = false;
+        let history = &mut app.desk.session_mut().history;
+        for i in 0..24 {
+            history.push(prompt(&format!("Prompt {i}"), Provider::Claude));
+            let text = format!("`cart_{i}.rs` has **more**.\n\n").repeat(1 + i % 5);
+            history.push(Entry::output("Claude", text));
+        }
+        Ok((dir, app, ctx))
+    };
+    let mut windows = [window(false)?, window(true)?];
+    let mut time = 0.;
+    let mut both = |step: &str, change: fn(&mut App), events: Vec<egui::Event>| {
+        let mut last = None;
+        for (n, events) in [events, vec![], vec![]].into_iter().enumerate() {
+            time += 0.3;
+            let [ours, all] = windows.each_mut().map(|(_, app, ctx)| {
+                if n == 0 {
+                    change(app);
+                }
+                let size = [if step == "narrower" { 520 } else { 760 }, 620];
+                let out = frame(app, ctx, size, time, events.clone());
+                let seen = out
+                    .shapes
+                    .iter()
+                    .filter(|s| s.clip_rect.intersects(s.shape.visual_bounding_rect()));
+                let shown = seen.filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.round())),
+                    // This includes the scroll bar.
+                    egui::Shape::Rect(r) => {
+                        Some((format!("{:?}", r.rect.size().round()), r.rect.min.round()))
+                    }
+                    _ => None,
+                });
+                let focus = ctx.memory(|m| m.focused());
+                let focus = focus.and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+                (shown.collect::<Vec<_>>(), focus)
+            });
+            assert_eq!(ours, all, "{step}");
+            last = Some(ours);
+        }
+        let layer = egui::LayerId::background();
+        let drawn = |ctx: &Context| ctx.viewport(|v| v.prev_pass.widgets.get_layer(layer).count());
+        let [ours, all] = windows.each_ref().map(|(_, _, ctx)| drawn(ctx));
+        let (shown, focus) = last.unwrap();
+        (shown, focus, ours * 2 < all)
+    };
+    let wheel = |y| scroll(egui::pos2(300., 250.), egui::vec2(0., y));
+    assert!(both("open", |_| {}, vec![]).2, "nothing was skipped");
+    both("scroll", |_| {}, wheel(900.));
+    let edit = |app: &mut App| app.desk.session_mut().history[5].body = "Edited\n\n".repeat(9);
+    both("edit above", edit, vec![]);
+    let reply = |app: &mut App| {
+        let reply = Entry::output("Claude", "A later reply");
+        app.desk.session_mut().history.push(reply);
+    };
+    both("new reply", reply, vec![]);
+    both("narrower", |_| {}, vec![]);
+    both(
+        "larger text",
+        |app| app.desk.appearance.chat_size = 19,
+        vec![],
+    );
+    both("first message", |app| app.stacks.jump = Some(0), vec![]);
+    // A menu and the focus stay when their message leaves the view.
+    let link = egui::pos2(90., 192.);
+    both("point at a file", |_| {}, hover(link));
+    let menu = [true, false].map(|p| pointer(link, egui::PointerButton::Secondary, p));
+    both("file menu", |_| {}, menu.into());
+    let shown = both("scroll away", |_| {}, wheel(-900.)).0;
+    assert!(shown.iter().any(|(text, _)| text == "Copy path"));
+    both("close the menu", |_| {}, vec![key(Key::Escape)]);
+    for _ in 0..26 {
+        both("next control", |_| {}, vec![key(Key::Tab)]);
+    }
+    both("leave the focus", |_| {}, wheel(3000.));
+    assert!(
+        both("next control", |_| {}, vec![key(Key::Tab)])
+            .1
+            .is_some()
+    );
+    Ok(())
+}

@@ -233,6 +233,10 @@ impl<'a> Background<'a> {
         result
     }
 
+    pub(super) fn answered(&self) -> usize {
+        self.commands.len()
+    }
+
     pub(super) fn body<'b>(&self, entry: &'b Entry) -> &'b str {
         if entry.author.starts_with("Claude · Codex CLI · ")
             && entry.work.as_ref().is_some_and(|w| {
