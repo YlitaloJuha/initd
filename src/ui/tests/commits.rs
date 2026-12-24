@@ -336,7 +336,9 @@ fn a_deleted_row_and_the_line_count_open_the_diff_and_other_rows_the_file() -> R
     assert!(!shows(&out, note));
 
     // Opened while the folder is still being read.
-    let theme = shop.join("zz-theme");
+    let name = "a-theme-from-another-repository-with-a-long-name";
+    let theme = shop.join("zz").join(name);
+    fs::create_dir(shop.join("zz"))?;
     init(&theme)?;
     git(&theme, 9, &["commit", "-qm", "Theme", "--allow-empty"])?;
     for i in 0..60 {
@@ -349,7 +351,7 @@ fn a_deleted_row_and_the_line_count_open_the_diff_and_other_rows_the_file() -> R
     app.review_file(&theme);
     let out = wait_for(&mut app, &ctx, "This folder is a separate Git repository.");
     label_pos(&out, "tag-59");
-    assert_eq!(count(&out, "zz-theme/"), 2);
+    label_pos(&out, &format!("…/{name}/"));
     Ok(())
 }
 

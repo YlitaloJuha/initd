@@ -110,8 +110,10 @@ impl Files {
                     let font = FontId::proportional(13.);
                     let mut shown = path.clone();
                     let mut rest = path.as_str();
+                    // Git ends a nested repository with a slash.
                     while self.names
                         && let Some((_, end)) = rest.split_once('/')
+                        && !end.is_empty()
                         && ui
                             .painter()
                             .layout_no_wrap(shown.clone(), font.clone(), colors().fg)
