@@ -83,6 +83,18 @@ fn local_addresses_and_web_only_policy() {
     }
 }
 
+#[test]
+fn a_focused_address_follows_the_page_until_it_is_edited() {
+    let mut tab = Browser::new(String::new());
+    tab.moved("https://example.org/".into(), false);
+    // Clicking a link in the native view leaves egui's focus in the field.
+    tab.moved("https://example.org/next".into(), true);
+    assert_eq!(tab.address, "https://example.org/next");
+    tab.address = "docs.rs".into();
+    tab.moved("https://example.org/last".into(), true);
+    assert_eq!(tab.address, "docs.rs");
+}
+
 pub(super) struct Browser {
     view: Option<WebView>,
     session_cookies: bool,
@@ -189,6 +201,13 @@ impl Browser {
             view.bounds(rect);
         }
     }
+    fn moved(&mut self, source: String, editing_address: bool) {
+        self.reset_page();
+        if !editing_address {
+            self.address = source.clone();
+        }
+        self.source = source;
+    }
     fn events(&mut self, ctx: &Context, editing_address: bool) -> Option<Action> {
         while let Some(event) = self.view.as_mut().and_then(WebView::poll) {
             match event {
@@ -202,11 +221,7 @@ impl Browser {
                 }
                 Event::Title(s) => self.title = chrome::short(&s, 150),
                 Event::Source(s) if s != self.source && s != "about:blank" => {
-                    self.reset_page();
-                    if !editing_address {
-                        self.address = s.clone();
-                    }
-                    self.source = s;
+                    self.moved(s, editing_address);
                 }
                 Event::Shortcut('l') => self.focus_address(),
                 Event::Shortcut('w') => return Some(Action::Close),
