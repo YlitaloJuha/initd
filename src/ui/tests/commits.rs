@@ -335,15 +335,17 @@ fn a_deleted_row_and_the_line_count_open_the_diff_and_other_rows_the_file() -> R
     let out = click(&mut app, &ctx, SIZE, label_pos(&out, "src/checkout.ts"));
     assert!(!shows(&out, note));
 
-    // The last row of a long list, which is a repository of its own.
+    // Opened while the folder is still being read.
     let theme = shop.join("zz-theme");
     init(&theme)?;
     git(&theme, 9, &["commit", "-qm", "Theme", "--allow-empty"])?;
     for i in 0..60 {
         fs::write(shop.join(format!("tag-{i}")), "")?;
     }
-    let ex = app.explorer.get_mut(&0).unwrap();
-    ex.workspace = workspace::scan(vec![shop]);
+    app.refresh(&ctx, 0);
+    app.review_file(&shop.join("src/cart.ts"));
+    wait_for(&mut app, &ctx, "Changed files   66");
+    // The last row of a long list, which is a repository of its own.
     app.review_file(&theme);
     let out = wait_for(&mut app, &ctx, "This folder is a separate Git repository.");
     label_pos(&out, "tag-59");

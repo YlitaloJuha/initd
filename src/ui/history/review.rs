@@ -22,7 +22,8 @@ impl Review {
         Some(Self {
             root: repo.root.clone(),
             opened: ex.generation,
-            version: ex.generation,
+            // A scan in progress still has to be shown when it ends.
+            version: ex.generation - u64::from(ex.loading),
             changes,
             files: Files::select(selected),
         })
