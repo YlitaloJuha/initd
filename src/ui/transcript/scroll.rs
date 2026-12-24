@@ -267,9 +267,11 @@ mod tests {
     fn prepend_resize_and_switch_while_reading_then_resume_following() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (store, mut desk) = Store::open(dir.path().join("store"))?;
-        desk.session_mut()
-            .history
-            .extend((0..180).map(|i| Entry::output("initd", format!("Line {i}"))));
+        desk.session_mut().history.extend((0..180).map(|i| {
+            // An old reply is not a new one, however long ago it came.
+            let author = if i == 0 { "Claude" } else { "initd" };
+            Entry::output(author, format!("Line {i}"))
+        }));
         desk.sessions
             .push(Session::new(vec![], Route::Single(Provider::Codex)));
         desk.sessions[1]
@@ -313,6 +315,14 @@ mod tests {
         // A disclosure above the viewport changes height.
         app.desk.session_mut().history[113].body = "More detail\n".repeat(4);
         assert_anchor(&draw(&mut app, vec![]));
+        // Neither initd's notes nor your own prompt is a reply to read.
+        let mut own = Entry::output("You  ·  Claude", "One more thing");
+        own.input = true;
+        let note = Entry::output("initd", "Saved");
+        app.desk.session_mut().history.extend([note, own]);
+        let out = draw(&mut app, vec![]);
+        assert_anchor(&out);
+        caption(&out, "Jump to latest");
         app.desk.active = 1;
         caption(&draw(&mut app, vec![]), "Other session");
         app.desk.sessions[0]

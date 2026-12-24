@@ -1063,8 +1063,8 @@ fn repeating_a_background_command_shows_the_run_still_without_a_reply() -> Resul
     let size = [840, 700];
     let mut entry = Entry::output("Claude", "Fixed the finding and asked Codex again.");
     let mut work = model::Work::default();
-    let mut step = |name: &str, input: &str, output: String| {
-        work.steps.push((false, name.into()));
+    let mut step = |failed: bool, name: &str, input: &str, output: String| {
+        work.steps.push((failed, name.into()));
         work.details.push(model::StepDetail {
             input: input.into(),
             output,
@@ -1077,13 +1077,31 @@ fn repeating_a_background_command_shows_the_run_still_without_a_reply() -> Resul
         )
     };
     let command = "codex exec 'Review the diff'";
-    step("Started Codex CLI · Review", command, launched("one"));
     step(
+        false,
+        "Started Codex CLI · Review",
+        command,
+        launched("one"),
+    );
+    step(
+        false,
         "Read one.output",
         "/tmp/tasks/one.output",
         "One finding.".into(),
     );
-    step("Started Codex CLI · Review", command, launched("two"));
+    step(
+        false,
+        "Started Codex CLI · Review",
+        command,
+        launched("two"),
+    );
+    // A failed look at the second run returned no reply either.
+    step(
+        true,
+        "Read two.output",
+        "/tmp/tasks/two.output",
+        "File does not exist.".into(),
+    );
     entry.work = Some(work);
     app.desk.session_mut().history.push(entry);
     render(&mut app, &ctx, size, 0.);
