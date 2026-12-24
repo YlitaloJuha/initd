@@ -513,9 +513,7 @@ fn turn_status(
 // next keystroke after the inserted text. Ordinary tab switches preserve the
 // user's cursor and selection instead.
 pub(super) fn focus_end(ctx: &Context, idx: usize) {
-    let id = egui::Id::new(("prompt", idx));
-    ctx.data_mut(|d| d.insert_temp(id.with("focus end"), true));
-    ctx.request_repaint();
+    focus_at(ctx, idx, usize::MAX);
 }
 
 /// Like [`focus_end`], with the caret at a character index instead.
@@ -546,14 +544,9 @@ fn draft_field(
 ) -> Response {
     let line_height = (size * 1.6).round();
     let at = ui.data_mut(|d| d.remove_temp::<usize>(id.with("focus at")));
-    let appended = ui
-        .data_mut(|d| d.remove_temp::<bool>(id.with("focus end")))
-        .is_some()
-        || at.is_some();
-    if appended {
+    if let Some(at) = at {
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let count = text.chars().count();
-        let end = egui::text::CCursor::new(at.map_or(count, |at| at.min(count)));
+        let end = egui::text::CCursor::new(at.min(text.chars().count()));
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(end)));
@@ -588,7 +581,7 @@ fn draft_field(
                     .frame(false)
                     .hint_text(RichText::new(hint).size(size).color(colors().faint)),
             );
-            if appended {
+            if at.is_some() {
                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
             }
             response
