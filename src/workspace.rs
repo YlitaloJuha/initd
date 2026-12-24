@@ -214,15 +214,21 @@ impl LineChanges {
 }
 
 // A file can replace a directory, or vice versa. A literal Git pathspec
-// still matches children, so exclude them from single-file diffs.
+// still matches children, so exclude them from single-file diffs. Excluding
+// a literal "path/" would also drop the submodule at path.
 fn file_pathspecs(path: &Path) -> [OsString; 2] {
     let path = path.iter().collect::<Vec<_>>().join(OsStr::new("/"));
     let mut include = OsString::from(":(top,literal)");
     include.push(&path);
-    let mut exclude = OsString::from(":(top,literal,exclude)");
-    exclude.push(path);
-    exclude.push("/");
-    [include, exclude]
+    let mut exclude = String::from(":(top,glob,exclude)");
+    for c in path.to_string_lossy().chars() {
+        if matches!(c, '*' | '?' | '[' | '\\') {
+            exclude.push('\\');
+        }
+        exclude.push(c);
+    }
+    exclude.push_str("/**");
+    [include, exclude.into()]
 }
 
 pub fn line_changes(root: &Path, path: &Path) -> Result<LineChanges> {
