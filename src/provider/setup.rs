@@ -285,6 +285,12 @@ mod link_tests {
             sign_in_link(Provider::Codex, &format!("\x1b[34m{link}\x1b[0m\r\n")),
             Some(link)
         );
+        // Settings can require a Console account. That page moved here.
+        let console = "https://platform.claude.com/oauth/authorize?code=true&state=123";
+        assert_eq!(
+            sign_in_link(Provider::Claude, &format!("visit: {console}\n")),
+            Some(console)
+        );
         for other in [
             "http://localhost:1455",
             "https://claude.ai.fake/oauth/authorize?x",
