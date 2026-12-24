@@ -1225,7 +1225,8 @@ impl App {
             let before = (s.history.len(), s.ledger.records.len());
             let ended = job.drain(s, ctx);
             self.setup.sync_auth(job);
-            let changed = before != (s.history.len(), s.ledger.records.len());
+            let changed = std::mem::take(&mut job.checkpoint_due)
+                || before != (s.history.len(), s.ledger.records.len());
             if ended {
                 let paired = job.paired;
                 job.paired = false;
