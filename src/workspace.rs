@@ -925,6 +925,30 @@ else:
         Ok(())
     }
 
+    // Finder calls this attribute Locked.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_keeps_its_text_and_the_unsaved_edits() -> Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let d = tempfile::tempdir()?;
+        let root = normalise(d.path())?;
+        let path = root.join("file");
+        fs::write(&path, "old")?;
+        let mut doc = Document::open(path.clone(), &[root])?;
+        doc.edit(|s| s.push('!'));
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: the path is a valid C string for both calls.
+        let lock = |flags| unsafe { libc::chflags(name.as_ptr(), flags) };
+        assert_eq!(lock(libc::UF_IMMUTABLE), 0);
+        let saved = doc.save();
+        assert_eq!(lock(0), 0);
+        assert!(saved.is_err() && doc.dirty());
+        assert_eq!(fs::read_to_string(&path)?, "old");
+        doc.save()?;
+        assert_eq!(fs::read_to_string(&path)?, "old!");
+        Ok(())
+    }
+
     #[test]
     fn stale_editor_cannot_overwrite_agent_changes() -> Result<()> {
         let d = tempfile::tempdir()?;
