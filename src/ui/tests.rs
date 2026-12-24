@@ -534,10 +534,11 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     label_pos(&menu, "Separate conversation");
     let menu = click(&mut app, &ctx, size, label_pos(&menu, "Sonnet"));
     assert!(!app.desk.chat_order(app.desk.session()).freehand());
+    app.desk.freehand_models[0].insert("sonnet".into());
     let menu = click(&mut app, &ctx, size, label_pos(&menu, "CLI default"));
     assert!(app.desk.chat_order(app.desk.session()).freehand());
     let menu = click(&mut app, &ctx, size, label_pos(&menu, "FreeHand on"));
-    assert!(app.desk.freehand_models[0].is_empty());
+    assert!(app.desk.freehand_models[0].iter().eq(["sonnet"]));
     let out = click(&mut app, &ctx, size, label_pos(&menu, "Done"));
     label_pos(&out, "200 / 1K tokens");
     label_pos(&out, "80% left");
@@ -815,7 +816,7 @@ fn editor_actions_save_mention_and_discard_only_the_file_on_screen() -> Result<(
     let size = [1130, 890];
     let root = model::normalise(dir.path())?;
     app.desk.session_mut().folders = vec![root.clone()];
-    let paths = ["a.txt", "b.txt"].map(|name| root.join(name));
+    let paths = ["a.txt", "b.txt", "c.txt"].map(|name| root.join(name));
     let ex = app.explorer.get_mut(&0).unwrap();
     for path in &paths {
         std::fs::write(path, "old")?;
@@ -835,22 +836,64 @@ fn editor_actions_save_mention_and_discard_only_the_file_on_screen() -> Result<(
             .each_ref()
             .map(|p| std::fs::read_to_string(p).unwrap())
     };
-    assert_eq!(saved(), ["old new", "old"]);
+    assert_eq!(saved(), ["old new", "old", "old"]);
 
-    app.explorer.get_mut(&0).unwrap().docs[0].edit(|s| s.clear());
+    // A save on its way to the disk cannot be discarded any more.
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs[0].edit(|s| s.clear());
+    ex.saving.insert(paths[0].clone());
     let out = settled(&mut app, &ctx, size, 1.1);
     let out = click(&mut app, &ctx, size, button_pos(&out, "Close file"));
+    assert!(!shows(&out, "Discard") && app.explorer[&0].docs.len() == 3);
+    app.explorer.get_mut(&0).unwrap().saving.clear();
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Close file"));
     let out = click(&mut app, &ctx, size, label_pos(&out, "Keep editing"));
-    assert!(!shows(&out, "Discard") && app.explorer[&0].docs.len() == 2);
+    assert!(!shows(&out, "Discard") && app.explorer[&0].docs.len() == 3);
     let out = click(&mut app, &ctx, size, button_pos(&out, "Close file"));
     click(&mut app, &ctx, size, label_pos(&out, "Discard"));
     let ex = &app.explorer[&0];
-    assert_eq!((ex.docs.len(), ex.active), (1, Some(0)));
+    assert_eq!((ex.docs.len(), ex.active), (2, Some(0)));
     assert_eq!(
         (&ex.docs[0].path, ex.docs[0].text()),
         (&paths[1], "old new")
     );
-    assert_eq!(saved(), ["old new", "old"]);
+    assert_eq!(saved(), ["old new", "old", "old"]);
+    Ok(())
+}
+#[test]
+fn a_file_changed_on_disk_reloads_unless_it_has_unsaved_edits() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    let root = model::normalise(dir.path())?.join("demo");
+    std::fs::create_dir(&root)?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let paths = ["a.txt", "b.txt"].map(|name| root.join(name));
+    let ex = app.explorer.get_mut(&0).unwrap();
+    for path in &paths {
+        std::fs::write(path, "old")?;
+        ex.docs
+            .push(Document::open(path.clone(), std::slice::from_ref(&root))?);
+        std::fs::write(path, "theirs")?;
+    }
+    ex.docs[1].edit(|s| s.push_str(" mine"));
+    ex.active = Some(1);
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| {
+        app.explorer[&0].docs[0].text() != "theirs"
+    });
+    assert_eq!(app.explorer[&0].docs[1].text(), "old mine");
+    let out = settled(&mut app, &ctx, size, 0.);
+    assert!(mentions(&out, "File changed on disk"));
+    let save = vec![key_with(Key::S, true, command())];
+    frame_at_scale(&mut app, &ctx, size, 1., save, 1., command());
+    wait_while(&mut app, &ctx, |app| !app.explorer[&0].saving.is_empty());
+    assert!(
+        app.notice.contains("Could not save b.txt"),
+        "{}",
+        app.notice
+    );
+    assert_eq!(app.explorer[&0].docs[1].text(), "old mine");
+    assert_eq!(std::fs::read_to_string(&paths[1])?, "theirs");
     Ok(())
 }
 #[test]
@@ -1005,6 +1048,11 @@ fn usage_keys_work_after_leaving_an_open_rate_editor() -> Result<()> {
     let model = button_pos(&out, "gpt-test · set a custom rate");
     let out = click(&mut app, &ctx, size, model);
     label_pos(&out, "Save rate");
+    frame(&mut app, &ctx, size, 1., vec![key(Key::T)]);
+    assert!(
+        app.stats.section == stats::Section::Cost,
+        "T left the editor"
+    );
     click(&mut app, &ctx, size, label_pos(&out, "Limits"));
     assert!(app.stats.section == stats::Section::Limits);
     frame(&mut app, &ctx, size, 2., vec![key(Key::T)]);
@@ -1423,12 +1471,13 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
 
     let s = app.desk.session_mut();
     s.paused = true;
-    for text in ["First waiting prompt", "Second\nwaiting prompt"] {
+    for text in ["First waiting prompt", "Second\nwaiting prompt", "Third"] {
         s.queue.push_back(Pending::plain(s.order.clone(), text));
     }
     let out = settled(&mut app, &ctx, size, 0.4);
     let first = label_pos(&out, "First waiting prompt");
-    assert!(label_pos(&out, "Second waiting prompt").y > first.y);
+    let second = label_pos(&out, "Second waiting prompt");
+    assert!(second.y > first.y);
     // Each row reads at the chat's own text size, not a smaller caption.
     let text = texts(&out)
         .find(|t| t.galley.text() == "First waiting prompt")
@@ -1439,18 +1488,17 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
         .shapes
         .iter()
         .filter_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.fill == colors().surface && r.rect.contains(first) => {
+            egui::Shape::Rect(r) if r.fill == colors().surface && r.rect.contains(second) => {
                 Some(r.rect)
             }
             _ => None,
         })
         .min_by(|a, b| a.height().total_cmp(&b.height()))
-        .expect("a row for the first waiting prompt");
+        .expect("a row for the second waiting prompt");
     assert!(row.height() >= 36.);
     click(&mut app, &ctx, size, chrome::close_rect(row).center());
-    let s = app.desk.session();
-    assert_eq!(s.queue.len(), 1);
-    assert_eq!(s.queue[0].draft.text, "Second\nwaiting prompt");
+    let left = app.desk.session().queue.iter().map(|p| &p.draft.text);
+    assert_eq!(left.collect::<Vec<_>>(), ["First waiting prompt", "Third"]);
     Ok(())
 }
 
