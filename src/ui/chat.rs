@@ -372,19 +372,15 @@ pub(super) fn reset_activity(ctx: &Context, idx: usize) {
 
 // One compact control immediately above Stop. Keep elapsed time and errors
 // visible even when the current step is too long to fit the chat.
-fn turn_status(
-    ui: &mut Ui,
-    idx: usize,
-    job: Option<&Job>,
-    route: Route,
-    prefs: crate::store::Appearance,
-) {
-    let Some((job, p)) = job.and_then(|j| turn_line(j).map(|p| (j, p))) else {
-        return;
-    };
+fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::store::Appearance) {
+    let p = job.route.provider();
     let live = &job.sides[p as usize];
     let waiting = !live.requests.is_empty();
-    let (pulse, stalled) = super::transcript::pulse(job, live).unwrap_or_default();
+    let (pulse, stalled) = if waiting {
+        Default::default()
+    } else {
+        super::transcript::pulse(job, live)
+    };
     let status = if job.stopping() {
         "Stopping…"
     } else if waiting {
@@ -989,19 +985,12 @@ impl App {
             });
         }
         let s = &mut self.desk.sessions[idx];
-        turn_status(
-            ui,
-            idx,
-            self.jobs.get(&idx),
-            s.order.route,
-            self.desk.appearance,
-        );
+        if let Some(job) = active_job {
+            turn_status(ui, idx, job, s.order.route, self.desk.appearance);
+        }
         // While this chat's own turn runs, the send button is its Stop. Enter
         // still opens local commands and Ctrl+Enter still queues the draft.
-        let running = self
-            .jobs
-            .get(&idx)
-            .and_then(|j| turn_line(j).map(|p| (p, j.stopping())));
+        let running = active_job.map(|j| (j.route.provider(), j.stopping()));
         let mut stop = false;
         let mut compact = false;
         let mut edit_macro = None;

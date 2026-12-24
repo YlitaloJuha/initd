@@ -1056,10 +1056,7 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
 // How long the turn has run and when the provider was last heard, so a quiet
 // turn can be told from a stalled one. The flag is set after a long silence
 // with nothing running.
-pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bool)> {
-    if live.finished || job.background() || !live.requests.is_empty() {
-        return None;
-    }
+pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> (String, bool) {
     let mut text = format!("Working {}", model::span(job.elapsed().as_secs()));
     let silent = live.heard.map(|at| at.elapsed().as_secs());
     match silent {
@@ -1068,7 +1065,7 @@ pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bo
         Some(secs) => text.push_str(&format!("  ·  last activity {} ago", model::span(secs))),
     }
     let idle = !live.steps.iter().any(|step| step.open());
-    Some((text, idle && silent.is_some_and(|secs| secs >= 120)))
+    (text, idle && silent.is_some_and(|secs| secs >= 120))
 }
 
 fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Option<usize> {
