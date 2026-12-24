@@ -49,7 +49,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 pub(super) struct Runtime {
     #[cfg(any(windows, target_os = "macos"))]
     pub servers: Vec<(&'static str, crate::browser_tools::Host)>,
-    commands: Option<Receiver<Control>>,
+    commands: Receiver<Control>,
     waiting: Option<(Box<Turn>, process::Fingerprint)>,
     stop: Option<Target>,
     pub foreground: bool,
@@ -59,7 +59,7 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(commands: Option<Receiver<Control>>) -> Self {
+    pub fn new(commands: Receiver<Control>) -> Self {
         Self {
             #[cfg(any(windows, target_os = "macos"))]
             servers: vec![],
@@ -90,7 +90,7 @@ impl Runtime {
         result: Result<()>,
     ) -> Result<bool> {
         ensure!(!events.stopped(), "Stopped");
-        if !keep || (self.commands.is_none() && result.is_err()) {
+        if !keep {
             result?;
             return Ok(false);
         }
@@ -112,8 +112,7 @@ impl Runtime {
         loop {
             ensure!(!events.stopped(), "Stopped");
             if self.stop.is_none()
-                && let Some(rx) = &self.commands
-                && let Ok(command) = rx.try_recv()
+                && let Ok(command) = self.commands.try_recv()
             {
                 match command {
                     Control::Steer(steer) => {

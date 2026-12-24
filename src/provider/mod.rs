@@ -215,7 +215,7 @@ impl Turn {
         &self,
         cancel: &AtomicBool,
         send: &dyn Fn(Signal),
-        control: Option<mpsc::Receiver<runtime::Control>>,
+        control: mpsc::Receiver<runtime::Control>,
         #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
         #[cfg(any(windows, target_os = "macos"))] code: Option<crate::intelligence::Grant>,
         #[cfg(any(windows, target_os = "macos"))] chat: Option<crate::coordination::Grant>,

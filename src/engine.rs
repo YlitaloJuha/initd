@@ -301,7 +301,7 @@ impl Prepared {
             .run(
                 cancel,
                 &emit,
-                Some(controls),
+                controls,
                 #[cfg(any(windows, target_os = "macos"))]
                 self.browser.as_ref(),
                 #[cfg(any(windows, target_os = "macos"))]
