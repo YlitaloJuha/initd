@@ -838,8 +838,13 @@ impl Session {
         }
     }
 
+    /// Whether the next prompt runs by itself as soon as nothing is in its way.
+    pub fn continues(&self) -> bool {
+        !(self.queue.is_empty() || self.paused || self.staged || self.interrupted)
+    }
+
     pub fn take_turn(&mut self) -> Option<Pending> {
-        if self.paused || self.staged || self.interrupted {
+        if !self.continues() {
             return None;
         }
         let next = self.queue.pop_front()?;

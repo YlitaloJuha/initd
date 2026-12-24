@@ -1331,16 +1331,7 @@ impl App {
                 }
                 continue;
             }
-            if closing
-                || self.trees.busy
-                || s.paused
-                || s.staged
-                || s.interrupted
-                || self.waiting_for_background(i)
-            {
-                continue;
-            }
-            if self.desk.sessions[i].queue.is_empty() {
+            if closing || self.trees.busy || !s.continues() || self.waiting_for_background(i) {
                 continue;
             }
             let s = &mut self.desk.sessions[i];

@@ -18,8 +18,7 @@ impl App {
             let stopped = self.session_jobs(i).any(|job| job.paired && job.stopping());
             let busy = |job: &Job| !(stopped || job.stopping());
             Activity {
-                working: self.jobs.get(&i).is_some_and(busy)
-                    || !(s.queue.is_empty() || s.paused || s.staged || s.interrupted),
+                working: self.jobs.get(&i).is_some_and(busy) || s.continues(),
                 background: BOTH
                     .iter()
                     .any(|p| self.background_jobs.get(&(i, *p)).is_some_and(busy)),
