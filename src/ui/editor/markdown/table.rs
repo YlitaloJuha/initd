@@ -107,8 +107,13 @@ impl Table {
     }
 
     pub(super) fn at(source: &str, caret: usize) -> Result<Self> {
+        // Test the end of the line, where a new table would go. A caret before
+        // the indent or quote marker of a table lies outside its span.
+        let end = source[caret..]
+            .find('\n')
+            .map_or(source.len(), |i| caret + i);
         for (event, span) in Parser::new_ext(source, options()).into_offset_iter() {
-            if !(span.contains(&caret) || span.end == caret && caret == source.len()) {
+            if !(span.contains(&end) || span.end == end && end == source.len()) {
                 continue;
             }
             match event {
@@ -119,9 +124,6 @@ impl Table {
                 _ => {}
             }
         }
-        let end = source[caret..]
-            .find('\n')
-            .map_or(source.len(), |i| caret + i);
         Ok(Self {
             span: end..end,
             rows: vec![
