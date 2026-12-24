@@ -15,28 +15,29 @@ type Call = (Value, Reply, Weak<()>);
 
 pub fn invited(text: &str, primary: Provider) -> Option<Provider> {
     let peer = other(primary);
-    let mut code = false;
-    let mut fence = 0;
-    for line in text.lines().map(str::trim) {
+    // How many backticks opened the inline code and the block. A block can also
+    // start after "It fails:" and end right before the next request.
+    let (mut code, mut fence) = (0, 0);
+    for mut line in text.lines().map(str::trim) {
         let rest = line.trim_start_matches('`');
         let ticks = line.len() - rest.len();
-        // A block can hold shorter fences, as in quoted Markdown.
         if fence > 0 {
-            if ticks >= fence && rest.is_empty() {
-                fence = 0;
+            // A block can hold shorter fences, as in quoted Markdown.
+            if ticks < fence {
+                continue;
             }
-            continue;
-        }
-        if ticks >= 3 && !rest.contains('`') {
-            fence = ticks;
+            (fence, line) = (0, rest);
+        } else if ticks >= 3 && code < 3 && !rest.contains('`') {
+            (fence, code) = (ticks, 0);
             continue;
         }
         for word in line.split_whitespace() {
-            let inside = code;
-            if word.matches('`').count() % 2 == 1 {
-                code = !code;
+            let inside = code > 0;
+            let ticks = word.matches('`').count();
+            if ticks % 2 == 1 {
+                code = if inside { 0 } else { ticks };
             }
-            if inside || code {
+            if inside || code > 0 {
                 continue;
             }
             if word
@@ -334,6 +335,8 @@ mod tests {
         for text in [
             "Assess it, then @cOdEx, check it.",
             "\x60\x60\x60\nlet x = '\x60';\n\x60\x60\x60\n@Codex check it.",
+            "It fails: \x60\x60\x60\nerror\n\x60\x60\x60\n@Codex check it.",
+            "\x60\x60\x60\nerror\n\x60\x60\x60 @Codex check it.",
         ] {
             assert_eq!(invited(text, Claude), Some(Codex), "{text}");
         }
@@ -344,6 +347,7 @@ mod tests {
             "@Codex/src",
             "Use `@Codex` here",
             "\x60\x60\x60\n@Codex foo\n\x60\x60\x60",
+            "Don\x60t do this\n\n\x60\x60\x60\n@Codex\n\x60\x60\x60",
             "\x60\x60\x60\x60md\n\x60\x60\x60sh\n@Codex\n\x60\x60\x60\n@Codex\n\x60\x60\x60\x60",
             "@\"Codex\"",
         ] {
