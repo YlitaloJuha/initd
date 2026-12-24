@@ -279,15 +279,30 @@ mod tests {
     fn tools_validate_requests_without_script_or_action_overrides() -> Result<()> {
         for invalid in [
             json!({"name":"evaluate","arguments":{"js":"1"}}),
+            json!({"name":"inspect","arguments":{"js":"1"}}),
+            json!({"name":"inspect","arguments":{"action":"screenshot"}}),
             json!({"name":"inspect","arguments":{"action":"click","selector":"button"}}),
             json!({"name":"navigate","arguments":{"url":"javascript:alert(1)"}}),
-            json!({"name":"navigate","arguments":{"url":"https://user:password@example.org"}}),
+            json!({"name":"navigate","arguments":{"url":"https://token@example.org"}}),
+            json!({"name":"navigate","arguments":{"url":"https://:password@example.org"}}),
+            json!({"name":"navigate","arguments":{"url":"https://example.org/\n"}}),
             json!({"name":"navigate","arguments":{"url":"file:///C:/test"}}),
+            json!({"name":"navigate","arguments":{"url":"ftp://example.org/"}}),
+            json!({"name":"navigate","arguments":{"url":format!("https://{}", "a/".repeat(2048))}}),
             json!({"name":"type","arguments":{"selector":"input","text":"a".repeat(4097)}}),
+            json!({"name":"type","arguments":{"selector":" ","text":"a"}}),
             json!({"name":"click","arguments":{"selector":" "}}),
             json!({"name":"scroll","arguments":{"x":-2147483648i32,"y":1}}),
+            json!({"name":"scroll","arguments":{"x":1,"y":10001}}),
         ] {
-            assert!(parse(&invalid).is_err());
+            assert!(parse(&invalid).is_err(), "{invalid}");
+        }
+        for valid in [
+            json!({"name":"type","arguments":{"selector":"input","text":"a".repeat(4096)}}),
+            json!({"name":"click","arguments":{"selector":"button"}}),
+            json!({"name":"scroll","arguments":{"x":0,"y":-10000}}),
+        ] {
+            assert!(parse(&valid).is_ok(), "{valid}");
         }
         let nav = parse(&json!({"name":"navigate","arguments":{"url":"http://localhost:3000/"}}))?;
         assert_eq!(serde_json::to_value(nav)?["action"], "navigate");
@@ -323,7 +338,8 @@ mod tests {
         let address = host.config["env"][CODE_CONNECTION].as_str().unwrap();
         let query = json!({"name":"explore_code","arguments":{"mode":"callers","symbol":"ship"}});
         assert!(answer(call(address, &query)?).unwrap().contains("app.py:2"));
-        assert!(answer(call(address, &json!({"name":"inspect"}))?).is_err());
+        let other = answer(call(address, &json!({"name":"inspect"}))?);
+        assert_eq!(other, Err("Unknown code tool".into()));
         let claude = code_host(service.sharing.as_ref().unwrap().grant(Provider::Claude))?;
         let other = claude.config["env"][CODE_CONNECTION].as_str().unwrap();
         let second =
@@ -337,7 +353,8 @@ mod tests {
         assert_eq!(usage.recent[1].agent, Some(Provider::Codex));
         assert_eq!(usage.recent[1].outcome, "1 match");
         service.share(false);
-        assert!(answer(call(address, &query)?).is_err());
+        let revoked = Err("Code sharing has ended".into());
+        assert_eq!(answer(call(address, &query)?), revoked);
         assert_eq!(service.activity().calls, [1, 1]);
         Ok(())
     }
@@ -389,14 +406,29 @@ mod tests {
             assert!(call(&fields.join(":"), &Action::Inspect).is_err());
         }
         let receive = || bridge.rx.recv_timeout(Duration::from_secs(3));
+        // The adapter checks an action too, but it belongs to the provider.
+        let url = "file:///etc/hosts".into();
+        drop(call(address, &Action::Navigate { url })?);
         let socket = call(address, &Action::Inspect)?;
         let request = receive()?;
         assert!(request.action == Action::Inspect && request.provider() == Provider::Codex);
         request.reply(Ok("visible text".into()));
         assert_eq!(answer(socket), Ok("visible text".into()));
 
+        // The largest screenshot arrives whole. The reply adds nine bytes.
+        for (size, whole) in [(MAX_REPLY - 9, true), (MAX_REPLY, false)] {
+            let socket = call(address, &Action::Screenshot)?;
+            receive()?.reply(Ok("a".repeat(size)));
+            let image = answer(socket).map(|data| data.len());
+            let expected = Err("Browser result too large".into());
+            assert_eq!(image, if whole { Ok(size) } else { expected });
+        }
+
         let socket = call(address, &Action::Screenshot)?;
         let request = receive()?;
+        // Another CLI process gives up instead of waiting behind this one.
+        assert!(call(address, &Action::Inspect).is_err());
+        assert!(!request.expired());
         socket.shutdown(Shutdown::Both)?;
         let timeout = Instant::now() + Duration::from_secs(3);
         while !request.expired() && Instant::now() < timeout {
@@ -410,14 +442,131 @@ mod tests {
                 selector: "#ok".into(),
             },
         )?;
-        let request = receive()?;
+        let mut request = receive()?;
+        let (tx, shared) = mpsc::sync_channel(1);
+        let _open = std::mem::replace(&mut request.answer, tx);
         drop(bridge);
         assert!(request.expired());
         request.reply(Ok("should not be shared".into()));
-        assert!(answer(socket).is_err());
+        assert!(shared.try_recv().is_err());
+        // The provider hears of it even while the approval is still open.
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let revoked = Err("Browser access expired or was revoked".into());
+        assert_eq!(answer(socket), revoked);
         let _next = Bridge::new(&id, egui::Context::default())?;
         assert!(Grant::for_turn(&id).unwrap() != grant);
         assert!(Host::start(&grant, Provider::Codex).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn requests_expire_with_time_or_the_turn_and_idle_ports_close() -> Result<()> {
+        let id = Uuid::new_v4().to_string();
+        let bridge = Bridge::new(&id, egui::Context::default())?;
+        let grant = Grant::for_turn(&id).unwrap();
+        let idle = Host::start(&grant, Provider::Codex)?;
+        let host = Host::start(&grant, Provider::Claude)?;
+        let address = |host: &Host| host.config["env"][CONNECTION].as_str().unwrap().to_owned();
+        let _socket = call(&address(&host), &Action::Inspect)?;
+        let mut request = bridge.rx.recv_timeout(Duration::from_secs(3))?;
+        assert!(!request.expired());
+        let expires = std::mem::replace(&mut request.expires, Instant::now());
+        assert!(request.expired());
+        request.expires = expires;
+        drop(host);
+        assert!(request.expired());
+
+        let port: u16 = address(&idle).split(':').next().unwrap().parse()?;
+        drop(idle);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+            ensure!(Instant::now() < deadline, "The port stayed open");
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    // The provider only ever sees this process, over stdin and stdout.
+    #[test]
+    fn stdio_adapter_answers_each_call_once_and_cancels_only_its_own() -> Result<()> {
+        use std::process::{Command, Stdio};
+        if std::env::var_os(CONNECTION).is_some() {
+            return run(Server::Browser);
+        }
+        let id = Uuid::new_v4().to_string();
+        let bridge = Bridge::new(&id, egui::Context::default())?;
+        let host = Host::start(&Grant::for_turn(&id).unwrap(), Provider::Claude)?;
+        let mut adapter = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "browser_tools::mcp::tests::stdio_adapter_answers_each_call_once_and_cancels_only_its_own",
+                "--quiet",
+                "--nocapture",
+            ])
+            .env(CONNECTION, host.config["env"][CONNECTION].as_str().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut input = adapter.stdin.take().unwrap();
+        let output = BufReader::new(adapter.stdout.take().unwrap());
+        let (tx, replies) = mpsc::channel();
+        thread::spawn(move || {
+            // The test harness prints lines of its own around the replies.
+            for line in output.lines().map_while(Result::ok) {
+                if let Ok(reply @ Value::Object(_)) = serde_json::from_str(&line) {
+                    let _ = tx.send(reply);
+                }
+            }
+        });
+        let wait = Duration::from_secs(10);
+        let next = || replies.recv_timeout(wait).context("No reply");
+        let action = || bridge.rx.recv_timeout(wait).context("No request");
+        writeln!(input, "not JSON")?;
+        assert_eq!(next()?["error"]["code"], -32700);
+        let mut say = |msg: Value| writeln!(input, "{msg}");
+        let tool =
+            |id: Value, name: &str| json!({"id":id,"method":"tools/call","params":{"name":name}});
+        let cancel =
+            |id: Value| json!({"method":"notifications/cancelled","params":{"requestId":id}});
+
+        say(json!({"id":1,"method":"tools/list"}))?;
+        assert_eq!(next()?["error"]["code"], -32601);
+        say(json!({"id":2,"method":"initialize"}))?;
+        assert_eq!(next()?["result"]["serverInfo"]["name"], "initd_browser");
+        // Every reply is read in order, so an extra one fails the next check.
+        say(json!({"method":"notifications/initialized"}))?;
+        say(json!({"id":3,"method":"tools/list"}))?;
+        let list = next()?;
+        assert!(list["id"] == 3 && list["result"] == tools(Server::Browser));
+
+        say(tool(json!("shot"), "screenshot"))?;
+        let request = action()?;
+        say(tool(json!(4), "inspect"))?;
+        let busy = next()?;
+        assert!(busy["id"] == 4 && busy["result"]["isError"] == true);
+        say(cancel(json!(4)))?;
+        say(json!({"id":5,"method":"ping"}))?;
+        assert_eq!(next()?["id"], 5);
+        request.reply(Ok("png".into()));
+        let shot = next()?;
+        assert_eq!(shot["id"], "shot");
+        assert_eq!(shot["result"]["content"][0]["type"], "image");
+
+        say(tool(json!(6), "inspect"))?;
+        let request = action()?;
+        say(cancel(json!(6)))?;
+        let deadline = Instant::now() + wait;
+        while !request.expired() {
+            ensure!(Instant::now() < deadline, "Still waiting for approval");
+            thread::sleep(Duration::from_millis(5));
+        }
+        say(tool(json!(7), "inspect"))?;
+        action()?.reply(Ok("page text".into()));
+        let text = next()?;
+        assert!(text["id"] == 7 && text["result"]["content"][0]["text"] == "page text");
+        drop(input);
+        assert!(adapter.wait()?.success());
+        assert!(replies.recv().is_err(), "Unexpected reply");
         Ok(())
     }
 }
