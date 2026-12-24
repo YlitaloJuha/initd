@@ -339,8 +339,30 @@ fn idle_needs_consent_new_turns_and_no_jobs_or_queue() -> Result<()> {
     app.desk.skills.last_run = Some(jiff::Timestamp::now().as_second() - 23 * 3600);
     app.poll_sleep_at(&ctx, after(100));
     assert!(!app.learning.running());
-    app.desk.skills.last_run = Some(jiff::Timestamp::now().as_second() - 86401);
+    let last = jiff::Timestamp::now().as_second() - 86401;
+    app.desk.skills.last_run = Some(last);
+    // Every reply was already there for the last run.
+    let sent: Vec<_> = app.desk.session().history.iter().map(|e| e.sent).collect();
+    for e in &mut app.desk.session_mut().history {
+        e.sent = Some(last - 60);
+    }
     app.poll_sleep_at(&ctx, after(102));
+    assert!(!app.learning.running());
+    for (e, sent) in app.desk.session_mut().history.iter_mut().zip(sent) {
+        e.sent = sent;
+    }
+    let shared = &mut app.desk.skills.project_mut(&folders).shared;
+    assert!(shared.propose("Awaiting review.".into(), "fixture", "evidence"));
+    app.poll_sleep_at(&ctx, after(104));
+    assert!(!app.learning.running());
+    app.desk.skills.project_mut(&folders).shared.pending = None;
+    app.setup.info[Codex as usize].signed_in = false;
+    app.poll_sleep_at(&ctx, after(106));
+    assert!(!app.learning.running());
+    app.setup.info[Codex as usize].signed_in = true;
+    // Nothing above counted as a run.
+    assert_eq!(app.desk.skills.last_run, Some(last));
+    app.poll_sleep_at(&ctx, after(108));
     assert!(app.learning.running() && !app.ready_to_exit() && app.provider_busy(Codex));
     wait(&mut app, &ctx);
     let pr = app.desk.skills.project(&folders).unwrap();
@@ -351,22 +373,56 @@ fn idle_needs_consent_new_turns_and_no_jobs_or_queue() -> Result<()> {
 
 #[test]
 fn late_sleep_cannot_overwrite_new_rules_or_use_cleared_turns() -> Result<()> {
-    for case in 0..5 {
-        let (_dir, mut app, ctx) = fixture()?;
+    let stopped = "Sleep stopped. No changes were saved.";
+    for (case, reason) in [
+        ("stopped", stopped),
+        ("idle turned off", stopped),
+        ("work resumed", stopped),
+        (
+            "context cleared",
+            "Selected turns changed. Sleep result discarded.",
+        ),
+        (
+            "rules changed",
+            "Instructions changed. Sleep result discarded.",
+        ),
+        (
+            "command proposed",
+            "Invalid proposed instructions. Sleep result discarded.",
+        ),
+        ("CLI replaced", "CLI changed. Check Providers."),
+        ("CLI failed", "fixture CLI error"),
+    ] {
+        let (dir, mut app, ctx) = fixture()?;
         let folders = allow_idle(&mut app);
-        if case == 4 {
-            app.learning.analyze = |_, _| anyhow::bail!("fixture CLI error");
+        match case {
+            "command proposed" => {
+                app.learning.analyze = |_, _| {
+                    Ok(Proposal {
+                        learned: "/clear".into(),
+                        shared: String::new(),
+                        evidence: String::new(),
+                        calls: 5,
+                    })
+                }
+            }
+            "CLI replaced" => {
+                app.setup.info[Codex as usize].fingerprint = process::fingerprint(dir.path())
+            }
+            "CLI failed" => app.learning.analyze = |_, _| anyhow::bail!("fixture CLI error"),
+            _ => {}
         }
         app.poll_sleep_at(&ctx, Instant::now() + Duration::from_secs(31 * 60));
-        assert!(app.learning.running());
+        assert!(app.learning.running(), "{case}");
         match case {
-            0 => app.learning.stop(),
-            1 => app.desk.skills.idle = None,
-            2 => {
+            "stopped" => app.learning.stop(),
+            "idle turned off" => app.desk.skills.idle = None,
+            "work resumed" => app.desk.session_mut().background[0] = true,
+            "context cleared" => {
                 let s = app.desk.session_mut();
                 s.clear_context(&s.order.clone());
             }
-            3 => {
+            "rules changed" => {
                 let r = &mut app.desk.skills.project_mut(&folders).shared;
                 r.propose("Other convention.".into(), "fixture", "evidence");
                 r.accept();
@@ -374,20 +430,11 @@ fn late_sleep_cannot_overwrite_new_rules_or_use_cleared_turns() -> Result<()> {
             _ => {}
         }
         wait(&mut app, &ctx);
-        assert!(
-            app.desk
-                .skills
-                .project(&folders)
-                .is_none_or(|pr| !pr.pending(Codex, MODEL))
-        );
-        if case == 3 {
-            assert_eq!(
-                app.desk.skills.project(&folders).unwrap().shared.text,
-                "Other convention."
-            );
-        }
-        if case == 4 {
-            assert!(app.notice.contains("fixture CLI error"));
+        assert_eq!(app.notice, format!("Sleep · {reason}"), "{case}");
+        let project = app.desk.skills.project(&folders);
+        assert!(project.is_none_or(|pr| !pr.pending(Codex, MODEL)), "{case}");
+        if case == "rules changed" {
+            assert_eq!(project.unwrap().shared.text, "Other convention.");
         }
     }
     Ok(())
