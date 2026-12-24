@@ -1610,6 +1610,77 @@ fn narrow_questions_are_actionable_and_leave_the_next_prompt_alone() -> Result<(
 
 #[cfg(unix)]
 #[test]
+fn allow_for_this_run_says_what_it_covers_and_only_that_click_grants_it() -> Result<()> {
+    use crate::engine::tests::{Fixture, wait_for};
+    let f = Fixture::new()?;
+    let size = [790, 570];
+    for (p, covers, last) in [
+        (
+            Provider::Claude,
+            "Bash(cargo test:*)",
+            "Approve plan and exit plan mode",
+        ),
+        (Provider::Codex, "this exact command", "Allow once"),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        let s = app.desk.session_mut();
+        s.folders = vec![f.root.clone()];
+        let mut job = f.launch(s, Route::Single(p), "run-grant", &ctx)?;
+        // The stand-in checks what each click sends.
+        for (button, offered) in [
+            ("Allow once", true),
+            ("Allow for this run", true),
+            (last, false),
+        ] {
+            let s = app.desk.session_mut();
+            let asked = |j: &Job| !j.sides[p as usize].requests.is_empty();
+            assert!(!wait_for(&mut job, s, &ctx, asked)?, "{:?}", s.history);
+            app.jobs.insert(0, job);
+            let now = ctx.input(|i| i.time);
+            let out = settled(&mut app, &ctx, size, now + 0.2);
+            let line = format!(
+                "Allow for this run covers {covers} until {} and its background work finish.",
+                p.name()
+            );
+            assert_eq!(shows(&out, &line), offered, "{button}");
+            assert_eq!(shows(&out, "Allow for this run"), offered, "{button}");
+            click(&mut app, &ctx, size, label_pos(&out, button));
+            job = app.jobs.remove(&0).unwrap();
+        }
+        let s = app.desk.session_mut();
+        assert!(wait_for(&mut job, s, &ctx, |_| false)?);
+        assert_eq!(s.history.last().unwrap().body, "run-grant");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_double_click_grants_one_run_request_and_leaves_the_next_to_read() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let p = Provider::Claude;
+    let asked = ["Bash(cargo test:*)", "Bash(rm:*)"].map(|rule| {
+        let mut ask = provider::interaction::Request::questionnaire(vec![]);
+        ask.covers = Some(rule.into());
+        Signal::Ask(ask)
+    });
+    running(&mut app, &ctx, p, asked.into(), 0);
+    let size = [790, 570];
+    let out = settled(&mut app, &ctx, size, 0.2);
+    let button = label_pos(&out, "Allow for this run");
+    for _ in 0..2 {
+        tap(&mut app, &ctx, size, button, egui::PointerButton::Primary);
+    }
+    let left = &app.jobs[&0].sides[p as usize].requests;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].covers.as_deref(), Some("Bash(rm:*)"));
+    let out = settled(&mut app, &ctx, size, 2.);
+    click(&mut app, &ctx, size, label_pos(&out, "Allow for this run"));
+    assert!(app.jobs[&0].sides[p as usize].requests.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn async_choices_survive_the_turn_and_only_draft_the_reply() -> Result<()> {
     use crate::engine::tests::{Fixture, wait_for};
     let f = Fixture::new()?;
@@ -2639,6 +2710,23 @@ export function total(cart: Cart) {
         job.sides[p as usize].steps[2].shown = true;
         draw(&mut chat, "activity", [1300, 960])?;
         draw(&mut chat, "activity-small", [790, 570])?;
+        let mut ask = provider::interaction::Request::questionnaire(vec![]);
+        let bash = |command: &str| format!("Bash\n{{\n  \"command\": \"{command}\"\n}}");
+        ask.detail = bash("cargo test --locked cart");
+        ask.action = "Allow once";
+        ask.covers = Some("Bash(cargo test:*)".into());
+        let live = &mut chat.jobs.get_mut(&chat.desk.active).unwrap().sides[p as usize];
+        live.requests.push_back(ask);
+        draw(&mut chat, "run-grant", [1300, 960])?;
+        chat.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut chat, "run-grant-light", [1300, 960])?;
+        let long = "cargo test --locked --manifest-path services/checkout/Cargo.toml --features gift-cards,free-shipping --test cart_totals -- --nocapture free_shipping_boundary discount_rounding mixed_currency_orders refunds";
+        let live = &mut chat.jobs.get_mut(&chat.desk.active).unwrap().sides[p as usize];
+        live.requests[0].detail = bash(long);
+        live.requests[0].covers = Some(format!("Bash({long}:*)"));
+        draw(&mut chat, "run-grant-light-small", [790, 570])?;
+        chat.desk.appearance.scheme = crate::store::Scheme::Dark;
+        draw(&mut chat, "run-grant-small", [790, 570])?;
         chat.jobs.clear();
     }
     #[cfg(unix)]

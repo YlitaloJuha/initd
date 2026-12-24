@@ -16,6 +16,12 @@ The most consequential problems involved associating a result or approval with t
 - The adapter keeps full textual tool results, including command output, returned patch text, MCP text and structured results. Binary payloads are excluded. The provider may limit what it sends. A late Codex terminal result attaches to its background report.
 - Entries retain the existing step index. Results over 8 KiB are written to separate files in `history` before the log entry is committed. A missing file affects only its own disclosure. The retention preference controls new entries.
 
+### Allow for this run
+
+- [Claude](../src/provider/claude.rs) sends `permission_suggestions` with a `can_use_tool` request. initd offers the button when they include `addRules` updates that allow named tools. It shows every rule and returns only those updates in `updatedPermissions`, with the destination changed to `session` so the CLI writes nothing to its settings. Mode changes, added directories, other updates and unknown fields are left out. initd never makes up a rule. It honours `suppress_always_allow_rule`.
+- [Codex](../src/provider/codex/requests.rs) receives `acceptForSession` for a plain command or for changes to listed files. `availableDecisions` must be absent or include it. The app-server schema describes the grant as the same approval cache entry for a command and the same files for a change. Command approvals in the T3 recordings do not offer it, so they show **Allow once** alone. Network access, terminal input, extra permissions, folder access and MCP confirmations have no such button.
+- The grant lives in the CLI process and ends with it. A follow-up can [reuse that process](#background-work) only with the same provider settings, so a stricter permission mode starts a new one.
+
 ### FreeHand compatibility
 
 - [Claude](../src/provider/claude.rs) uses `--system-prompt` and `--system-prompt-snapshot off` on new and resumed FreeHand turns. These turns use `--tools Bash` with strict MCP configuration. An unsupported CLI can reject these arguments.

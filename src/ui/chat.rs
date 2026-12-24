@@ -147,6 +147,26 @@ pub(super) fn provider_request(
                 });
             }
         });
+    if let Some(covers) = &request.covers {
+        // The colour marks where the provider's text starts and ends.
+        let mut line = egui::text::LayoutJob::default();
+        for part in [
+            label("Allow for this run covers "),
+            label(covers).color(colors().fg),
+            label(format!(
+                " until {} and its background work finish.",
+                provider.name()
+            )),
+        ] {
+            part.append_to(
+                &mut line,
+                ui.style(),
+                Default::default(),
+                egui::Align::Center,
+            );
+        }
+        ui.add(egui::Label::new(line).wrap());
+    }
     ui.horizontal_wrapped(|ui| {
         if ui.button(if question { "Skip" } else { "Deny" }).clicked() {
             return Some(Reply::Decline);
@@ -155,6 +175,13 @@ pub(super) fn provider_request(
         let button = primary(request.action);
         if ui.add_enabled(response.is_some(), button).clicked() {
             return response;
+        }
+        if request.covers.is_some() {
+            // A double-click must not also grant the request that takes its place.
+            let run = ui.button("Allow for this run");
+            if run.clicked() && !run.double_clicked() {
+                return Some(Reply::ApproveRun);
+            }
         }
         None
     })
@@ -657,15 +684,15 @@ impl App {
             let size_id = egui::Id::new(("composer height", index));
             let desired = ctx.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(108.);
             // Give the controls priority over transcript space when a question
-            // and its own scroll area share the minimum-height window.
-            let question = self.session_jobs(index).any(|job| {
+            // or a long rule shares the minimum-height window.
+            let tall = self.session_jobs(index).any(|job| {
                 job.sides.iter().any(|side| {
                     side.requests
                         .front()
-                        .is_some_and(|r| !r.questions.is_empty())
+                        .is_some_and(|r| !r.questions.is_empty() || r.covers.is_some())
                 })
             });
-            let reserve = if question && content.height() < 560. {
+            let reserve = if tall && content.height() < 560. {
                 16.
             } else {
                 72.

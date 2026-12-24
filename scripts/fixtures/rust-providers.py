@@ -55,6 +55,22 @@ def claude_interaction(content):
         assert result["updatedInput"]["questions"][0]["multiSelect"]
 
 
+def claude_run_grant():
+    cargo = dict(type="addRules", behavior="allow", destination="localSettings",
+                 rules=[dict(toolName="Bash", ruleContent="cargo test:*", note="unknown")])
+    suggestions = [dict(type="setMode", mode="acceptEdits", destination="session"), cargo,
+                   dict(type="addDirectories", directories=["/"], destination="session")]
+    session = [dict(type="addRules", behavior="allow", destination="session",
+                    rules=[dict(toolName="Bash", ruleContent="cargo test:*")])]
+    for tool, granted in [("Bash", {}), ("Bash", dict(updatedPermissions=session)), ("ExitPlanMode", {})]:
+        params = dict(command="cargo test --locked") if tool == "Bash" else dict(plan="Run the tests.")
+        send(type="control_request", request_id=tool, request=dict(
+            subtype="can_use_tool", tool_name=tool, input=params, permission_suggestions=suggestions))
+        response = read()["response"]
+        assert response["request_id"] == tool
+        assert response["response"] == dict(behavior="allow", updatedInput=params, **granted)
+
+
 def claude_background(content, req, thread_id):
     def finish(reply, total, **extra):
         send(type="result", subtype="success", is_error=False, result=reply,
@@ -282,6 +298,8 @@ def claude():
         return
     if content in ("question", "cancel"):
         claude_interaction(content)
+    if content == "run-grant":
+        claude_run_grant()
     if content == "foreign":
         send(type="result", subtype="success", num_turns=0, origin={"kind": "task-notification"},
              result="stale")
@@ -368,6 +386,15 @@ def codex_approvals(info):
     send(method="item/completed", params=dict(**info, item=change("first", status="completed")))
     send(method="item/completed", params=dict(**info, item=change("second", status="declined")))
     send(method="turn/completed", params=dict(threadId=info["threadId"], turn=dict(id=info["turnId"], status="completed")))
+
+
+def codex_run_grant(info):
+    plain = dict(command="cargo test --locked", cwd="shop")
+    network = dict(plain, networkApprovalContext=dict(host="crates.io", protocol="https"))
+    for params, decision in [(plain, "accept"), (plain, "acceptForSession"), (network, "accept")]:
+        send(id=decision, method="item/commandExecution/requestApproval", params=dict(
+            **info, **params, itemId="run", availableDecisions=["accept", "acceptForSession", "cancel"]))
+        assert read() == {"id": decision, "result": {"decision": decision}}
 
 
 def codex_interrupted_shell(content):
@@ -711,6 +738,8 @@ def codex():
         codex_interaction(content, info)
     if content == "approvals":
         codex_approvals(info)
+    if content == "run-grant":
+        codex_run_grant(info)
     if content == "retry":
         send(method="item/completed", params=dict(**info, item=dict(
             type="agentMessage", id="progress", phase="commentary", text="Checking")))

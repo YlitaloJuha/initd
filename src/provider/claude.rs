@@ -130,6 +130,43 @@ fn prompt(t: &Turn) -> Result<Value> {
         json!({"type":"user","uuid":uuid::Uuid::new_v4().to_string(),"message":{"role":"user","content":body}}),
     )
 }
+// The allow rules the CLI itself suggests, as shown to the user and as sent
+// back. Anything else it suggests would reach further than the text says.
+fn run_rules(request: &Value) -> Option<(String, Value)> {
+    if ["suppress_always_allow_rule", "suppressAlwaysAllowRule"]
+        .iter()
+        .any(|key| request[key] == true)
+    {
+        return None;
+    }
+    let (mut shown, mut updates) = (vec![], vec![]);
+    for update in list(&request["permission_suggestions"])
+        .filter(|s| s["type"] == "addRules" && s["behavior"] == "allow")
+    {
+        let mut rules = vec![];
+        for rule in list(&update["rules"]) {
+            let tool = rule["toolName"].as_str().filter(|name| {
+                let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+                !name.is_empty() && name.chars().all(valid)
+            })?;
+            let mut kept = json!({"toolName":tool});
+            let mut name = tool.to_owned();
+            if let Some(content) = rule.get("ruleContent") {
+                let content = content.as_str().filter(|s| !s.trim().is_empty())?;
+                kept["ruleContent"] = json!(content);
+                name = format!("{tool}({content})");
+            }
+            rules.push(kept);
+            shown.push(name);
+        }
+        updates.push(
+            json!({"type":"addRules","rules":rules,"behavior":"allow","destination":"session"}),
+        );
+    }
+    let shown = shown.join(", ");
+    (!shown.is_empty() && interaction::readable(&shown)).then_some((shown, Value::Array(updates)))
+}
+
 fn control(
     t: &Turn,
     v: &Value,
@@ -157,6 +194,10 @@ fn control(
         "ExitPlanMode" => "Approve plan and exit plan mode",
         _ => "Allow once",
     };
+    let (covers, rules) = (action == "Allow once")
+        .then(|| run_rules(request))
+        .flatten()
+        .unzip();
     let tool_id = request["tool_use_id"].clone();
     let elicitation = request["subtype"] == "elicitation";
     let owner = tasks.request_owner(v);
@@ -182,6 +223,9 @@ fn control(
                 json!({"behavior":"allow","updatedInput":input})
             }
             Reply::Approve if !is_question => json!({"behavior":"allow","updatedInput":input}),
+            Reply::ApproveRun if rules.is_some() => {
+                json!({"behavior":"allow","updatedInput":input,"updatedPermissions":rules})
+            }
             _ if elicitation => json!({"action":"cancel"}),
             _ => json!({"behavior":"deny","message":"Request declined"}),
         };
@@ -197,7 +241,7 @@ fn control(
         events,
         (owner.map_or("", |o| o.key), &v["request_id"]),
         detail,
-        action,
+        (action, covers),
         questions.unwrap(),
         encode,
     )?;
@@ -1201,6 +1245,71 @@ mod tests {
             assert!(check_result(&result, &events).is_err());
             assert_eq!(invalid.get(), status == 401);
         }
+    }
+
+    #[test]
+    fn a_run_grant_is_offered_only_when_all_of_it_can_be_read() -> Result<()> {
+        let t = crate::provider::tests::sample_turn(Provider::Claude);
+        let covers = |request: Value| -> Result<Option<String>> {
+            let seen = std::cell::RefCell::new(None);
+            let record = |s| {
+                if let Signal::Ask(asked) = s {
+                    seen.replace(Some(asked.covers));
+                }
+            };
+            let cancel = AtomicBool::new(false);
+            let events = Events::new(&record, &cancel);
+            let mut frame = json!({"request_id":"q","request":{"subtype":"can_use_tool",
+                "tool_name":"Bash","input":{"command":"cargo test"}}});
+            for (key, value) in request.as_object().unwrap() {
+                frame["request"][key] = value.clone();
+            }
+            control(
+                &t,
+                &frame,
+                &mut Requests::default(),
+                &events,
+                &Default::default(),
+            )?;
+            seen.take().context("Never asked")
+        };
+        let allow = |rules: Value| json!({"type":"addRules","behavior":"allow","destination":"userSettings","rules":rules});
+        let cargo = allow(json!([{"toolName":"Bash","ruleContent":"cargo test:*"}]));
+        let mode = json!({"type":"setMode","mode":"acceptEdits","destination":"session"});
+        let issue = allow(json!([{"toolName":"mcp__github__get_issue"}]));
+        assert_eq!(
+            covers(json!({"permission_suggestions":[mode, cargo, issue]}))?.as_deref(),
+            Some("Bash(cargo test:*), mcp__github__get_issue")
+        );
+        let mut deny = cargo.clone();
+        deny["behavior"] = json!("deny");
+        let mut replace = cargo.clone();
+        replace["type"] = json!("replaceRules");
+        let rule = |tool: Value, content: Value| {
+            allow(json!([{"toolName":"Read"}, {"toolName":tool,"ruleContent":content}]))
+        };
+        for request in [
+            json!({}),
+            json!({"permission_suggestions":[mode, {"type":"addDirectories","directories":["/"]}]}),
+            json!({"permission_suggestions":[deny, replace]}),
+            json!({"permission_suggestions":[rule(json!(""), json!("ls"))]}),
+            json!({"permission_suggestions":[rule(json!("Bash(ls), Read"), json!("rm:*"))]}),
+            json!({"permission_suggestions":[rule(json!("Bash"), json!(""))]}),
+            json!({"permission_suggestions":[rule(json!("Bash"), json!(["ls"]))]}),
+            json!({"permission_suggestions":[rule(json!("Bash"), json!("ls\nrm:*"))]}),
+            json!({"permission_suggestions":[rule(json!("Bash"), json!("rm:*\u{1b}[2K\rls"))]}),
+            json!({"permission_suggestions":[rule(json!("Bash"), json!("ls \u{202e}*:mr"))]}),
+            json!({"permission_suggestions":[rule(json!("Bash"), json!("l".repeat(300)))]}),
+            json!({"permission_suggestions":vec![cargo.clone(); 20]}),
+            json!({"permission_suggestions":[cargo],"suppress_always_allow_rule":true}),
+            json!({"permission_suggestions":[cargo],"suppressAlwaysAllowRule":true}),
+            json!({"permission_suggestions":[cargo],"tool_name":"ExitPlanMode"}),
+            json!({"permission_suggestions":[cargo],"tool_name":"AskUserQuestion",
+                "input":{"questions":[{"question":"Which?"}]}}),
+        ] {
+            assert_eq!(covers(request.clone())?, None, "{request}");
+        }
+        Ok(())
     }
 
     fn arguments(t: &Turn) -> Vec<String> {

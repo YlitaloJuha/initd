@@ -115,6 +115,7 @@ impl Question {
 #[derive(Debug)]
 pub enum Reply {
     Approve,
+    ApproveRun,
     Decline,
     Answers(Answers),
 }
@@ -124,8 +125,19 @@ pub struct Request {
     pub id: u64,
     pub detail: String,
     pub action: &'static str,
+    // What the provider would stop asking about until its process ends.
+    pub covers: Option<String>,
     pub questions: Vec<Question>,
     reply: Sender<Reply>,
+}
+
+// Whether a person can check all of a text at a glance. escape_debug spells
+// out anything that would not show, such as direction marks, as \u{…}.
+pub(super) fn readable(text: &str) -> bool {
+    text.chars().count() <= 240
+        && !text
+            .chars()
+            .any(|c| c.is_control() || c.escape_debug().len() > 2)
 }
 
 impl Request {
@@ -135,6 +147,7 @@ impl Request {
             id: 1,
             detail: String::new(),
             action: "Send answers",
+            covers: None,
             questions,
             reply: mpsc::channel().0,
         }
@@ -196,7 +209,7 @@ impl Requests {
         events: &Events,
         key: (&str, &Value),
         detail: String,
-        action: &'static str,
+        (action, covers): (&'static str, Option<String>),
         questions: Vec<Question>,
         encode: impl FnOnce(Reply) -> Value + 'static,
     ) -> Result<()> {
@@ -231,6 +244,7 @@ impl Requests {
             id: self.sequence,
             detail,
             action,
+            covers,
             questions,
             reply: tx,
         }));
@@ -356,7 +370,7 @@ mod tests {
             &events,
             ("child", &json!(1)),
             "Approval".into(),
-            "Allow once",
+            ("Allow once", None),
             vec![],
             |_| Value::Null,
         )?;
@@ -433,7 +447,7 @@ mod tests {
                 &events,
                 (thread, &json!(0)),
                 "Approval".into(),
-                "Allow once",
+                ("Allow once", None),
                 vec![],
                 |_| Value::Null,
             )?;
@@ -479,7 +493,7 @@ mod tests {
             &events,
             ("root", &json!("a")),
             "Approval".into(),
-            "Allow once",
+            ("Allow once", None),
             vec![],
             |r| json!({"declined": matches!(r, Reply::Decline)}),
         )?;

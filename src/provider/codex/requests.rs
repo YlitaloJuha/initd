@@ -77,15 +77,17 @@ impl Stream {
         };
         let mut questions = vec![];
         let mut action = "Allow once";
+        let mut covers = None;
         let mut allowed = can_approve;
         let encode: Box<dyn FnOnce(Reply) -> Value> = match method {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 if method == "item/fileChange/requestApproval" {
                     let files = params["itemId"]
                         .as_str()
-                        .and_then(|key| self.changes.get(target)?.get(key));
+                        .and_then(|key| self.changes.get(target)?.get(key))
+                        .filter(|paths| !paths.is_empty());
                     detail.push_str("File changes\n");
-                    detail.push_str(&files.filter(|paths| !paths.is_empty()).map_or_else(
+                    detail.push_str(&files.map_or_else(
                         || "No paths supplied by Codex".into(),
                         |paths| paths.join("\n"),
                     ));
@@ -93,12 +95,34 @@ impl Stream {
                     if params["grantRoot"].is_string() {
                         action = "Allow folder access";
                     }
+                    if params["grantRoot"].is_null()
+                        && files.is_some_and(|paths| interaction::readable(&paths.join(", ")))
+                    {
+                        covers = Some("later changes to these files");
+                    }
                 } else {
-                    allowed &= params["command"]
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty())
+                    let command = params["command"].as_str().filter(|s| !s.trim().is_empty());
+                    allowed &= command.is_some()
                         || params["networkApprovalContext"].is_object()
                         || params["kind"].is_object();
+                    // Input to a running terminal or extra access is more than
+                    // the command shown here.
+                    if command.is_some_and(interaction::readable)
+                        && (params["kind"].is_null() || params["kind"] == "command")
+                        && [
+                            "approvalId",
+                            "networkApprovalContext",
+                            "additionalPermissions",
+                        ]
+                        .iter()
+                        .all(|key| params[key].is_null())
+                    {
+                        covers = Some("this exact command");
+                    }
+                }
+                let offered = &params["availableDecisions"];
+                if !offered.is_null() && !list(offered).any(|d| d == "acceptForSession") {
+                    covers = None;
                 }
                 detail.push_str(&info(
                     params,
@@ -112,9 +136,13 @@ impl Stream {
                         ("reason", "Reason"),
                     ],
                 ));
-                Box::new(
-                    |r| json!({"decision":if matches!(r, Reply::Approve) {"accept"} else {"decline"}}),
-                )
+                Box::new(|r| {
+                    json!({"decision":match r {
+                        Reply::Approve => "accept",
+                        Reply::ApproveRun => "acceptForSession",
+                        _ => "decline",
+                    }})
+                })
             }
             "item/permissions/requestApproval" => {
                 detail.push_str(&info(
@@ -204,7 +232,7 @@ impl Stream {
             events,
             (target, &v["id"]),
             detail.trim().to_owned(),
-            action,
+            (action, covers.map(str::to_owned)),
             questions,
             wire,
         )?;
@@ -215,6 +243,78 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_grant_covers_only_a_plain_command_or_listed_files() -> Result<()> {
+        let task = crate::provider::tests::sample_turn(Provider::Codex);
+        let paths = |path: &str| {
+            HashMap::from([
+                ("edit".to_owned(), vec![path.to_owned()]),
+                ("empty".to_owned(), vec![]),
+            ])
+        };
+        let mut stream = Stream {
+            root: "a".into(),
+            turn: Some("t".into()),
+            ..Default::default()
+        };
+        stream.changes.insert("a".into(), paths("update cart.rs"));
+        let covers = |stream: &Stream, method: &str, more: Value| -> Result<Option<String>> {
+            let seen = std::cell::RefCell::new(None);
+            let record = |s| {
+                if let Signal::Ask(asked) = s {
+                    seen.replace(Some(asked.covers));
+                }
+            };
+            let cancel = AtomicBool::new(false);
+            let events = Events::new(&record, &cancel);
+            let mut params =
+                json!({"threadId":"a","turnId":"t","itemId":"edit","command":"cargo test"});
+            for (key, value) in more.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            let frame =
+                json!({"id":1,"method":format!("item/{method}/requestApproval"),"params":params});
+            stream.respond(&task, &frame, &events, &mut Requests::default())?;
+            seen.take().context("Never asked")
+        };
+        let listed =
+            json!({"kind":"command","availableDecisions":["accept","acceptForSession","cancel"]});
+        for offered in [json!({}), listed] {
+            assert_eq!(
+                covers(&stream, "commandExecution", offered)?.as_deref(),
+                Some("this exact command")
+            );
+        }
+        for special in [
+            json!({"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{}},"cancel"]}),
+            json!({"kind":"writeStdin"}),
+            json!({"approvalId":"nested"}),
+            json!({"networkApprovalContext":{"host":"example.com","protocol":"https"}}),
+            json!({"additionalPermissions":{"network":{"enabled":true}}}),
+            json!({"command":"cargo test\u{1b}[8m; rm -rf src"}),
+        ] {
+            let found = covers(&stream, "commandExecution", special.clone())?;
+            assert_eq!(found, None, "{special}");
+        }
+        assert_eq!(
+            covers(&stream, "fileChange", json!({}))?.as_deref(),
+            Some("later changes to these files")
+        );
+        for special in [
+            json!({"grantRoot":"/"}),
+            json!({"itemId":"unknown"}),
+            json!({"itemId":"empty"}),
+        ] {
+            let found = covers(&stream, "fileChange", special.clone())?;
+            assert_eq!(found, None, "{special}");
+        }
+        stream
+            .changes
+            .insert("a".into(), paths("update a\u{200b}.rs"));
+        assert_eq!(covers(&stream, "fileChange", json!({}))?, None);
+        Ok(())
+    }
 
     #[test]
     fn unavailable_confirmation_interfaces_do_not_become_generic_approvals() -> Result<()> {
