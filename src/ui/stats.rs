@@ -574,15 +574,7 @@ impl App {
 }
 
 pub(super) fn number(n: u64) -> String {
-    let s = n.to_string();
-    let mut formatted = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            formatted.push(',');
-        }
-        formatted.push(c);
-    }
-    formatted
+    summary::grouped(&n.to_string())
 }
 fn plural(n: usize, one: &str) -> String {
     format!(

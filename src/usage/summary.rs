@@ -140,15 +140,20 @@ pub fn usd(n: f64) -> String {
     }
     let cents = format!("{:.2}", n.abs());
     let (whole, fraction) = cents.split_once('.').unwrap_or((&cents, "00"));
-    let mut grouped = String::new();
-    for (i, c) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
     let sign = if n < 0. && cents != "0.00" { "-" } else { "" };
-    format!("{sign}${grouped}.{fraction}")
+    format!("{sign}${}.{fraction}", grouped(whole))
+}
+
+/// Digits with thousands separators.
+pub fn grouped(digits: &str) -> String {
+    let mut text = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    text
 }
 
 /// A share between 0 and 1 as a percentage with at most one decimal.
