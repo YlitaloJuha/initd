@@ -1393,6 +1393,7 @@ fn background_reports_are_never_lost_or_repeated() {
         line: 7,
         column: 1,
     };
+    let list = vec![(model::Stage::Done, "Check the rates".to_owned())];
     let report = |name: &str, text: &str| {
         Signal::Report(Report {
             name: name.into(),
@@ -1423,6 +1424,11 @@ fn background_reports_are_never_lost_or_repeated() {
         Signal::Wake(None),
         Signal::SummaryDelta("Compared both.".into()),
         Signal::Wake(None),
+        // One that only kept a list, which the next one has nothing to do with.
+        Signal::Todos(list.clone()),
+        Signal::Wake(None),
+        Signal::Delta("Done.".into()),
+        Signal::Wake(None),
     ];
     let p = Provider::Claude;
     let mut s = Session::new(vec![], Route::Single(p));
@@ -1441,6 +1447,8 @@ fn background_reports_are_never_lost_or_repeated() {
             ("Claude · Rules", "One mismatch."),
             ("Claude · Rules", ""),
             ("Claude · Background", ""),
+            ("Claude · Background", ""),
+            ("Claude · Background", "Done."),
         ]
     );
     assert_eq!(s.history[3].files, [PathBuf::from("rules.txt")]);
@@ -1449,6 +1457,8 @@ fn background_reports_are_never_lost_or_repeated() {
         s.history[5].work.as_ref().unwrap().summary,
         "Compared both."
     );
+    assert_eq!(s.history[6].work.as_ref().unwrap().todos, list);
+    assert!(s.history[7].work.is_none());
     job.stop();
     assert!(job.end(p, &mut s, &ctx) && s.paused);
     assert_eq!(s.history.last().unwrap().body, "Stopped.");

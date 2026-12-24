@@ -145,7 +145,10 @@ impl Live {
         let first = self.steps.first().map(|step| step.started.elapsed());
         let secs = worked
             .or(first)
-            .or_else(|| (!self.summary.is_empty()).then_some(Duration::ZERO))?
+            .or_else(|| {
+                let more = !self.summary.is_empty() || !self.todos.is_empty();
+                more.then_some(Duration::ZERO)
+            })?
             .as_secs();
         let (steps, details) = self
             .steps
