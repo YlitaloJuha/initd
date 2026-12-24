@@ -181,6 +181,20 @@ fn plan(request: &Value) -> Option<String> {
     shown.then(|| interaction::visible(text, &['\n', '\t']))
 }
 
+// Its lines as they are, but a third blank one in a row and those after it are
+// spelled out. They would push the rest of a command out of sight.
+fn lines(text: &str) -> String {
+    let (mut out, mut blank) = (String::new(), 0);
+    for (i, line) in text.split('\n').enumerate() {
+        blank = if line.trim().is_empty() { blank + 1 } else { 0 };
+        if i > 0 {
+            out.push_str(if blank > 2 { "\\n" } else { "\n" });
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 // A call in full. A command reads as it was written and a plan has a place of
 // its own, so only their other fields are listed.
 fn call(tool: &str, input: &Value, plan: bool) -> Result<String> {
@@ -192,7 +206,7 @@ fn call(tool: &str, input: &Value, plan: bool) -> Result<String> {
             if plan {
                 others
             } else {
-                format!("\n{text}\n{others}")
+                format!("\n{}\n{others}", lines(text))
             }
         }
         _ => format!("\n{}", serde_json::to_string_pretty(input)?),
@@ -1666,6 +1680,14 @@ mod tests {
                 json!({"command":"make \\\n\tall\u{1b}\u{202e}\n","description":"Build\nit","timeout":9}),
                 "Allow once",
                 "Bash\nmake \\\n\\tall\\u{1b}\\u{202e}\n\n\ndescription: \"Build\\nit\"\ntimeout: 9",
+                None,
+            ),
+            // Blank lines could push the rest out of sight.
+            (
+                "Bash",
+                json!({"command":format!("ls\n\n\nmake\n\n\n \t\n{}rm -r x", "\n".repeat(3))}),
+                "Allow once",
+                "Bash\nls\n\n\nmake\n\n\\n \\t\\n\\n\\n\nrm -r x",
                 None,
             ),
             // A command that is no text is shown as it came.
