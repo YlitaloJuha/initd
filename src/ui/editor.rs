@@ -380,12 +380,7 @@ impl App {
         let Some(repo) = ex.workspace.repo_for(&doc.path) else {
             return;
         };
-        let status = doc
-            .path
-            .strip_prefix(&repo.root)
-            .ok()
-            .and_then(|path| repo.changes.status(path));
-        if status.is_none_or(|s| s == "??") {
+        if repo.status(&doc.path).is_none_or(|s| s == "??") {
             return;
         }
         let root = repo.root.clone();
@@ -623,7 +618,7 @@ impl App {
         let status = ex
             .workspace
             .repo_for(&doc.path)
-            .and_then(|r| r.changes.status(doc.path.strip_prefix(&r.root).ok()?));
+            .and_then(|r| r.status(&doc.path));
         // Save and Saving… must fit even when the editor is squeezed between
         // other panes. Keep the same mode selector width before the first edit.
         let stacked = markdown && ui.available_width() < 320.;

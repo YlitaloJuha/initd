@@ -32,6 +32,11 @@ pub struct Repo {
     pub changes: ChangeTree,
     pub error: Option<String>,
 }
+impl Repo {
+    pub fn status(&self, path: &Path) -> Option<&str> {
+        self.changes.status(path.strip_prefix(&self.root).ok()?)
+    }
+}
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Tracking {
     pub ahead: usize,

@@ -391,11 +391,7 @@ impl View {
                 self.lines = None;
                 self.diff = None;
                 if let Some(repo) = ws.repo_for(&path)
-                    && path
-                        .strip_prefix(&repo.root)
-                        .ok()
-                        .and_then(|p| repo.changes.status(p))
-                        .is_some_and(|s| s != "??")
+                    && repo.status(&path).is_some_and(|s| s != "??")
                 {
                     let root = repo.root.clone();
                     let (tx, rx) = mpsc::channel();

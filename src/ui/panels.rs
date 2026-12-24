@@ -933,7 +933,7 @@ impl Tree<'_> {
         for node in nodes.iter().take(shown) {
             let path = &node.path;
             let repo = self.ws.repo_for(path);
-            let state = repo.and_then(|r| r.changes.status(path.strip_prefix(&r.root).ok()?));
+            let state = repo.and_then(|r| r.status(path));
             if let Some(guide) = self.item(ui, path, depth, node.folder, false, state) {
                 let top = ui.cursor().min.y;
                 self.folder(ui, path, depth + 1);
