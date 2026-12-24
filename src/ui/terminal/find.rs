@@ -136,7 +136,8 @@ impl Line {
                 },
             );
         }
-        self.full = gap == 0;
+        // A wide letter that does not fit leaves the last cell empty.
+        self.full = gap == 0 || gap == 1 && screen.cell(r + 1, 0).is_some_and(vt100::Cell::is_wide);
     }
 }
 

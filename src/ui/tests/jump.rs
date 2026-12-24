@@ -183,7 +183,7 @@ pub(super) mod links {
         let name = format!("src/{}/漢字/{}.rs", "long".repeat(9), "tail".repeat(12));
         std::fs::create_dir_all(root.join(&name).parent().unwrap())?;
         std::fs::write(root.join(&name), "1\n2\n3")?;
-        // The first wide letter does not fit in the last column.
+        // The row is full after the first wide letter.
         app.dock.print(&format!("see: {name}:2"));
         let full = format!("{name}:2");
         let tip = Some(format!("{}:2:1", root.join(&name).display()));
@@ -294,6 +294,11 @@ pub(super) mod links {
         assert_eq!(link(&mut app, &ctx, "shop"), None);
         app.dock.print(&format!("\x1b[2;1H{address} "));
         assert!(link(&mut app, &ctx, "cart ").is_some());
+        // A wide letter that does not fit goes to the next row.
+        app.dock.print("\x1b[?1049l\x1b[2J\x1b[H");
+        app.dock
+            .print(&format!("{address}/{}漢字 ", "x".repeat(21)));
+        assert_eq!(link(&mut app, &ctx, "shop"), None);
         app.dock
             .print("\x1b[?1049l\x1b[2J\x1b[H> https://\u{430}pple.example/a.");
         let (line, tip) = link(&mut app, &ctx, "example").unwrap();
