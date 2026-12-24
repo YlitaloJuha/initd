@@ -1116,3 +1116,97 @@ fn waiting_prompts_are_edited_removed_and_released_from_their_rows() -> Result<(
     assert!(s.queue.is_empty() && !s.staged);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn deny_and_allow_answer_the_request_in_front() -> Result<()> {
+    use crate::engine::tests::{Fixture, wait_for};
+    let f = Fixture::new()?;
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1220, 760];
+    let p = Provider::Codex;
+    let s = app.desk.session_mut();
+    s.folders = vec![f.root.clone()];
+    s.order.route = Route::Single(p);
+    let mut job = f.launch(s, Route::Single(p), "approvals", &ctx)?;
+    assert!(!wait_for(&mut job, s, &ctx, |j| j.sides[1].requests.len() == 2)?);
+    app.jobs.insert(0, job);
+    // The stand-in ends its turn only if second.txt was declined and
+    // first.txt accepted.
+    for (n, (file, button)) in [("second.txt", "Deny"), ("first.txt", "Allow once")]
+        .into_iter()
+        .enumerate()
+    {
+        let front = app.jobs[&0].sides[1].requests.front();
+        assert!(front.is_some_and(|r| r.detail.contains(file)));
+        let out = settled(&mut app, &ctx, size, n as f64);
+        // No frame after the click, which could already take in the end.
+        let at = label_pos(&out, button);
+        tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+        assert_eq!(app.jobs[&0].sides[1].requests.len(), 1 - n);
+    }
+    let mut job = app.jobs.remove(&0).unwrap();
+    let s = app.desk.session_mut();
+    assert!(wait_for(&mut job, s, &ctx, |_| false)?);
+    let line = s.history.last().unwrap();
+    assert!(!line.failed, "{}", line.body);
+    assert_eq!(line.files, [PathBuf::from("first.md")]);
+    Ok(())
+}
+
+#[test]
+fn unrestricted_access_is_confirmed_before_it_applies() -> Result<()> {
+    use egui::accesskit::Role;
+    for p in BOTH {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let size = [1140, 750];
+        let i = p as usize;
+        app.desk.session_mut().order.route = Route::Single(p);
+        // Auto is only offered for a model that supports it.
+        let modes = p.modes().iter().filter(|(id, _)| *id != "auto");
+        for &(id, title) in modes {
+            let before = app.desk.session().order.profiles[i].mode.clone();
+            egui::Popup::open_id(&ctx, egui::Id::new("composer permissions"));
+            let time = ctx.input(|i| i.time);
+            let out = settled(&mut app, &ctx, size, time + 0.1);
+            assert!(controls(&out, Role::RadioButton, "Auto").is_empty());
+            let choice = controls(&out, Role::RadioButton, title);
+            click(&mut app, &ctx, size, choice[0]);
+            let mode = &app.desk.session().order.profiles[i].mode;
+            if matches!(id, "danger-full-access" | "bypassPermissions") {
+                assert!(matches!(&app.dialog, Dialog::Unsafe(to, m) if *to == p && m == id));
+                assert_eq!(*mode, before);
+            } else {
+                assert!(app.dialog == Dialog::None);
+                assert_eq!(mode, id);
+            }
+        }
+        assert!(matches!(app.dialog, Dialog::Unsafe(..)), "{p:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn stop_ends_the_invited_provider_and_leaves_other_background_work() -> Result<()> {
+    for invited in [true, false] {
+        let (dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let size = [790, 570];
+        let (lead, guest) = (Provider::Codex, Provider::Claude);
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().to_owned()];
+        s.order.route = Route::Single(lead);
+        running(&mut app, &ctx, guest, working(), 5);
+        let other = app.jobs.remove(&0).unwrap();
+        app.background_jobs.insert((0, guest), other);
+        running(&mut app, &ctx, lead, working(), 5);
+        app.jobs.get_mut(&0).unwrap().paired = invited;
+        let out = settled(&mut app, &ctx, size, 0.);
+        let stop = button_pos(&out, "Stop Codex and its agents in this session");
+        click(&mut app, &ctx, size, stop);
+        assert!(app.jobs[&0].stopping());
+        assert_eq!(app.background_jobs[&(0, guest)].stopping(), invited);
+    }
+    Ok(())
+}
