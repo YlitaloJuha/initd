@@ -482,6 +482,24 @@ pub(crate) mod tests {
         assert!(t.review()?.merged);
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn repositories_with_many_files_can_be_integrated() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        // Long names stand in for the tens of thousands of files in a monorepo.
+        let dir = (0..4).fold(s.clone(), |dir, _| dir.join("d".repeat(200)));
+        fs::create_dir_all(&dir)?;
+        for i in 0..2700 {
+            fs::write(dir.join(i.to_string()), "")?;
+        }
+        run(&s, &["add", "."])?;
+        run(&s, &["commit", "-qm", "many"])?;
+        let t = Tree::create(&p, &s, "task")?;
+        run(&t.path, &["commit", "--allow-empty", "-m", "update"])?;
+        t.finish(&p, &t.review()?, false)?;
+        assert_eq!(head(&s)?, head(&t.path)?);
+        Ok(())
+    }
     #[test]
     fn crash_after_git_add_before_session_save_recovers_checkout() -> Result<()> {
         const CHILD: &str = "INITD_TEST_WORKTREE_CRASH_CHILD";
