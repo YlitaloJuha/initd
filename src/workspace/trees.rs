@@ -54,6 +54,9 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         "core.untrackedCache=false",
         "-c",
         "core.ignoreStat=false",
+        // verify and automation_ready read absolute links.
+        "-c",
+        "worktree.useRelativePaths=false",
     ])
     .args(args);
     let bytes = process::output(&mut cmd, 120, 2 * 1024 * 1024)?;
