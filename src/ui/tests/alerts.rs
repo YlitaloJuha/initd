@@ -190,6 +190,15 @@ fn background_agents_alert_when_the_last_one_is_done() -> Result<()> {
         assert_eq!(away(&mut app, &ctx, idle), 2);
         assert!(!app.desk.sessions[0].history.last().unwrap().failed);
         assert_eq!(tab(&mut app, &ctx), " · Failed, unread");
+
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        ctx.enable_accesskit();
+        send(&mut app, &ctx, p, "bg-ask")?;
+        app.new_chat(&ctx, true);
+        let asked = |a: &App| a.session_jobs(0).any(Job::waiting_on_user);
+        assert_eq!(away(&mut app, &ctx, asked), 2);
+        let states = " · Needs you · Finished, unread · Background work";
+        assert_eq!(tab(&mut app, &ctx), states);
     }
     // This one ends a moment after the reply with nothing to add to it.
     let (_f, _dir, mut app, ctx) = stand_in()?;
