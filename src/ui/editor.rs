@@ -1338,6 +1338,19 @@ mod tests {
     }
 
     #[test]
+    fn rust_lifetimes_do_not_open_a_string() {
+        let text = "fn first<'a>(s: &'a str, q: &'static [char; 2]) { ['x', '\\''] }";
+        let job = Syntax.compute((text, "Rust", 13, false));
+        let strings = job
+            .sections
+            .iter()
+            .filter(|s| s.format.color == STRING)
+            .map(|s| &text[s.byte_range.clone()])
+            .collect::<Vec<_>>();
+        assert_eq!(strings, ["'x'", r"'\''"]);
+    }
+
+    #[test]
     fn lexical_colours_preserve_all_offsets() {
         for text in [
             "",
