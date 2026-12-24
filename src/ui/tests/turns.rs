@@ -325,6 +325,27 @@ fn what_holds_a_turn_up_is_named_before_its_list() -> Result<()> {
 }
 
 #[test]
+fn a_long_list_stays_put_between_one_entry_and_the_next() -> Result<()> {
+    use model::Stage::{Current, Done, Left};
+    let (_dir, mut app, ctx) = app_at_work()?;
+    // Claude finishes one entry and starts the next with two calls.
+    for current in [Current, Done] {
+        let stage = |n| match n {
+            0..40 => Done,
+            40 => current,
+            _ => Left,
+        };
+        let list = (0..60).map(|n| (stage(n), format!("Task {n}")));
+        let said = vec![Signal::Todos(list.collect())];
+        running(&mut app, &ctx, Provider::Claude, said, 5);
+        let out = settled(&mut app, &ctx, SIZE, 1.);
+        label_pos(&out, "Task 41");
+        assert!(!shows(&out, "Task 0"), "{current:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_change_by_hand_or_a_failed_save_cancels_the_resume() -> Result<()> {
     let at = soon(2) / 60 * 60;
     let when = model::at_time(at).unwrap();

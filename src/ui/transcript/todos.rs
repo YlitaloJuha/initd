@@ -16,7 +16,9 @@ pub(super) fn show(ui: &mut Ui, list: &[Todo]) {
     if list.is_empty() {
         return;
     }
-    let current = list.iter().position(|t| t.0 == Stage::Current);
+    // Or the next one, while the agent has none.
+    let first = |stage| list.iter().position(|t| t.0 == stage);
+    let current = first(Stage::Current).or_else(|| first(Stage::Left));
     let named = list.iter().filter(|t| !t.1.is_empty());
     let rest = list.len() - named.clone().count();
     ui.push_id("todos", |ui| {
