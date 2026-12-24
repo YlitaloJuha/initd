@@ -104,11 +104,13 @@ fn compare(root: &Path, path: &Path) -> Result<String> {
         return Ok(text);
     }
     if !untracked(&["--exclude-standard"], &files[..1])? {
-        let args = ["diff", "--cached", "--name-only", &base];
-        if !git(root, &args, &files)?.is_empty() {
-            text = "Only the staged version has changes.".into();
-        }
-        return Ok(text);
+        let args = ["diff", "--cached", "--name-status", &base];
+        let staged = match git(root, &args, &files)?.first() {
+            None => "",
+            Some(b'U') => "This file has a merge conflict. The saved file matches the last commit.",
+            Some(_) => "Only the staged version has changes.",
+        };
+        return Ok(staged.into());
     }
     let file = root.join(path);
     match file.symlink_metadata() {
@@ -336,6 +338,19 @@ mod tests {
         run(&["add", "staged"])?;
         fs::write(root.join("staged"), "x\n")?;
         assert_eq!(shown("staged")?, "Only the staged version has changes.");
+        // A conflict where the other branch only deleted the file.
+        run(&["checkout", "-qfb", "side"])?;
+        run(&["rm", "-q", "same"])?;
+        run(&["commit", "-qm", "side"])?;
+        run(&["checkout", "-q", "main"])?;
+        fs::write(root.join("same"), "y\n")?;
+        run(&["commit", "-qam", "main"])?;
+        assert!(run(&["merge", "-q", "side"]).is_err());
+        assert_eq!(
+            shown("same")?,
+            "This file has a merge conflict. The saved file matches the last commit."
+        );
+        run(&["reset", "-q", "--hard"])?;
         assert_eq!(shown("same")?, "No changes since the last commit.");
         assert_eq!(shown("missing")?, "No changes since the last commit.");
         Ok(())
