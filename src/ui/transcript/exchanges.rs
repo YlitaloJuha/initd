@@ -191,7 +191,7 @@ impl<'a> Background<'a> {
         let mut result = Self::default();
         let mut launches = HashMap::new();
         for entry in entries {
-            if entry.input || entry.author.split('·').next().map(str::trim) != Some("Claude") {
+            if entry.input || author(&entry.author) != Some(Provider::Claude) {
                 continue;
             }
             let Some(work) = &entry.work else { continue };
@@ -304,10 +304,7 @@ pub(super) fn saved(
             exchange(ui, e.from, &e.request, &e.reply, action)
         });
     }
-    let Some(p) = BOTH
-        .into_iter()
-        .find(|p| entry.author.split('·').next().unwrap_or_default().trim() == p.name())
-    else {
+    let Some(p) = author(&entry.author) else {
         return;
     };
     let Some(work) = &entry.work else { return };

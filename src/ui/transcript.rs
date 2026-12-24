@@ -309,12 +309,14 @@ fn before_clear(entry: &Entry, n: usize, cleared: [usize; 2]) -> bool {
     } else {
         parts.next()
     };
-    match name {
-        Some(name) => BOTH
-            .iter()
-            .any(|&p| p.name() == name && n < cleared[p as usize]),
-        None => false,
-    }
+    BOTH.iter()
+        .any(|&p| name == Some(p.name()) && n < cleared[p as usize])
+}
+
+// The provider behind an entry such as "Claude" or "Claude · Background".
+fn author(name: &str) -> Option<Provider> {
+    let name = name.split('·').next()?.trim();
+    BOTH.into_iter().find(|p| p.name() == name)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -966,14 +968,13 @@ fn time_beside(ui: &mut Ui, entry: &Entry, copy: egui::Rect) -> bool {
     true
 }
 
-fn reply_author(ui: &mut Ui, author: &str, ink: Color32, freehand: bool) {
-    let name = author.split('·').next().unwrap_or_default().trim();
-    if let Some(p) = BOTH.into_iter().find(|p| p.name() == name) {
+fn reply_author(ui: &mut Ui, name: &str, ink: Color32, freehand: bool) {
+    if let Some(p) = author(name) {
         let (icon, tint) = Icon::route(Route::Single(p));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(20., 20.), egui::Sense::hover());
         icon.draw(ui.painter(), rect.center(), 20., tint);
     }
-    ui.label(label(author).family(bold()).size(13.).color(ink));
+    ui.label(label(name).family(bold()).size(13.).color(ink));
     if freehand {
         Frame::new()
             .fill(colors().bubble)
