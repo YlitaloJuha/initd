@@ -345,6 +345,7 @@ fn read_file(
     let mut model = String::new();
     let mut fast = false;
     let mut rollout = Rollout::default();
+    let is_fast = |v: &Value| matches!(v["service_tier"].as_str(), Some("fast" | "priority"));
     result.scanned += 1;
     loop {
         if rollout.responses.len() >= MAX_RECORDS {
@@ -414,16 +415,12 @@ fn read_file(
                         model = value.into();
                     }
                     if payload.get("service_tier").is_some() {
-                        fast =
-                            matches!(payload["service_tier"].as_str(), Some("fast" | "priority"));
+                        fast = is_fast(payload);
                     }
                     continue;
                 }
                 if payload["type"] == "thread_settings_applied" {
-                    fast = matches!(
-                        payload["thread_settings"]["service_tier"].as_str(),
-                        Some("fast" | "priority")
-                    );
+                    fast = is_fast(&payload["thread_settings"]);
                     continue;
                 }
                 let Some(stamp) = timestamp else { continue };
