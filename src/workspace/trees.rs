@@ -445,6 +445,18 @@ pub(crate) mod tests {
         Ok(())
     }
     #[test]
+    fn clean_checkout_is_not_blocked_by_status_display_settings() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        run(&s, &["config", "status.branch", "true"])?;
+        let t = Tree::create(&p, &s, "task")?;
+        run(&t.path, &["commit", "--allow-empty", "-m", "update"])?;
+        let r = t.review()?;
+        assert!(r.forward);
+        assert_eq!(r.blocked, None, "{}", r.summary);
+        assert!(r.summary.ends_with("Clean"));
+        Ok(())
+    }
+    #[test]
     fn crash_after_git_add_before_session_save_recovers_checkout() -> Result<()> {
         const CHILD: &str = "INITD_TEST_WORKTREE_CRASH_CHILD";
         if let Some(dir) = std::env::var_os(CHILD) {
