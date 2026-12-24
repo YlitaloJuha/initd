@@ -1205,14 +1205,6 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                         "Another Codex client has this conversation open. Close it before trying again."
                     );
                 }
-                if msg.contains("not found")
-                    || msg.contains("no rollout found")
-                    || msg.contains("archived")
-                {
-                    bail!(
-                        "Codex could not reopen this conversation. Check the CLI account or start a new session with the same folders."
-                    );
-                }
             }
             bail!("Codex · {}", process::failure_detail(msg))
         }

@@ -20,6 +20,7 @@ enum Action {
     Jump(Location),
     Share(Provider, String),
     Direct(Provider, String),
+    StartOver(Provider, usize),
     Quote(String),
     QuoteSelection(String),
 }
@@ -101,9 +102,15 @@ impl App {
                     self.welcome(ui, ctx);
                 }
                 let session = self.desk.session();
+                let lost = BOTH.map(|p| {
+                    let i = p as usize;
+                    let model = &session.order.profiles[i].model;
+                    session.lost_reply(p, self.desk.freehand_models[i].contains(model))
+                });
                 self.stacks.reading = history(
                     ui,
                     session,
+                    lost,
                     &self.store.dir,
                     self.show_history.entry(index).or_insert(60),
                     &mut self.paint,
@@ -247,6 +254,12 @@ impl App {
                 chat::focus_end(ctx, index);
                 self.changed(ctx);
             }
+            Some(Action::StartOver(p, reply)) => {
+                let s = self.desk.session_mut();
+                s.start_over(p, reply, &self.store.media);
+                chat::focus_end(ctx, index);
+                self.changed(ctx);
+            }
             Some(Action::Share(p, text)) => {
                 let s = self.desk.session_mut();
                 s.order.route = Route::Single(p);
@@ -329,6 +342,7 @@ fn author(name: &str) -> Option<Provider> {
 fn history(
     ui: &mut Ui,
     s: &Session,
+    lost: [Option<usize>; 2],
     dir: &std::path::Path,
     show: &mut usize,
     images: &mut paint::Images,
@@ -390,7 +404,9 @@ fn history(
                         });
                 } else {
                     ui.add_space(8.);
-                    reply(ui, s, dir, entry, action, reduce_motion, &background);
+                    let lost = BOTH.into_iter().find(|&p| lost[p as usize] == Some(n));
+                    let offer = lost.map(|p| Action::StartOver(p, n));
+                    reply(ui, s, dir, entry, offer, action, reduce_motion, &background);
                 }
             })
             .response
@@ -526,11 +542,13 @@ fn prompt(
 }
 
 // A provider's reply: plain text on the canvas under a small name.
+#[allow(clippy::too_many_arguments)]
 fn reply(
     ui: &mut Ui,
     s: &Session,
     dir: &std::path::Path,
     entry: &Entry,
+    offer: Option<Action>,
     action: &mut Option<Action>,
     reduce_motion: bool,
     background: &exchanges::Background,
@@ -552,6 +570,17 @@ fn reply(
                         entry.body.rsplit_once("\n\nWorkflow ").map_or(entry.body.as_str(),|(answer,_)| answer)
                     } else { background.body(entry) };
                     linked = Some(markdown::answer(ui, text, action, false, reduce_motion));
+                }
+            }
+            if offer.is_some() {
+                ui.add_space(4.);
+                let empty = s.draft.text.is_empty() && s.draft.images.is_empty();
+                if ui.add_enabled(empty, Button::new("Continue in a new conversation"))
+                    .on_hover_text("Put your message and recent chat text in a draft. Nothing is sent yet.")
+                    .on_disabled_hover_text("Finish your current draft first")
+                    .clicked()
+                {
+                    *action = offer;
                 }
             }
             exchanges::saved(ui, entry, dir, action,background);

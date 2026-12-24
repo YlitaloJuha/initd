@@ -850,7 +850,12 @@ impl Stream {
     }
 }
 #[cfg(any(windows, target_os = "macos"))]
-fn attach_servers(pipe: &mut Pipe, runtime: &Runtime, events: &Events) -> Result<()> {
+fn attach_servers(
+    pipe: &mut Pipe,
+    runtime: &Runtime,
+    resume: Option<&str>,
+    events: &Events,
+) -> Result<()> {
     // Send only a dynamic server entry. Nothing is written to the user's
     // Claude settings or passed through process arguments.
     let deadline = Some(Instant::now() + Duration::from_secs(30));
@@ -873,6 +878,11 @@ fn attach_servers(pipe: &mut Pipe, runtime: &Runtime, events: &Events) -> Result
         pipe.send_owned(json!({"type":"control_request","request_id":id,"request":request}))?;
         loop {
             let frame = pipe.next(deadline, || events.stopped())?;
+            // Claude reports a lost conversation before it answers anything.
+            let errors = frame["errors"].to_string();
+            if resume.is_some_and(|id| lost(Provider::Claude, id, &errors)) {
+                bail!(errors);
+            }
             let reply = &frame["response"];
             if reply["request_id"] == id {
                 ensure!(
@@ -908,7 +918,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
     }
     let mut pipe = Pipe::spawn(&mut cmd)?;
     #[cfg(any(windows, target_os = "macos"))]
-    attach_servers(&mut pipe, &runtime, events)?;
+    attach_servers(&mut pipe, &runtime, t.resume.as_deref(), events)?;
     let message = prompt(t)?;
     let mut stream = Stream {
         prompt: message["uuid"].as_str().unwrap().into(),

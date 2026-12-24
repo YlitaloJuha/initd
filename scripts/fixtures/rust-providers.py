@@ -253,6 +253,15 @@ def claude():
         assert sys.argv.count("--tools") == 1
         assert sys.argv[sys.argv.index("--tools") + 1] == "Bash"
         assert "--no-session-persistence" not in sys.argv
+    resumed = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else ""
+    if resumed.startswith("lost"):
+        missing = f"No conversation found with session ID: {resumed}"
+        if resumed == "lost-stderr":
+            read()
+            sys.exit(missing)
+        send(type="result", subtype="error_during_execution", is_error=True, errors=[missing], session_id=resumed)
+        read()
+        sys.exit("Closing")
     servers = {}
     req = read()
     if req.get("type") == "control_request":
@@ -719,6 +728,12 @@ def codex():
         assert read() == msg
     if args.get("threadId") == "busy":
         send(id=3, error=dict(code=-32600, message="thread busy already has an active writer"))
+        return
+    refused = {"lost": "no rollout found for thread id lost",
+               "lost-archived": "session lost-archived is archived. Run `codex unarchive lost-archived` first.",
+               "other": "no rollout found for thread id another"}
+    if args.get("threadId") in refused:
+        send(id=3, error=dict(code=-32600, message=refused[args["threadId"]]))
         return
     assert "developerInstructions" not in args
     freehand = "baseInstructions" in args

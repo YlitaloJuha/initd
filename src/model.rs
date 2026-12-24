@@ -565,6 +565,15 @@ pub struct Entry {
 // Keep the original note format so existing transcripts get dividers too.
 const CLEAR_NOTE: &str = " context cleared. The next prompt starts a new conversation.";
 
+// The reply of a turn that could not resume. Found again by its text, so the
+// offer to start over survives a restart.
+pub(crate) fn lost_conversation(p: Provider) -> String {
+    format!(
+        "{} can no longer open this conversation. A different account can also cause this.",
+        p.name()
+    )
+}
+
 impl Entry {
     pub fn cleared_providers(&self) -> Option<&'static [Provider]> {
         if self.author != "initd" || self.input || self.failed {
@@ -966,11 +975,54 @@ impl Session {
     // queue and the files stay as they are.
     pub fn clear_context(&mut self, order: &Order) {
         let route = order.route;
-        let past = std::mem::take(self.thread_mut(route.provider(), order.freehand()));
-        self.past_threads.extend(past.id);
+        self.forget(route.provider(), order.freehand());
         let mut note = Entry::output("initd", format!("{}{CLEAR_NOTE}", route.name()));
         note.freehand = order.freehand();
         self.history.push(note);
+    }
+
+    fn forget(&mut self, p: Provider, freehand: bool) {
+        let past = std::mem::take(self.thread_mut(p, freehand));
+        self.past_threads.extend(past.id);
+    }
+
+    /// The latest reply, if it says that `p` lost the conversation still saved here.
+    pub fn lost_reply(&self, p: Provider, freehand: bool) -> Option<usize> {
+        if self.interrupted || self.background[p as usize] {
+            return None;
+        }
+        self.thread(p, freehand).id.as_ref()?;
+        let own = |e: &Entry| e.author == p.name() && e.freehand == freehand;
+        let n = self.history.iter().rposition(own)?;
+        let e = &self.history[n];
+        (e.failed && e.body == lost_conversation(p)).then_some(n)
+    }
+
+    /// Forget the lost conversation and draft its prompt again for a new one.
+    pub fn start_over(&mut self, p: Provider, reply: usize, media: &Path) {
+        let freehand = self.history[reply].freehand;
+        self.forget(p, freehand);
+        let Some(n) = self.history[..reply].iter().rposition(|e| e.input) else {
+            return;
+        };
+        // The draft repeats this prompt, so the excerpt leaves it out.
+        let text = std::mem::take(&mut self.history[n].body);
+        let context = crate::coordination::excerpt(self, p, freehand);
+        let mut images = self.history[n].files.clone();
+        images.retain(|file| file.starts_with(media));
+        self.draft = Draft {
+            text: if text == "/compact" {
+                String::new()
+            } else {
+                text.clone()
+            },
+            images,
+            ..Draft::default()
+        };
+        self.draft.address(p, Some(context));
+        self.history[n].body = text;
+        self.order.route = Route::Single(p);
+        self.suggestion = None;
     }
 }
 

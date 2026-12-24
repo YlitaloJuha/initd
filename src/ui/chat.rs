@@ -1180,7 +1180,7 @@ impl App {
                             ui.label(label(&caption)).on_hover_text("Both accounts receive this question and can retrieve earlier chat text. Attachments go to the first provider only.");
                         }else if let Some(to)=model::addressed(&s.draft.text).map(|(p,_)|p){
                             if s.draft.text.trim_start().len()>to.name().len()+1 {s.order.route=Route::Single(to);}
-                            if width>410. {ui.label(label(if s.draft.group.is_some(){"Selected exchange"}else{"Recent chat text"}));}
+                            if width>410. {ui.label(label(if s.draft.group.is_some(){"Includes chat text"}else{"Recent chat text"}));}
                         }else if width>490. {ui.label(label("Mention one or both"));}
                     });
                 }

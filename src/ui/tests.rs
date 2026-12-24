@@ -19,6 +19,8 @@ mod live_chat;
 mod onboarding;
 mod preferences;
 mod prompt_preview;
+#[cfg(unix)]
+mod provider_messages;
 mod search;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
@@ -2654,6 +2656,10 @@ export function total(cart: Cart) {
             }
         }
         return Ok(());
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("notices")) {
+        return provider_messages::shots(&mut app, dir.path(), &mut draw);
     }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("collaboration") {
         chat_transcript::collaboration(&mut app, dir.path());

@@ -249,7 +249,25 @@ impl Turn {
             Provider::Codex => codex::run(self, cmd, &events, runtime),
         };
         events.flush();
+        if let Some(id) = &self.resume
+            && let Err(error) = &result
+            && lost(self.provider, id, &error.to_string())
+        {
+            bail!(crate::model::lost_conversation(self.provider));
+        }
         result
+    }
+}
+
+// What the CLIs say when the conversation to resume is gone. Anything else,
+// such as another client holding it, leaves it recoverable.
+fn lost(p: Provider, id: &str, error: &str) -> bool {
+    match p {
+        Provider::Claude => error.contains(&format!("No conversation found with session ID: {id}")),
+        Provider::Codex => {
+            error.contains(&format!("no rollout found for thread id {id}"))
+                || error.contains(&format!("session {id} is archived"))
+        }
     }
 }
 

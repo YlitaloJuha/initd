@@ -22,6 +22,11 @@ The most consequential problems involved associating a result or approval with t
 - [Codex](../src/provider/codex/requests.rs) receives `acceptForSession` for a plain command or for changes to listed files, which the line above the buttons names in full. `availableDecisions` must be absent or include it. The app-server schema describes the grant as the same approval cache entry for a command and the same files for a change. Command approvals in the T3 recordings do not offer it, so they show **Allow once** alone. Network access, terminal input, extra permissions, folder access and MCP confirmations have no such button.
 - The grant lives in the CLI process and ends with it. A follow-up can [reuse that process](#background-work) only with the same provider settings, so a stricter permission mode starts a new one.
 
+### Lost conversations
+
+- initd offers a new conversation only for the exact error about the conversation it tried to resume. For Claude this is `No conversation found with session ID`, in the `errors` of a `result` or on stderr. For Codex it is a `thread/resume` error with `no rollout found for thread id` or `session … is archived`. These texts come from T3’s code and tests. None of its recordings contains them. Every other error keeps the saved conversation, including `already has an active writer`.
+- The draft uses the same excerpt as a [group chat mention](#group-chat). [Continuing](../src/model.rs) forgets one provider’s conversation in one mode and sends nothing.
+
 ### FreeHand compatibility
 
 - [Claude](../src/provider/claude.rs) uses `--system-prompt` and `--system-prompt-snapshot off` on new and resumed FreeHand turns. These turns use `--tools Bash` with strict MCP configuration. An unsupported CLI can reject these arguments.
