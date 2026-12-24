@@ -93,7 +93,8 @@ case "${1:-mac}" in
     archive="$dest/initd-macos-$arch.zip"
     bundle_zip "$app" "$archive"
 
-    cp "$archive" "$setup/Contents/Resources/initd.zip"
+    # Far smaller than a ZIP. macOS can read it since version 11.
+    aa archive -D "$app" -a lzma -b 64m -exclude-field uid,gid -o "$setup/Contents/Resources/initd.aar"
     cp "$icon" "$setup/Contents/Resources/initd.icns"
     info="$setup/Contents/Info.plist"
     cp "$app/Contents/Info.plist" "$info"

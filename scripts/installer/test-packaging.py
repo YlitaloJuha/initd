@@ -1,5 +1,4 @@
 """Offline release checks. Pass a macOS setup ZIP to verify both signed payloads."""
-import io
 import json
 import plistlib
 from pathlib import Path
@@ -66,19 +65,18 @@ class Packaging(unittest.TestCase):
         rust = Path(sysroot) / "share/doc/rust/COPYRIGHT-library.html"
         with zipfile.ZipFile(setup) as outer:
             resources = "initd Setup.app/Contents/Resources/"
-            with zipfile.ZipFile(io.BytesIO(outer.read(resources + "initd.zip"))) as inner:
-                contents = "initd Rust.app/Contents/"
-                info = plistlib.loads(inner.read(contents + "Info.plist"))
+            with tempfile.TemporaryDirectory() as tmp:
+                subprocess.run(["aa", "extract", "-d", tmp], input=outer.read(resources + "initd.aar"), check=True)
+                contents = Path(tmp) / "initd Rust.app/Contents"
+                info = plistlib.loads((contents / "Info.plist").read_bytes())
                 self.assertEqual(info["NSHumanReadableCopyright"], "© 2026 Juha Ylitalo")
-                self.assertEqual(inner.read(contents + "Resources/Credits.html"),
+                self.assertEqual((contents / "Resources/Credits.html").read_bytes(),
                                  (ROOT / "scripts/Credits.html").read_bytes())
-                for archive, prefix in [(outer, resources), (inner, contents + "Resources/")]:
-                    self.assertEqual(archive.read(prefix + "LICENSE.txt"), (ROOT / "LICENSE").read_bytes())
-                for source in (CREDITS, rust):
+                for name, source in (("LICENSE.txt", ROOT / "LICENSE"), (CREDITS.name, CREDITS), (rust.name, rust)):
                     expected = source.read_bytes()
                     self.assertTrue(expected)
-                    self.assertEqual(outer.read(resources + source.name), expected)
-                    self.assertEqual(inner.read("initd Rust.app/Contents/Resources/" + source.name), expected)
+                    self.assertEqual(outer.read(resources + name), expected)
+                    self.assertEqual((contents / "Resources" / name).read_bytes(), expected)
 
 
 if __name__ == "__main__":
