@@ -296,7 +296,9 @@ fn nested_codex_approvals_use_matching_paths_even_when_answered_out_of_order() -
         request.respond(reply);
     }
     assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
-    assert_eq!(s.history.last().unwrap().body, "approvals");
+    let line = s.history.last().unwrap();
+    assert_eq!(line.body, "approvals");
+    assert_eq!(line.files, [PathBuf::from("first.md")]);
     assert_eq!(job.sides[1].agents["grandchild"].1, "completed");
     Ok(())
 }

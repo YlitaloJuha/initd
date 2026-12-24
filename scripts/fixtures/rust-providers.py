@@ -347,13 +347,18 @@ def codex_approvals(info):
         info = dict(threadId=sub, turnId=f"turn-{sub}")
         send(method="turn/started", params=dict(threadId=sub, turn=dict(id=info["turnId"])))
         send(method="item/agentMessage/delta", params=dict(**info, itemId="x", delta="ignore child"))
+    def change(which, **more):
+        return dict(type="fileChange", id=which, **more, changes=[dict(
+            kind=dict(type="update", move_path=f"{which}.md"), path=f"{which}.txt")])
+
     for which in ("first", "second"):
-        send(method="item/started", params=dict(**info, item=dict(type="fileChange", id=which,
-             changes=[dict(kind=dict(type="update", movePath=f"{which}.md"), path=f"{which}.txt")])))
+        send(method="item/started", params=dict(**info, item=change(which)))
     for which in ("second", "first"):
         send(method="item/fileChange/requestApproval", id=which, params=dict(**info, itemId=which))
     replies = [read(), read()]
     assert {v["id"]: v["result"]["decision"] for v in replies} == {"first": "accept", "second": "decline"}
+    send(method="item/completed", params=dict(**info, item=change("first", status="completed")))
+    send(method="item/completed", params=dict(**info, item=change("second", status="declined")))
     send(method="turn/completed", params=dict(threadId=info["threadId"], turn=dict(id=info["turnId"], status="completed")))
 
 
