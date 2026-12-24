@@ -51,12 +51,16 @@ fn completed(user: &Entry, reply: &Entry) -> Option<Provider> {
 }
 
 pub(crate) fn eligible<'a>(desk: &'a Desk, plan: &Plan) -> Vec<Pair<'a>> {
+    newest(desk, plan, LIMIT)
+}
+
+pub(crate) fn newest<'a>(desk: &'a Desk, plan: &Plan, limit: usize) -> Vec<Pair<'a>> {
     if plan.folders.is_empty() {
         return vec![];
     }
     // Keep only indices until the newest exchanges across all matching
     // chats are known. Legacy undated replies sort behind dated replies.
-    let mut newest = BinaryHeap::with_capacity(LIMIT + 1);
+    let mut newest = BinaryHeap::new();
     for (chat, session) in desk.sessions.iter().enumerate() {
         if session.folders != plan.folders {
             continue;
@@ -78,7 +82,7 @@ pub(crate) fn eligible<'a>(desk: &'a Desk, plan: &Plan) -> Vec<Pair<'a>> {
                 && allowed[p as usize]
             {
                 newest.push(Reverse((reply.sent, chat, row, p)));
-                if newest.len() > LIMIT {
+                if newest.len() > limit {
                     newest.pop();
                 }
             }

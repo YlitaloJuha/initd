@@ -71,7 +71,8 @@ impl Learning {
 }
 
 fn current(desk: &Desk, plan: &Plan, selected: &Selection) -> bool {
-    let count = sources::eligible(desk, plan)
+    // Chats that finished since the launch can outnumber the offered turns.
+    let count = sources::newest(desk, plan, usize::MAX)
         .iter()
         .filter(|pair| selected.contains(&pair.id))
         .count();
