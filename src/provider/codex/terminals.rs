@@ -214,12 +214,7 @@ impl Terminals {
 
     pub fn tick(&mut self, pipe: &mut Pipe, sequence: &mut u64, events: &Events) -> Result<()> {
         self.finish_interrupts(events);
-        if self
-            .probe
-            .as_ref()
-            .is_some_and(|p| p.started.elapsed() >= RECHECK)
-        {
-            let probe = self.probe.take().unwrap();
+        if let Some(probe) = self.probe.take_if(|p| p.started.elapsed() >= RECHECK) {
             self.reconcile(probe, false, events);
         }
         if self.probe.is_some() {
@@ -273,40 +268,28 @@ impl Terminals {
             }
             return Ok(true);
         }
-        if !self.probe.as_ref().is_some_and(|p| v["id"] == p.id) {
+        let Some(mut probe) = self.probe.take_if(|p| v["id"] == p.id) else {
             return Ok(false);
-        }
-        let mut probe = self.probe.take().unwrap();
-        let page = &v["result"];
-        let Some(items) = page["data"].as_array() else {
-            self.reconcile(probe, false, events);
-            return Ok(true);
         };
-        for item in items {
-            let id = item["itemId"].as_str().filter(|s| !s.is_empty());
-            let process = item["processId"].as_str().filter(|s| !s.is_empty());
-            let Some((id, process)) = id.zip(process) else {
-                self.reconcile(probe, false, events);
-                return Ok(true);
-            };
-            if let Some(other) = probe.live.insert(id.into(), process.into())
-                && other != process
-            {
-                self.reconcile(probe, false, events);
-                return Ok(true);
-            }
+        let page = &v["result"];
+        let valid = page["data"].as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                let id = item["itemId"].as_str().filter(|s| !s.is_empty());
+                let process = item["processId"].as_str().filter(|s| !s.is_empty());
+                id.zip(process).is_some_and(|(id, process)| {
+                    let known = probe.live.insert(id.into(), process.into());
+                    known.is_none_or(|other| other == process)
+                })
+            })
+        });
+        let cursor = page["nextCursor"].as_str().filter(|s| !s.is_empty());
+        if valid && cursor.is_some() && probe.pages < 32 {
+            probe.request(sequence, cursor, pipe)?;
+            self.probe = Some(probe);
+            return Ok(true);
         }
-        if let Some(cursor) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) {
-            if probe.pages < 32 {
-                probe.request(sequence, Some(cursor), pipe)?;
-                self.probe = Some(probe);
-            } else {
-                self.reconcile(probe, false, events);
-            }
-        } else {
-            for target in self.reconcile(probe, true, events) {
-                self.terminate(target, pipe, sequence)?;
-            }
+        for target in self.reconcile(probe, valid && cursor.is_none(), events) {
+            self.terminate(target, pipe, sequence)?;
         }
         Ok(true)
     }
