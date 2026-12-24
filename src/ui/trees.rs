@@ -13,7 +13,8 @@ pub(super) struct Manager {
     pub busy: bool,
 }
 pub(super) enum Outcome {
-    Created(SessionTemplate),
+    /// The chat to start and the worktrees that were made for it.
+    Created(SessionTemplate, Vec<PathBuf>),
     Switched(String, Vec<PathBuf>, Vec<PathBuf>),
     Scheduled(Box<automation::Change>),
     Reviewed(PathBuf, Review),
@@ -35,6 +36,11 @@ impl Manager {
             .iter()
             .find(|t| t.path == path)
             .map(|t| t.branch.as_str())
+    }
+    /// The folder a worktree was made from.
+    pub(super) fn source(&self, path: &Path) -> Option<&Path> {
+        let tree = self.owned.iter().find(|t| t.path == path)?;
+        Some(&tree.source)
     }
     pub(super) fn automation_ready(&self, a: &Schedule, s: &model::Session) -> bool {
         a.worktrees.iter().all(|(source, path)| {
@@ -298,16 +304,18 @@ impl App {
         let switch = (self.dialog == Dialog::Worktrees && self.trees.switching)
             .then(|| (self.desk.session().id.clone(), settings.folders.clone()));
         self.tree_job(ctx, move |profile| {
+            let mut made = vec![];
             for path in &mut settings.folders {
                 if settings.worktrees.contains(path) {
                     *path = Tree::create(&profile, path, &topic)?.path;
+                    made.push(path.clone());
                 }
             }
             settings.folders = model::folders(&settings.folders)?;
             if let Some((id, old)) = switch {
                 return Ok(Outcome::Switched(id, old, settings.folders));
             }
-            Ok(Outcome::Created(settings))
+            Ok(Outcome::Created(settings, made))
         });
     }
 
@@ -340,13 +348,20 @@ impl App {
                     format!("{error} Check Git worktrees for any completed checkouts.");
             }
             Ok(Outcome::Switched(id, old, new)) => {
+                let made: Vec<_> = new.iter().filter(|p| !old.contains(p)).cloned().collect();
                 if let Err(e) = self.install_checkout(ctx, id, old, new) {
                     self.trees.message = format!("{e} Created worktrees remain in this profile.");
+                    return;
                 }
+                // Not before the switch, which has to find every terminal closed.
+                #[cfg(any(windows, target_os = "macos"))]
+                self.set_up(ctx, made);
             }
-            Ok(Outcome::Created(settings)) => {
+            Ok(Outcome::Created(settings, made)) => {
                 self.start_configured_session(ctx, settings);
                 self.save_now();
+                #[cfg(any(windows, target_os = "macos"))]
+                self.set_up(ctx, made);
             }
             Ok(Outcome::Reviewed(path, r)) => self.trees.review = Some((path, r)),
             Ok(Outcome::Done(msg)) => {
@@ -694,10 +709,12 @@ impl App {
                 self.tree_job(ctx, move |_| {
                     if open {
                         t.verify()?;
-                        Ok(Outcome::Created(SessionTemplate {
-                            folders: vec![t.path],
+                        let folders = vec![t.path];
+                        let settings = SessionTemplate {
+                            folders,
                             ..Default::default()
-                        }))
+                        };
+                        Ok(Outcome::Created(settings, vec![]))
                     } else {
                         let r = t.review()?;
                         Ok(Outcome::Reviewed(t.path, r))

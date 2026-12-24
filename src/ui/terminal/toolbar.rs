@@ -79,11 +79,17 @@ impl Terminal {
     fn controls(&self, ui: &mut Ui) -> Action {
         let c = colors();
         let mut action = Action::None;
-        let exit = self.shell.as_ref().and_then(|shell| shell.exit.as_deref());
+        let exit = self.shell.as_ref().and_then(|shell| shell.exit.as_ref());
+        let exit = exit.map(|(Ok(text) | Err(text))| text.as_str());
         ui.spacing_mut().item_spacing.x = 3.;
         ui.add_space(3.);
         if exit.is_some() {
-            if ui.button("Restart").clicked() {
+            let again = if self.job.is_some() {
+                "Run again"
+            } else {
+                "Restart"
+            };
+            if ui.button(again).clicked() {
                 action = Action::Restart;
             }
         } else if interrupt(ui) {
@@ -115,7 +121,7 @@ impl Terminal {
             if add_to_chat(ui, "Append the selection to your draft without sending") {
                 action = Action::AddSelection;
             }
-        } else if exit.is_none()
+        } else if (exit.is_none() || self.job.is_some())
             && let Some(shell) = &self.shell
             && let Some(failed) = &shell.screen.lock().unwrap().callbacks().tracker.failure
         {
@@ -128,7 +134,8 @@ impl Terminal {
                 action = Action::Report(failed.report.clone());
             }
             ui.add_space(3.);
-            ui.label(label(format!("Exit {}", failed.code)).color(c.red))
+            let code = exit.map_or_else(|| format!("Exit {}", failed.code), str::to_owned);
+            ui.label(label(code).color(c.red))
                 .on_hover_text(&failed.command);
             if ui.available_width() >= 34. {
                 ui.add(
@@ -167,6 +174,9 @@ impl Terminal {
                         .on_hover_text(&self.notice);
                 } else if copied {
                     ui.label(label("Copied").color(c.good));
+                } else if let Some(job) = &self.job {
+                    ui.add(egui::Label::new(label(&job.command)).truncate())
+                        .on_hover_text(format!("Runs in {}", self.cwd.display()));
                 } else {
                     if space > 165. {
                         ui.label(RichText::new(SHELL).family(bold()).size(12.5).color(c.fg));

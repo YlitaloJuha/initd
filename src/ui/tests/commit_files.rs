@@ -19,11 +19,11 @@ fn shop() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
     Ok((dir, shop, app, ctx))
 }
 
-fn now(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOutput {
+pub(super) fn now(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOutput {
     settled(app, ctx, size, ctx.input(|i| i.time) + 0.1)
 }
 
-fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::FullOutput {
+pub(super) fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::FullOutput {
     let out = now(app, ctx, size);
     let tree = out.platform_output.accesskit_update.as_ref().unwrap();
     let mut nodes = tree.nodes.iter().map(|(_, node)| node);

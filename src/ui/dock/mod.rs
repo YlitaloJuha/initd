@@ -2,11 +2,13 @@
 //! A browser grant belongs to one visible tab and one main conversation.
 mod annotation;
 mod browser;
+mod commands;
 mod launcher;
 pub(super) mod preview;
 use super::*;
 use crate::browser_tools::Bridge;
 use browser::Browser;
+pub(super) use commands::Saved;
 use egui::{Align, FontId, Layout, Rect, Sense, vec2};
 
 // Validate the full target, including any query or fragment. The transcript
@@ -67,6 +69,7 @@ enum Action {
     Add,
     Split,
     Replace(Launch, String),
+    Run(Saved),
     Hide,
 }
 impl Tool {
@@ -75,7 +78,7 @@ impl Tool {
         match &self.kind {
             Kind::Launcher(_) => (None, "New tab"),
             Kind::Browser(b) => (Some(Icon::Globe), b.title()),
-            Kind::Terminal(_) => (Some(Icon::Terminal), "Terminal"),
+            Kind::Terminal(t) => (Some(Icon::Terminal), t.title()),
             Kind::Notes(_) => (Some(Icon::Notes), "Notes"),
         }
     }
@@ -320,6 +323,11 @@ impl Dock {
             Action::CloseTab(i) => self.request_close(n, i, &mut app.dialog),
             Action::Add => self.create(app, ctx, n, Launch::New, String::new(), false),
             Action::Replace(what, v) => self.create(app, ctx, n, what, v, true),
+            Action::Run(saved) => {
+                self.selected = n;
+                self.run(ctx, saved);
+                app.focus_prompt = false;
+            }
             Action::Hide => self.toggle(),
             Action::Split if self.panes.len() == 1 => {
                 self.split = 0.5;

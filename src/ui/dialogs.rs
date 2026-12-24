@@ -36,6 +36,10 @@ impl App {
             Dialog::Remove(_) => "Remove automation?",
             #[cfg(any(windows, target_os = "macos"))]
             Dialog::DiscardNote(_) => "Discard this note?",
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::ProjectCommands => "Project commands",
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::SetUp(..) => "Set up the new worktree?",
         };
         let mut close = false;
         let id = egui::Id::new(("dialog", name));
@@ -71,6 +75,8 @@ impl App {
             Dialog::Unsafe(_, _) => Some((Icon::Unlocked, 482.)),
             #[cfg(any(windows, target_os = "macos"))]
             Dialog::DiscardNote(_) => Some((Icon::File, 408.)),
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::SetUp(..) => Some((Icon::Terminal, 482.)),
             _ => None,
         };
         let compact = matches!(dialog, Dialog::EditSession(_) | Dialog::Palette);
@@ -679,6 +685,10 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::ProjectCommands => self.commands_dialog(ui, ctx),
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::SetUp(..) => self.set_up_dialog(ui, ctx),
             #[cfg(any(windows, target_os = "macos"))]
             Dialog::DiscardNote(id) => {
                 if let Some(text) = self.dock.note(*id) {

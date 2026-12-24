@@ -1143,6 +1143,8 @@ impl App {
                 _ => self.asking = asked,
             }
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        self.setup_status(ui);
         let session_id = egui::Id::new(("prompt", idx));
         let keys = !self.covered();
         let active_job = self.jobs.get(&idx).filter(|job| turn_line(job).is_some());

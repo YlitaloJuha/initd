@@ -87,6 +87,27 @@ pub struct SessionTemplate {
     pub worktrees: Vec<PathBuf>,
 }
 
+/// A command that the person typed for a project folder.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ProjectCommand {
+    pub folder: PathBuf,
+    pub command: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub new_worktrees: NewWorktrees,
+}
+
+/// Whether a command sets up the worktrees made from its folder.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum NewWorktrees {
+    #[default]
+    Ignore,
+    Ask,
+    /// The person agreed to this very text. A change of the text asks again.
+    Always,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 pub enum SearchEngine {
     #[default]
@@ -115,6 +136,8 @@ pub struct Desk {
     pub defaults: [Option<crate::model::Profile>; 2],
     #[serde(default)]
     pub session_templates: Vec<SessionTemplate>,
+    #[serde(default)]
+    pub commands: Vec<ProjectCommand>,
     pub sessions: Vec<Session>,
     pub active: usize,
     #[serde(default)]
@@ -136,6 +159,7 @@ impl Default for Desk {
     fn default() -> Self {
         Self {
             session_templates: vec![],
+            commands: vec![],
             sessions: vec![Session::new(vec![], Route::Single(Provider::Claude))],
             appearance: Appearance::default(),
             search_engine: SearchEngine::default(),

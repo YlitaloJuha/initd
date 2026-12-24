@@ -242,6 +242,7 @@ fn worktree_completion_does_not_restore_the_previous_tabs_composer() -> Result<(
                 folders: app.desk.session().folders.clone(),
                 ..Default::default()
             },
+            vec![],
         ))))
         .unwrap();
     for time in [0.3, 0.4] {

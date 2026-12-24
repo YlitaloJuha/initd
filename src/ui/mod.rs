@@ -108,6 +108,11 @@ enum Dialog {
     EditSession(usize),
     #[cfg(any(windows, target_os = "macos"))]
     DiscardNote(u64),
+    #[cfg(any(windows, target_os = "macos"))]
+    ProjectCommands,
+    /// Worktrees that a saved command can set up, and whether to stop asking.
+    #[cfg(any(windows, target_os = "macos"))]
+    SetUp(Vec<PathBuf>, bool),
     SessionTemplates,
     Palette,
     Code,

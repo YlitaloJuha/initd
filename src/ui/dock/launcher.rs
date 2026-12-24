@@ -8,8 +8,10 @@ pub(super) const TOOLS: [(Key, &str, Icon, Launch); 3] = [
 ];
 
 const ROW_HEIGHT: f32 = 44.;
+const HEADING: f32 = 51.;
 
 enum Hit {
+    Command(Saved),
     File(String, PathBuf),
     Browser(String),
 }
@@ -45,7 +47,18 @@ impl Launcher {
         let width = (area.width() - if area.width() < 350. { 12. } else { 26. }).min(520.);
         let compact = area.height() < 250.;
         let was_empty = self.query.trim().is_empty();
-        let limit = ((area.height() - 230.) / ROW_HEIGHT) as usize;
+        // Commands come first and recent files get the rows that are left.
+        let mut room = area.height() - 179.;
+        let mut saved = Vec::new();
+        let listed = was_empty && room > HEADING && !app.desk.session().folders.is_empty();
+        if listed {
+            saved = app.project_commands();
+            room -= HEADING;
+        }
+        let total = saved.len();
+        saved.truncate((room / ROW_HEIGHT) as usize);
+        room -= ROW_HEIGHT * saved.len() as f32;
+        let limit = ((room - HEADING) / ROW_HEIGHT) as usize;
         let mut recent = Vec::new();
         if was_empty
             && limit > 0
@@ -74,11 +87,10 @@ impl Launcher {
         } else if compact {
             92.
         } else {
-            165. + if recent.is_empty() {
-                0.
-            } else {
-                51. + ROW_HEIGHT * recent.len() as f32
-            }
+            let part = |shown: bool, rows: usize| {
+                f32::from(u8::from(shown)) * HEADING + rows as f32 * ROW_HEIGHT
+            };
+            165. + part(listed, saved.len()) + part(!recent.is_empty(), recent.len())
         };
         let top = area.top() + ((area.height() - height) * 0.45).max(0.);
         let mut bounds = Rect::from_center_size(area.center(), vec2(width, area.height()));
@@ -103,9 +115,41 @@ impl Launcher {
             return Some(Action::Replace(Launch::Browser, String::new()));
         }
         ui.add_space(14.);
-        let launch = tools(ui, active_pane);
-        if launch.is_some() || recent.is_empty() {
-            return launch;
+        let mut action = tools(ui, active_pane);
+        if listed {
+            ui.add_space(24.);
+            ui.horizontal(|ui| {
+                ui.set_height(26.);
+                let some = saved.len() < total;
+                let heading = if some {
+                    format!("Commands   {} of {total}", saved.len())
+                } else {
+                    "Commands".into()
+                };
+                ui.label(label(heading));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (icon, hint) = if total == 0 {
+                        (Icon::Add, "Save a command for this project")
+                    } else {
+                        (Icon::Pencil, "Edit commands")
+                    };
+                    if icon.button(ui, 26., false, hint).clicked() {
+                        app.open_commands(ui.ctx());
+                    }
+                });
+            });
+            ui.add_space(1.);
+            for saved in saved {
+                let hit = Hit::Command(saved);
+                if hit.row(ui, false).clicked()
+                    && let Hit::Command(saved) = hit
+                {
+                    action = Some(Action::Run(saved));
+                }
+            }
+        }
+        if action.is_some() || recent.is_empty() {
+            return action;
         }
         ui.add_space(29.);
         ui.label(label("Recent files"));
@@ -270,6 +314,7 @@ impl Launcher {
                 Some(Action::Hide)
             }
             Hit::Browser(url) => Some(Action::Replace(Launch::Browser, url)),
+            Hit::Command(saved) => Some(Action::Run(saved)),
         }
     }
 }
@@ -277,6 +322,7 @@ impl Launcher {
 impl Hit {
     fn row(&self, ui: &mut Ui, selected: bool) -> egui::Response {
         let (name, detail, icon) = match self {
+            Self::Command(saved) => (&*saved.job.title, &*saved.detail, Icon::Terminal),
             Self::File(path, _) => {
                 let (folder, name) = path.rsplit_once('/').unwrap_or(("Project root", path));
                 (name, folder, Icon::File)

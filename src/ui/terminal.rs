@@ -25,8 +25,20 @@ const SHELL: &str = "PowerShell";
 #[cfg(unix)]
 const SHELL: &str = "Shell";
 
+/// A saved command. It runs in place of the shell, so its tab knows how it ended.
+#[derive(Clone)]
+pub(super) struct Job {
+    pub title: String,
+    pub command: String,
+    /// The path in INITD_SOURCE.
+    pub source: PathBuf,
+    /// Whether it sets up a new worktree, which the chat reports.
+    pub setup: bool,
+}
+
 pub(super) struct Terminal {
     cwd: PathBuf,
+    pub(super) job: Option<Job>,
     shell: Option<Shell>,
     selection: Option<Selection>,
     selected: String,
@@ -43,9 +55,9 @@ struct Shell {
     screen: Screen,
     input: SyncSender<Vec<u8>>,
     resize: SyncSender<PtySize>,
-    finished: Receiver<String>,
+    finished: Receiver<Reply<String>>,
     size: PtySize,
-    exit: Option<String>,
+    exit: Option<Reply<String>>,
 }
 
 // ConPTY asks the host for its cursor position during startup. Answer only
@@ -94,7 +106,7 @@ impl vt100::Callbacks for Replies {
 }
 
 impl Shell {
-    fn start(ctx: &Context, cwd: PathBuf, size: PtySize) -> Self {
+    fn start(ctx: &Context, cwd: PathBuf, size: PtySize, job: Option<Job>) -> Self {
         let (input, keys) = mpsc::sync_channel(128);
         let (resize, sizes) = mpsc::sync_channel(1);
         let (done, finished) = mpsc::channel();
@@ -107,8 +119,8 @@ impl Shell {
         let output = screen.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = run(&ctx, &cwd, size, keys, sizes, output);
-            let _ = done.send(result.unwrap_or_else(|e| format!("{e:#}")));
+            let result = run(&ctx, &cwd, size, job, keys, sizes, output);
+            let _ = done.send(result.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
         Self {
@@ -131,8 +143,18 @@ impl Shell {
 // The default Unix program is the user's login shell ($SHELL or the account
 // database). With a controlling terminal and no commands it starts interactively.
 #[cfg(unix)]
-fn login_shell() -> CommandBuilder {
+fn login_shell(line: Option<&str>) -> CommandBuilder {
     let mut command = CommandBuilder::new_default_prog();
+    if let Some(line) = line {
+        // Interactive, because that is where many people set up their tools.
+        let shell = if cfg!(test) {
+            "/bin/sh".into()
+        } else {
+            command.get_shell()
+        };
+        command = CommandBuilder::new(shell);
+        command.args(["-ilc", line]);
+    }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "initd");
@@ -146,6 +168,7 @@ fn run(
     ctx: &Context,
     cwd: &Path,
     size: PtySize,
+    job: Option<Job>,
     input: Receiver<Vec<u8>>,
     sizes: Receiver<PtySize>,
     screen: Screen,
@@ -156,7 +179,12 @@ fn run(
     let mut writer = pair.master.take_writer()?;
     let display = screen.clone();
     let repaint = ctx.clone();
-    thread::spawn(move || {
+    if let Some(job) = &job {
+        let mut screen = screen.lock().unwrap();
+        screen.process(format!("$ {}\r\n", job.command).as_bytes());
+        screen.callbacks_mut().tracker.begin(job.command.clone());
+    }
+    let reading = thread::spawn(move || {
         let mut bytes = [0; 8192];
         while let Ok(n) = reader.read(&mut bytes) {
             if n == 0 {
@@ -179,15 +207,21 @@ fn run(
         let exe = PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let mut command = CommandBuilder::new(exe);
         command.args(["-NoLogo", "-NoProfile"]);
+        if let Some(job) = &job {
+            let code = "if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }";
+            command.args(["-Command", &format!("{}\n{code}", job.command)]);
+        }
         command
     };
     #[cfg(unix)]
-    let mut command = login_shell();
-    let tag = screen.lock().unwrap().callbacks().tracker.tag.clone();
-    #[cfg(unix)]
-    let _hooks = failure::configure(&mut command, &tag).unwrap_or_default();
-    #[cfg(windows)]
-    failure::configure(&mut command, &tag);
+    let mut command = login_shell(job.as_ref().map(|job| job.command.as_str()));
+    let _hooks;
+    if let Some(job) = &job {
+        command.env("INITD_SOURCE", &job.source);
+    } else {
+        let tag = screen.lock().unwrap().callbacks().tracker.tag.clone();
+        _hooks = failure::configure(&mut command, &tag);
+    }
     command.cwd(cwd);
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
@@ -197,7 +231,24 @@ fn run(
     })?;
     let result = loop {
         match child.try_wait() {
-            Ok(Some(exit)) => return Ok(format!("{SHELL} exited ({})", exit.exit_code())),
+            Ok(Some(exit)) if job.is_none() => {
+                return Ok(format!("{SHELL} exited ({})", exit.exit_code()));
+            }
+            Ok(Some(exit)) => {
+                // The last of the output can still be on its way.
+                let until = Instant::now() + Duration::from_millis(500);
+                while !reading.is_finished() && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let code = exit.exit_code();
+                let mut screen = screen.lock().unwrap();
+                screen.callbacks_mut().tracker.end(code.cast_signed());
+                match exit.signal() {
+                    _ if exit.success() => return Ok("Finished".into()),
+                    Some(signal) => bail!("Stopped · {signal}"),
+                    None => bail!("Exit {code}"),
+                }
+            }
             Ok(None) => {}
             Err(error) => break Err(error.into()),
         }
@@ -340,6 +391,7 @@ impl Terminal {
     pub(super) fn new(cwd: &Path) -> Self {
         Self {
             cwd: cwd.to_owned(),
+            job: None,
             shell: None,
             selection: None,
             selected: String::new(),
@@ -352,15 +404,40 @@ impl Terminal {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, roots: &[PathBuf]) -> Option<Request> {
-        let mut report = None;
-        let mut add_selection = false;
-        if let Some(shell) = self.shell.as_mut()
-            && let Ok(status) = shell.finished.try_recv()
-        {
+    pub(super) fn run(ctx: &Context, cwd: &Path, job: Job) -> Self {
+        let mut tab = Self::new(cwd);
+        // Setting up a worktree must not wait for its tab to be shown, nor take the
+        // keyboard from the chat. Other commands start and get it as a shell does.
+        if job.setup {
+            // Lines are cut when a terminal shrinks, so start with a narrow one.
+            let size = PtySize {
+                cols: 36,
+                ..Default::default()
+            };
+            tab.shell = Some(Shell::start(ctx, cwd.into(), size, Some(job.clone())));
+        }
+        tab.job = Some(job);
+        tab
+    }
+
+    pub(super) fn title(&self) -> &str {
+        self.job.as_ref().map_or("Terminal", |job| &job.title)
+    }
+
+    /// How the shell or the command ended, once it has.
+    pub(super) fn ended(&mut self) -> Option<&Reply<String>> {
+        let shell = self.shell.as_mut()?;
+        if let Ok(status) = shell.finished.try_recv() {
             shell.exit = Some(status);
             self.paste = None;
         }
+        shell.exit.as_ref()
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, roots: &[PathBuf]) -> Option<Request> {
+        let mut report = None;
+        let mut add_selection = false;
+        self.ended();
         let mut focus = self.shell.is_none();
         let mut input = String::new();
         let mut approved_paste = None;
@@ -388,7 +465,11 @@ impl Terminal {
                 focus = true;
             }
             Action::Restart => {
-                *self = Self::new(&self.cwd);
+                let job = self.job.take();
+                *self = Self {
+                    job,
+                    ..Self::new(&self.cwd)
+                };
                 focus = true;
             }
             Action::Interrupt => {
@@ -429,9 +510,9 @@ impl Terminal {
             cols: ((rect.width() / cell.x) as u16).clamp(8, 400),
             ..Default::default()
         };
-        let shell = self
-            .shell
-            .get_or_insert_with(|| Shell::start(ui.ctx(), self.cwd.clone(), size));
+        let shell = self.shell.get_or_insert_with(|| {
+            Shell::start(ui.ctx(), self.cwd.clone(), size, self.job.clone())
+        });
         if shell.size != size {
             self.selection = None;
         }
@@ -1200,7 +1281,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn terminal_uses_native_login_shell() {
-        let command = login_shell();
+        let command = login_shell(None);
         assert!(command.is_default_prog());
         assert_eq!(
             command.get_env("TERM"),
@@ -1227,7 +1308,7 @@ mod tests {
     #[ignore = "Starts Windows PowerShell under ConPTY without loading any profile"]
     fn powershell_round_trip() {
         let mut size = PtySize::default();
-        let mut shell = Shell::start(&Context::default(), std::env::temp_dir(), size);
+        let mut shell = Shell::start(&Context::default(), std::env::temp_dir(), size, None);
         let slow_start = crate::process::hosted_windows_arm64();
         let interaction = Duration::from_secs(20);
         let mut until = Instant::now()
@@ -1262,7 +1343,7 @@ mod tests {
                 drop(shell.resize);
                 assert_eq!(
                     shell.finished.recv_timeout(Duration::from_secs(3)).unwrap(),
-                    ""
+                    Ok(String::new())
                 );
                 return;
             }

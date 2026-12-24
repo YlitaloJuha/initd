@@ -7,6 +7,8 @@ use rank::{WORD, best, rank, shown, title};
 enum Target {
     #[cfg(any(windows, target_os = "macos"))]
     Side(dock::Launch),
+    #[cfg(any(windows, target_os = "macos"))]
+    Run(dock::Saved),
     File(PathBuf),
     Session(usize),
     /// A session and the number of a message in it.
@@ -47,6 +49,8 @@ impl Target {
             Self::ProviderUpdates => (Icon::Refresh, None),
             Self::Window(Dialog::Setup) => (Icon::Package, None),
             Self::Window(Dialog::Help | Dialog::About) => (Icon::Info, None),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Window(Dialog::ProjectCommands) | Self::Run(_) => (Icon::Terminal, None),
             Self::Window(_) => (Icon::Settings, None),
             Self::File(_) | Self::Line(_) => (Icon::File, None),
             Self::Session(_) => (Icon::Sessions, None),
@@ -146,6 +150,11 @@ impl App {
             ("Open terminal", Target::Side(dock::Launch::Terminal)),
             #[cfg(any(windows, target_os = "macos"))]
             ("Open notes", Target::Side(dock::Launch::Notes)),
+            #[cfg(any(windows, target_os = "macos"))]
+            (
+                "Project commands · Save, edit or remove",
+                Target::Window(Dialog::ProjectCommands),
+            ),
         ] {
             let useful = match target {
                 Target::Find(_) => ex.active.is_some(),
@@ -156,6 +165,14 @@ impl App {
             if useful && let Some(tier) = title(name, &query) {
                 // An action leads once a word of its name is typed.
                 found.push(((tier > WORD, tier, 0, 0), name.to_owned(), target));
+            }
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        for saved in self.project_commands() {
+            let name = saved.caption();
+            if let Some(tier) = title(&name, &query) {
+                // A file of that name leads, so that Enter does not run something by surprise.
+                found.push(((true, tier, 0, 0), name, Target::Run(saved)));
             }
         }
         // Equally close sessions keep the latest first, and precede files.
@@ -420,6 +437,10 @@ impl App {
             match p.matches[i].1.clone() {
                 #[cfg(any(windows, target_os = "macos"))]
                 Target::Side(kind) => self.dock.launch(kind),
+                #[cfg(any(windows, target_os = "macos"))]
+                Target::Run(saved) => self.dock.run(ctx, saved),
+                #[cfg(any(windows, target_os = "macos"))]
+                Target::Window(Dialog::ProjectCommands) => self.open_commands(ctx),
                 Target::File(path) => self.open_file(ctx, path),
                 Target::Session(i) => self.activate(ctx, i),
                 Target::Message(i, n) => {

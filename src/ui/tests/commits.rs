@@ -421,7 +421,7 @@ fn setup_and_worktree_controls_stay_put_when_switching_scope() -> Result<()> {
 const TALL: [u32; 2] = [1160, 1000];
 
 // A session on a repository, in a profile that can manage its worktrees.
-fn project() -> Result<(tempfile::TempDir, App, Context, PathBuf)> {
+pub(super) fn project() -> Result<(tempfile::TempDir, App, Context, PathBuf)> {
     let (dir, profile, source) = workspace::trees::tests::fixture()?;
     let mut app = open(profile)?;
     let ctx = Context::default();

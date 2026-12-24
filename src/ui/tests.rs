@@ -22,6 +22,8 @@ mod layout;
 mod live_chat;
 mod onboarding;
 mod preferences;
+#[cfg(target_os = "macos")]
+mod project_commands;
 mod prompt_preview;
 #[cfg(unix)]
 mod provider_messages;
@@ -2668,6 +2670,10 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commands-")) {
+        return project_commands::shots(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("find-")) {
         use crate::store::Scheme::{Dark, Light};
