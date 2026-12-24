@@ -161,9 +161,9 @@ impl Stream {
             )?;
         }
         if let Some(report) = self.attachment(thread)
-            && let Some(message) = p["turn"]["error"]["message"].as_str()
+            && let Some(message) = error_detail(&p["turn"]["error"])
         {
-            report.text = process::failure_detail(message);
+            report.text = message;
         }
         self.agent(
             events,

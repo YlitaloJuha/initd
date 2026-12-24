@@ -382,6 +382,8 @@ pub(crate) fn read_output(
     }
 }
 
+pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
+
 // A provider failure can be saved with the conversation. Discard terminal
 // controls, stack traces and payloads that might contain private headers.
 pub(crate) fn failure_detail(raw: &str) -> String {
@@ -410,7 +412,7 @@ pub(crate) fn failure_detail(raw: &str) -> String {
         .iter()
         .any(|word| lower.contains(word))
     {
-        return "Provider details hidden. Check sign-in and settings in Providers.".into();
+        return HIDDEN.into();
     }
     first.chars().take(500).collect()
 }

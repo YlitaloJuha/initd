@@ -337,16 +337,21 @@ pub(super) struct Stream {
     failure: Option<String>,
 }
 fn error_detail(error: &Value) -> Option<String> {
-    if let Some(message) = error["message"].as_str().filter(|m| !m.trim().is_empty()) {
-        return Some(process::failure_detail(message));
+    let message = error["message"]
+        .as_str()
+        .filter(|m| !m.trim().is_empty())
+        .map(process::failure_detail);
+    // Limits link to an upgrade page, which hides the whole message.
+    if message.as_deref().is_some_and(|m| m != process::HIDDEN) {
+        return message;
     }
     Some(
-        match error["codexErrorInfo"].as_str()? {
+        match error["codexErrorInfo"].as_str().unwrap_or_default() {
             "usageLimitExceeded" => "Codex reached a usage limit. Check Usage before retrying.",
             "sessionBudgetExceeded" => "Codex exhausted the session budget.",
             "rateLimitExceeded" => "Codex reached a rate limit. Try again later.",
             "contextWindowExceeded" => "Codex ran out of context. Try /compact or a new session.",
-            _ => return None,
+            _ => return message,
         }
         .into(),
     )
