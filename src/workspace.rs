@@ -127,7 +127,8 @@ fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
         12,
         2 * 1024 * 1024,
     )?;
-    let mut tree = ChangeTree::default();
+    // Untracking a file reports a staged deletion and then the file itself.
+    let mut files = BTreeMap::new();
     let mut branch = String::new();
     let mut tracking = Tracking::default();
     for row in bytes.split(|c| *c == 0).filter(|s| s.len() > 3) {
@@ -145,6 +146,10 @@ fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
         }
         let state = String::from_utf8_lossy(&row[..2]).trim().to_owned();
         let path = PathBuf::from(String::from_utf8_lossy(&row[3..]).as_ref());
+        files.insert(path, state);
+    }
+    let mut tree = ChangeTree::default();
+    for (path, state) in files {
         tree.add(state, path);
     }
     Ok((branch, tracking, tree))
