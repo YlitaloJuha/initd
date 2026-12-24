@@ -138,16 +138,20 @@ fn cli_calls_require_an_executable_and_a_generation_mode() {
     ] {
         assert_eq!(invocation(target, command).as_deref(), Some("Check totals"));
     }
-    assert_eq!(
-        invocation(Codex, "codex exec -o answer.md -").as_deref(),
-        Some("")
-    );
+    for command in [
+        "codex exec -o answer.md -",
+        "codex exec --json - <<'EOF'\nDon't guess the totals.\nEOF",
+        "cat > ask.md <<-EOF\n\tDon't guess.\n\tEOF\ncodex exec - < ask.md",
+    ] {
+        assert_eq!(invocation(Codex, command).as_deref(), Some(""), "{command}");
+    }
     for command in [
         "echo 'claude -p yes'",
         "codex --version",
         "claude auth status",
         "echo codex exec",
         "cat transcript.txt",
+        "cat > notes.md <<'EOF'\nclaude -p 'Check totals'\ncodex exec 'Check totals'\nEOF\nls",
     ] {
         assert!(invocation(Claude, command).is_none() && invocation(Codex, command).is_none());
     }
