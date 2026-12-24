@@ -290,6 +290,27 @@ fn edits_update_the_matches_and_the_query_follows_to_another_file() -> Result<()
 }
 
 #[test]
+fn only_a_selection_that_shows_becomes_the_query() -> Result<()> {
+    let source = "one two one";
+    let (_dir, mut app, ctx) = opened(&[("a.ts", source)])?;
+    let select = |app: &mut App, line: &str, from: usize, keys: usize| {
+        let out = send(app, &ctx, vec![]);
+        let text = texts(&out)
+            .find(|t| t.galley.text().contains(line))
+            .unwrap();
+        let at = text.galley.pos_from_cursor(egui::text::CCursor::new(from));
+        click(app, &ctx, SIZE, at.center() + text.pos.to_vec2());
+        let right = key_with(Key::ArrowRight, true, egui::Modifiers::SHIFT);
+        send(app, &ctx, vec![right; keys]);
+    };
+    select(&mut app, source, 4, 3);
+    let out = find(&mut app, &ctx);
+    label_pos(&out, "1 / 1");
+    assert_eq!(marked(&out), "two");
+    Ok(())
+}
+
+#[test]
 fn a_selected_word_is_found_despite_letters_that_change_length() -> Result<()> {
     // İ takes one byte more in lowercase and ẞ one less.
     let (letters, far) = ("İ".repeat(9), "- ".repeat(900));

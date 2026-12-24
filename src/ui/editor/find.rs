@@ -60,7 +60,8 @@ impl Find {
         if focus {
             let picked = &text[start..end];
             // Preview does not show what is selected in the source.
-            if pages.view != View::Preview && !picked.is_empty() && !picked.contains('\n') {
+            let hidden = pages.view == View::Preview && kind(&doc.path) == "Markdown";
+            if !hidden && !picked.is_empty() && !picked.contains('\n') {
                 self.bar.query = picked.to_owned();
                 go = true;
             }
