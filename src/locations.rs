@@ -220,4 +220,25 @@ mod tests {
         assert_eq!(hits[1].line, 42);
         assert_eq!(find(r"C:\src\app.ts:6:5", None)[0].column, 5);
     }
+    #[test]
+    fn search_results_link_the_matched_line() {
+        let hits = find(
+            "src/lib.rs:12:pub fn run() {\nsrc/lib.rs:14:    run();\n\
+             C:\\app\\main.rs:7:3:std::env::args()\napp.log:9:10:42 started",
+            None,
+        );
+        let hits = hits
+            .iter()
+            .map(|h| (h.path.to_str().unwrap(), h.line, h.column))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            hits,
+            [
+                ("src/lib.rs", 12, 1),
+                ("src/lib.rs", 14, 1),
+                ("C:\\app\\main.rs", 7, 3),
+                ("app.log", 9, 10),
+            ]
+        );
+    }
 }
