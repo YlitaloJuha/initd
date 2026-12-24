@@ -196,8 +196,7 @@ def claude():
         assert sys.argv[sys.argv.index("--system-prompt-snapshot") + 1] == "off"
         assert "--strict-mcp-config" in sys.argv
         assert sys.argv.count("--tools") == 1
-        tools = sys.argv[sys.argv.index("--tools") + 1]
-        assert tools == "Bash"
+        assert sys.argv[sys.argv.index("--tools") + 1] == "Bash"
         assert "--no-session-persistence" not in sys.argv
     servers = {}
     req = read()
@@ -590,10 +589,8 @@ def codex():
                            "rateLimitsByLimitId": {"codex": {"limitId":"codex","primary": {"usedPercent":13,"windowDurationMins":300}}}})
         return
     if msg["method"] == "model/list":
-        if "cursor" not in msg["params"]:
-            send(id=2, result=dict(data=[dict(model="first")], nextCursor="next"))
-        else:
-            raise AssertionError("Expected first page")
+        assert "cursor" not in msg["params"]
+        send(id=2, result=dict(data=[dict(model="first")], nextCursor="next"))
         msg = read()
         assert msg["params"]["cursor"] == "next"
         send(id=2, result=dict(data=[dict(model="second")]))
