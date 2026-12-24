@@ -370,6 +370,7 @@ pub(super) struct Stream {
     accepted_prompts: HashSet<String>,
     pub(super) requested_auto: bool,
     auth_failed: bool,
+    compact_error: Option<String>,
     started: bool,
     queued: bool,
     current: String,
@@ -399,6 +400,7 @@ impl Stream {
         self.accepted_prompts.clear();
         self.same_process = true;
         self.auth_failed = false;
+        self.compact_error = None;
         self.started = false;
         self.queued = false;
         self.current.clear();
@@ -569,6 +571,9 @@ impl Stream {
                     self.parts.clear();
                     self.summary_parts.clear();
                     events.emit(Signal::Activity("Claude is retrying".into()));
+                }
+                "status" if v["compact_result"] == "failed" => {
+                    self.compact_error = v["compact_error"].as_str().map(process::failure_detail);
                 }
                 "status" | "notification" => {
                     if let Some(s) = v["text"].as_str().or_else(|| v["status"].as_str()) {
@@ -841,7 +846,13 @@ impl Stream {
                 }
                 check_result(v, events)?;
                 if self.transcript.is_empty() {
-                    self.notice(v["result"].as_str().unwrap_or(""), events);
+                    let text = v["result"].as_str().unwrap_or("");
+                    match self.compact_error.take() {
+                        Some(reason) if text.is_empty() => {
+                            self.notice(&format!("Context was not compacted. {reason}"), events)
+                        }
+                        _ => self.notice(text, events),
+                    }
                 }
                 return Ok(true);
             }
