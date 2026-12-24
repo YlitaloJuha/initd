@@ -197,13 +197,10 @@ impl Live {
     }
 
     fn begin_meter(&mut self) {
-        let fast = self.meter.fast;
-        let freehand = self.meter.freehand;
-        let model = std::mem::take(&mut self.meter.model);
-        self.meter = Default::default();
-        self.meter.model = model;
-        self.meter.fast = fast;
-        self.meter.freehand = freehand;
+        let last = std::mem::take(&mut self.meter);
+        self.meter.model = last.model;
+        self.meter.fast = last.fast;
+        self.meter.freehand = last.freehand;
         self.meter.resumed = true;
     }
 }
