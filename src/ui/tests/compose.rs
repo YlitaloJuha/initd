@@ -97,11 +97,16 @@ fn a_very_long_selection_leaves_only_its_lines() -> Result<()> {
 
 #[test]
 fn unusual_names_still_link_to_the_selected_line() -> Result<()> {
-    let names = ["shop/[id].ts", "example.com/src/cart.ts"];
+    let names = ["shop/[id].ts", "example.com/src/cart.ts", "old/shop/a.ts"];
     let (_dir, mut app, ctx) = opened(&names.map(|name| (name, "one\ntwo\n")))?;
     ctx.enable_accesskit();
     let base = app.desk.session().folders[0].clone();
-    app.desk.session_mut().folders = vec![base.join("shop"), base.join("example.com")];
+    app.desk.session_mut().folders = ["shop", "example.com", "old/shop"]
+        .map(|name| base.join(name))
+        .into();
+    std::fs::write(base.join("shop/a.ts"), "")?;
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
     for (n, name) in names.iter().enumerate() {
         app.desk.session_mut().draft = Draft::default();
         go_to(&mut app, &ctx, n, 2);

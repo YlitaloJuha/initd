@@ -363,9 +363,11 @@ fn quote(
     roots: &[PathBuf],
 ) -> Result<String> {
     let mut name = model::name_in(&doc.path, roots)?;
-    // Names such as example.com/a.js or [id].ts read as a file only in full.
-    let link = crate::locations::find(&format!("`{name}#L1`"), None).pop();
-    if link.is_none_or(|l| l.path != Path::new(&name)) {
+    // The first folder needs no more. Elsewhere, and for names such as [id].ts,
+    // only the full path always opens this file.
+    let base = roots.first().map(PathBuf::as_path);
+    let link = crate::locations::find(&format!("`{name}#L1`"), base).pop();
+    if link.is_none_or(|l| l.path != doc.path) {
         name = doc.path.display().to_string();
     }
     let start = pages.range().start;
