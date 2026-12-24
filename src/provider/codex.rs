@@ -358,6 +358,15 @@ impl Stream {
         child.detached.then_some(&mut child.report)
     }
 
+    fn file(&mut self, thread: &str, path: Option<&str>, events: &Events) {
+        let Some(path) = path else { return };
+        match self.attachment(thread) {
+            Some(report) if report.files.len() < 500 => report.files.push(path.into()),
+            Some(_) => {}
+            None => events.emit(Signal::File(path.into())),
+        }
+    }
+
     fn interrupt(&self, pipe: &mut Pipe) {
         if self.root.is_empty() {
             return;
@@ -752,30 +761,13 @@ impl Stream {
                         );
                     }
                     "fileChange" if completed && item["status"] == "completed" => {
-                        for file in list(&item["changes"]).filter_map(|f| {
-                            f["kind"]["move_path"]
-                                .as_str()
-                                .or_else(|| f["path"].as_str())
-                        }) {
-                            if let Some(report) = self.attachment(thread) {
-                                if report.files.len() < 500 {
-                                    report.files.push(file.into());
-                                }
-                            } else {
-                                events.emit(Signal::File(file.into()));
-                            }
+                        for change in list(&item["changes"]) {
+                            let moved = &change["kind"]["move_path"];
+                            self.file(thread, moved.as_str().or(change["path"].as_str()), events);
                         }
                     }
                     "imageGeneration" if completed => {
-                        if let Some(file) = item["savedPath"].as_str() {
-                            if let Some(report) = self.attachment(thread) {
-                                if report.files.len() < 500 {
-                                    report.files.push(file.into());
-                                }
-                            } else {
-                                events.emit(Signal::File(file.into()));
-                            }
-                        }
+                        self.file(thread, item["savedPath"].as_str(), events);
                     }
                     "commandExecution" if completed => {
                         if let Some(output) = item["aggregatedOutput"].as_str() {
