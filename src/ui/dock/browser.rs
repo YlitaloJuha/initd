@@ -203,7 +203,7 @@ impl Browser {
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
-        if !editing_address {
+        if !editing_address || self.address == self.source {
             self.address = source.clone();
         }
         self.source = source;
