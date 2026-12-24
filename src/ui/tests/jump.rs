@@ -210,7 +210,7 @@ pub(super) mod links {
     }
 
     #[test]
-    fn a_narrower_panel_leaves_no_link_to_a_cut_address() -> Result<()> {
+    fn another_width_leaves_no_link_to_a_cut_address() -> Result<()> {
         let (_dir, _root, mut app, ctx) = shell()?;
         // Half of the wide letter stays in view, and the dot of the other one.
         let address = format!("https://shop.example/{}漢{0}end", "x".repeat(18));
@@ -220,20 +220,41 @@ pub(super) mod links {
         for (word, whole) in [("shop", &address), ("ci.", &page)] {
             assert_eq!(&link(&mut app, &ctx, word).unwrap().0, whole);
         }
-        app.dock.resize(8, 40);
-        for word in ["shop", "ci."] {
-            assert_eq!(link(&mut app, &ctx, word), None);
+        // Wider again, the rows still end where they were cut.
+        for cols in [40, 48] {
+            app.dock.resize(8, cols);
+            assert_eq!(link(&mut app, &ctx, "shop"), None);
+            assert_eq!(link(&mut app, &ctx, "ci."), None);
+            assert!(link(&mut app, &ctx, "docs").is_some());
         }
-        assert!(link(&mut app, &ctx, "docs").is_some());
-        // The history keeps what is out of sight in the middle of an address.
-        app.dock.resize(8, 48);
+        // A wrapped address no longer goes on in the next row, though it is out
+        // of view when the panel gets wider.
         app.dock
-            .print(&format!("\x1b[2J\x1b[H{address}{}$ ", "\r\n".repeat(9)));
-        app.dock.resize(8, 40);
+            .print(&format!("\x1b[2J{}{address} ", "\r\n".repeat(20)));
+        assert!(link(&mut app, &ctx, "shop").is_some());
+        let pos = at(&step(&mut app, &ctx, vec![], false), "shop");
+        step(&mut app, &ctx, scroll(pos, egui::vec2(0., 300.)), false);
+        app.dock.resize(8, 60);
         let out = step(&mut app, &ctx, vec![], false);
-        let wheel = scroll(at(&out, "$"), egui::vec2(0., 140.));
-        step(&mut app, &ctx, wheel, false);
+        assert!(!cells(&out).0.contains("shop"));
+        step(&mut app, &ctx, scroll(pos, egui::vec2(0., -300.)), false);
         assert_eq!(link(&mut app, &ctx, "shop"), None);
+
+        // Rows in the history keep their width, with what is now out of sight.
+        for (cut, then) in [(Some(40), 60), (None, 40)] {
+            let (_dir, _root, mut app, ctx) = shell()?;
+            app.dock.print(&format!("{page}\r\n{address}"));
+            if let Some(cols) = cut {
+                app.dock.resize(8, cols);
+            }
+            app.dock.print(&format!("{}$ ", "\r\n".repeat(9)));
+            app.dock.resize(8, then);
+            let out = step(&mut app, &ctx, vec![], false);
+            let wheel = scroll(at(&out, "$"), egui::vec2(0., 140.));
+            step(&mut app, &ctx, wheel, false);
+            assert_eq!(link(&mut app, &ctx, "shop"), None);
+            assert_eq!(link(&mut app, &ctx, "ci."), None);
+        }
         Ok(())
     }
 

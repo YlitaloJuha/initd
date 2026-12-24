@@ -13,25 +13,27 @@ pub(super) struct Link {
     pub target: Target,
 }
 
-/// The link under a visible cell. Paths may start at any of `bases`.
+/// The link under a visible cell.
 pub(super) fn at(
-    screen: &mut vt100::Screen,
+    parser: &mut vt100::Parser<Replies>,
     (r, c): Cell,
-    bases: &[PathBuf],
+    cwd: &Path,
     roots: &[PathBuf],
 ) -> Option<Link> {
+    let screen = parser.screen_mut();
     let back = screen.scrollback();
     let cols = i32::from(screen.size().1);
     let row = i32::from(r) - back as i32;
     let line = joined(screen, row, REACH / cols + 1);
     screen.set_scrollback(back);
     let line = line?;
+    let Replies { tracker, cut, .. } = parser.callbacks();
     let cell = row * cols + i32::from(c);
     let byte = (line.cells.iter()).position(|h| (h.start..=h.end).contains(&cell))?;
     let (range, mut target) = links(&line.text, false).find(|(range, _)| range.contains(&byte))?;
     match &mut target {
         Target::Web(_) => {}
-        Target::Line(place) => place.path = file(&place.path, bases, roots)?,
+        Target::Line(place) => place.path = file(&place.path, &tracker.folders, cwd, roots)?,
         Target::File(_) => return None,
     }
     let cells = find::Hit {
@@ -41,7 +43,7 @@ pub(super) fn at(
     // What reaches the edge may go on beyond it. Programs cut their own lines,
     // and a panel that got narrower has cut everything.
     let cut = !line.text[range.end..].contains(char::is_whitespace)
-        && (line.cells.last()).is_some_and(|h| (h.start..=h.end).any(|c| (c + 1) % cols == 0));
+        && (line.full || cut.iter().any(|row| line.text.ends_with(row)));
     (!cut).then_some(Link { cells, target })
 }
 
@@ -74,7 +76,14 @@ fn joined(screen: &mut vt100::Screen, row: i32, reach: i32) -> Option<find::Line
 
 /// The only file that the path can mean. The same name in two folders, or one
 /// outside the session, is no link rather than a wrong one.
-fn file(path: &Path, bases: &[PathBuf], roots: &[PathBuf]) -> Option<PathBuf> {
+fn file(path: &Path, visited: &[PathBuf], cwd: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    // A shell that does not say where it is may be in any of them.
+    let unknown = [&[cwd.to_owned()], roots].concat();
+    let bases = if visited.is_empty() {
+        &unknown
+    } else {
+        visited
+    };
     let mut found = (bases.iter())
         .filter_map(|base| model::normalise(&base.join(path)).ok())
         .filter(|file| file.is_file());

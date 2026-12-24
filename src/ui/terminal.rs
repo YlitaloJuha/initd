@@ -13,6 +13,9 @@ use std::{
 };
 use toolbar::Action;
 
+/// Rows kept above the screen.
+const HISTORY: usize = 2000;
+
 type Cell = (u16, u16);
 type Selection = (Cell, Cell);
 type Screen = Arc<Mutex<vt100::Parser<Replies>>>;
@@ -51,6 +54,8 @@ struct Replies {
     input: SyncSender<Vec<u8>>,
     tracker: failure::Tracker,
     generation: u64,
+    /// Full rows from before the panel got wider. Their text may have gone on.
+    cut: Vec<String>,
 }
 
 impl Replies {
@@ -59,6 +64,7 @@ impl Replies {
             input,
             tracker: failure::Tracker::new(),
             generation: 0,
+            cut: vec![],
         }
     }
 }
@@ -95,7 +101,7 @@ impl Shell {
         let screen = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
             size.rows,
             size.cols,
-            2000,
+            HISTORY,
             Replies::new(input.clone()),
         )));
         let output = screen.clone();
@@ -197,11 +203,7 @@ fn run(
         }
         match sizes.recv_timeout(Duration::from_millis(100)) {
             Ok(next) => {
-                screen
-                    .lock()
-                    .unwrap()
-                    .screen_mut()
-                    .set_size(next.rows, next.cols);
+                set_size(&mut screen.lock().unwrap(), next.rows, next.cols);
                 if let Err(error) = pair.master.resize(next) {
                     break Err(error);
                 }
@@ -214,6 +216,28 @@ fn run(
     #[cfg(unix)]
     hang_up(child.as_mut(), pair.master.as_ref());
     result
+}
+
+// vt100 forgets which rows wrapped. Where the panel gets wider, note the ones
+// that no longer reach its edge.
+fn set_size(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16) {
+    let screen = parser.screen_mut();
+    let back = screen.scrollback();
+    screen.set_scrollback(0);
+    let old = screen.size();
+    let mut full = vec![];
+    for r in (0..old.0).filter(|_| cols > old.1) {
+        let mut line = find::Line::default();
+        line.add(screen, r, false);
+        if line.full {
+            full.push(line.text);
+        }
+    }
+    screen.set_size(rows, cols);
+    screen.set_scrollback(back);
+    let cut = &mut parser.callbacks_mut().cut;
+    cut.append(&mut full);
+    cut.drain(..cut.len().saturating_sub(HISTORY));
 }
 
 // A foreground command often runs in its own process group. Closing the
@@ -410,16 +434,6 @@ impl Terminal {
         }
         let mut parser = shell.screen.lock().unwrap();
         let generation = parser.callbacks().generation;
-        // Never look for links before the key is down.
-        let bases = (response.hovered() && ui.input(|i| i.modifiers.command_only())).then(|| {
-            let visited = &parser.callbacks().tracker.folders;
-            if visited.is_empty() {
-                // This shell does not say where it is.
-                [std::slice::from_ref(&self.cwd), roots].concat()
-            } else {
-                visited.clone()
-            }
-        });
         let screen = parser.screen_mut();
         if let Some(find) = &mut self.find {
             let previous = screen.scrollback();
@@ -463,13 +477,15 @@ impl Terminal {
         let released = response.drag_stopped_by(primary);
         let dragged = response.dragged_by(primary) || released;
         let cells = Rect::from_min_size(rect.min, vec2(f32::from(cols), f32::from(rows)) * cell);
-        let found = bases.as_ref().and_then(|bases| {
-            let pos = response.hover_pos().filter(|p| cells.contains(*p))?;
-            links::at(screen, at(pos), bases, roots)
-        });
+        // Never look for links before the key is down.
+        let follow = response.hovered() && ui.input(|i| i.modifiers.command_only());
+        let found = (response.hover_pos())
+            .filter(|p| follow && cells.contains(*p))
+            .and_then(|pos| links::at(&mut parser, at(pos), &self.cwd, roots));
+        let screen = parser.screen_mut();
         // Open only what was on show when the button went down, whatever has been
         // printed under the pointer since.
-        let shown = self.link.take().filter(|_| bases.is_some() && !dragged);
+        let shown = self.link.take().filter(|_| follow && !dragged);
         let clicked = response.clicked_by(primary);
         self.link = if ui.input(|i| i.pointer.button_pressed(primary)) {
             shown.filter(|s| found.as_ref().is_some_and(|f| f.target == s.target))
@@ -870,7 +886,7 @@ pub(super) fn print(tab: &Terminal, text: &str) {
 #[cfg(test)]
 pub(super) fn resize(tab: &Terminal, rows: u16, cols: u16) {
     let mut parser = tab.shell.as_ref().unwrap().screen.lock().unwrap();
-    parser.screen_mut().set_size(rows, cols);
+    set_size(&mut parser, rows, cols);
 }
 
 #[cfg(test)]

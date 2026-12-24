@@ -90,6 +90,8 @@ impl Find {
 pub(super) struct Line {
     pub text: String,
     pub cells: Vec<Hit>,
+    /// The last row has text up to its edge.
+    pub full: bool,
 }
 
 impl Line {
@@ -134,6 +136,7 @@ impl Line {
                 },
             );
         }
+        self.full = gap == 0;
     }
 }
 
