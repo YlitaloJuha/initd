@@ -270,3 +270,32 @@ fn a_command_orphaned_by_an_earlier_process_keeps_its_name() -> Result<()> {
     assert_eq!(s.subsessions[0].description, "Run dev server");
     Ok(())
 }
+
+#[test]
+fn a_failed_claude_compaction_says_why() -> Result<()> {
+    let signals = RefCell::new(vec![]);
+    let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
+    let cancel = AtomicBool::new(false);
+    let events = Events::new(&record, &cancel);
+    let mut stream = claude::Stream::default();
+    // The result of /compact is an empty success either way.
+    for frame in [
+        json!({"type":"system","subtype":"status","status":"compacting"}),
+        json!({"type":"system","subtype":"status","status":null,"compact_result":"failed",
+            "compact_error":"Not enough messages to compact."}),
+        json!({"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"",
+            "local_command":"compact"}),
+    ] {
+        stream.receive(&frame, &events)?;
+    }
+    let route = Route::Single(Provider::Claude);
+    let mut s = crate::model::Session::new(vec![], route);
+    let ctx = eframe::egui::Context::default();
+    let mut job = Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
+    assert!(job.end(Provider::Claude, &mut s, &ctx));
+    assert_eq!(
+        s.history[0].body,
+        "Context was not compacted. Not enough messages to compact."
+    );
+    Ok(())
+}
