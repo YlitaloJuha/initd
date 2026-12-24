@@ -711,35 +711,31 @@ impl Stream {
                             }
                         }
                         Some("tool_use") => {
-                            if top && let Some(id) = part["id"].as_str() {
-                                self.running.insert(id.to_owned());
-                            }
                             let name = part["name"].as_str().unwrap_or("Tool");
-                            if (name == "Monitor" || part["input"]["run_in_background"] == true)
-                                && let Some(id) = part["id"].as_str()
-                            {
-                                self.tasks.hint(id, name, &part["input"]);
-                            }
                             events.emit(Signal::Activity(name.into()));
-                            if top && let Some(id) = part["id"].as_str() {
-                                events.emit(Signal::Step(step(id, name, &part["input"])));
+                            let Some(id) = part["id"].as_str() else {
+                                continue;
+                            };
+                            let input = &part["input"];
+                            if top {
+                                self.running.insert(id.to_owned());
+                                events.emit(Signal::Step(step(id, name, input)));
+                            }
+                            if name == "Monitor" || input["run_in_background"] == true {
+                                self.tasks.hint(id, name, input);
                             }
                             if matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
-                                && let Some(id) = part["id"].as_str()
-                                && let Some(path) = part["input"]["file_path"]
+                                && let Some(path) = input["file_path"]
                                     .as_str()
-                                    .or_else(|| part["input"]["notebook_path"].as_str())
+                                    .or_else(|| input["notebook_path"].as_str())
                             {
                                 self.tools.insert(id.into(), path.into());
                             }
-                            if matches!(name, "Agent" | "Task")
-                                && let Some(id) = part["id"].as_str()
-                                && self.tasks.owner(id).is_none()
-                            {
+                            if matches!(name, "Agent" | "Task") && self.tasks.owner(id).is_none() {
                                 self.runs.insert(id.into());
                                 events.emit(Signal::Agent {
                                     id: id.into(),
-                                    description: part["input"]["description"]
+                                    description: input["description"]
                                         .as_str()
                                         .unwrap_or(name)
                                         .into(),
