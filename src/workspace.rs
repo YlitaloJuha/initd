@@ -106,6 +106,20 @@ pub struct Node {
     pub folder: bool,
 }
 
+// Git on macOS composes accents, while the file tree and the editor use the
+// name on disk. Finder and Cocoa apps store decomposed names.
+#[cfg(target_os = "macos")]
+fn stored_name(root: &Path, path: PathBuf) -> PathBuf {
+    let file = root.join(&path);
+    if path.as_os_str().is_ascii() || file.is_symlink() {
+        return path;
+    }
+    normalise(&file)
+        .ok()
+        .and_then(|p| Some(p.strip_prefix(root).ok()?.to_owned()))
+        .unwrap_or(path)
+}
+
 fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
     let git = process::locate("git").context("Git is missing")?;
     let bytes = process::output(
@@ -146,6 +160,8 @@ fn status(dir: &Path) -> Result<(String, Tracking, ChangeTree)> {
         }
         let state = String::from_utf8_lossy(&row[..2]).trim().to_owned();
         let path = PathBuf::from(String::from_utf8_lossy(&row[3..]).as_ref());
+        #[cfg(target_os = "macos")]
+        let path = stored_name(dir, path);
         files.insert(path, state);
     }
     let mut tree = ChangeTree::default();
