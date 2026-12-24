@@ -350,16 +350,6 @@ impl App {
             (Flick::Tail, "Ready")
         }
     }
-    pub(super) fn current_branch(&self) -> Option<&str> {
-        let ex = &self.explorer[&self.desk.active];
-        let ws = &ex.workspace;
-        let repo = ws
-            .tabs()
-            .get(ex.repo)
-            .and_then(|d| ws.repo_for(d))
-            .or_else(|| ws.repos.first())?;
-        (!repo.branch.is_empty()).then_some(repo.branch.as_str())
-    }
     pub(super) fn status(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("status")
             .exact_height(22.)
@@ -409,6 +399,10 @@ impl App {
                     );
                     let (ahead, behind) =
                         repo.map_or((0, 0), |r| (r.tracking.ahead, r.tracking.behind));
+                    let branch = repo
+                        .or_else(|| ex.workspace.repos.first())
+                        .map(|r| r.branch.clone())
+                        .filter(|name| !name.is_empty());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 12.;
                         if let Some(d) = doc {
@@ -445,19 +439,19 @@ impl App {
                                 ui.label(label(format!("↑{ahead}")))
                                     .on_hover_text("Commits ahead of the upstream branch");
                             }
-                            if let Some(name) = self.current_branch().filter(|_| ui.available_width() > 64.) {
+                            if let Some(name) = branch.filter(|_| ui.available_width() > 64.) {
                                 let overlap = self.concurrent_folders();
                                 let ink = if overlap { colors().warn } else { colors().muted };
                                 let font = FontId::monospace(11.5);
-                                let width = ui.painter().layout_no_wrap(name.into(), font.clone(), ink).size().x + 20.;
+                                let width = ui.painter().layout_no_wrap(name.clone(), font.clone(), ink).size().x + 20.;
                                 let (mut rect, response) = ui.allocate_exact_size(vec2(width.min(ui.available_width()).min(220.), 20.), Sense::click());
                                 Icon::Branch.draw(ui.painter(), rect.left_center() + vec2(7.,0.), 13., ink);
                                 rect.min.x += 20.;
-                                self::line(ui.painter(), rect, name, font, ink);
+                                self::line(ui.painter(), rect, &name, font, ink);
                                 egui::Popup::context_menu(&response).frame(menu_frame(ctx)).show(|ui| {
                                     ui.set_width(174.);
                                     if menu_row(ui, Icon::Copy, "Copy branch name", None, false).clicked() {
-                                        ctx.copy_text(name.to_owned());
+                                        ctx.copy_text(name.clone());
                                         ui.close();
                                     }
                                 });
