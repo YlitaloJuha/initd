@@ -57,7 +57,8 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     ])
     .args(args);
     let bytes = process::output(&mut cmd, 120, 2 * 1024 * 1024)?;
-    Ok(String::from_utf8(bytes)?
+    // A patch holds file contents in whatever encoding the project uses.
+    Ok(String::from_utf8_lossy(&bytes)
         .trim_end_matches(['\r', '\n'])
         .to_owned())
 }
