@@ -811,6 +811,36 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
     assert_eq!(scanned, "1 files scanned · 1 usage records · 0 skipped");
     Ok(())
 }
+#[test]
+fn usage_periods_answer_to_the_shifted_digit() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.dialog = Dialog::Stats;
+    // At this width only the current period is written out.
+    let size = [1040, 690];
+    render(&mut app, &ctx, size, 0.);
+    let modifiers = command() | egui::Modifiers::SHIFT;
+    // What egui-winit reports on a US keyboard: "!" is a key of its own, while
+    // "@", "#" and "$" fall back to the physical digit.
+    for (i, (key, physical, name)) in [
+        (Key::Num3, Key::Num3, "30 days"),
+        (Key::Exclamationmark, Key::Num1, "Past 24h"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let press = egui::Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let time = 0.1 * (i + 1) as f64;
+        let out = frame_at_scale(&mut app, &ctx, size, time, vec![press], 1., modifiers);
+        label_pos(&out, name);
+    }
+    Ok(())
+}
 fn provider_versions(app: &mut App) {
     for (p, installed, latest, count) in [
         (Provider::Claude, "2.1.351 (Claude Code)", "2.1.351", 14),
