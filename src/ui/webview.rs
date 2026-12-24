@@ -1,4 +1,5 @@
 //! Both native engines expose the same events, navigation policy and accelerators.
+use eframe::egui::{Context, Rect};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -18,6 +19,13 @@ pub(super) enum Event {
     Script(u64, Result<String, String>),
     Screenshot(u64, Result<Vec<u8>, String>),
     Shortcut(char),
+}
+
+/// Physical pixels for a native view, or nothing when it is hidden or squeezed out.
+pub(super) fn pixels(ctx: &Context, area: Option<Rect>) -> Option<[i32; 4]> {
+    let scale = ctx.pixels_per_point();
+    area.filter(|r| r.width() > 4. && r.height() > 4.)
+        .map(|r| [r.left(), r.top(), r.right(), r.bottom()].map(|n| (n * scale).round() as i32))
 }
 
 pub(super) fn allowed(url: &url::Url) -> bool {

@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::{
     dock::preview::Page,
-    webview::{Event, WebView},
+    webview::{self, Event, WebView},
 };
 use egui::{Id, Rect, vec2};
 use std::path::Path;
@@ -140,16 +140,10 @@ impl App {
                 self.notice = e;
             }
         }
-        let scale = ctx.pixels_per_point();
         let blocked = self.dialog != Dialog::None
             || self.paint.editor.is_some()
             || egui::Popup::is_any_open(ctx)
             || !self.notice.is_empty();
-        let bounds = area
-            .filter(|r| !blocked && r.width() > 4. && r.height() > 4.)
-            .map(|r| {
-                [r.left(), r.top(), r.right(), r.bottom()].map(|v| (v * scale).round() as i32)
-            });
-        view.bounds(bounds);
+        view.bounds(webview::pixels(ctx, area.filter(|_| !blocked)));
     }
 }

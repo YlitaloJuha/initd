@@ -192,13 +192,7 @@ impl Browser {
             if ctx.input(|i| i.pointer.any_pressed()) {
                 view.focus_parent();
             }
-            let scale = ctx.pixels_per_point();
-            let rect = area
-                .filter(|r| visible && r.width() > 4. && r.height() > 4.)
-                .map(|r| {
-                    [r.left(), r.top(), r.right(), r.bottom()].map(|n| (n * scale).round() as i32)
-                });
-            view.bounds(rect);
+            view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
     }
     fn moved(&mut self, source: String, editing_address: bool) {
