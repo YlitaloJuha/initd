@@ -158,25 +158,52 @@ fn preview_session_files_and_agents() -> Result<()> {
     Ok(())
 }
 
+// Pictures load on another thread.
+fn drawn(
+    app: &mut App,
+    ctx: &Context,
+    size: [u32; 2],
+    ready: impl Fn(&egui::FullOutput) -> bool,
+) -> egui::FullOutput {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        app.messages(ctx);
+        let out = render(app, ctx, size, ctx.input(|i| i.time) + 0.1);
+        if ready(&out) {
+            return out;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn the_viewer_stays_on_a_draft_image_when_the_agent_adds_one() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [1440, 900];
     let p = Provider::Claude;
     let s = app.desk.session_mut();
-    s.folders = vec![dir.path().to_owned()];
-    s.draft.images.push(dir.path().join("sketch.png"));
+    let root = model::normalise(dir.path())?;
+    s.folders = vec![root.clone()];
+    let sketch = root.join("sketch.png");
+    std::fs::copy("assets/initd.iconset/icon_32x32.png", &sketch)?;
+    s.draft.images.push(sketch);
     running(&mut app, &ctx, p, vec![], 5);
     app.show_stack(&ctx, stacks::Kind::Files);
     let out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "sketch.png");
     label_pos(&out, "Annotate");
     let live = &mut app.jobs.get_mut(&0).unwrap().sides[p as usize];
-    live.files.push(dir.path().join("chart.png"));
+    live.files.push(root.join("chart.png"));
     let out = render(&mut app, &ctx, size, 0.2);
     label_pos(&out, "sketch.png");
-    label_pos(&out, "Annotate");
     label_pos(&out, "2 / 2");
+    click(&mut app, &ctx, size, label_pos(&out, "Annotate"));
+    assert!(app.dialog == Dialog::None);
+    // Marks go on the attachment itself, not on a copy.
+    drawn(&mut app, &ctx, size, |out| {
+        shows(out, "Changes only this draft attachment")
+    });
     Ok(())
 }
 
@@ -188,14 +215,89 @@ fn light_and_dark_are_per_context_and_saved() -> Result<()> {
     app.desk.appearance.chat_size = 17;
     app.desk.appearance.code_size = 15;
     app.desk.appearance.agents = false;
-    render(&mut app, &ctx, [790, 570], 0.);
-    assert!(colors().light && !ctx.style().visuals.dark_mode);
+    let (_other_dir, mut other, dark) = super::app()?;
+    other.desk.appearance.scheme = Scheme::Dark;
+    // Another window's colours never leak into this one, also once both
+    // have been drawn before.
+    for _ in 0..2 {
+        render(&mut app, &ctx, [790, 570], 0.);
+        assert!(colors().light && !ctx.style().visuals.dark_mode);
+        render(&mut other, &dark, [790, 570], 0.);
+        assert!(!colors().light && dark.style().visuals.dark_mode);
+    }
     assert!(app.save_now());
     let desk = saved(app)?;
+    assert_eq!(desk.appearance.theme, 2);
     assert_eq!(desk.appearance.chat_size, 17);
     assert_eq!(desk.appearance.code_size, 15);
     assert_eq!(desk.appearance.scheme, Scheme::Light);
     assert!(!desk.appearance.agents);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_one_listed_agent_leaves_the_provider_and_its_siblings_at_work() -> Result<()> {
+    for p in BOTH {
+        for details in [false, true] {
+            let (_f, _dir, mut app, ctx) = background::stand_in()?;
+            ctx.enable_accesskit();
+            app.sidebar = false;
+            let size = [1440, 900];
+            // The other provider is busy in the same chat.
+            for (p, text) in [(model::other(p), "bg-stay"), (p, "bg-siblings")] {
+                let s = app.desk.session_mut();
+                s.order.route = Route::Single(p);
+                s.draft.text = text.into();
+                app.submit(&ctx, false)?;
+                background::until(&mut app, &ctx, |a| a.background_jobs.contains_key(&(0, p)));
+            }
+            let out = settled(&mut app, &ctx, size, 0.);
+            let agent = "Review the discount rules";
+            if details {
+                let out = click(&mut app, &ctx, size, label_pos(&out, agent));
+                let stop = button_pos(&out, "Stop this agent");
+                click(&mut app, &ctx, size, stop);
+            } else {
+                let stop = button_pos(&out, &format!("Stop {agent}"));
+                click(&mut app, &ctx, size, stop);
+            }
+            background::until(&mut app, &ctx, |a| !a.background_jobs.contains_key(&(0, p)));
+            let s = app.desk.session();
+            for (id, status) in [("sibling", "stopped"), ("worker", "completed")] {
+                let agent = s.subsessions.iter().find(|a| a.provider == p && a.id == id);
+                assert_eq!(agent.unwrap().status, status, "{p:?} {id}");
+            }
+            assert!(app.provider_busy(model::other(p)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_viewer_shows_no_picture_from_outside_the_chats_folders() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1440, 900];
+    let folder = model::normalise(dir.path())?.join("project");
+    std::fs::create_dir(&folder)?;
+    let picture = "assets/initd.iconset/icon_32x32.png";
+    for (path, allowed) in [
+        (folder.join("inside.png"), true),
+        (folder.with_file_name("outside.png"), false),
+    ] {
+        std::fs::copy(picture, &path)?;
+        let s = app.desk.session_mut();
+        s.folders = vec![folder.clone()];
+        let mut reply = Entry::output("Claude", "Here is the chart.");
+        reply.files.push(path);
+        s.history = vec![reply];
+        app.stacks = Default::default();
+        app.show_stack(&ctx, stacks::Kind::Files);
+        settled(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+        let out = drawn(&mut app, &ctx, size, |out| !shows(out, "Loading…"));
+        assert_eq!(shows(&out, "Preview unavailable"), !allowed);
+        assert_eq!(shows(&out, "Outside the session folders"), !allowed);
+    }
     Ok(())
 }
 
@@ -285,9 +387,21 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
     click(&mut app, &ctx, size, label_pos(&out, "New image"));
     render(&mut app, &ctx, size, 2.7);
     assert!(app.stacks.at_bottom && !app.stacks.new_file);
+    // From the viewer back to the message that made the picture.
+    app.show_stack(&ctx, stacks::Kind::Files);
+    let mut time = 2.8;
+    for _ in 0..21 {
+        time += 0.01;
+        frame(&mut app, &ctx, size, time, vec![key(Key::ArrowLeft)]);
+    }
+    let out = render(&mut app, &ctx, size, time + 0.1);
+    label_pos(&out, "180 / 201");
+    click(&mut app, &ctx, size, label_pos(&out, "Go to message"));
+    assert!(app.dialog == Dialog::None);
+    let out = settled(&mut app, &ctx, size, time + 1.);
+    assert!(visible_row(&out).0.starts_with("Reviewed file 179 "));
     app.stacks.jump = Some(2);
-    render(&mut app, &ctx, size, 2.9);
-    render(&mut app, &ctx, size, 3.8);
+    settled(&mut app, &ctx, size, time + 3.);
     assert!(app.show_history[&0] >= 199);
     assert!(app.stacks.reading.is_some_and(|n| n < 6));
     Ok(())
