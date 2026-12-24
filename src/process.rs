@@ -430,6 +430,30 @@ pub struct Pipe {
     lines: Receiver<Result<Option<Value>>>,
     errors: Receiver<Vec<u8>>,
 }
+// JavaScript can cut an emoji in half when it shortens text. The half that is
+// left becomes a lone \uD83D, which JSON.stringify writes and serde rejects.
+fn whole_escapes(mut text: &[u8]) -> Vec<u8> {
+    let unit = |text: &[u8]| {
+        let hex = text.strip_prefix(b"\\u")?.get(..4)?;
+        u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    };
+    let mut out = Vec::with_capacity(text.len());
+    while !text.is_empty() {
+        let len = match (unit(text), text.get(6..).and_then(unit)) {
+            (Some(0xd800..=0xdbff), Some(0xdc00..=0xdfff)) => 12,
+            (Some(0xd800..=0xdfff), _) => {
+                out.extend(b"\\ufffd");
+                text = &text[6..];
+                continue;
+            }
+            _ => text.len().min(1 + usize::from(text[0] == b'\\')),
+        };
+        out.extend(&text[..len]);
+        text = &text[len..];
+    }
+    out
+}
+
 impl Pipe {
     pub fn spawn(cmd: &mut Command) -> Result<Self> {
         let mut group = Group::start(cmd.stdin(Stdio::piped()))?;
@@ -480,7 +504,9 @@ impl Pipe {
                         if !bytes.trim_ascii_start().starts_with(b"{") {
                             continue;
                         }
-                        match serde_json::from_slice(bytes) {
+                        match serde_json::from_slice(bytes).or_else(|e| {
+                            serde_json::from_slice(&whole_escapes(bytes)).map_err(|_| e)
+                        }) {
                             Ok(v) => {
                                 if tx.send(Ok(Some(v))).is_err() {
                                     break;
