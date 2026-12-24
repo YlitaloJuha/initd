@@ -52,7 +52,7 @@ pub(super) fn saved(ui: &mut Ui, mark: Mark, name: &str, detail: &model::StepDet
         .filter(|s| *s > 0)
         .map(model::span)
         .unwrap_or_default();
-    if step_row(ui, mark, name, &elapsed, Some(open)).clicked() {
+    if step_row(ui, mark, name, &elapsed, Some(open), None).clicked() {
         scroll::flip(ui, id, open);
     }
     if !open {

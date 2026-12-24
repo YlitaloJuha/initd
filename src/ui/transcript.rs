@@ -823,15 +823,12 @@ enum Mark {
     Running,
 }
 
-// One step on a line: its mark, its name and, on the right, how long it took.
-// `open` is given for a step whose details can be shown.
-fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>) -> egui::Response {
-    paint_step(ui, mark, name, time, open, None)
-}
-
 const LIVE_ROW: f32 = 26.;
 
-fn paint_step(
+// One step on a line: its mark, its name and, on the right, how long it took.
+// `open` is given for a step whose details can be shown, `entry` for one of a
+// running turn, from 0 to 1 as it slides in.
+fn step_row(
     ui: &mut Ui,
     mark: Mark,
     name: &str,
@@ -1030,7 +1027,7 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
                 if let Some(detail) = work.details.get(n) {
                     ui.push_id(n, |ui| details::saved(ui, mark, name, detail, dir));
                 } else {
-                    step_row(ui, mark, name, "", None);
+                    step_row(ui, mark, name, "", None, None);
                 }
             }
         });
@@ -1113,7 +1110,7 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Opt
                 model::span(secs)
             };
             let entry = if n >= first { progress } else { 1. };
-            if paint_step(
+            if step_row(
                 ui,
                 mark,
                 step.title(),
