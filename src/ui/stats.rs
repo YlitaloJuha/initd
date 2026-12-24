@@ -425,15 +425,7 @@ impl App {
         let now = jiff::Timestamp::now().as_second();
         let provider = |ui: &mut Ui, p: Provider| {
             ui.horizontal(|ui| {
-                let (icon, tint) = Icon::route(Route::Single(p));
-                let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
-                icon.draw(ui.painter(), r.center(), 16., tint);
-                ui.label(
-                    RichText::new(p.name())
-                        .size(14.)
-                        .family(bold())
-                        .color(colors().fg),
-                );
+                provider_heading(ui, p);
                 if p == Provider::Codex && self.stats.quota_busy {
                     ui.label(label("Checking…"));
                 }
@@ -504,15 +496,7 @@ impl App {
             limit_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let (icon, tint) = Icon::route(Route::Single(p));
-                    let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
-                    icon.draw(ui.painter(), r.center(), 16., tint);
-                    ui.label(
-                        RichText::new(p.name())
-                            .size(14.)
-                            .family(bold())
-                            .color(colors().fg),
-                    );
+                    provider_heading(ui, p);
                     if let Some(path) = &root
                         && !src.busy
                     {
@@ -630,6 +614,13 @@ fn font(size: f32) -> FontId {
 }
 fn heading(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(14.).color(colors().fg)).selectable(false));
+}
+fn provider_heading(ui: &mut Ui, p: Provider) {
+    let (icon, tint) = Icon::route(Route::Single(p));
+    let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
+    icon.draw(ui.painter(), r.center(), 16., tint);
+    let name = RichText::new(p.name()).size(14.).family(bold());
+    ui.label(name.color(colors().fg));
 }
 fn slash(ui: &mut Ui) {
     ui.add_space(4.);
