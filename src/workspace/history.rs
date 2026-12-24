@@ -53,19 +53,25 @@ pub(super) fn object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
-    // --revs-only returns no ID for an unborn branch. Other branches may
-    // still have commits, and a detached HEAD may belong to none of them.
+/// Empty on a branch without commits, where --revs-only prints no ID.
+pub(super) fn head(root: &Path) -> Result<String> {
     let bytes = process::output(
         git(root)?.args(["rev-parse", "--revs-only", "HEAD"]),
         5,
         128,
     )?;
     let head = std::str::from_utf8(&bytes)?.trim();
+    ensure!(head.is_empty() || object_id(head), "Invalid Git HEAD");
+    Ok(head.to_owned())
+}
+
+pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
+    // Other branches may still have commits when this one has none, and a
+    // detached HEAD may belong to none of them.
+    let head = head(root)?;
     if head.is_empty() && !all {
         return Ok(Log::default());
     }
-    ensure!(head.is_empty() || object_id(head), "Invalid Git HEAD");
     let count = i32::try_from(limit)?
         .checked_add(1)
         .context("Log limit too large")?;
@@ -82,13 +88,13 @@ pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
     ])
     .arg(format!("--max-count={count}"));
     if !head.is_empty() {
-        cmd.arg(head);
+        cmd.arg(&head);
     }
     if all {
         cmd.args(["--branches", "--remotes", "--tags"]);
     }
     let bytes = process::output(cmd.arg("--"), 12, 8 * 1024 * 1024)?;
-    parse_log(&String::from_utf8_lossy(&bytes), head, limit)
+    parse_log(&String::from_utf8_lossy(&bytes), &head, limit)
 }
 
 fn label(s: &str) -> Option<String> {

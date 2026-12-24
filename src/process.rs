@@ -332,6 +332,8 @@ pub(crate) fn setup_output(
     })
 }
 
+pub(crate) const TOO_LARGE: &str = "Response exceeds the size limit";
+
 pub fn output(cmd: &mut Command, seconds: u64, limit: usize) -> Result<Vec<u8>> {
     read_output(
         cmd,
@@ -370,7 +372,7 @@ pub(crate) fn read_output(
                 )
             }
             let bytes = out.recv_timeout(Duration::from_secs(2))?;
-            ensure!(bytes.len() <= limit, "Response exceeds the size limit");
+            ensure!(bytes.len() <= limit, TOO_LARGE);
             return Ok(bytes);
         }
         ensure!(
