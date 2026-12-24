@@ -742,6 +742,75 @@ fn usage_tabs_and_frame_stay_in_place() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result<()> {
+    const CHILD: &str = "INITD_TEST_LOCAL_HISTORY";
+    if std::env::var_os(CHILD).is_none() {
+        let claude = tempfile::tempdir()?;
+        let chats = claude.path().join("projects/demo");
+        std::fs::create_dir_all(&chats)?;
+        for id in ["cleared", "current", "terminal"] {
+            let row = serde_json::json!({
+                "type":"assistant","sessionId":id,"timestamp":jiff::Timestamp::now().to_string(),
+                "message":{"id":id,"model":"example","usage":{"input_tokens":40,"output_tokens":2}}
+            });
+            std::fs::write(chats.join(format!("{id}.jsonl")), row.to_string())?;
+        }
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "ui::tests::a_local_scan_skips_conversations_that_a_session_has_since_cleared",
+            ])
+            .env(CHILD, "1")
+            .env("CLAUDE_CONFIG_DIR", claude.path())
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    let (dir, mut app, ctx) = app()?;
+    let (p, size) = (Provider::Claude, [1230, 690]);
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    for id in ["cleared", "current"] {
+        s.clear_context(&s.order.clone());
+        let said = vec![(p, crate::provider::Signal::Thread(id.into()))];
+        Job::replay(Route::Single(p), said, Duration::ZERO, s, &ctx).end(p, s, &ctx);
+    }
+    app.store.save(&mut app.desk)?;
+    drop(app);
+    let (store, desk) = Store::open(dir.path().join("store"))?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    app.dialog = Dialog::Stats;
+    app.stats.section = stats::Section::History;
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Allow one Claude scan"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let scanned = loop {
+        let found = render(&mut app, &ctx, size, 1.)
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("files scanned") => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            });
+        if found.is_some() || Instant::now() > deadline {
+            break found.unwrap_or_default();
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    // Only the terminal's conversation is new to Usage.
+    assert_eq!(scanned, "1 files scanned · 1 usage records · 0 skipped");
+    Ok(())
+}
 fn provider_versions(app: &mut App) {
     for (p, installed, latest, count) in [
         (Provider::Claude, "2.1.351 (Claude Code)", "2.1.351", 14),
