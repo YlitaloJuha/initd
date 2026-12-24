@@ -82,6 +82,7 @@ impl App {
         };
         find.current = (count > 0).then(|| find.hits[next.rem_euclid(count) as usize]);
         self.stacks.jump = find.current.or(self.stacks.jump);
+        self.stacks.mark = None;
         ui.ctx().request_repaint();
     }
 }

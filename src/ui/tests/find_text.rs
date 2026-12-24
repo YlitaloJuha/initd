@@ -285,6 +285,15 @@ fn the_palette_finds_what_was_said_and_opens_an_old_message() -> Result<()> {
     let out = render(&mut app, &ctx, SIZE, later);
     assert!(marked(&out).is_empty());
     label_pos(&out, question);
+
+    // Going on with find in this chat moves the mark at once.
+    palette(&mut app, &ctx, "are done");
+    let out = press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+    assert!(marked(&out).contains(&"The Åland islands are done.".into()));
+    press(&mut app, &ctx, Key::F, command());
+    let out = send(&mut app, &ctx, typed("duty"));
+    let reply = "Only ÅLAND ISLANDS parcels pay duty.".into();
+    assert!(marked(&out).contains(&reply), "{:?}", marked(&out));
     Ok(())
 }
 
