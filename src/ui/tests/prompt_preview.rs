@@ -25,8 +25,7 @@ fn preview_matches_the_selected_cli_and_the_queue_keeps_its_snapshot() -> Result
         s.draft.text = "Add tests.".into();
 
         let size = [790, 570];
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Preview prompt"));
         assert!(app.dialog == Dialog::PromptPreview);
         let expected = "Check edge cases.\n\nAdd tests.";
@@ -160,8 +159,7 @@ fn preview_shows_the_ordered_folder_note_separately() -> Result<()> {
         let note = model::folder_context(&s.folders).unwrap();
         app.dialog = Dialog::PromptPreview;
         let size = [1100, 800];
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         click(&mut app, &ctx, size, label_pos(&out, "Session folders"));
         let out = render(&mut app, &ctx, size, 1.);
         label_pos(&out, &note);

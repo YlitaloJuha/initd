@@ -239,8 +239,7 @@ fn top_tabs_switch_projects_and_reopen_closed_conversations() -> Result<()> {
     app.add_folders(vec![a.clone()], &ctx);
     app.desk.session_mut().title = "Plan".into();
     app.desk.session_mut().draft.text = "North draft".into();
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let north = label_pos(&out, "north  ·  Plan");
     assert!(north.y < 36.);
     let inset = 6.;
@@ -299,8 +298,7 @@ fn chat_activity_controls_follow_active_session() -> Result<()> {
     let mut entry = Entry::output("Codex", "Three outputs");
     entry.files = vec![root.join("main.rs"), root.join("a.md"), root.join("b.md")];
     s.history.push(entry);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     // Code files live in the reply. The margin only counts images and
     // agents, and finished agents start out folded into a single row.
     assert_eq!(app.stack_counts(), (2, 0));
@@ -388,8 +386,7 @@ fn add_file_targets_the_selected_tree_or_a_folder_and_opens_the_editor() -> Resu
     app.desk.session_mut().folders = roots.clone();
     app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(roots);
     let size = [1120, 760];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let out = click(&mut app, &ctx, size, label_pos(&out, "second"));
     let header = label_pos(&out, "Files");
     let add = button_pos(&out, "Add file");
@@ -457,8 +454,7 @@ fn tab_label_and_template_survive_restart() -> Result<()> {
     let b = project(dir.path(), "south")?;
     app.add_folders(vec![a.clone(), b.clone()], &ctx);
     app.desk.session_mut().draft.text = "Private draft".into();
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let pos = label_pos(&out, "north +1");
     click_with(&mut app, &ctx, size, pos, egui::PointerButton::Secondary);
     let out = render(&mut app, &ctx, size, 0.5);
@@ -504,8 +500,7 @@ fn previous_folders_start_a_clean_session_and_stale_templates_stay_open() -> Res
     app.add_folders(vec![root.clone()], &ctx);
     app.desk.session_mut().title = "Plan".into();
     app.desk.session_mut().draft.text = "Private".into();
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     click(&mut app, &ctx, size, egui::pos2(6. + 218. + 21., 18.));
     let out = render(&mut app, &ctx, size, 0.5);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
@@ -593,18 +588,15 @@ fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() 
     let size = [1100, 800];
     app.add_folders(vec![source.clone(), shared.clone()], &ctx);
     app.desk.session_mut().draft.text = "Private draft".into();
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(&mut app, &ctx, size, label_pos(&out, "New chat…"));
-    render(&mut app, &ctx, size, 0.5);
-    let out = render(&mut app, &ctx, size, 0.6);
+    let out = settled(&mut app, &ctx, size, 0.5);
     // The non-Git row also has a disabled isolation button.
     let first = texts(&out)
         .find(|t| t.galley.text() == "Isolate in Git")
         .context("Missing repository choice")?;
     click(&mut app, &ctx, size, first.pos + egui::vec2(6., 6.));
-    render(&mut app, &ctx, size, 1.);
-    let out = render(&mut app, &ctx, size, 1.1);
+    let out = settled(&mut app, &ctx, size, 1.);
     click(&mut app, &ctx, size, label_pos(&out, "Start new chat"));
     wait_while(&mut app, &ctx, |app| app.trees.busy);
     let linked = workspace::trees::list(&profile)?[0].path.clone();
@@ -631,8 +623,7 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     app.add_folders(vec![source.clone(), notes.clone()], &ctx);
     app.desk.session_mut().title = "Original".into();
     app.desk.session_mut().custom_title = true;
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let plus = egui::pos2(6. + 218. + 21., label_pos(&out, "Original").y);
     click(&mut app, &ctx, size, plus);
     assert_eq!(app.desk.open_tabs, [0]);
@@ -655,8 +646,7 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     let help = label_pos(&out, "Git worktrees");
     let switch = label_pos(&out, "Use worktree");
     frame(&mut app, &ctx, size, 2.1, hover(help));
-    render(&mut app, &ctx, size, 3.);
-    let hovered = render(&mut app, &ctx, size, 3.1);
+    let hovered = settled(&mut app, &ctx, size, 3.);
     assert!(count(&hovered, "A worktree gives") > 0);
     click(&mut app, &ctx, size, help);
     frame(&mut app, &ctx, size, 3.5, hover(egui::Pos2::ZERO));
@@ -674,8 +664,7 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     let mut paths = HashSet::new();
     for time in [4., 6.] {
         app.open_session_setup();
-        render(&mut app, &ctx, size, time);
-        let out = render(&mut app, &ctx, size, time + 0.1);
+        let out = settled(&mut app, &ctx, size, time);
         click(&mut app, &ctx, size, label_pos(&out, "Fix sidebar"));
         let out = render(&mut app, &ctx, size, time + 0.5);
         click(&mut app, &ctx, size, label_pos(&out, "Start session"));
@@ -815,8 +804,7 @@ fn compact_session_menu_closes_only_the_target_tab() -> Result<()> {
     app.desk.session_mut().custom_title = true;
     app.desk.session_mut().draft.text = "keep this draft".into();
     app.new_chat(&ctx, false);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let at = label_pos(&out, "First project");
     click_with(&mut app, &ctx, size, at, egui::PointerButton::Secondary);
     let menu = render(&mut app, &ctx, size, 0.5);
@@ -908,8 +896,7 @@ fn existing_tab_switches_checkout_with_history_and_draft_intact() -> Result<()> 
     ));
     app.desk.open_tabs.push(1);
     assert_eq!(app.shared_roots(0).collect::<Vec<_>>(), [1]);
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     let out = click_with(
         &mut app,
         &ctx,
@@ -971,8 +958,7 @@ fn tab_menu_is_anchored_below_the_tab_and_reserves_whole_action_rows() -> Result
         s.title = "Checkout redesign".into();
         s.custom_title = true;
         let size = [790, 570];
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         let at = label_pos(&out, "Checkout redesign");
         click_with(&mut app, &ctx, size, at, egui::PointerButton::Secondary);
         let menu = render(&mut app, &ctx, size, 0.5);

@@ -240,8 +240,7 @@ fn setup_and_worktree_controls_stay_put_when_switching_scope() -> Result<()> {
             }
         };
         app.open_session_setup();
-        render(&mut app, &ctx, size, 0.);
-        let first = render(&mut app, &ctx, size, 0.1);
+        let first = settled(&mut app, &ctx, size, 0.);
         click(
             &mut app,
             &ctx,
@@ -257,8 +256,7 @@ fn setup_and_worktree_controls_stay_put_when_switching_scope() -> Result<()> {
         let isolated = click(&mut app, &ctx, size, label_pos(&folders, "Use worktree"));
         fixed(&folders, &isolated, &["Use worktree", "Start session"]);
         app.open_trees();
-        render(&mut app, &ctx, size, 1.);
-        let initial = render(&mut app, &ctx, size, 1.1);
+        let initial = settled(&mut app, &ctx, size, 1.);
         click(&mut app, &ctx, size, label_pos(&initial, "Isolate in Git"));
         let trees = render(&mut app, &ctx, size, 1.6);
         fixed(
@@ -267,8 +265,7 @@ fn setup_and_worktree_controls_stay_put_when_switching_scope() -> Result<()> {
             &["Share folder", "Isolate in Git", "Start new chat"],
         );
         app.dialog = Dialog::GitHub;
-        render(&mut app, &ctx, size, 2.);
-        let scope = render(&mut app, &ctx, size, 2.1);
+        let scope = settled(&mut app, &ctx, size, 2.);
         click(&mut app, &ctx, size, label_pos(&scope, "All accessible"));
         let all = render(&mut app, &ctx, size, 2.6);
         fixed(

@@ -97,8 +97,7 @@ fn appearance_controls_have_accessible_names() -> Result<()> {
     ctx.enable_accesskit();
     app.dialog = Dialog::Appearance;
     let size = [1240, 880];
-    render(&mut app, &ctx, size, 0.);
-    let update = render(&mut app, &ctx, size, 0.1)
+    let update = settled(&mut app, &ctx, size, 0.)
         .platform_output
         .accesskit_update
         .unwrap();

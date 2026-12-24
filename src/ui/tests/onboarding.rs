@@ -8,8 +8,7 @@ const SIZE: [u32; 2] = [790, 570];
 
 fn screen(app: &mut App, ctx: &Context) -> egui::FullOutput {
     let now = ctx.input(|i| i.time);
-    render(app, ctx, SIZE, now + 0.1);
-    render(app, ctx, SIZE, now + 0.2)
+    settled(app, ctx, SIZE, now + 0.1)
 }
 
 fn wait_for(app: &mut App, ctx: &Context, text: &str) {

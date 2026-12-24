@@ -405,8 +405,7 @@ fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
         });
         ctx.enable_accesskit();
         let size = [1100, 720];
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         let at = label_pos(&out, "Steer now");
         app.desk.session_mut().draft.text = "Next draft".into();
         click(&mut app, &ctx, size, at);
@@ -446,8 +445,7 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
             if case == "steer-read" {
                 ctx.enable_accesskit();
                 let size = [790, 570];
-                render(&mut app, &ctx, size, 0.);
-                let out = render(&mut app, &ctx, size, 0.1);
+                let out = settled(&mut app, &ctx, size, 0.);
                 let pos = label_pos(&out, "Steer now");
                 click(&mut app, &ctx, size, pos);
             } else {

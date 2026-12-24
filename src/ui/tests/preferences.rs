@@ -11,8 +11,7 @@ fn prepare(dir: &Path, app: &mut App, ctx: &Context) {
     app.setup.checking[0] = true;
     app.desk.session_mut().folders = vec![dir.to_owned()];
     app.focus_prompt = true;
-    render(app, ctx, [1240, 800], 0.);
-    render(app, ctx, [1240, 800], 0.1);
+    settled(app, ctx, [1240, 800], 0.);
 }
 
 fn enter(app: &mut App, ctx: &Context, text: &str, modifiers: egui::Modifiers) {
@@ -122,8 +121,7 @@ fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> 
     saved.name = "My custom theme".into();
     app.desk.themes.push(saved);
     app.dialog = Dialog::Appearance;
-    render(&mut app, &ctx, size, 0.);
-    let mut out = render(&mut app, &ctx, size, 0.1);
+    let mut out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "My custom theme");
     let close = settings_close_pos(&out);
     for name in ["Close", "Create theme", "Copy theme", "Import"] {
@@ -160,8 +158,7 @@ fn interface_scale_follows_the_zoom_shortcuts_and_is_saved() -> Result<()> {
     assert!((ctx.zoom_factor() - 1.1).abs() < 0.001);
     press(&mut app, Key::Equals, 0.1);
     assert_eq!(app.desk.appearance.scale, 110);
-    render(&mut app, &ctx, size, 0.2);
-    render(&mut app, &ctx, size, 0.3);
+    settled(&mut app, &ctx, size, 0.2);
     assert!((ctx.zoom_factor() - 1.21).abs() < 0.001);
     // Down to the smallest step, and no further.
     for n in 0..4 {
@@ -280,8 +277,7 @@ fn about_shows_the_version_owner_and_credits_at_minimum_size() -> Result<()> {
     ctx.enable_accesskit();
     let size = [790, 570];
     app.dialog = Dialog::Appearance;
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(&mut app, &ctx, size, label_pos(&out, "About"));
     assert!(app.dialog == Dialog::About);
     let out = render(&mut app, &ctx, size, 0.5);
@@ -308,8 +304,7 @@ fn about_update_results_keep_the_check_button_and_credits_in_place() -> Result<(
     for size in [[790, 570], [1100, 720]] {
         let (_dir, mut app, ctx) = app()?;
         app.dialog = Dialog::About;
-        render(&mut app, &ctx, size, 0.);
-        let baseline = render(&mut app, &ctx, size, 0.1);
+        let baseline = settled(&mut app, &ctx, size, 0.);
         for (i, (checking, failed, latest)) in [
             (true, false, None),
             (false, true, None),
@@ -348,13 +343,11 @@ fn initd_update_controls_share_one_opt_in() -> Result<()> {
     let toggle = "Check for initd updates";
     assert!(!app.desk.news.app.daily);
     app.desk.news.app.checked = Some(jiff::Timestamp::now().as_second());
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(&mut app, &ctx, size, label_pos(&out, toggle));
     assert!(app.desk.news.app.daily);
     app.dialog = Dialog::About;
-    render(&mut app, &ctx, size, 0.6);
-    let out = render(&mut app, &ctx, size, 0.7);
+    let out = settled(&mut app, &ctx, size, 0.6);
     label_pos(&out, "Check for updates now");
     click(&mut app, &ctx, size, label_pos(&out, toggle));
     assert!(!app.desk.news.app.daily);
@@ -377,8 +370,7 @@ fn manual_initd_check_works_with_automatic_checks_disabled() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
     app.dialog = Dialog::About;
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(
         &mut app,
         &ctx,
@@ -403,8 +395,7 @@ fn search_links_to_updates_inside_providers() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
     app.open_palette();
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     frame(&mut app, &ctx, size, 0.2, typed("Provider updates"));
     let out = render(&mut app, &ctx, size, 0.4);
     let at = label_pos(&out, "Provider updates");
@@ -496,8 +487,7 @@ fn settings_frame_clears_the_tab_strip_and_uses_one_heading_column() -> Result<(
         ] {
             app.dialog = page;
             let time = ctx.input(|i| i.time) + 1.;
-            render(&mut app, &ctx, size, time);
-            render(&mut app, &ctx, size, time + 0.1);
+            settled(&mut app, &ctx, size, time);
             let out = render(&mut app, &ctx, size, time + 0.2);
             let bounds = ctx
                 .memory(|m| m.area_rect(egui::Id::new(("dialog", "Settings"))))

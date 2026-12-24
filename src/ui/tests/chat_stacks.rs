@@ -129,8 +129,7 @@ fn preview_session_files_and_agents() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     example(&mut app, &ctx, dir.path())?;
     let size = [1440, 900];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     // The four code files in the last reply stay out of the stack.
     assert_eq!(app.stack_counts(), (3, 7));
     let point = focused_card(&out);
@@ -171,8 +170,7 @@ fn the_viewer_stays_on_a_draft_image_when_the_agent_adds_one() -> Result<()> {
     s.draft.images.push(dir.path().join("sketch.png"));
     running(&mut app, &ctx, p, vec![], 5);
     app.show_stack(&ctx, stacks::Kind::Files);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "sketch.png");
     label_pos(&out, "Annotate");
     let live = &mut app.jobs.get_mut(&0).unwrap().sides[p as usize];
@@ -385,8 +383,7 @@ fn the_wheel_over_a_long_agent_list_scrolls_the_list_and_not_the_chat() -> Resul
         });
     }
     let size = [1440, 900];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let finished = texts(&out)
         .map(|t| t.galley.text())
         .find(|t| t.ends_with(" finished"))

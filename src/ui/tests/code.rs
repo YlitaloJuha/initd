@@ -36,8 +36,7 @@ fn code_panel_indexes_on_request_and_only_appends_to_the_draft() -> Result<()> {
     app.desk.session_mut().folders = vec![root.clone()];
     app.desk.session_mut().draft.text = "Review this".into();
     app.explore_code(Mode::Definitions, "save_now".into());
-    render(&mut app, &ctx, size, 0.1);
-    let out = render(&mut app, &ctx, size, 0.2);
+    let out = settled(&mut app, &ctx, size, 0.1);
     assert!(app.explorer[&0].code.service.is_none());
     click(&mut app, &ctx, size, label_pos(&out, "Index this session"));
     let out = ready(&mut app, &ctx);
@@ -137,16 +136,14 @@ fn code_editor_context_menu_uses_clicked_identifier() -> Result<()> {
         .push(Document::open(path, std::slice::from_ref(&root))?);
     ex.active = Some(0);
     app.hide_chat = true;
-    render(&mut app, &ctx, size, 0.1);
-    let out = render(&mut app, &ctx, size, 0.2);
+    let out = settled(&mut app, &ctx, size, 0.1);
     let text = texts(&out)
         .find(|t| t.galley.text() == source)
         .context("Editor text")?;
     let caret = text.galley.pos_from_cursor(egui::text::CCursor::new(19));
     let pos = text.pos + caret.center().to_vec2();
     click_with(&mut app, &ctx, size, pos, egui::PointerButton::Secondary);
-    render(&mut app, &ctx, size, 0.5);
-    let out = render(&mut app, &ctx, size, 0.6);
+    let out = settled(&mut app, &ctx, size, 0.5);
     label_pos(&out, "calculate");
     click(&mut app, &ctx, size, label_pos(&out, "Show callers"));
     assert!(app.dialog == Dialog::Code && app.explorer[&0].code.service.is_none());
@@ -195,8 +192,7 @@ fn composer_index_button_opens_controls_without_starting_an_index() -> Result<()
     app.desk.session_mut().folders = vec![model::normalise(dir.path())?];
     app.desk.session_mut().draft.text = "Keep this draft".into();
     let size = [790, 570];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let clip = button_pos(&out, "Attach files and commands");
     let index = button_pos(&out, "Code index · Indexing off");
     assert!(index.x >= clip.x + 30. && (index.y - clip.y).abs() < 1.);
@@ -213,8 +209,7 @@ fn code_palette_search_works_at_minimum_window_size() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
     app.open_palette();
-    render(&mut app, &ctx, size, 0.1);
-    render(&mut app, &ctx, size, 0.2);
+    settled(&mut app, &ctx, size, 0.1);
     frame(&mut app, &ctx, size, 0.3, typed("code intelligence"));
     let out = render(&mut app, &ctx, size, 0.4);
     let at = label_pos(
@@ -333,8 +328,7 @@ fn lifetime_code_usage_is_reachable_without_a_live_index_and_survives_reopen() -
     )?;
     app.desk.session_mut().folders = vec![root];
     app.explore_code(Mode::Callers, "hidden_name".into());
-    render(&mut app, &ctx, size, 0.1);
-    let out = render(&mut app, &ctx, size, 0.2);
+    let out = settled(&mut app, &ctx, size, 0.1);
     click(&mut app, &ctx, size, label_pos(&out, "Index this session"));
     ready(&mut app, &ctx);
     let t = ctx.input(|i| i.time);
@@ -398,8 +392,7 @@ fn index_setup_requires_explicit_sharing_on_each_open() -> Result<()> {
     for attempt in 0..2 {
         app.explore_code(Mode::Definitions, String::new());
         let t = ctx.input(|i| i.time);
-        render(&mut app, &ctx, size, t + 0.1);
-        let out = render(&mut app, &ctx, size, t + 0.2);
+        let out = settled(&mut app, &ctx, size, t + 0.1);
         label_pos(&out, "Index this session");
         let switch = label_pos(&out, name);
         let usage = label_pos(&out, "Lifetime usage");
@@ -447,8 +440,7 @@ fn folder_filter_works_before_the_limit_on_both_layouts() -> Result<()> {
             Some(crate::intelligence::Service::start(roots, ctx.clone())?);
         app.explore_code(Mode::Definitions, String::new());
         ready(&mut app, &ctx);
-        render(&mut app, &ctx, size, 1.);
-        let mut out = render(&mut app, &ctx, size, 1.1);
+        let mut out = settled(&mut app, &ctx, size, 1.);
         if size[0] < 900 {
             out = click(&mut app, &ctx, size, label_pos(&out, "All folders (2)"));
         }

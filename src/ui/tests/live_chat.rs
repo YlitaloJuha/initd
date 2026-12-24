@@ -509,8 +509,7 @@ fn steering(p: Provider) -> Result<()> {
 fn accept_hint(app: &mut App, ctx: &Context, text: &str) {
     let size = [900, 680];
     app.focus_prompt = true;
-    render(app, ctx, size, 0.);
-    let out = render(app, ctx, size, 0.1);
+    let out = settled(app, ctx, size, 0.);
     assert!(texts(&out).any(|t| t.galley.text().contains(text) && t.galley.text().contains("Tab")));
     assert!(app.desk.session().draft.text.is_empty());
     let before = app.desk.session().history.len();

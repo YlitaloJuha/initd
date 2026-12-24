@@ -35,8 +35,7 @@ fn launcher_and_split_work_at_minimum_width() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
     app.dock.launch(dock::Launch::New);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     for name in ["Terminal", "Notes", "Browser"] {
         label_pos(&out, name);
     }
@@ -75,8 +74,7 @@ fn launcher_clears_search_and_opens_all_actions() -> Result<()> {
     ctx.enable_accesskit();
     let size = [790, 570];
     app.dock.launch(dock::Launch::New);
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     let out = frame(&mut app, &ctx, size, 0.2, typed("localhost:8100"));
     label_pos(&out, "http://localhost:8100/");
     let out = click(&mut app, &ctx, size, button_pos(&out, "Clear search"));
@@ -108,8 +106,7 @@ fn launcher_opens_the_keyboard_selection_instead_of_the_first_match() -> Result<
     ws.roots = vec![root.clone()];
     ws.files = vec![root.join("cart.rs"), second.clone()];
     app.dock.launch(dock::Launch::New);
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     let out = frame(&mut app, &ctx, size, 0.2, typed("cart"));
     label_pos(&out, "tests");
     frame(&mut app, &ctx, size, 0.3, vec![key(Key::ArrowDown)]);
@@ -119,8 +116,7 @@ fn launcher_opens_the_keyboard_selection_instead_of_the_first_match() -> Result<
     assert_eq!(app.explorer[&0].docs[0].path, second);
     assert_eq!(app.explorer[&0].recent_files, [second]);
     app.dock.launch(dock::Launch::New);
-    render(&mut app, &ctx, size, 1.);
-    let out = render(&mut app, &ctx, size, 1.1);
+    let out = settled(&mut app, &ctx, size, 1.);
     assert!(label_pos(&out, "Recent files").y < label_pos(&out, "cart.rs").y);
     Ok(())
 }
@@ -144,8 +140,7 @@ fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()
         render(app, &ctx, size, t + 0.3)
     };
     app.dock.launch(dock::Launch::Notes);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
     let out = frame(&mut app, &ctx, size, 0.6, typed("Keep this note"));
     let x = button_pos(&out, &format!("Close tab · {}", theme::shortcut("W")));
@@ -160,8 +155,7 @@ fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()
     let out = click(&mut app, &ctx, size, label_pos(&out, "Keep editing"));
     label_pos(&out, "Keep this note");
     app.dock.launch(dock::Launch::New);
-    render(&mut app, &ctx, size, 1.8);
-    let out = render(&mut app, &ctx, size, 1.9);
+    let out = settled(&mut app, &ctx, size, 1.8);
     let tab = texts(&out)
         .find(|t| t.galley.text() == "Notes" && t.pos.y < 100.)
         .map(|t| t.pos + t.galley.size() * 0.5)
@@ -251,8 +245,7 @@ fn lined_notes_copy_and_append_keep_the_original_plain_text() -> Result<()> {
     let size = [790, 570];
     let note = "A long line of notes should wrap to the next rule without inserting a newline.\n\n• Check discount totals.";
     app.dock.launch(dock::Launch::Notes);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
     frame(&mut app, &ctx, size, 0.5, typed(note));
     let out = render(&mut app, &ctx, size, 0.6);
@@ -273,8 +266,7 @@ fn browser_actions_fit_and_copy_the_loaded_address() -> Result<()> {
     let size = [790, 570];
     let url = "https://example.org/cart?code=demo#total";
     app.dock.loaded_browser(url);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let at = label_pos(&out, "Copy link");
     let annotate = label_pos(&out, "Annotate");
     let settings = label_pos(&out, "Settings");
@@ -305,8 +297,7 @@ fn browser_agent_switch_only_shares_the_visible_tab() -> Result<()> {
     let size = [790, 570];
     let session = app.desk.session().id.clone();
     app.dock.loaded_browser("https://example.org/");
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let settings = label_pos(&out, "Settings");
     let out = click(&mut app, &ctx, size, settings);
     let agent = label_pos(&out, "Agent");
@@ -344,8 +335,7 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     let size = [790, 570];
     assert_eq!(app.desk.search_engine, SearchEngine::System);
     app.dock.loaded_browser("");
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Settings"));
     label_pos(&out, "Browser settings");
     label_pos(&out, "Agent");

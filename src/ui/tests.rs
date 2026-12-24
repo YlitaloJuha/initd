@@ -53,6 +53,11 @@ fn saved(app: App) -> Result<Desk> {
 fn render(app: &mut App, ctx: &Context, size: [u32; 2], time: f64) -> egui::FullOutput {
     frame(app, ctx, size, time, vec![])
 }
+// The second frame has the sizes measured in the first.
+fn settled(app: &mut App, ctx: &Context, size: [u32; 2], time: f64) -> egui::FullOutput {
+    render(app, ctx, size, time);
+    render(app, ctx, size, time + 0.1)
+}
 fn frame(
     app: &mut App,
     ctx: &Context,
@@ -161,8 +166,7 @@ fn shortcut_hints_follow_modifier_and_can_be_pinned() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     app.desk.appearance.scheme = crate::store::Scheme::Light;
     let size = [790, 570];
-    render(&mut app, &ctx, size, 0.);
-    let idle = render(&mut app, &ctx, size, 0.1);
+    let idle = settled(&mut app, &ctx, size, 0.);
     let hint = label_pos(
         &idle,
         if cfg!(target_os = "macos") {
@@ -365,8 +369,7 @@ fn the_model_picker_and_attachment_menu_preserve_the_draft() -> Result<()> {
     s.folders = vec![dir.path().to_owned()];
     s.order.route = Route::Single(Provider::Codex);
     s.draft.text = request.into();
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let menu = click(&mut app, &ctx, size, label_below(&out, "Codex", 360.));
     let menu = click(&mut app, &ctx, size, button_pos(&menu, "Claude models"));
     let out = click(&mut app, &ctx, size, label_pos(&menu, "Done"));
@@ -409,8 +412,7 @@ fn model_picker_keeps_filter_mode_and_action_targets_separate() -> Result<()> {
             s.draft.text = "Stay in the draft".into();
             let id = egui::Id::new("composer models");
             egui::Popup::open_id(&ctx, id);
-            render(&mut app, &ctx, size, 0.);
-            let menu = render(&mut app, &ctx, size, 0.1);
+            let menu = settled(&mut app, &ctx, size, 0.);
             let area = || ctx.memory(|m| m.area_rect(id)).unwrap();
             let bounds = area();
             assert!(ctx.content_rect().expand(1.).contains_rect(bounds));
@@ -475,8 +477,7 @@ fn a_saved_chat_can_turn_off_fast_when_an_alias_loses_support() -> Result<()> {
         )
     };
     assert!(check(&app).is_err());
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let button = label_below(&out, "Opus 5.6 · High · Fast", 360.);
     let menu = click(&mut app, &ctx, size, button);
     assert!(menu.shapes.iter().any(|s| matches!(&s.shape,
@@ -510,8 +511,7 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
         used: Some(300),
         limit: Some(1000),
     };
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "200 / 1K tokens");
     let menu = click(&mut app, &ctx, size, label_below(&out, "Claude", 360.));
     let target = label_pos(&menu, "FreeHand");
@@ -728,8 +728,7 @@ fn usage_tabs_and_frame_stay_in_place() -> Result<()> {
         .enumerate()
     {
         let t = i as f64 * 10.;
-        render(&mut app, &ctx, size, t);
-        let mut out = render(&mut app, &ctx, size, t + 0.1);
+        let mut out = settled(&mut app, &ctx, size, t);
         let anchors = |frame: &egui::FullOutput| {
             [
                 "Usage",
@@ -800,8 +799,7 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
     let mut app = restart(app)?;
     app.dialog = Dialog::Stats;
     app.stats.section = stats::Section::History;
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(
         &mut app,
         &ctx,
@@ -867,8 +865,7 @@ fn usage_keys_work_after_leaving_an_open_rate_editor() -> Result<()> {
     app.dialog = Dialog::Stats;
     app.stats.section = stats::Section::Cost;
     let size = [1520, 1200];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let model = button_pos(&out, "gpt-test · set a custom rate");
     let out = click(&mut app, &ctx, size, model);
     label_pos(&out, "Save rate");
@@ -901,8 +898,7 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     let size = [790, 570];
     provider_versions(&mut app);
     app.dialog = Dialog::Setup;
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "Up to date");
     label_pos(&out, "Update available");
     let updates = |out: &egui::FullOutput| {
@@ -953,8 +949,7 @@ fn idle_agents_focus_the_existing_draft_and_make_room_for_recent_work() -> Resul
     app.tab = Tab::Agents;
     app.sidebar = true;
     app.desk.session_mut().draft.text = "Keep this draft".into();
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let status = label_pos(&out, "No agents running");
     let chat = label_pos(&out, "Go to chat");
     assert!(status.x < 300. && status.y < chat.y);
@@ -984,8 +979,7 @@ fn idle_agents_focus_the_existing_draft_and_make_room_for_recent_work() -> Resul
 fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let tail = out
         .shapes
         .iter()
@@ -1044,8 +1038,7 @@ fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
     .enumerate()
     {
         app.dialog = dialog;
-        render(&mut app, &ctx, size, n as f64);
-        let output = render(&mut app, &ctx, size, n as f64 + 0.1);
+        let output = settled(&mut app, &ctx, size, n as f64);
         label_pos(&output, heading);
         label_pos(&output, content);
         let close = if heading == "Settings" {
@@ -1103,8 +1096,7 @@ fn clean_marks_the_break_and_only_dims_the_cleared_conversation() -> Result<()> 
     let mut app = restart(app)?;
     app.explorer.entry(0).or_default();
     for (i, size) in [[790, 570], [1360, 830]].into_iter().enumerate() {
-        render(&mut app, &ctx, size, i as f64);
-        let out = render(&mut app, &ctx, size, i as f64 + 0.1);
+        let out = settled(&mut app, &ctx, size, i as f64);
         let cut = label_pos(&out, "~~  Codex context cleared  ~~");
         assert!(label_pos(&out, "Earlier reply").y < cut.y);
         assert!(cut.y < label_pos(&out, "Fresh reply").y);
@@ -1225,8 +1217,7 @@ fn completions_edit_the_draft_without_submitting_or_changing_permissions() -> Re
     app.desk.session_mut().draft.text = "/permissions".into();
     app.submit(&ctx, false)?;
     let mode = app.desk.session().order.profiles[0].mode.clone();
-    render(&mut app, &ctx, size, 0.3);
-    let out = render(&mut app, &ctx, size, 0.4);
+    let out = settled(&mut app, &ctx, size, 0.3);
     let heading = label_pos(&out, "Permissions");
     let mode_text = label_pos(&out, "Ask first");
     assert!(mode_text.y > heading.y);
@@ -1264,8 +1255,7 @@ fn escape_dismisses_completions_and_keeps_the_composer_focused() -> Result<()> {
     app.explorer.get_mut(&0).unwrap().workspace.files = vec![dir.path().join("notes.md")];
     app.desk.session_mut().draft.text = "Read @no".into();
     app.focus_prompt = true;
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     label_pos(&render(&mut app, &ctx, size, 0.15), "@notes.md");
     frame(&mut app, &ctx, size, 0.2, vec![key(Key::Escape)]);
     let out = render(&mut app, &ctx, size, 0.3);
@@ -1284,8 +1274,7 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     app.desk.session_mut().folders = vec![dir.path().to_owned()];
     app.desk.session_mut().draft.text = "one".into();
     app.focus_prompt = true;
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     let shift = egui::Modifiers::SHIFT;
     let enter = key_with(Key::Enter, true, shift);
     frame_at_scale(&mut app, &ctx, size, 0.2, vec![enter], 1., shift);
@@ -1301,8 +1290,7 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     for text in ["First waiting prompt", "Second\nwaiting prompt"] {
         s.queue.push_back(Pending::plain(s.order.clone(), text));
     }
-    render(&mut app, &ctx, size, 0.4);
-    let out = render(&mut app, &ctx, size, 0.5);
+    let out = settled(&mut app, &ctx, size, 0.4);
     let first = label_pos(&out, "First waiting prompt");
     assert!(label_pos(&out, "Second waiting prompt").y > first.y);
     // Each row reads at the chat's own text size, not a smaller caption.
@@ -1341,16 +1329,14 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
     s.queue
         .push_back(Pending::plain(s.order.clone(), "Run the cart tests again"));
     running(&mut app, &ctx, p, working(), 5);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     assert!(shows(&out, "1 waiting"));
     for caption in ["Pause", "Resume queue", "Start queue"] {
         assert!(!shows(&out, caption), "{caption}");
     }
     // Stop, a failure or a restart holds the queue until the user goes on.
     app.desk.session_mut().paused = true;
-    render(&mut app, &ctx, size, 0.2);
-    let out = render(&mut app, &ctx, size, 0.3);
+    let out = settled(&mut app, &ctx, size, 0.2);
     assert!(!shows(&out, "Pause"));
     click(&mut app, &ctx, size, label_pos(&out, "Resume queue"));
     let s = app.desk.session();
@@ -1416,8 +1402,7 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         prompt.input = true;
         s.history.push(prompt);
         running(&mut app, &ctx, p, working(), 72);
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         let at = |out: &egui::FullOutput, text: &str| label_pos(out, text).y;
         // The step list starts open. Its command and output start closed.
         label_pos(&out, "Ran the cart tests");
@@ -1453,8 +1438,7 @@ fn a_running_turn_lists_its_steps_and_the_reply_keeps_their_names() -> Result<()
         assert!(work.secs >= 72);
         assert_eq!(work.steps.len(), 4);
         assert_eq!(work.steps[2], (true, "Ran the cart tests".to_owned()));
-        render(&mut app, &ctx, size, 1.3);
-        let out = render(&mut app, &ctx, size, 1.4);
+        let out = settled(&mut app, &ctx, size, 1.3);
         label_pos(&out, "1 failed");
         let summary = format!("4 steps · {}", model::span(work.secs));
         let out = click(&mut app, &ctx, size, label_pos(&out, &summary));
@@ -1472,8 +1456,7 @@ fn the_send_button_stops_a_running_turn() -> Result<()> {
     s.folders = vec![dir.path().to_owned()];
     s.order.route = Route::Single(p);
     running(&mut app, &ctx, p, working(), 5);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     // The status line keeps no Stop of its own.
     assert!(!shows(&out, "Stop"));
     let square = out
@@ -1501,12 +1484,10 @@ fn a_notice_floats_above_the_composer_without_moving_it() -> Result<()> {
     app.desk.session_mut().folders = vec![dir.path().to_owned()];
     app.sidebar = false;
     let hint = "Ask anything. @ files, / skills and commands";
-    render(&mut app, &ctx, size, 0.);
-    let before = label_pos(&render(&mut app, &ctx, size, 0.1), hint);
+    let before = label_pos(&settled(&mut app, &ctx, size, 0.), hint);
     app.notice = "A turn is running. Press Ctrl+Enter to queue this prompt.".into();
     // The popover measures itself on its first frame.
-    render(&mut app, &ctx, size, 0.2);
-    let out = render(&mut app, &ctx, size, 0.3);
+    let out = settled(&mut app, &ctx, size, 0.2);
     assert_eq!(label_pos(&out, hint), before);
     assert!(label_pos(&out, &app.notice).y < before.y);
     Ok(())
@@ -1537,8 +1518,7 @@ fn questionnaire_uses_the_chat_column_and_resizes_with_it() -> Result<()> {
         let title = format!("{} needs your answer", p.name());
         for (i, size) in [[790, 570], [1360, 1000]].into_iter().enumerate() {
             let time = i as f64;
-            render(&mut app, &ctx, size, time);
-            let out = render(&mut app, &ctx, size, time + 0.1);
+            let out = settled(&mut app, &ctx, size, time);
             assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r)
                 if r.rect.size()==egui::vec2(32.,32.) && r.fill==colors().accent && s.clip_rect.contains_rect(r.rect))),
                 "Stop must remain visible alongside the question at {size:?}");

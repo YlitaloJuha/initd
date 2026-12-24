@@ -81,8 +81,7 @@ fn chapter_preview_and_jump_reach_unloaded_turns() -> Result<()> {
             format!("Reply **{i}** with `code`."),
         ));
     }
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let marks = chapter_marks(&out);
     assert_eq!(marks.len(), 45);
     assert!(app.stacks.at_bottom && app.show_history[&0] == 60);
@@ -102,8 +101,7 @@ fn chapter_preview_and_jump_reach_unloaded_turns() -> Result<()> {
     assert_eq!(chapter_marks(&out), marks);
     // At a smaller height the rail scrolls without moving the message.
     let size = [790, 570];
-    render(&mut app, &ctx, size, 0.7);
-    let out = render(&mut app, &ctx, size, 0.8);
+    let out = settled(&mut app, &ctx, size, 0.7);
     let marks = chapter_marks(&out);
     assert!(!marks.is_empty() && marks.len() < 45);
     let at = marks[3];
@@ -153,8 +151,7 @@ fn pending_images_stay_ordered_and_never_block_a_different_composer() -> Result<
         .send(Message::ImageSaved(1, duplicate, Ok(a.clone())))
         .unwrap();
     app.focus_prompt = true;
-    render(&mut app, &ctx, size, 0.);
-    render(&mut app, &ctx, size, 0.1);
+    settled(&mut app, &ctx, size, 0.);
     assert!(app.desk.sessions[1].draft.images.is_empty());
     frame(&mut app, &ctx, size, 0.2, vec![key(Key::Enter)]);
     // The test provider is absent. Reaching validation proves Enter was handled.
@@ -203,8 +200,7 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
     example(&mut app, dir.path());
     let size = [1130, 890];
     app.desk.appearance.reduce_motion = true;
-    render(&mut app, &ctx, size, 0.);
-    let idle = render(&mut app, &ctx, size, 0.1);
+    let idle = settled(&mut app, &ctx, size, 0.);
     let heading = label_pos(&idle, "Boundary tests");
     assert_eq!(count(&idle, "cart.rs:42"), 0, "already linked inline");
     assert_eq!(count(&idle, "Codex"), 1, "provider only on reply");
@@ -297,8 +293,7 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
     example(&mut app, dir.path());
     let size = [1130, 890];
     app.desk.appearance.reduce_motion = true;
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     assert!(
         !shows(&out, "Quote"),
         "no Quote control without a selection"
@@ -388,8 +383,7 @@ fn expanded_activity_stays_in_view_below_a_long_streaming_reply() -> Result<()> 
     let mut signals = working();
     signals.push(Signal::Delta("More details.\n\n".repeat(45)));
     running(&mut app, &ctx, p, signals, 8);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let step = label_pos(&out, "Ran the cart tests");
     let status = label_pos(&out, "1 failed");
     assert!(step.y > 0. && (0.0..140.).contains(&(status.y - step.y)));
@@ -406,8 +400,7 @@ fn folded_prompts_expand_without_changing_the_original() -> Result<()> {
         .session_mut()
         .history
         .push(prompt(&text, Provider::Claude));
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     click(&mut app, &ctx, size, label_pos(&out, "Show full message"));
     // Keep the text being read in view, even when the expanded footer
     // no longer fits. Jumping down makes the collapse control reachable.
@@ -443,8 +436,7 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
         Signal::Delta("One test failed.".into()),
     ];
     running(&mut app, &ctx, p, signals, 8);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Reasoning summary"));
     label_pos(&out, "Checked the failing case.");
     let mut job = app.jobs.remove(&0).unwrap();
@@ -458,8 +450,7 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
         model::span(entry.work.as_ref().unwrap().secs)
     );
     app.explorer.entry(0).or_default();
-    render(&mut app, &ctx, size, 1.);
-    let out = render(&mut app, &ctx, size, 1.1);
+    let out = settled(&mut app, &ctx, size, 1.);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Reasoning summary"));
     label_pos(&out, "Checked the failing case.");
     let out = click(&mut app, &ctx, size, label_pos(&out, &steps));
@@ -501,8 +492,7 @@ fn messages_show_when_they_were_sent_and_older_ones_show_nothing() -> Result<()>
         .session_mut()
         .history
         .extend([old_prompt, old_reply, earlier, ask, answer]);
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let times: Vec<_> = texts(&out)
         .map(|t| t.galley.text())
         .filter(|t| {
@@ -586,8 +576,7 @@ fn flick_uses_spare_space_after_a_reply_and_yields_to_work() -> Result<()> {
     let s = app.desk.session_mut();
     s.history.push(prompt("Test shipping", p));
     s.history.push(Entry::output("Codex", "Tests passed."));
-    render(&mut app, &ctx, size, 0.);
-    let asleep = render(&mut app, &ctx, size, 0.1);
+    let asleep = settled(&mut app, &ctx, size, 0.);
     let reply = label_pos(&asleep, "Tests passed.");
     let caption = "No agents running";
     assert!(label_pos(&asleep, caption).y > reply.y + 72.);
@@ -693,8 +682,7 @@ fn command_categories_keep_the_tabs_in_place() -> Result<()> {
     for size in [[790, 570], [1360, 900]] {
         let (_dir, mut app, ctx) = app()?;
         app.dialog = Dialog::Help;
-        render(&mut app, &ctx, size, 0.);
-        let mut out = render(&mut app, &ctx, size, 0.1);
+        let mut out = settled(&mut app, &ctx, size, 0.);
         label_pos(&out, "/permissions");
         let anchor = label_pos(&out, "Tools");
         for (tab, cmd) in [("Sessions", "/same"), ("Tools", "/usage-limits")] {
@@ -781,8 +769,7 @@ fn a_caret_in_chat_does_not_offer_or_insert_a_quote() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     example(&mut app, dir.path());
     let size = [1130, 890];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     for line in ["Every order pays", "Shipping is now free"] {
         let pos = text_rect(&out, line).0.center();
         let pressed = click(&mut app, &ctx, size, pos);
@@ -863,8 +850,7 @@ fn html_messages_offer_both_preview_targets() -> Result<()> {
         s.folders = vec![root];
         s.history.push(Entry::output("Claude", body));
         let size = [1130, 890];
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         assert!(app.html.is_none() && !app.dock.open);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Preview here"));
         assert!(app.html.is_some() && !app.dock.open);
@@ -897,8 +883,7 @@ fn html_file_urls_are_limited_to_session_files() -> Result<()> {
         );
         app.desk.session_mut().history = vec![Entry::output("Claude", &body)];
         let time = ctx.input(|i| i.time);
-        render(&mut app, &ctx, size, time + 0.1);
-        let out = render(&mut app, &ctx, size, time + 0.2);
+        let out = settled(&mut app, &ctx, size, time + 0.1);
         click(&mut app, &ctx, size, label_pos(&out, "Preview here"));
         assert_eq!(app.html.is_some(), folder == &project, "{}", app.notice);
         assert!(!app.dock.open);

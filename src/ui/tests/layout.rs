@@ -29,8 +29,7 @@ fn permissions_keep_the_same_geometry_for_every_hint() -> Result<()> {
             });
             let id = "composer permissions";
             egui::Popup::open_id(&ctx, egui::Id::new(id));
-            render(&mut app, &ctx, size, 0.);
-            let first = render(&mut app, &ctx, size, 0.1);
+            let first = settled(&mut app, &ctx, size, 0.);
             let bounds = popup(&ctx, id);
             let anchor = label_pos(&first, "Permissions");
             let modes = p.modes();
@@ -184,8 +183,7 @@ fn folders_fit_then_resize_and_reset() -> Result<()> {
     app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(roots);
     app.explorer.get_mut(&0).unwrap().repo = 11;
     let size = [1100, 900];
-    render(&mut app, &ctx, size, 0.);
-    let out = render(&mut app, &ctx, size, 0.1);
+    let out = settled(&mut app, &ctx, size, 0.);
     let at = button_pos(&out, "Resize folder list");
     for i in 0..12 {
         assert!(label_pos(&out, &format!("folder-{i}")).y < at.y);
@@ -289,8 +287,7 @@ fn unrestricted_prompt_stays_compact_and_cancel_keeps_permissions() -> Result<()
             for size in [[790, 570], [1150, 1440]] {
                 app.dialog = Dialog::Unsafe(p, p.modes().last().unwrap().0.into());
                 let t = ctx.input(|i| i.time);
-                render(&mut app, &ctx, size, t + 0.1);
-                let out = render(&mut app, &ctx, size, t + 0.2);
+                let out = settled(&mut app, &ctx, size, t + 0.1);
                 let rect = ctx
                     .memory(|m| {
                         m.area_rect(egui::Id::new(("dialog", "Allow unrestricted access?")))
@@ -356,8 +353,7 @@ fn jetbrains_grey_changes_surfaces_without_renumbering_custom_themes() -> Result
     ] {
         app.desk.appearance.scheme = scheme;
         let t = ctx.input(|i| i.time);
-        render(&mut app, &ctx, size, t + 0.1);
-        let out = render(&mut app, &ctx, size, t + 0.2);
+        let out = settled(&mut app, &ctx, size, t + 0.1);
         click(&mut app, &ctx, size, label_pos(&out, "JetBrains Grey"));
         assert_eq!(app.desk.appearance.theme, theme::JETBRAINS_GREY);
         assert_eq!(colors().canvas, theme::rgb(canvas));
@@ -435,8 +431,7 @@ fn installer_diagnostics_stay_out_of_provider_cards() -> Result<()> {
         app.dialog = Dialog::Setup;
         let size = [790, 570];
         let log = "example terminal output";
-        render(&mut app, &ctx, size, 0.);
-        let idle = render(&mut app, &ctx, size, 0.1);
+        let idle = settled(&mut app, &ctx, size, 0.);
         let anchor = label_pos(&idle, "Codex");
         for (i, (status, result)) in [
             ("Installing update…", None),
