@@ -342,14 +342,14 @@ fn authenticate(socket: &mut TcpStream, client_key: &Uuid, server_key: &Uuid) ->
 }
 
 pub(crate) fn code_host(grant: crate::intelligence::Grant) -> Result<Host> {
-    request_host(CODE_MODE, CODE_CONNECTION, move |params, reply| {
+    request_host(CODE_MODE, CODE_CONNECTION, move |params, reply, _| {
         reply.try_send(grant.answer(params)).is_ok()
     })
 }
 
 pub(crate) fn chat_host(grant: crate::coordination::Grant) -> Result<Host> {
-    request_host(CHAT_MODE, CHAT_CONNECTION, move |params, reply| {
-        let sent = grant.0.try_send((params, reply)).is_ok();
+    request_host(CHAT_MODE, CHAT_CONNECTION, move |params, reply, call| {
+        let sent = grant.0.try_send((params, reply, call)).is_ok();
         grant.1.request_repaint();
         sent
     })
@@ -358,7 +358,7 @@ pub(crate) fn chat_host(grant: crate::coordination::Grant) -> Result<Host> {
 fn request_host(
     mode: &str,
     connection: &str,
-    send: impl Fn(Value, SyncSender<Answer>) -> bool + Send + 'static,
+    send: impl Fn(Value, SyncSender<Answer>, Weak<()>) -> bool + Send + 'static,
 ) -> Result<Host> {
     let (listener, client, server, host) = endpoint(mode, connection)?;
     let live = Arc::downgrade(&host._live);
@@ -385,7 +385,7 @@ fn local_call(
     client: &Uuid,
     server: &Uuid,
     live: &Weak<()>,
-    send: &impl Fn(Value, SyncSender<Answer>) -> bool,
+    send: &impl Fn(Value, SyncSender<Answer>, Weak<()>) -> bool,
 ) -> Result<()> {
     authenticate(&mut socket, client, server)?;
     let params: Value = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
@@ -395,7 +395,8 @@ fn local_call(
         12
     };
     let (tx, rx) = mpsc::sync_channel(1);
-    if live.strong_count() == 0 || !send(params, tx) {
+    let call = Arc::new(());
+    if live.strong_count() == 0 || !send(params, tx, Arc::downgrade(&call)) {
         return Ok(());
     }
     socket.set_nonblocking(true)?;

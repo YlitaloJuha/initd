@@ -4,12 +4,14 @@ use crate::model::{BOTH, Entry, Provider, Session, other};
 use eframe::egui;
 use serde_json::{Value, json};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     mpsc::{self, Receiver, SyncSender},
 };
 
 type Answer = Result<String, String>;
 type Reply = SyncSender<Answer>;
+// The request, where to answer, and whether its call is still open.
+type Call = (Value, Reply, Weak<()>);
 
 pub fn invited(text: &str, primary: Provider) -> Option<Provider> {
     let peer = other(primary);
@@ -213,21 +215,30 @@ fn read(s: &Session, params: &Value) -> Answer {
 #[derive(Default)]
 struct State {
     finished: [Option<Answer>; 2],
-    waiting: [Option<Reply>; 2],
+    waiting: [Option<(Reply, Weak<()>)>; 2],
     delivered: [bool; 2],
+}
+
+impl State {
+    // A wait can time out or be cancelled while its turn goes on.
+    fn waits(&self, p: Provider) -> bool {
+        self.waiting[p as usize]
+            .as_ref()
+            .is_some_and(|(_, call)| call.strong_count() > 0)
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct Room(Arc<Mutex<State>>);
 
 #[derive(Clone)]
-pub struct Grant(pub SyncSender<(Value, Reply)>, pub egui::Context);
+pub struct Grant(pub SyncSender<Call>, pub egui::Context);
 pub struct Inbox {
     room: Room,
     who: Provider,
     paired: bool,
     calls: usize,
-    rx: Receiver<(Value, Reply)>,
+    rx: Receiver<Call>,
 }
 
 impl Room {
@@ -251,10 +262,10 @@ impl Inbox {
         self.room.0.lock().unwrap().delivered[self.who as usize]
     }
     pub fn waiting(&self) -> bool {
-        self.room.0.lock().unwrap().waiting[self.who as usize].is_some()
+        self.room.0.lock().unwrap().waits(self.who)
     }
     pub fn serve(&mut self, s: &Session) {
-        while let Ok((params, reply)) = self.rx.try_recv() {
+        while let Ok((params, reply, call)) = self.rx.try_recv() {
             self.calls += 1;
             let answer = if self.calls > 16 {
                 Err("Chat lookup limit reached".into())
@@ -267,10 +278,10 @@ impl Inbox {
                 } else if let Some(answer) = room.finished[peer].clone() {
                     room.delivered[me] = answer.is_ok();
                     answer
-                } else if room.waiting.iter().any(Option::is_some) {
+                } else if BOTH.iter().any(|&p| room.waits(p)) {
                     Err("The other participant is waiting. Complete your part now. Do not wait again.".into())
                 } else {
-                    room.waiting[me] = Some(reply);
+                    room.waiting[me] = Some((reply, call));
                     continue;
                 }
             } else {
@@ -286,7 +297,7 @@ impl Inbox {
         let answer=line.filter(|e|!e.failed && e.author==self.who.name()).map(|e|
             json!({"author":e.author,"quoted_reply":cut(&e.body,6500),"truncated":e.body.len()>6500}).to_string()
         ).ok_or_else(||"The other participant stopped or failed. Do not assume a result.".into());
-        if let Some(tx) = room.waiting[peer].take() {
+        if let Some((tx, _)) = room.waiting[peer].take() {
             room.delivered[peer] = tx.try_send(answer.clone()).is_ok() && answer.is_ok();
         }
         room.waiting[me] = None;
@@ -381,9 +392,14 @@ mod tests {
                 let room = Room::default();
                 let (mut a, ga) = room.join(p, true, &ctx);
                 let (mut b, gb) = room.join(other(p), true, &ctx);
+                let open = Arc::new(());
                 let wait = |grant: &Grant| {
                     let (tx, rx) = mpsc::sync_channel(1);
-                    grant.0.send((json!({"name":"chat_wait"}), tx)).unwrap();
+                    let call = Arc::downgrade(&open);
+                    grant
+                        .0
+                        .send((json!({"name":"chat_wait"}), tx, call))
+                        .unwrap();
                     rx
                 };
                 let result = wait(&ga);
