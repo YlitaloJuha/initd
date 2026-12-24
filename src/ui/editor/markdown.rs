@@ -158,6 +158,32 @@ pub(super) fn show(
     }
 }
 
+/// The link at `point`. Selectable labels remain one galley across links, so
+/// hit-test actual glyphs. A click in a wrapped row's empty margin must not
+/// open the link at the end of that row.
+pub(in crate::ui) fn link_at<'a, T>(
+    links: &'a [(std::ops::Range<usize>, T)],
+    galley: &egui::Galley,
+    point: egui::Pos2,
+) -> Option<&'a T> {
+    let mut offset = 0;
+    for row in &galley.rows {
+        if row.rect().contains(point) {
+            let i = row
+                .glyphs
+                .partition_point(|g| g.max_x() < point.x - row.pos.x);
+            if i == row.glyphs.len() {
+                return None;
+            }
+            let (byte, _) = galley.text().char_indices().nth(offset + i)?;
+            let (_, target) = links.iter().find(|(range, _)| range.contains(&byte))?;
+            return Some(target);
+        }
+        offset += row.glyphs.len() + usize::from(row.ends_with_newline);
+    }
+    None
+}
+
 #[derive(Default)]
 struct Line {
     images: Vec<egui::TextureHandle>,
@@ -191,8 +217,6 @@ impl Line {
         let Some(p) = response.hover_pos() else {
             return;
         };
-        // Hit-test actual glyphs. A click in a wrapped row's empty margin
-        // must not open the URL at the end of that row.
         let p = (p - response.rect.min).to_pos2();
         if !self.offsets.is_empty() && galley.rows.iter().any(|row| row.rect().contains(p)) {
             response.clone().on_hover_cursor(egui::CursorIcon::Text);
@@ -210,26 +234,14 @@ impl Line {
                 }
             }
         }
-        let mut offset = 0;
-        for row in &galley.rows {
-            if row.rect().contains(p) {
-                let i = row.glyphs.partition_point(|g| g.max_x() < p.x - row.pos.x);
-                if i < row.glyphs.len()
-                    && let Some((byte, _)) = galley.text().char_indices().nth(offset + i)
-                    && let Some((_, target)) =
-                        self.links.iter().find(|(range, _)| range.contains(&byte))
-                {
-                    if response.clicked() {
-                        *edit_at = None;
-                        *clicked = Some(target.clone());
-                    }
-                    response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(target);
-                }
-                break;
+        if let Some(target) = link_at(&self.links, &galley, p) {
+            if response.clicked() {
+                *edit_at = None;
+                *clicked = Some(target.clone());
             }
-            offset += row.glyphs.len() + usize::from(row.ends_with_newline);
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(target);
         }
     }
 }

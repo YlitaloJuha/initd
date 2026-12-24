@@ -5,7 +5,7 @@ use egui::{
     vec2,
 };
 use std::borrow::Cow;
-mod markdown;
+pub(super) mod markdown;
 pub(super) use markdown::Images;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

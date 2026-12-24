@@ -1,6 +1,7 @@
 //! Formatted replies. Parse once per version of a message, independently of
 //! the available width. Only explicit clicks leave the transcript.
 use super::*;
+use editor::markdown::link_at;
 use egui::{
     Align, Align2, FontId, Layout,
     text::{LayoutJob, TextFormat},
@@ -214,7 +215,7 @@ impl Line {
         }
         let hovered = response
             .hover_pos()
-            .and_then(|pos| self.target_at(&galley, (pos - response.rect.min).to_pos2()));
+            .and_then(|pos| link_at(&self.links, &galley, (pos - response.rect.min).to_pos2()));
         if let Some(target) = hovered {
             if response.clicked() {
                 *action = Some(target.action());
@@ -259,28 +260,6 @@ impl Line {
                     }
                 });
         }
-    }
-
-    fn target_at(&self, galley: &egui::Galley, point: egui::Pos2) -> Option<&Target> {
-        // Selectable labels remain one galley across links. Hit-test glyphs
-        // to keep a wrapped line's trailing whitespace non-interactive.
-        let mut offset = 0;
-        for row in &galley.rows {
-            if row.rect().contains(point) {
-                let i = row
-                    .glyphs
-                    .partition_point(|g| g.max_x() < point.x - row.pos.x);
-                if i < row.glyphs.len()
-                    && let Some((byte, _)) = galley.text().char_indices().nth(offset + i)
-                    && let Some((_, target)) = self.links.iter().find(|(r, _)| r.contains(&byte))
-                {
-                    return Some(target);
-                }
-                break;
-            }
-            offset += row.glyphs.len() + usize::from(row.ends_with_newline);
-        }
-        None
     }
 }
 
