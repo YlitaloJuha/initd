@@ -86,6 +86,7 @@ fn compare(root: &Path, path: &Path) -> Result<String> {
     }
     let args = [
         &["-c", "core.quotePath=false", "diff"][..],
+        &["--ignore-submodules=none"],
         &FORMAT,
         &[&base],
     ]
@@ -366,6 +367,15 @@ mod tests {
         fs::create_dir(root.join("lib"))?;
         fixture_git(&root.join("lib"), &["init", "-q"])?;
         assert_eq!(shown("lib/")?, "This folder is a separate Git repository.");
+        // Git status lists a submodule for new files in it alone.
+        fixture_git(
+            &root.join("lib"),
+            &["commit", "-qm", "lib", "--allow-empty"],
+        )?;
+        run(&["add", "lib"])?;
+        run(&["commit", "-qm", "lib"])?;
+        fs::write(root.join("lib/new"), "")?;
+        assert!(shown("lib")?.ends_with("-dirty"));
         fs::create_dir(root.join("vendor"))?;
         let submodule = |commit: &str| {
             let link = format!("160000,{},vendor", commit.repeat(40));
