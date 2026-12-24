@@ -11,22 +11,26 @@ impl App {
     /// What each chat is up to. The caller takes one just before `dispatch` and
     /// compares it after, so nothing the user did counts as news.
     pub(super) fn activity(&self) -> Vec<Activity> {
-        // A stopping job is already over. Either the user pressed Stop, or it
-        // follows a group chat partner whose failure is the news.
-        let busy = |job: &Job| !job.stopping();
-        let chat = |(i, s): (usize, &model::Session)| Activity {
-            working: self.jobs.get(&i).is_some_and(busy)
-                || !(s.queue.is_empty() || s.paused || s.staged || s.interrupted),
-            background: BOTH
-                .iter()
-                .any(|p| self.background_jobs.get(&(i, *p)).is_some_and(busy)),
-            // Request numbers only grow while a provider process lives.
-            asked: BOTH.map(|p| {
-                self.session_jobs(i)
-                    .filter_map(|job| job.sides[p as usize].requests.back())
-                    .map(|request| request.id)
-                    .max()
-            }),
+        let chat = |(i, s): (usize, &model::Session)| {
+            // A stopping job is already over. Either the user pressed Stop, or it
+            // follows a group chat partner whose failure is the news. Stopping one
+            // of the two is the end of both.
+            let stopped = self.session_jobs(i).any(|job| job.paired && job.stopping());
+            let busy = |job: &Job| !(stopped || job.stopping());
+            Activity {
+                working: self.jobs.get(&i).is_some_and(busy)
+                    || !(s.queue.is_empty() || s.paused || s.staged || s.interrupted),
+                background: BOTH
+                    .iter()
+                    .any(|p| self.background_jobs.get(&(i, *p)).is_some_and(busy)),
+                // Request numbers only grow while a provider process lives.
+                asked: BOTH.map(|p| {
+                    self.session_jobs(i)
+                        .filter_map(|job| job.sides[p as usize].requests.back())
+                        .map(|request| request.id)
+                        .max()
+                }),
+            }
         };
         self.desk.sessions.iter().enumerate().map(chat).collect()
     }

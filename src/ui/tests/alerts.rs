@@ -1,5 +1,5 @@
 use super::{
-    background::{idle, send, stand_in},
+    background::{idle, send, stand_in, until},
     *,
 };
 
@@ -125,6 +125,27 @@ fn stop_is_quiet_but_failures_are_not() -> Result<()> {
     app.new_chat(&ctx, true);
     assert_eq!(away(&mut app, &ctx, idle), 1);
     assert_eq!(tab(&mut app, &ctx), " · Failed, unread");
+
+    // Agents and the closing dialog stop one of the two, which ends the other.
+    for p in BOTH {
+        let (f, _dir, mut app, ctx) = stand_in()?;
+        ctx.enable_accesskit();
+        send(&mut app, &ctx, Provider::Codex, "native-stop with @Claude")?;
+        std::fs::write(f.root.join("join"), "")?;
+        until(&mut app, &ctx, |a| {
+            let s = a.desk.session();
+            BOTH.iter().all(|p| s.thread(*p, false).id.is_some())
+        });
+        // Codex has the turn and Claude is its guest.
+        app.jobs
+            .get(&0)
+            .filter(|j| j.route.provider() == p)
+            .unwrap_or_else(|| &app.background_jobs[&(0, p)])
+            .stop();
+        app.new_chat(&ctx, true);
+        assert_eq!(away(&mut app, &ctx, idle), 0, "{p:?}");
+        assert_eq!(tab(&mut app, &ctx), "");
+    }
 
     // An automation can fail in the very frame that starts it.
     let (_f, _dir, mut app, ctx) = stand_in()?;
