@@ -7,8 +7,11 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/initd.iconset");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => {}
+        // Nothing looks up a symbol in the app, yet their names took over 1 MB.
+        Ok("macos") => return println!("cargo:rustc-link-arg-bins=-Wl,-exported_symbol,_main"),
+        _ => return,
     }
     let icon = out.join("initd.ico");
     let mut entries = vec![0, 0, 1, 0, 4, 0];
