@@ -131,6 +131,7 @@ pub(super) fn show(
                                 ));
                             }
                             if let Event::Start(Tag::Table(align)) = &event {
+                                page.flush(ui);
                                 if ui.button("Edit table").clicked() {
                                     page.edit = Some(Table::existing(source, range, align.clone()));
                                 }
