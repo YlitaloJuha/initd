@@ -460,7 +460,10 @@ impl Page {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui.button("Copy").clicked() {
-                                        ui.ctx().copy_text(line.job.text.clone());
+                                        let code = &line.job.text;
+                                        // The last line break belongs to the fence.
+                                        let code = code.strip_suffix('\n').unwrap_or(code);
+                                        ui.ctx().copy_text(code.to_owned());
                                     }
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
