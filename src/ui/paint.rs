@@ -688,58 +688,37 @@ impl App {
                     pen.circle_stroke(p, ERASER, Stroke::new(1_f32, colors().fg));
                 }
             });
-            if editable {
-                strip.show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 30.),
-                        from_right,
-                        |ui| {
-                            let ready =
-                                !editor.lines.is_empty() && (!editor.annotate_copy || can_attach);
-                            apply = ui.add_enabled(ready, primary("Apply")).clicked();
-                            close |= ui.button("Discard").clicked();
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let hint = if editor.annotate_copy {
-                                        "Adds a marked copy to the draft"
-                                    } else {
-                                        "Changes only this draft attachment"
-                                    };
-                                    ui.add(egui::Label::new(label(hint)).truncate());
-                                },
-                            );
-                        },
-                    );
+            strip.show(ui, |ui| {
+                let bar = egui::vec2(ui.available_width(), 30.);
+                ui.allocate_ui_with_layout(bar, from_right, |ui| {
+                    let text = if editable {
+                        let ready =
+                            !editor.lines.is_empty() && (!editor.annotate_copy || can_attach);
+                        apply = ui.add_enabled(ready, primary("Apply")).clicked();
+                        close |= ui.button("Discard").clicked();
+                        if editor.annotate_copy {
+                            "Adds a marked copy to the draft".into()
+                        } else {
+                            "Changes only this draft attachment".into()
+                        }
+                    } else {
+                        if ui
+                            .add_enabled(can_attach, primary("Annotate"))
+                            .on_disabled_hover_text("Maximum of eight images per prompt.")
+                            .on_hover_text("Annotate a copy for your draft")
+                            .clicked()
+                        {
+                            editor.annotate_copy = true;
+                            editor.editing = true;
+                            ctx.request_discard("Switching from viewing to annotation");
+                        }
+                        file_name(&editor.path)
+                    };
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(label(text)).truncate());
+                    });
                 });
-            } else {
-                strip.show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 30.),
-                        from_right,
-                        |ui| {
-                            if ui
-                                .add_enabled(can_attach, primary("Annotate"))
-                                .on_disabled_hover_text("Maximum of eight images per prompt.")
-                                .on_hover_text("Annotate a copy for your draft")
-                                .clicked()
-                            {
-                                editor.annotate_copy = true;
-                                editor.editing = true;
-                                ctx.request_discard("Switching from viewing to annotation");
-                            }
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(label(file_name(&editor.path))).truncate(),
-                                    );
-                                },
-                            );
-                        },
-                    );
-                });
-            }
+            });
         });
         // A stray click beside the picture must not throw away marks.
         let marked = !editor.lines.is_empty();
