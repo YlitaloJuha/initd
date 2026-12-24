@@ -14,7 +14,7 @@ pub(super) fn files(item: &Value) -> Vec<String> {
                 .as_str()
                 .or_else(|| kind.as_str())
                 .unwrap_or("change");
-            let target = kind["movePath"]
+            let target = kind["move_path"]
                 .as_str()
                 .map_or_else(String::new, |p| format!(" → {p}"));
             Some(format!("{action} {path}{target}"))

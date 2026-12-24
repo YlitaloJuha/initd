@@ -786,7 +786,7 @@ impl Stream {
                                 .into_iter()
                                 .flatten()
                                 .filter_map(|f| {
-                                    f["kind"]["movePath"]
+                                    f["kind"]["move_path"]
                                         .as_str()
                                         .or_else(|| f["path"].as_str())
                                 })
