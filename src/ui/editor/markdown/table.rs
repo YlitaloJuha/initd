@@ -423,6 +423,17 @@ mod tests {
     }
 
     #[test]
+    fn every_pipe_after_a_backslash_stays_in_its_cell_as_in_the_preview() -> Result<()> {
+        let mut text = "| Regex | Note |\n| --- | --- |\n| `a\\\\|b` | x |".to_owned();
+        let mut table = Table::at(&text, 0)?;
+        assert_eq!(table.rows[1], [r"`a\|b`", "x"]);
+        let source = text.clone();
+        table.replace(&mut text);
+        assert_eq!(text, source);
+        Ok(())
+    }
+
+    #[test]
     fn table_opens_from_the_start_of_an_indented_header_line() -> Result<()> {
         for text in [
             "> | A | B |\n> |---|---|\n> | 1 | 2 |",
