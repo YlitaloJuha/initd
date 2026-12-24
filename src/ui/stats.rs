@@ -637,31 +637,46 @@ fn slash(ui: &mut Ui) {
     ui.add_space(4.);
 }
 
+/// A filter button and the menu it opens.
+fn menu(
+    ui: &mut Ui,
+    icon: Option<(Icon, Color32)>,
+    text: &str,
+    hint: &str,
+    width: f32,
+    add: impl FnOnce(&mut Ui),
+) {
+    let button = named(tinted(ui, icon, text, colors().fg, true, font(14.)), hint);
+    egui::Popup::menu(&button)
+        .frame(chrome::menu_frame(ui.ctx()))
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            ui.set_width(width);
+            add(ui);
+        });
+}
+fn choices<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
+    for &(value, name) in options {
+        if chrome::menu_choice(ui, name, *current == value).clicked() {
+            *current = value;
+            ui.close();
+        }
+    }
+}
+
 fn provider_menu(ui: &mut Ui, choice: &mut Option<Provider>) {
     let (text, icon) = match *choice {
         None => ("All providers", None),
         Some(p) => (p.name(), Some(Icon::route(Route::Single(p)))),
     };
-    let button = named(
-        tinted(ui, icon, text, colors().fg, true, font(14.)),
-        "Choose providers",
-    );
-    egui::Popup::menu(&button)
-        .frame(chrome::menu_frame(ui.ctx()))
-        .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            ui.set_width(150.);
-            for (value, name) in [
-                (None, "All providers"),
-                (Some(Provider::Claude), "Claude"),
-                (Some(Provider::Codex), "Codex"),
-            ] {
-                if chrome::menu_choice(ui, name, *choice == value).clicked() {
-                    *choice = value;
-                    ui.close();
-                }
-            }
-        });
+    menu(ui, icon, text, "Choose providers", 150., |ui| {
+        let options = [
+            (None, "All providers"),
+            (Some(Provider::Claude), "Claude"),
+            (Some(Provider::Codex), "Codex"),
+        ];
+        choices(ui, choice, &options);
+    });
 }
 
 fn scope_menu(ui: &mut Ui, f: &mut Filter) {
@@ -675,35 +690,19 @@ fn scope_menu(ui: &mut Ui, f: &mut Filter) {
         Some(true) => format!("{scope} · Fast"),
         Some(false) => format!("{scope} · Standard"),
     };
-    let button = named(
-        tinted(ui, None, &text, colors().fg, true, font(14.)),
-        "Choose sessions and speed",
-    );
-    egui::Popup::menu(&button)
-        .frame(chrome::menu_frame(ui.ctx()))
-        .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            ui.set_width(170.);
-            ui.label(label("Sessions"));
-            for (value, name) in [(false, "All sessions"), (true, "Current session")] {
-                if chrome::menu_choice(ui, name, f.current == value).clicked() {
-                    f.current = value;
-                    ui.close();
-                }
-            }
-            chrome::menu_separator(ui);
-            ui.label(label("Speed"));
-            for (value, name) in [
-                (None, "Any speed"),
-                (Some(false), "Standard"),
-                (Some(true), "Fast"),
-            ] {
-                if chrome::menu_choice(ui, name, f.fast == value).clicked() {
-                    f.fast = value;
-                    ui.close();
-                }
-            }
-        });
+    menu(ui, None, &text, "Choose sessions and speed", 170., |ui| {
+        ui.label(label("Sessions"));
+        let sessions = [(false, "All sessions"), (true, "Current session")];
+        choices(ui, &mut f.current, &sessions);
+        chrome::menu_separator(ui);
+        ui.label(label("Speed"));
+        let speeds = [
+            (None, "Any speed"),
+            (Some(false), "Standard"),
+            (Some(true), "Fast"),
+        ];
+        choices(ui, &mut f.fast, &speeds);
+    });
 }
 
 fn overview(

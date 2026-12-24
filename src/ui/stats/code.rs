@@ -128,28 +128,17 @@ fn date(day: i32, format: &str) -> String {
 
 impl View {
     pub fn source_menu(&mut self, ui: &mut Ui) {
-        let button = named(
-            tinted(ui, None, self.source.label(), colors().fg, true, font(14.)),
-            "Filter code usage",
-        );
-        egui::Popup::menu(&button)
-            .frame(chrome::menu_frame(ui.ctx()))
-            .show(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                ui.set_width(142.);
-                for s in [
-                    Source::All,
-                    Source::Agents,
-                    Source::One(None),
-                    Source::One(Some(Provider::Claude)),
-                    Source::One(Some(Provider::Codex)),
-                ] {
-                    if chrome::menu_choice(ui, s.label(), self.source == s).clicked() {
-                        self.source = s;
-                        ui.close();
-                    }
-                }
-            });
+        let text = self.source.label();
+        menu(ui, None, text, "Filter code usage", 142., |ui| {
+            let options = [
+                Source::All,
+                Source::Agents,
+                Source::One(None),
+                Source::One(Some(Provider::Claude)),
+                Source::One(Some(Provider::Codex)),
+            ];
+            choices(ui, &mut self.source, &options.map(|s| (s, s.label())));
+        });
     }
 
     pub fn show(&mut self, ui: &mut Ui, data: &History, error: Option<&str>) {
