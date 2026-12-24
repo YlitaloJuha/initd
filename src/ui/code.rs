@@ -786,16 +786,12 @@ impl App {
                     self.store.code_usage.recorder(),
                 ) {
                     Ok(service) => {
-                        #[cfg(any(windows, target_os = "macos"))]
-                        let service = {
-                            let mut service = service;
-                            if std::mem::take(&mut ex.code.share_on_start) {
-                                service.share(true);
-                            }
-                            service
-                        };
                         ex.code.service = Some(service);
                         ex.code.error.clear();
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if std::mem::take(&mut ex.code.share_on_start) {
+                            ex.code.service.as_mut().unwrap().share(true);
+                        }
                     }
                     Err(e) => ex.code.error = e.to_string(),
                 }
