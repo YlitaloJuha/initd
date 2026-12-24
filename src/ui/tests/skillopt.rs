@@ -701,3 +701,77 @@ fn idle_plan_can_be_disabled_from_a_blank_chat() -> Result<()> {
     assert!(app.desk.skills.allows_sleep());
     Ok(())
 }
+
+#[test]
+fn an_isolated_automation_leaves_the_project_rules_with_the_source() -> Result<()> {
+    let (_dir, mut app, _ctx) = fixture()?;
+    let folders = app.desk.session().folders.clone();
+    app.desk.skills.project_mut(&folders).shared.text = SHARED.into();
+    app.desk.session_mut().order.profiles[1].project_rules = folders.clone();
+    let s = app.desk.session();
+    let sent = |s| app.desk.chat_order(s).profiles[1].steering.clone();
+    assert_eq!(sent(s), format!("{WRITTEN}\n\n{SHARED}"));
+    let selection = automation::Selection {
+        folders: folders.clone(),
+        worktrees: folders,
+        ..Default::default()
+    };
+    let target = selection.target(s, &[]).unwrap();
+    assert_eq!(sent(&target), WRITTEN);
+    Ok(())
+}
+
+#[test]
+fn an_automation_can_leave_its_worktree_and_keeps_its_last_run() -> Result<()> {
+    for keep in [true, false] {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?;
+        let [source, checkout, notes] =
+            ["shop", "shop-automation", "notes"].map(|name| root.join(name));
+        for folder in [&source, &checkout, &notes] {
+            std::fs::create_dir(folder)?;
+        }
+        app.desk.session_mut().folders = vec![checkout.clone(), notes.clone()];
+        // Rendering also checks the real clock. Stay clear of the current hour.
+        let hour = (Local::now().hour() + 12) % 24;
+        let mut schedule = schedule_for(app.desk.session(), &Local::now());
+        schedule.hour = hour as u32;
+        schedule.minute = 30;
+        let sunday = [false, false, false, false, false, false, true];
+        schedule.repeat = model::Repeat::from_days(sunday);
+        schedule.worktrees = vec![(source.clone(), checkout)];
+        app.desk.schedules = vec![schedule];
+        app.dialog = Dialog::Schedule;
+        app.schedule.saved = true;
+        press(&mut app, &ctx, &format!("{hour:02}:30 · Sun"));
+        // Edit the original folder from now on, or stop using it at all.
+        let folder = source.display().to_string();
+        press(&mut app, &ctx, if keep { "Use worktree" } else { &folder });
+        // Without a day it would never run again, so there is nothing to apply.
+        press(&mut app, &ctx, "Sun");
+        press(&mut app, &ctx, "Done");
+        assert!(!app.trees.busy && app.desk.sessions.len() == 1);
+        press(&mut app, &ctx, "Sun");
+        let size = [1100, 800];
+        let out = settled(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+        let done = label_pos(&out, "Done");
+        tap(&mut app, &ctx, size, done, egui::PointerButton::Primary);
+        assert!(app.trees.busy);
+        // Its time came round while the change was prepared.
+        app.desk.schedules[0].last_day = Some(7);
+        app.desk.schedules[0].status = "Skipped".into();
+        wait_while(&mut app, &ctx, |app| app.trees.busy);
+        assert_eq!(app.schedule.error, "");
+        let a = &app.desk.schedules[0];
+        assert!(a.worktrees.is_empty());
+        assert_eq!((a.last_day, a.status.as_str()), (Some(7), "Skipped"));
+        let target = app.desk.sessions.iter().find(|s| s.id == a.session);
+        let expected = if keep {
+            vec![source, notes]
+        } else {
+            vec![notes]
+        };
+        assert_eq!(target.unwrap().folders, expected);
+    }
+    Ok(())
+}
