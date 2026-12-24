@@ -703,13 +703,7 @@ fn viewer_annotates_a_new_copy_and_keeps_tools_in_place() -> Result<()> {
     let original = image::RgbaImage::from_pixel(240, 140, image::Rgba([255; 4]));
     let path = media::store(&app.store.media, original.clone())?;
     app.preview(&ctx, path.clone(), None);
-    app.paint.loaded(
-        &ctx,
-        path.clone(),
-        true,
-        Ok(original.clone()),
-        &mut app.notice,
-    );
+    loaded(&mut app, &ctx, &path, true)?;
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.2);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Annotate"));
@@ -736,10 +730,9 @@ fn eraser_removes_a_quick_stroke_between_its_samples() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];
     let original = image::RgbaImage::from_pixel(240, 140, image::Rgba([255; 4]));
-    let path = media::store(&app.store.media, original.clone())?;
+    let path = media::store(&app.store.media, original)?;
     app.preview(&ctx, path.clone(), Some(0));
-    app.paint
-        .loaded(&ctx, path, true, Ok(original), &mut app.notice);
+    loaded(&mut app, &ctx, &path, true)?;
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.2);
     click(&mut app, &ctx, size, label_pos(&out, "Marker"));

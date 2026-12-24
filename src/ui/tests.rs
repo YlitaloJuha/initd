@@ -601,13 +601,7 @@ fn preview_marker_highlight_undo_discard_and_apply_preserve_the_source() -> Resu
     app.desk.session_mut().draft.images.push(path.clone());
     for finish in ["Discard", "Apply"] {
         app.preview(&ctx, path.clone(), Some(0));
-        app.paint.loaded(
-            &ctx,
-            path.clone(),
-            true,
-            Ok(original.clone()),
-            &mut app.notice,
-        );
+        loaded(&mut app, &ctx, &path, true)?;
         let now = ctx.input(|i| i.time);
         render(&mut app, &ctx, size, now + 0.1);
         let out = render(&mut app, &ctx, size, now + 0.25);
@@ -1346,6 +1340,13 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
 
 // What a provider says during a turn: four steps, one of them failed, and
 // then it waits for the model.
+// Hand over a stored picture as if the background had read it.
+fn loaded(app: &mut App, ctx: &Context, path: &Path, full: bool) -> Result<()> {
+    let image = Ok(media::load(path)?);
+    app.paint
+        .loaded(ctx, path.to_owned(), full, image, &mut app.notice);
+    Ok(())
+}
 fn asked(author: impl Into<String>, text: impl Into<String>) -> Entry {
     let mut entry = Entry::output(author, text);
     entry.input = true;
@@ -2525,9 +2526,8 @@ export function total(cart: Cart) {
                 *pixel = image::Rgba([52, 107, 241, 255]);
             }
         }
-        let picture = media::store(&chat.store.media, shot.clone())?;
-        chat.paint
-            .loaded(&ctx, picture.clone(), false, Ok(shot), &mut chat.notice);
+        let picture = media::store(&chat.store.media, shot)?;
+        loaded(&mut chat, &ctx, &picture, false)?;
         let s = chat.desk.session_mut();
         s.folders = dirs.clone();
         s.title = "Cart totals".into();
@@ -2729,25 +2729,13 @@ export function total(cart: Cart) {
     )?;
     app.desk.session_mut().draft.images.push(path.clone());
     app.preview(&ctx, path.clone(), Some(0));
-    app.paint.loaded(
-        &ctx,
-        path.clone(),
-        true,
-        Ok(media::load(&path)?),
-        &mut app.notice,
-    );
+    loaded(&mut app, &ctx, &path, true)?;
     draw(&mut app, "image-preview", [790, 570])?;
     app.paint.editor.as_mut().unwrap().editing = true;
     draw(&mut app, "annotate", [1100, 720])?;
     draw(&mut app, "annotate-small", [790, 570])?;
     app.paint.editor = None;
-    app.paint.loaded(
-        &ctx,
-        path.clone(),
-        false,
-        Ok(media::load(&path)?),
-        &mut app.notice,
-    );
+    loaded(&mut app, &ctx, &path, false)?;
     draw(&mut app, "attachment", [1100, 720])?;
     // Render the optional multi-repository fixture without modifying it.
     if let Some(path) = std::env::var_os("INITD_PREVIEW_FIXTURE") {
