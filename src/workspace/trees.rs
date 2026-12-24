@@ -76,10 +76,12 @@ fn root(p: &Path) -> Result<()> {
     Ok(())
 }
 fn branch(p: &Path) -> Result<String> {
-    let name =
-        git(p, &["symbolic-ref", "--short", "HEAD"]).context("Check out a local branch first")?;
-    ensure!(!name.is_empty(), "Missing branch");
-    Ok(name)
+    // --short turns "v1" into "heads/v1" once a tag has the same name.
+    let name = git(p, &["symbolic-ref", "HEAD"]).context("Check out a local branch first")?;
+    let name = name
+        .strip_prefix("refs/heads/")
+        .context("Check out a local branch first")?;
+    Ok(name.to_owned())
 }
 fn head(p: &Path) -> Result<String> {
     git(p, &["rev-parse", "--verify", "HEAD^{commit}"]).context("Commit the initial project first")
