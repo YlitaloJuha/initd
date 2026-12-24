@@ -592,16 +592,22 @@ fn a_hook_that_stops_the_turn_says_why() -> Result<()> {
     let ctx = egui::Context::default();
     let route = Route::Single(Provider::Codex);
     for (prompt, said) in [
-        ("hook-stop", " · Save a checkpoint first."),
-        ("hook-private", ". It gave no reason that can be shown."),
+        ("hook-stop", Some(" · Save a checkpoint first.")),
+        (
+            "hook-private",
+            Some(". It gave no reason that can be shown."),
+        ),
+        // Codex went on, as after a hook that holds back a tool's output.
+        ("hook-tool", None),
     ] {
         let mut s = Session::new(vec![f.root.clone()], route);
         let mut job = f.launch(&mut s, route, prompt, &ctx)?;
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
-        assert!(s.paused && s.history.last().unwrap().failed);
-        let stopped = format!("Codex hook stopped the turn{said}");
-        let warning = "Codex hook warning · Two files changed";
-        assert_eq!(remarks(&s), [warning, stopped.as_str()]);
+        assert_eq!(s.paused, said.is_some());
+        assert_eq!(s.history.last().unwrap().failed, said.is_some());
+        let mut expected = vec!["Codex hook warning · Two files changed".to_owned()];
+        expected.extend(said.map(|said| format!("Codex hook stopped the turn{said}")));
+        assert_eq!(remarks(&s), expected);
     }
     Ok(())
 }

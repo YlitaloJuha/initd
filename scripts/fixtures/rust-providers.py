@@ -831,7 +831,12 @@ def codex():
         send(method="hook/completed", params=dict(**info, run=dict(
             id="pre-compact:0", eventName="preCompact", status="stopped",
             entries=[dict(kind="warning", text="Two files\nchanged"), dict(kind="stop", text=why)])))
-        send(method="turn/completed", params=dict(**info, turn=dict(status="interrupted", id="turn")))
+        status = "interrupted"
+        if content == "hook-tool":  # Only the output of a tool was held back.
+            status = "completed"
+            for step in ("started", "completed"):
+                send(method=f"item/{step}", params=dict(**info, item=dict(type="agentMessage", id="m", text="Done.")))
+        send(method="turn/completed", params=dict(**info, turn=dict(status=status, id="turn")))
         return
     if Path("compaction").exists():
         kind = Path("compaction").read_text()

@@ -306,6 +306,9 @@ pub(super) struct Stream {
     previous: HashSet<String>,
     listening: bool,
     failure: Option<String>,
+    // Why a hook stopped the turn, unless Codex goes on with it. A stopped
+    // hook can also mean that it held back the output of one tool.
+    stopped: Option<String>,
 }
 // A hook's own words, without the colours it writes for a terminal.
 fn hook_text(run: &Value, kind: &str) -> String {
@@ -590,6 +593,9 @@ impl Stream {
             }
             "turn/completed" if turn_id.is_some() => {
                 events.flush();
+                if let Some(why) = self.stopped.take() {
+                    events.emit(Signal::Notice(format!("Codex hook stopped the turn{why}")));
+                }
                 let t = &p["turn"];
                 let reported = list(&t["items"])
                     .filter_map(|item| item["id"].as_str())
@@ -648,24 +654,17 @@ impl Stream {
                 let run = &p["run"];
                 if let Some(key) = run["id"].as_str().filter(|k| !k.is_empty()) {
                     let warning = hook_text(run, "warning").replace('\n', " ");
-                    let mut said = vec![];
-                    if !warning.is_empty() {
-                        said.push(format!("Codex hook warning · {warning}"));
+                    // The id names the hook, which can fire again in a turn.
+                    if !warning.is_empty() && self.hooks.insert(format!("{key} {warning}")) {
+                        events.emit(Signal::Notice(format!("Codex hook warning · {warning}")));
                     }
                     if run["status"] == "stopped" {
-                        said.push(match reason(&hook_text(run, "stop")) {
-                            Some(why) => format!("Codex hook stopped the turn · {why}"),
-                            None => {
-                                "Codex hook stopped the turn. It gave no reason that can be shown."
-                                    .into()
-                            }
-                        });
-                    }
-                    for text in said {
-                        // The id names the hook, which can fire again in a turn.
-                        if self.hooks.insert(format!("{key} {text}")) {
-                            events.emit(Signal::Notice(text));
-                        }
+                        let why = reason(&hook_text(run, "stop"));
+                        self.stopped = Some(
+                            why.map_or(". It gave no reason that can be shown.".into(), |why| {
+                                format!(" · {why}")
+                            }),
+                        );
                     }
                 }
             }
@@ -744,6 +743,9 @@ impl Stream {
                     return Ok(false);
                 }
                 let completed = method == "item/completed";
+                if root && !completed {
+                    self.stopped = None;
+                }
                 if item["type"] == "commandExecution"
                     && (!completed || item["status"] == "inProgress")
                     && let Some(tid) = turn_id.or(active)
