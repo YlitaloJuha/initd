@@ -19,7 +19,8 @@ impl Keyboard {
         if std::mem::take(&mut self.enter) {
             r.request_focus();
         }
-        if r.has_focus() {
+        // Counts behind another window too, unlike has_focus.
+        if ui.memory(|m| m.has_focus(r.id)) {
             self.here = true;
             let stroke = Stroke::new(2_f32, colors().accent);
             // Controls start at the edge of the column, which would cut it off.
@@ -235,8 +236,10 @@ fn provider_request(
         for button in [Some(&no), Some(&yes), run.as_ref()].into_iter().flatten() {
             keyboard.visit(ui, button, button.rect);
         }
-        // Shift+Tab from the message box reaches the buttons that allow first.
-        if !question && keyboard.here && !keyboard.was_here && !no.has_focus() {
+        // Shift+Tab from the message box reaches the buttons that allow first, and
+        // a key still down when the window comes back would press one.
+        let arrived = !keyboard.was_here || !ui.input(|i| i.focused);
+        if !question && keyboard.here && arrived && !no.has_focus() {
             no.request_focus();
             return None;
         }

@@ -442,3 +442,36 @@ fn tab_has_no_hidden_stop_in_a_long_question() -> Result<()> {
     assert_eq!(focus(&mut app, &ctx, Key::Escape, none), "Message");
     Ok(())
 }
+
+#[test]
+fn leaving_the_window_does_not_leave_the_keyboard_in_a_request() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let none = Modifiers::NONE;
+    let asked = (1..=2).map(approval).collect();
+    running(&mut app, &ctx, Provider::Claude, asked, 0);
+    settled(&mut app, &ctx, SIZE, 0.);
+    let other_window = |app: &mut App| {
+        let input = egui::RawInput {
+            screen_rect: Some(ctx.content_rect()),
+            time: Some(ctx.input(|i| i.time) + 0.05),
+            events: vec![egui::Event::WindowFocused(false)],
+            focused: false,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render(ctx));
+    };
+    // Back from another window, a key held there must not allow anything.
+    press(&mut app, &ctx, Key::J, command());
+    assert_eq!(focus(&mut app, &ctx, Key::Tab, none), "Allow once");
+    other_window(&mut app);
+    assert_eq!(focus(&mut app, &ctx, Key::F20, none), "Deny");
+    // Withdrawn while the user was there.
+    other_window(&mut app);
+    requests(&mut app).pop_front();
+    other_window(&mut app);
+    write(&mut app, &ctx, "Later");
+    assert_eq!(app.desk.session().draft.text, "Later");
+    assert_eq!(requests(&mut app).len(), 1);
+    Ok(())
+}
