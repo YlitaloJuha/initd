@@ -221,6 +221,37 @@ fn many_files(app: &mut App, root: &Path) {
     app.sidebar = false;
 }
 
+fn wheel(app: &mut App, ctx: &Context, size: [u32; 2], at: egui::Pos2, y: f32) -> egui::FullOutput {
+    let mut time = ctx.input(|i| i.time);
+    for _ in 0..12 {
+        time += 0.05;
+        frame(app, ctx, size, time, scroll(at, egui::vec2(0., y)));
+    }
+    // egui spreads a large wheel tick across several frames, even if the
+    // next timestamp is much later. Let that gesture finish.
+    for _ in 0..12 {
+        time += 0.05;
+        render(app, ctx, size, time);
+        if ctx.input(|i| i.time_since_last_scroll() > 0.) {
+            break;
+        }
+    }
+    assert!(ctx.input(|i| i.time_since_last_scroll() > 0.));
+    render(app, ctx, size, time + 0.3)
+}
+// The first message on screen.
+fn visible_row(out: &egui::FullOutput) -> (&str, egui::Pos2) {
+    let row = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t)
+            if t.galley.text().starts_with("Reviewed ") && s.clip_rect.contains(t.pos) =>
+        {
+            Some((t.galley.text(), t.pos))
+        }
+        _ => None,
+    });
+    row.expect("a visible message")
+}
+
 #[test]
 fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
@@ -235,41 +266,12 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
     let at = focused_card(&out);
     let tops = card_tops(&out);
     assert!(tops.len() > 3);
-    for i in 0..12 {
-        frame(
-            &mut app,
-            &ctx,
-            size,
-            0.6 + i as f64 * 0.05,
-            scroll(at, egui::vec2(0., 110.)),
-        );
-    }
-    // egui spreads a large wheel tick across several frames, even if the
-    // next timestamp is much later. Let that gesture finish before taking
-    // the baseline for an incoming message.
-    for i in 1..=12 {
-        render(&mut app, &ctx, size, 1.15 + i as f64 * 0.05);
-        if ctx.input(|i| i.time_since_last_scroll() > 0.) {
-            break;
-        }
-    }
-    assert!(ctx.input(|i| i.time_since_last_scroll() > 0.));
-    let out = render(&mut app, &ctx, size, 1.8);
+    let out = wheel(&mut app, &ctx, size, at, 110.);
     assert!(!app.stacks.at_bottom);
     // Reading earlier messages moves the highlight, not the cards.
     assert_eq!(card_tops(&out), tops);
     let reading = app.stacks.reading;
-    let visible_row = |out: &egui::FullOutput| {
-        out.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(t)
-                if t.galley.text().starts_with("Reviewed ") && s.clip_rect.contains(t.pos) =>
-            {
-                Some((t.galley.text().to_owned(), t.pos.y))
-            }
-            _ => None,
-        })
-    };
-    let baseline = visible_row(&out).expect("a visible message");
+    let baseline = visible_row(&out);
     let mut reply = Entry::output("Claude", "New output");
     // Only the picture counts as new. The code file stays out of the stack.
     reply.files.push(dir.path().join("new.rs"));
@@ -278,7 +280,7 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
     let out = render(&mut app, &ctx, size, 1.95);
     assert_eq!(app.stack_counts(), (1, 201));
     assert_eq!(app.stacks.reading, reading);
-    assert_eq!(visible_row(&out), Some(baseline));
+    assert_eq!(visible_row(&out), baseline);
     assert!(app.stacks.new_file);
     click(&mut app, &ctx, size, label_pos(&out, "New image"));
     render(&mut app, &ctx, size, 2.7);
@@ -332,37 +334,12 @@ fn the_wheel_scrolls_the_chat_over_its_left_margin_and_the_messages_stay_put() -
     }
     let out = render(&mut app, &ctx, size, 0.5);
     assert!(app.stacks.at_bottom);
-    let message_left = |out: &egui::FullOutput| {
-        out.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(t)
-                if t.galley.text().starts_with("Reviewed ") && s.clip_rect.contains(t.pos) =>
-            {
-                Some(t.pos.x)
-            }
-            _ => None,
-        })
-    };
-    let left = message_left(&out).expect("a visible message");
+    let left = visible_row(&out).1.x;
     assert!(left > 200., "a wide chat has a margin beside its messages");
     let in_margin = egui::pos2(left - 60., 450.);
-    for i in 0..12 {
-        frame(
-            &mut app,
-            &ctx,
-            size,
-            0.6 + i as f64 * 0.05,
-            scroll(in_margin, egui::vec2(0., 110.)),
-        );
-    }
-    for i in 1..=12 {
-        render(&mut app, &ctx, size, 1.15 + i as f64 * 0.05);
-        if ctx.input(|i| i.time_since_last_scroll() > 0.) {
-            break;
-        }
-    }
-    let out = render(&mut app, &ctx, size, 1.8);
+    let out = wheel(&mut app, &ctx, size, in_margin, 110.);
     assert!(!app.stacks.at_bottom, "the wheel over the margin scrolled");
-    assert_eq!(message_left(&out), Some(left));
+    assert_eq!(visible_row(&out).1.x, left);
     Ok(())
 }
 
@@ -395,27 +372,11 @@ fn the_wheel_over_a_long_agent_list_scrolls_the_list_and_not_the_chat() -> Resul
                 if t.galley.text() == text && s.clip_rect.contains(t.pos))
         })
     };
-    let mut time = 0.5;
-    let mut wheel = |app: &mut App, delta: f32| {
-        for _ in 0..12 {
-            time += 0.05;
-            frame(app, &ctx, size, time, scroll(fold, egui::vec2(0., delta)));
-        }
-        for _ in 0..12 {
-            time += 0.05;
-            render(app, &ctx, size, time);
-            if ctx.input(|i| i.time_since_last_scroll() > 0.) {
-                break;
-            }
-        }
-        time += 0.3;
-        render(app, &ctx, size, time)
-    };
     // Down first: the chat is already at its end, so only the list can move.
-    let out = wheel(&mut app, -110.);
+    let out = wheel(&mut app, &ctx, size, fold, -110.);
     assert!(!visible(&out, finished), "the list scrolled down");
     // Up is the direction the chat could also take.
-    let out = wheel(&mut app, 110.);
+    let out = wheel(&mut app, &ctx, size, fold, 110.);
     assert!(visible(&out, finished), "the list scrolled back up");
     assert!(app.stacks.at_bottom, "the chat stayed at its end");
     Ok(())
