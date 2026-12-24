@@ -841,6 +841,38 @@ fn usage_periods_answer_to_the_shifted_digit() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn usage_keys_work_after_leaving_an_open_rate_editor() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.desk.session_mut().ledger.records = serde_json::from_value(serde_json::json!([{
+        "at": jiff::Timestamp::now().as_second() - 60, "provider": "Codex", "fast": false,
+        "ms": 900, "failed": false,
+        "charges": [{"model": "gpt-test", "tokens": {
+            "input": 900, "read": 0, "write": 0, "output": 90, "reasoning": 0
+        }, "usd": null}],
+    }]))?;
+    app.dialog = Dialog::Stats;
+    app.stats.section = stats::Section::Cost;
+    let size = [1520, 1200];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.1);
+    let model = button_pos(&out, "gpt-test · set a custom rate");
+    let out = click(&mut app, &ctx, size, model);
+    label_pos(&out, "Save rate");
+    click(&mut app, &ctx, size, label_pos(&out, "Limits"));
+    assert!(app.stats.section == stats::Section::Limits);
+    let press = egui::Event::Key {
+        key: Key::T,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, &ctx, size, 2., vec![press]);
+    assert!(app.stats.section == stats::Section::Tokens, "T was ignored");
+    Ok(())
+}
 fn provider_versions(app: &mut App) {
     for (p, installed, latest, count) in [
         (Provider::Claude, "2.1.351 (Claude Code)", "2.1.351", 14),
