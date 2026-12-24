@@ -1704,6 +1704,62 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
 }
 
 #[test]
+fn automation_moved_later_runs_at_its_new_time_today() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    app.desk.session_mut().folders = vec![model::normalise(dir.path())?];
+    // Rendering also checks the real clock. Stay clear of the current hour.
+    let real = Local::now();
+    let hours = [2, 4, 6].map(|n| (real.hour() + n) % 24);
+    let at = |hour| real.date().at(hour, 30, 0, 0).in_tz("UTC");
+    let run = |app: &mut App, hour| -> Result<usize> {
+        app.timers(&ctx, &at(hour)?);
+        let queues = app.desk.sessions.iter_mut().map(|s| &mut s.queue);
+        Ok(queues.map(|q| q.drain(..).count()).sum())
+    };
+    let mut schedule = schedule_for(app.desk.session(), &at(hours[0])?);
+    schedule.minute = 30;
+    app.desk.schedules = vec![schedule];
+    assert_eq!(run(&mut app, hours[0])?, 1);
+
+    app.dialog = Dialog::Schedule;
+    app.schedule.saved = true;
+    let size = [790, 570];
+    let press = |app: &mut App, caption: &str| {
+        let time = ctx.input(|i| i.time) + 1.;
+        render(app, &ctx, size, time);
+        let out = render(app, &ctx, size, time + 0.3);
+        click(app, &ctx, size, label_pos(&out, caption));
+    };
+    press(&mut app, &format!("{:02}:30 · Daily", hours[0]));
+    press(&mut app, &format!("{:02}", hours[0]));
+    let time = ctx.input(|i| i.time) + 0.1;
+    let typed = egui::Event::Text(hours[1].to_string());
+    frame(&mut app, &ctx, size, time, vec![typed]);
+    press(&mut app, "Done");
+    assert_eq!(app.desk.schedules[0].hour, hours[1] as u32);
+    assert_eq!(run(&mut app, hours[1])?, 1);
+
+    // The same edit can also move the automation to a session of its own.
+    let folders = app.desk.session().folders.clone();
+    let target = model::Session::new(folders, Route::Single(Provider::Claude));
+    let mut schedule = app.desk.schedules[0].clone();
+    schedule.session = target.id.clone();
+    schedule.hour = hours[2] as u32;
+    let change = automation::Change {
+        index: Some(0),
+        schedule,
+        target,
+        isolated: vec![],
+    };
+    app.install_automation(&ctx, change);
+    assert_eq!(run(&mut app, hours[2])?, 1);
+    // One run per occurrence still holds.
+    app.tick = 0;
+    assert_eq!(run(&mut app, hours[2])?, 0);
+    Ok(())
+}
+
+#[test]
 #[ignore = "Measure local layout and storage with a long, synthetic transcript"]
 fn long_session() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
