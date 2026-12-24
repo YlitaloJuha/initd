@@ -24,14 +24,7 @@ pub(in crate::ui) fn options() -> Options {
 
 pub(super) fn follow(app: &mut App, ctx: &Context, source: &Path, target: &str) {
     #[cfg(any(windows, target_os = "macos"))]
-    if let Ok(url) = url::Url::parse(target)
-        && matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && target.len() <= 4096
-        && !target.chars().any(char::is_control)
-    {
+    if let Some(url) = dock::reply_url(target) {
         app.dock.open_url(url.into());
         return;
     }
