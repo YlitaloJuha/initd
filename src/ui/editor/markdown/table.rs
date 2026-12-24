@@ -435,6 +435,18 @@ mod tests {
     }
 
     #[test]
+    fn a_second_table_can_start_on_the_line_below_the_last_one() -> Result<()> {
+        let first = "| A |\n| --- |\n| 1 |\n";
+        let mut text = first.to_owned();
+        Table::at(&text, text.len())?.replace(&mut text);
+        assert_eq!(
+            text,
+            format!("{first}\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn repeated_grid_updates_replace_only_the_inserted_table() -> Result<()> {
         let mut text = "Before\nAfter".to_owned();
         let mut table = Table::at(&text, 1)?;
