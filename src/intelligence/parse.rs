@@ -98,12 +98,15 @@ fn test_decl(node: Node<'_>, source: &[u8], name: &str) -> bool {
             .strip_prefix("Test")
             .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
         || (node.kind() == "mod_item" && name == "tests")
-        || node.prev_named_sibling().is_some_and(|s| {
-            s.kind() == "attribute_item"
-                && s.utf8_text(source).is_ok_and(|t| {
-                    t.contains("test") && !t.contains("not(test") && !t.contains("cfg_attr(")
-                })
-        })
+        || std::iter::successors(node.prev_named_sibling(), |s| s.prev_named_sibling())
+            .take(16)
+            .take_while(|s| matches!(s.kind(), "attribute_item" | "line_comment"))
+            .any(|s| {
+                s.kind() == "attribute_item"
+                    && s.utf8_text(source).is_ok_and(|t| {
+                        t.contains("test") && !t.contains("not(test") && !t.contains("cfg_attr(")
+                    })
+            })
 }
 
 struct Walk<'a> {
