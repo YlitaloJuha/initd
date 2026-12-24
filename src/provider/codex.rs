@@ -360,10 +360,13 @@ impl Stream {
 
     fn file(&mut self, thread: &str, path: Option<&str>, events: &Events) {
         let Some(path) = path else { return };
+        let path = PathBuf::from(path);
         match self.attachment(thread) {
-            Some(report) if report.files.len() < 500 => report.files.push(path.into()),
+            Some(report) if report.files.len() < 500 && !report.files.contains(&path) => {
+                report.files.push(path)
+            }
             Some(_) => {}
-            None => events.emit(Signal::File(path.into())),
+            None => events.emit(Signal::File(path)),
         }
     }
 
@@ -1545,5 +1548,19 @@ mod tests {
         ] {
             assert!(disabled(feature), "{feature}");
         }
+    }
+
+    #[test]
+    fn a_background_report_lists_each_file_once() {
+        let mut stream = Stream::default();
+        let agent = stream.children.entry("agent".into()).or_default();
+        agent.detached = true;
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| panic!("belongs to the report"), &cancel);
+        for file in ["/w/cart.ts", "/w/cart.ts", "/w/shop.ts"] {
+            stream.file("agent", Some(file), &events);
+        }
+        let files = &stream.children["agent"].report.files;
+        assert_eq!(files, &["/w/cart.ts", "/w/shop.ts"].map(PathBuf::from));
     }
 }
