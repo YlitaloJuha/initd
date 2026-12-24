@@ -88,7 +88,7 @@ if [ "$failed" -gt 0 ]; then
     names FAILED
     exit 1
 fi
-[ "$passed" -gt 0 ] || could_not_run "No test ran for “$filter”."
+[ "$passed" -gt 0 ] || could_not_run "No test ran for “${filter}”."
 
 short="$(git rev-parse --short "$base")"
 echo "Testing the code of $short with the current tests…"
