@@ -1,8 +1,14 @@
 //! Historical file changes are read from objects, independent of the working tree.
+//! Uncommitted changes compare the saved files with HEAD.
 use super::history;
 use crate::process;
 use anyhow::{Result, ensure};
-use std::{ffi::OsString, path::Path};
+use std::{
+    ffi::OsString,
+    fs,
+    io::Read,
+    path::{Component, Path},
+};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 const FORMAT: [&str; 9] = [
@@ -50,11 +56,139 @@ pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+// Laying out one minified file on a single line would stall the window.
+const LINE_LIMIT: usize = 2000;
+
+/// The lines to show for one file with uncommitted changes, staged or not.
+pub fn working(root: &Path, path: &str) -> Result<Vec<String>> {
+    let path = Path::new(path);
+    ensure!(
+        path.file_name().is_some() && path.components().all(|c| matches!(c, Component::Normal(_))),
+        "Expected a repository-relative file path"
+    );
+    match compare(root, path) {
+        Ok(text) if text.is_empty() => Ok(vec!["No changes since the last commit.".into()]),
+        Ok(text) => Ok(readable(&text)),
+        Err(e) if e.to_string() == process::TOO_LARGE => {
+            Ok(vec!["This change is too large to show here.".into()])
+        }
+        Err(e) => Err(e.context("Could not compare this file")),
+    }
+}
+
+fn compare(root: &Path, path: &Path) -> Result<String> {
+    let files = super::file_pathspecs(path);
+    if !history::head(root)?.is_empty() {
+        let args = [
+            &["-c", "core.quotePath=false", "diff"][..],
+            &FORMAT,
+            &["HEAD"],
+        ]
+        .concat();
+        let mut text = String::from_utf8_lossy(&git(root, &args, &files)?).into_owned();
+        // Git diff leaves out untracked files.
+        let untracked = |files| -> Result<bool> {
+            let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+            Ok(!git(root, &args, files)?.is_empty())
+        };
+        if !text.is_empty() {
+            if text.contains("\ndeleted file mode") && untracked(&files)? {
+                text.insert_str(0, "Git no longer tracks this file. It is still on disk.\n");
+            }
+            return Ok(text);
+        }
+        if !untracked(&files[..1])? {
+            let args = ["diff", "--cached", "--name-only", "HEAD"];
+            if !git(root, &args, &files)?.is_empty() {
+                text = "Only the staged version differs from the last commit.".into();
+            }
+            return Ok(text);
+        }
+    }
+    // A folder replaced by a link can lead out of the repository.
+    let linked = path
+        .ancestors()
+        .skip(1)
+        .any(|dir| root.join(dir).is_symlink());
+    let file = root.join(path);
+    match file.symlink_metadata() {
+        _ if linked => Ok(String::new()),
+        Ok(m) if m.is_symlink() => {
+            let target = fs::read_link(&file)?;
+            Ok(added(path, "new symbolic link", &target.to_string_lossy()))
+        }
+        Ok(m) if m.is_file() => {
+            let mut bytes = Vec::new();
+            fs::File::open(&file)?
+                .take(LIMIT as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            // Git looks for a NUL in the same place to tell binary files.
+            if bytes[..bytes.len().min(8000)].contains(&0) {
+                return Ok("New binary file".into());
+            }
+            ensure!(bytes.len() <= LIMIT, process::TOO_LARGE);
+            Ok(added(path, "new file", &String::from_utf8_lossy(&bytes)))
+        }
+        Ok(m) if m.is_dir() && file.join(".git").exists() => {
+            Ok("This folder is a separate Git repository.".into())
+        }
+        _ => Ok(String::new()),
+    }
+}
+
+/// What Git would print for a file once it is added.
+fn added(path: &Path, kind: &str, body: &str) -> String {
+    let name = path.display();
+    let mut text = format!("diff --git a/{name} b/{name}\n{kind}\n");
+    let count = body.split_inclusive('\n').count();
+    if count > 0 {
+        text += &format!("--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{count} @@\n");
+    }
+    for line in body.split_inclusive('\n') {
+        text.push('+');
+        text += line;
+    }
+    if count > 0 && !body.ends_with('\n') {
+        text += "\n\\ No newline at end of file\n";
+    }
+    text
+}
+
+/// Say first what the lines themselves cannot show.
+fn readable(text: &str) -> Vec<String> {
+    let mut notes = vec![];
+    let crlf = |sign: char, header: &str| {
+        text.split('\n')
+            .zip(text.split('\n').skip(1))
+            .filter(|(line, next)| {
+                line.starts_with(sign) && !line.starts_with(header) && !next.starts_with('\\')
+            })
+            .map(|(line, _)| line.ends_with('\r'))
+            .reduce(|a, b| a || b)
+    };
+    match (crlf('-', "--- "), crlf('+', "+++ ")) {
+        (Some(false), Some(true)) => notes.push("Line endings changed from LF to CRLF."),
+        (Some(true), Some(false)) => notes.push("Line endings changed from CRLF to LF."),
+        _ => {}
+    }
+    let mut lines = vec![];
+    let mut cut = false;
+    for line in text.lines() {
+        let end = line.char_indices().nth(LINE_LIMIT);
+        cut |= end.is_some();
+        lines.push(end.map_or(line.into(), |(i, _)| format!("{}…", &line[..i])));
+    }
+    if cut {
+        notes.push("Long lines are cut off here.");
+    }
+    lines.splice(0..0, notes.into_iter().map(str::to_owned));
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::fixture_git;
-    use std::fs;
 
     #[test]
     fn rejects_revisions_and_non_file_paths() {
@@ -126,6 +260,164 @@ mod tests {
         let changed = patch(root, &run(&["rev-parse", "HEAD"])?, "lib")?;
         for line in ["-Subproject commit 1111", "+Subproject commit 2222"] {
             assert!(changed.contains(line), "{changed:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn uncommitted_files_show_what_a_commit_would_change() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |args: &[&str]| fixture_git(root, args);
+        let shown = |path: &str| working(root, path).map(|lines| lines.join("\n"));
+        run(&["init", "-q", "-b", "main"])?;
+        // Personal Git settings must not reach the view.
+        run(&["config", "diff.noprefix", "true"])?;
+        run(&["config", "diff.external", "false"])?;
+        run(&["config", "core.autocrlf", "false"])?;
+        fs::write(root.join("first"), "one\ntwo")?;
+        let first = "+one\n+two\n\\ No newline at end of file";
+        assert!(shown("first")?.ends_with(first), "no commits yet");
+        run(&["add", "first"])?;
+        assert!(shown("first")?.ends_with(first), "staged, no commits yet");
+
+        fs::create_dir(root.join("src"))?;
+        for (name, text) in [
+            ("src/hinta lista ä.txt", "tee 4\nkahvi 3\n"),
+            ("gone", "old\n"),
+            ("endings", "a\nb\n"),
+            ("windows", "a\r\nb"),
+            ("local", "x\n"),
+            ("staged", "x\n"),
+            ("same", "x\n"),
+        ] {
+            fs::write(root.join(name), text)?;
+        }
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+
+        // One view for staged and unstaged edits.
+        let path = "src/hinta lista ä.txt";
+        fs::write(root.join(path), "tee 5\nkahvi 3\n")?;
+        run(&["add", "."])?;
+        fs::write(root.join(path), "tee 5\nkahvi 3\nvesi 0")?;
+        let text = shown(path)?;
+        assert!(
+            text.starts_with("diff --git a/src/hinta lista ä.txt b/src/hinta lista ä.txt"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("-tee 4\n+tee 5\n kahvi 3\n+vesi 0\n\\ No newline at end of file"),
+            "{text}"
+        );
+
+        fs::remove_file(root.join("gone"))?;
+        let text = shown("gone")?;
+        assert!(text.starts_with("diff --git") && text.ends_with("@@ -1 +0,0 @@\n-old"));
+
+        fs::write(root.join("endings"), "a\r\nb\r\n")?;
+        let text = shown("endings")?;
+        assert!(text.starts_with("Line endings changed from LF to CRLF.\n"));
+        assert!(text.ends_with("-a\n-b\n+a\n+b"));
+        // A last line without an ending says nothing about the others.
+        fs::write(root.join("windows"), "a\r\nb\r\nc\r\n")?;
+        assert!(shown("windows")?.starts_with("diff --git"));
+
+        // Committing now would still take these from the index.
+        run(&["rm", "-q", "--cached", "local"])?;
+        let text = shown("local")?;
+        assert!(text.starts_with("Git no longer tracks this file. It is still on disk.\n"));
+        assert!(text.ends_with("\n-x"));
+        fs::write(root.join("staged"), "y\n")?;
+        run(&["add", "staged"])?;
+        fs::write(root.join("staged"), "x\n")?;
+        assert_eq!(
+            shown("staged")?,
+            "Only the staged version differs from the last commit."
+        );
+        assert_eq!(shown("same")?, "No changes since the last commit.");
+        assert_eq!(shown("missing")?, "No changes since the last commit.");
+        Ok(())
+    }
+
+    #[test]
+    fn unusual_files_get_a_plain_answer() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |args: &[&str]| fixture_git(root, args);
+        let shown = |path: &str| working(root, path).map(|lines| lines.join("\n"));
+        run(&["init", "-q"])?;
+        fs::write(root.join("big"), "a\n")?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+
+        fs::write(root.join("photo.png"), [137, b'P', 0, 1])?;
+        assert_eq!(shown("photo.png")?, "New binary file");
+        run(&["add", "photo.png"])?;
+        assert!(shown("photo.png")?.ends_with("b/photo.png differ"));
+
+        // Tracked and untracked files share one size limit.
+        for name in ["big", "log"] {
+            fs::write(root.join(name), "text\n".repeat(LIMIT / 5 + 1))?;
+            assert_eq!(shown(name)?, "This change is too large to show here.");
+        }
+        fs::write(root.join("app.min.js"), "é".repeat(900_000))?;
+        let lines = working(root, "app.min.js")?;
+        assert_eq!(lines[0], "Long lines are cut off here.");
+        assert!(lines.iter().all(|l| l.chars().count() <= LINE_LIMIT + 1));
+
+        fs::create_dir(root.join("lib"))?;
+        fixture_git(&root.join("lib"), &["init", "-q"])?;
+        assert_eq!(shown("lib/")?, "This folder is a separate Git repository.");
+        fs::create_dir(root.join("vendor"))?;
+        let submodule = |commit: &str| {
+            let link = format!("160000,{},vendor", commit.repeat(40));
+            run(&["update-index", "--add", "--cacheinfo", &link])
+        };
+        submodule("1")?;
+        run(&["commit", "-qm", "submodule"])?;
+        submodule("2")?;
+        let text = shown("vendor")?;
+        assert!(
+            text.contains("-Subproject commit 1111") && text.contains("+Subproject commit 2222")
+        );
+
+        for path in ["", "..", "../secret", "/etc/hosts", "a/../../b"] {
+            assert!(working(root, path).is_err(), "{path}");
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_shows_its_target_and_never_the_file_behind_it() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("repo");
+        fs::create_dir(&root)?;
+        fs::write(temp.path().join("secret"), "token\n")?;
+        let run = |args: &[&str]| fixture_git(&root, args);
+        run(&["init", "-q"])?;
+        // Even a staged file in a folder that is now a link elsewhere.
+        fs::create_dir(root.join("folder"))?;
+        fs::write(root.join("folder/secret"), "mine\n")?;
+        run(&["add", "."])?;
+        fs::remove_dir_all(root.join("folder"))?;
+        symlink("..", root.join("folder"))?;
+        for path in ["folder", "folder/secret"] {
+            assert!(!working(&root, path)?.join("\n").contains("token"));
+        }
+        assert!(working(&root, "folder")?.contains(&"+..".into()));
+        run(&["rm", "-rqf", "--cached", "folder"])?;
+        fs::write(root.join("notes"), "mine\n")?;
+        run(&["add", "notes"])?;
+        run(&["commit", "-qm", "base"])?;
+        fs::remove_file(root.join("notes"))?;
+        for name in ["notes", "new"] {
+            symlink("../secret", root.join(name))?;
+            let text = working(&root, name)?.join("\n");
+            assert!(text.contains("\n+../secret\n"), "{text}");
+            assert!(!text.contains("token"));
         }
         Ok(())
     }

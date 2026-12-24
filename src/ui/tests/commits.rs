@@ -152,6 +152,20 @@ assert.equal(total(cart, 1200), 0);
     Ok(())
 }
 
+/// One changed file of each kind, on top of the two edits in the fixture.
+pub(super) fn edits(root: &Path) -> Result<()> {
+    let rates = "src/shipping/rates/international-express.ts";
+    let old = "export const rates = [1290, 1890, 2490]; // Zones 1 to 3, in cents, for parcels up to 5 kg\n";
+    fs::create_dir_all(root.join("src/shipping/rates"))?;
+    fs::write(root.join(rates), old)?;
+    git(root, 9, &["add", "--", rates])?;
+    git(root, 9, &["commit", "-qm", "Add express rates"])?;
+    fs::write(root.join(rates), old.replace("2490", "2690"))?;
+    fs::remove_file(root.join("tests/cart.test.ts"))?;
+    fs::write(root.join("price list.txt"), "Earl Grey\nSencha\n")?;
+    Ok(())
+}
+
 const SIZE: [u32; 2] = [1160, 780];
 
 fn wait_for(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
@@ -218,6 +232,122 @@ fn repository_rows_open_an_inspectable_merge_and_file_diffs() -> Result<()> {
     label_pos(&out, "+++ b/tests/cart.test.ts");
     click(&mut app, &ctx, SIZE, label_pos(&out, "Close"));
     assert!(app.dialog == Dialog::None);
+    Ok(())
+}
+
+/// A window on the changed files of a project.
+fn changes() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
+    let (dir, mut app, ctx) = app()?;
+    let shop = model::normalise(dir.path())?.join("storefront");
+    fixture(&shop)?;
+    edits(&shop)?;
+    app.desk.session_mut().folders = vec![shop.clone()];
+    app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(vec![shop.clone()]);
+    app.tab = Tab::Changes;
+    settled(&mut app, &ctx, SIZE, 0.);
+    Ok((dir, shop, app, ctx))
+}
+
+#[test]
+fn uncommitted_changes_follow_the_folder_without_losing_the_place() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = changes()?;
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    let row = label_pos(&out, "price list.txt");
+    click_with(&mut app, &ctx, SIZE, row, egui::PointerButton::Secondary);
+    let out = settled(&mut app, &ctx, SIZE, 2.);
+    assert!(!shows(&out, "Explore change impact"));
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Review changes"));
+    let out = wait_for(&mut app, &ctx, "+Earl Grey");
+    label_pos(&out, "Changed files   5");
+    // The end of a long path tells files apart.
+    let name = "/international-express.ts";
+    assert!(texts(&out).any(|t| {
+        let text = t.galley.text();
+        text.starts_with('…') && text.ends_with(name)
+    }));
+
+    // An agent keeps writing while the diff is open and scrolled.
+    let cart = shop.join("src/cart.ts");
+    let lines = (0..200).map(|i| format!("// line {i}\n"));
+    let long = lines.collect::<String>();
+    fs::write(&cart, &long)?;
+    let out = click(&mut app, &ctx, SIZE, label_pos(&out, "src/cart.ts"));
+    assert!(!shows(&out, "+Earl Grey"));
+    let at = label_pos(&wait_for(&mut app, &ctx, "+// line 3"), "+// line 3");
+    let wheel = scroll(at, egui::vec2(0., -900.));
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, SIZE, t + 0.1, wheel);
+    let mut out = render(&mut app, &ctx, SIZE, t + 0.2);
+    for i in 0..60 {
+        out = render(&mut app, &ctx, SIZE, t + 0.3 + f64::from(i) * 0.05);
+    }
+    let place = label_pos(&out, "+// line 50");
+    fs::write(&cart, long.replace("line 52", "line 52, edited"))?;
+    fs::write(shop.join("NEWS"), "Free shipping\n")?;
+    fs::remove_file(shop.join("price list.txt"))?;
+    app.refresh(&ctx, 0);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !shows(&out, "+// line 52, edited") {
+        assert!(Instant::now() < deadline, "the diff never followed");
+        thread::sleep(Duration::from_millis(8));
+        out = render(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.04);
+        assert_eq!(label_pos(&out, "+// line 50"), place);
+    }
+    assert!(label_pos(&out, "NEWS").y < label_pos(&out, "src/checkout.ts").y);
+    assert!(!mentions(&out, "price list.txt"));
+
+    // Undone elsewhere. The file leaves the list but stays selected.
+    fs::write(&cart, CART)?;
+    let mut refresh = label_pos(&out, "Close");
+    let bar = "storefront   ·   main   ·   Staged and unstaged changes";
+    refresh.y = label_pos(&out, bar).y;
+    click(&mut app, &ctx, SIZE, refresh);
+    let out = wait_for(&mut app, &ctx, "No changes since the last commit.");
+    label_pos(&out, "src/checkout.ts");
+    assert_eq!(count(&out, "src/cart.ts"), 1);
+    Ok(())
+}
+
+#[test]
+fn a_deleted_row_and_the_line_count_open_the_diff_and_other_rows_the_file() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = changes()?;
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "cart.test.ts"));
+    let out = wait_for(&mut app, &ctx, "-assert.equal(total(cart, 100), 880);");
+    label_pos(&out, "deleted file mode 100644");
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Close"));
+    assert!(app.dialog == Dialog::None && !shop.join("tests/cart.test.ts").exists());
+
+    let out = settled(&mut app, &ctx, SIZE, 3.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "cart.ts"));
+    let out = wait_for(&mut app, &ctx, "+2 −0");
+    assert!(app.dialog == Dialog::None);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "+2 −0"));
+    let out = wait_for(&mut app, &ctx, "+export const currency = 'EUR';");
+    let note = "Unsaved edits in the editor are not included.";
+    assert!(!shows(&out, note));
+    let doc = &mut app.explorer.get_mut(&0).unwrap().docs[0];
+    doc.edit(|text| text.push_str("// mine\n"));
+    let out = settled(&mut app, &ctx, SIZE, 6.);
+    label_pos(&out, note);
+    assert!(!shows(&out, "+// mine"));
+    // Only the edited file carries the note.
+    let out = click(&mut app, &ctx, SIZE, label_pos(&out, "src/checkout.ts"));
+    assert!(!shows(&out, note));
+
+    // The last row of a long list, which is a repository of its own.
+    let theme = shop.join("zz-theme");
+    init(&theme)?;
+    git(&theme, 9, &["commit", "-qm", "Theme", "--allow-empty"])?;
+    for i in 0..60 {
+        fs::write(shop.join(format!("tag-{i}")), "")?;
+    }
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.workspace = workspace::scan(vec![shop]);
+    app.review_file(&theme);
+    let out = wait_for(&mut app, &ctx, "This folder is a separate Git repository.");
+    label_pos(&out, "tag-59");
+    assert_eq!(count(&out, "zz-theme/"), 2);
     Ok(())
 }
 

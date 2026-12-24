@@ -32,17 +32,38 @@ impl<T: Send + 'static> Reading<T> {
 
 #[derive(Default)]
 pub(super) struct Files {
-    selected: String,
+    pub(super) selected: String,
+    /// Shorten long paths from the front. Commits shorten them at the end.
+    names: bool,
+    reveal: bool,
+    reread: bool,
     patch: Option<Reading<Vec<String>>>,
 }
 
 impl Files {
+    pub(super) fn select(selected: String) -> Self {
+        Self {
+            selected,
+            names: true,
+            reveal: true,
+            ..Default::default()
+        }
+    }
+
+    /// Read the patch again, showing the last one until the new one arrives.
+    /// False while an earlier read is still running.
+    pub(super) fn reread(&mut self) -> bool {
+        self.reread = self.patch.as_ref().is_none_or(|p| p.task.is_none());
+        self.reread
+    }
+
     pub(super) fn show<F: FnOnce() -> Result<Vec<String>> + Send + 'static>(
         &mut self,
         ui: &mut Ui,
-        key: &str,
+        key: impl std::hash::Hash + Copy,
         waiting: &str,
         files: &[(String, String)],
+        note: Option<&str>,
         read: impl Fn(&str) -> F,
     ) {
         let area = ui.available_rect_before_wrap();
@@ -57,51 +78,69 @@ impl Files {
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.label(label(format!("Changed files   {}", files.len())));
             ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical().id_salt(("files", key)).show_rows(
-                ui,
-                28.,
-                files.len(),
-                |ui, rows| {
-                    for (status, path) in &files[rows] {
-                        let (r, resp) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-                        let resp = art::named(resp, path);
-                        if resp.clicked() && self.selected != *path {
-                            self.selected.clone_from(path);
-                            self.patch = None;
-                        }
-                        let selected = self.selected == *path;
-                        choice_background(ui, r, &resp, selected, Color32::TRANSPARENT);
-                        ui.painter().text(
-                            r.left_center() + vec2(12., 0.),
-                            Align2::CENTER_CENTER,
-                            status,
-                            FontId::monospace(12.),
-                            status_ink(status),
-                        );
-                        let mut text = r;
-                        text.min.x += 25.;
-                        text.max.x -= 5.;
-                        chrome::line(
-                            ui.painter(),
-                            text,
-                            path,
-                            FontId::proportional(13.),
-                            colors().fg,
-                        );
+            let mut list = ScrollArea::vertical().id_salt(("files", key));
+            if std::mem::take(&mut self.reveal)
+                && let Some(row) = files.iter().position(|f| f.1 == self.selected)
+            {
+                let room = ui.available_height();
+                let end = (files.len() as f32 * 28. - room).max(0.);
+                list = list.vertical_scroll_offset((row as f32 * 28. - room / 2.).clamp(0., end));
+            }
+            list.show_rows(ui, 28., files.len(), |ui, rows| {
+                for (status, path) in &files[rows] {
+                    let (r, resp) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+                    let resp = art::named(resp, path);
+                    if resp.clicked() && self.selected != *path {
+                        self.selected.clone_from(path);
+                        self.patch = None;
                     }
-                },
-            );
+                    let selected = self.selected == *path;
+                    choice_background(ui, r, &resp, selected, Color32::TRANSPARENT);
+                    ui.painter().text(
+                        r.left_center() + vec2(12., 0.),
+                        Align2::CENTER_CENTER,
+                        if status == "??" { "U" } else { status },
+                        FontId::monospace(12.),
+                        status_ink(status),
+                    );
+                    let mut text = r;
+                    text.min.x += 25.;
+                    text.max.x -= 5.;
+                    let font = FontId::proportional(13.);
+                    let mut shown = path.clone();
+                    let mut rest = path.as_str();
+                    while self.names
+                        && let Some((_, end)) = rest.split_once('/')
+                        && ui
+                            .painter()
+                            .layout_no_wrap(shown.clone(), font.clone(), colors().fg)
+                            .size()
+                            .x
+                            > text.width()
+                    {
+                        rest = end;
+                        shown = format!("…/{end}");
+                    }
+                    chrome::line(ui.painter(), text, &shown, font, colors().fg);
+                }
+            });
         });
         let path = &self.selected;
         let patch = self
             .patch
             .get_or_insert_with(|| Reading::new(ui.ctx(), read(path)));
+        if std::mem::take(&mut self.reread) {
+            patch.task = Some(Task::start(ui.ctx(), read(path)));
+        }
         let mut diff = area;
         diff.min.x = split + 9.;
         ui.scope_builder(egui::UiBuilder::new().max_rect(diff), |ui| {
             ui.add(egui::Label::new(label(path)).truncate())
                 .on_hover_text(path);
+            if let Some(note) = note {
+                ui.label(label(note).color(colors().warn));
+            }
             let Some(lines) = patch.show(ui, waiting) else {
                 return;
             };

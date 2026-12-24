@@ -333,6 +333,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = if project_view { 0. } else { 4. };
         let mut open = None;
         let mut impact = None;
+        let mut review = None;
         let mut new_in = None;
         let mut switch = None;
         let mut list = vec![];
@@ -504,6 +505,7 @@ impl App {
                         new_in: (self.tab == Tab::Files).then_some(&mut new_in),
                         open: &mut open,
                         impact: &mut impact,
+                        review: &mut review,
                         list: &mut list,
                     };
                     if self.tab == Tab::Files {
@@ -539,6 +541,9 @@ impl App {
         if let Some(path) = impact {
             self.explore_file(ctx, path);
         }
+        if let Some(path) = review {
+            self.review_file(&path);
+        }
         if let Some(p) = open {
             self.open_file(ctx, p);
         }
@@ -560,6 +565,13 @@ impl App {
                     )
                 });
             }
+        }
+    }
+
+    pub(super) fn review_file(&mut self, path: &Path) {
+        self.review = history::Review::new(&self.explorer[&self.desk.active], path);
+        if self.review.is_some() {
+            self.dialog = Dialog::Review;
         }
     }
 
@@ -912,6 +924,7 @@ struct Tree<'a> {
     selected: Option<&'a Path>,
     open: &'a mut Option<PathBuf>,
     impact: &'a mut Option<PathBuf>,
+    review: &'a mut Option<PathBuf>,
     new_in: Option<&'a mut Option<PathBuf>>,
     list: &'a mut Vec<PathBuf>,
 }
@@ -1083,18 +1096,26 @@ impl Tree<'_> {
         } else {
             path.display().to_string()
         };
-        if !folder && !deleted && crate::intelligence::supported(path) {
+        let impact = !deleted && crate::intelligence::supported(path);
+        if !folder && (impact || state.is_some()) {
             egui::Popup::context_menu(&resp)
                 .frame(chrome::menu_frame(ui.ctx()))
                 .show(|ui| {
                     ui.set_width(220.);
                     ui.spacing_mut().item_spacing.y = 0.;
+                    if state.is_some()
+                        && chrome::menu_row(ui, Icon::FileText, "Review changes", None, false)
+                            .clicked()
+                    {
+                        *self.review = Some(path.to_owned());
+                        ui.close();
+                    }
                     let text = if state.is_some() {
                         "Explore change impact"
                     } else {
                         "Explore file impact"
                     };
-                    if chrome::menu_row(ui, Icon::Branch, text, None, false).clicked() {
+                    if impact && chrome::menu_row(ui, Icon::Branch, text, None, false).clicked() {
                         *self.impact = Some(path.to_owned());
                         ui.close();
                     }
@@ -1104,7 +1125,9 @@ impl Tree<'_> {
             if folder {
                 expanded = !expanded;
                 ui.data_mut(|d| d.insert_temp(id, expanded));
-            } else if !deleted {
+            } else if deleted {
+                *self.review = Some(path.to_path_buf());
+            } else {
                 *self.open = Some(path.to_path_buf());
             }
         }

@@ -423,6 +423,7 @@ impl App {
         let mut preview = false;
         let mut explore = false;
         let mut lookup = None;
+        let mut review = None;
         let supported = ex
             .active
             .and_then(|i| ex.docs.get(i))
@@ -773,19 +774,23 @@ impl App {
                     );
                 }
                 let reserved = if saving || doc.dirty() { 124. } else { 60. };
-                let summary = if let Some(m) = marks
-                    && ui.available_width() > reserved + 150.
-                {
-                    format!("+{} −{} · {count} lines", m.added, m.removed)
-                } else {
-                    format!("{count} lines")
+                let fits = |ui: &Ui, text: &str, padding: f32| {
+                    let font = FontId::proportional(11.5);
+                    let text = ui
+                        .painter()
+                        .layout_no_wrap(text.into(), font, colors().muted);
+                    ui.available_width() > reserved + text.size().x + padding
                 };
-                let size = ui
-                    .painter()
-                    .layout_no_wrap(summary.clone(), FontId::proportional(11.5), colors().muted)
-                    .size();
-                if ui.available_width() > reserved + size.x {
-                    ui.label(label(summary).size(11.5));
+                let lines = format!("{count} lines");
+                if fits(ui, &lines, 0.) {
+                    ui.label(label(lines).size(11.5));
+                }
+                let changed = marks.map(|m| format!("+{} −{}", m.added, m.removed));
+                if let Some(text) = changed.filter(|text| fits(ui, text, 26.)) {
+                    let button = Button::new(label(text).size(11.5)).frame_when_inactive(false);
+                    if art::named(ui.add(button), "Review changes").clicked() {
+                        review = Some(doc.path.clone());
+                    }
                 }
                 if saving {
                     ui.label(label("Saving…"));
@@ -1289,6 +1294,9 @@ impl App {
         }
         if let Some((mode, name)) = lookup {
             self.explore_code(mode, name);
+        }
+        if let Some(path) = review {
+            self.review_file(&path);
         }
         if let Some((source, target)) = link {
             markdown::follow(self, ui.ctx(), &source, &target);

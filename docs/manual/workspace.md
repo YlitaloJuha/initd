@@ -115,6 +115,8 @@ Install Git for **Git** status. **Files** and **Git** have separate trees for re
 
 The status bar shows the current branch beside the Git status. Right-click the branch to copy its name.
 
+Right-click a changed file in **Files** or **Git changes** and choose **Review changes** to read what was added and removed since the last commit, with staged and unstaged changes together. Select another file on the left to step through the rest. You can also click a deleted file, or the **+** and **−** count above an open file. New files show every line as added. Binary files and changes over 2 MiB show a short message instead. The view is read-only and leaves out unsaved edits. It follows the folder as agents finish and you save files, and keeps your place. Choose **Refresh** in the view to check sooner.
+
 Select a repository in the vertical list under **Git changes**. The **Commit tree** below the working files shows branches, merges and the current checkout. Drag its upper divider to resize it, click its heading to collapse it, or switch between all locally known branches and the current branch. Select a commit to inspect its message and individual file diffs, or copy its SHA. Merge diffs use the first parent. History reads local objects only. Use **Refresh** to pick up new commits.
 
 For HTML files, choose **Show as web page** to open a snapshot in the built-in Browser, including unsaved edits. Scripts and external assets are blocked. Open it again after editing to see the latest version.

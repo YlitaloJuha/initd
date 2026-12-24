@@ -22,6 +22,7 @@ impl App {
             Dialog::Connect(Provider::Codex) => "Set up Codex",
             Dialog::Stats => "Usage",
             Dialog::Commit => "Commit details",
+            Dialog::Review => "Review changes",
             Dialog::Schedule => "Automations",
             Dialog::GitHub => "Clone from GitHub",
             Dialog::NewFile { .. } => "Add file",
@@ -112,7 +113,7 @@ impl App {
                         });
                     return;
                 }
-                let wide = matches!(dialog, Dialog::Stats | Dialog::Commit);
+                let wide = matches!(dialog, Dialog::Stats | Dialog::Commit | Dialog::Review);
                 let usage = dialog == Dialog::Stats;
                 let results = dialog == Dialog::Code && self.explorer.get(&self.desk.active)
                     .is_some_and(|ex| ex.code.service.is_some());
@@ -199,6 +200,7 @@ impl App {
             } else {
                 self.dialog = Dialog::None;
                 self.commit = None;
+                self.review = None;
             }
             ctx.request_repaint();
         } else if self.dialog == Dialog::None {
@@ -373,6 +375,13 @@ impl App {
             Dialog::Commit => {
                 if let Some(commit) = &mut self.commit {
                     commit.show(ui);
+                }
+            }
+            Dialog::Review => {
+                let i = self.desk.active;
+                let ex = &self.explorer[&i];
+                if self.review.as_mut().is_some_and(|r| r.show(ui, ex)) {
+                    self.refresh(ctx, i);
                 }
             }
             Dialog::Schedule => self.schedules(ui, ctx),

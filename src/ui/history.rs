@@ -2,10 +2,12 @@
 mod files;
 mod graph;
 mod inspection;
+mod review;
 use super::*;
 use crate::workspace::history::{self as git, Commit, Log};
 use egui::{Align2, FontId, Rect, Sense, vec2};
 pub(super) use inspection::Inspection;
+pub(super) use review::Review;
 
 const PAGE: usize = 100;
 const ROW_HEIGHT: f32 = 43.;

@@ -115,6 +115,7 @@ enum Dialog {
     Connect(Provider),
     Stats,
     Commit,
+    Review,
     Schedule,
     GitHub,
     NewFile {
@@ -281,6 +282,7 @@ pub struct App {
     stats: stats::View,
     commits: history::View,
     commit: Option<history::Inspection>,
+    review: Option<history::Review>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -346,6 +348,7 @@ impl App {
             stats: Default::default(),
             commits: Default::default(),
             commit: None,
+            review: None,
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,

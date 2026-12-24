@@ -2224,6 +2224,9 @@ fn previews() -> Result<()> {
             "freehand-tooltip" => Some(chat::FREEHAND_HINT),
             "commit-tree" => Some("Merge cart totals"),
             "commit-details" => Some("diff --git a/src/cart.ts b/src/cart.ts"),
+            "review-count" => Some("+2 −0"),
+            "review" | "review-light" | "review-small" => Some("+++ b/src/cart.ts"),
+            "review-long" => Some("+++ b/src/shipping/rates/international-express.ts"),
             _ => None,
         };
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -2871,7 +2874,9 @@ export function total(cart: Cart) {
     app.tab = Tab::Changes;
     draw(&mut app, "git", [1160, 730])?;
     if std::env::var("INITD_SHOTS").map_or(true, |v| {
-        v.contains("commit-tree") || v.contains("commit-details")
+        ["commit-tree", "commit-details", "review"]
+            .iter()
+            .any(|name| v.contains(name))
     }) {
         let (_temp, mut demo, _) = self::app()?;
         let shop = root.join("storefront");
@@ -2915,6 +2920,25 @@ export function total(cart: Cart) {
         demo.dialog = Dialog::None;
         demo.tab = Tab::Sessions;
         draw(&mut demo, "session-tabs", [1360, 790])?;
+        let shop = projects[0].clone();
+        commits::edits(&shop)?;
+        demo.tab = Tab::Changes;
+        let ex = demo.explorer.get_mut(&1).unwrap();
+        ex.workspace = workspace::scan(projects.clone());
+        let cart = shop.join("src/cart.ts");
+        ex.docs.push(Document::open(cart.clone(), &projects)?);
+        ex.active = Some(1);
+        draw(&mut demo, "review-count", [1440, 862])?;
+        demo.review_file(&cart);
+        draw(&mut demo, "review", [1250, 800])?;
+        let ex = demo.explorer.get_mut(&1).unwrap();
+        ex.docs[1].edit(|text| text.push_str("// Not saved yet\n"));
+        draw(&mut demo, "review-small", [790, 570])?;
+        demo.desk.appearance.scheme = crate::store::Scheme::Light;
+        demo.review_file(&cart);
+        draw(&mut demo, "review-light", [1250, 800])?;
+        demo.review_file(&shop.join("src/shipping/rates/international-express.ts"));
+        draw(&mut demo, "review-long", [790, 570])?;
     }
     app.tab = Tab::Files;
     draw(&mut app, "narrow", [800, 580])?;

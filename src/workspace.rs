@@ -93,6 +93,15 @@ impl ChangeTree {
         current.files.get(path).map(String::as_str)
     }
 
+    /// Status and path of every changed file, in path order.
+    pub fn list(&self) -> Vec<(String, String)> {
+        let mut files: Vec<_> = self.dirs.values().flat_map(Self::list).collect();
+        let own = self.files.iter();
+        files.extend(own.map(|(p, s)| (s.clone(), p.to_string_lossy().into_owned())));
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        files
+    }
+
     fn add(&mut self, status: String, path: PathBuf) {
         let Some(parent) = path.parent() else { return };
         let mut current = self;
