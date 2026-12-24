@@ -219,6 +219,25 @@ fn preview_turns_to_source_only_for_a_match_and_write_stays() -> Result<()> {
 }
 
 #[test]
+fn a_selection_that_starts_at_a_match_unfolds_every_line_in_write() -> Result<()> {
+    let (_dir, mut app, ctx) = opened(&[("Guide.md", "Rates\n**bold**\nlast")])?;
+    let out = send(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Write"));
+    find(&mut app, &ctx);
+    let out = send(&mut app, &ctx, typed("rates"));
+    let line = texts(&out).find(|t| t.galley.text().starts_with("Rates\n"));
+    let start = line.context("editor text")?.pos + egui::vec2(0., 8.);
+    click(&mut app, &ctx, SIZE, start);
+    let out = send(&mut app, &ctx, vec![]);
+    assert!(!mentions(&out, "**bold**"));
+    let down = key_with(Key::ArrowDown, true, egui::Modifiers::SHIFT);
+    let out = send(&mut app, &ctx, vec![down.clone(), down]);
+    label_pos(&out, "1 / 1");
+    assert!(mentions(&out, "**bold**"));
+    Ok(())
+}
+
+#[test]
 fn a_match_stays_in_view_beside_a_synchronized_preview() -> Result<()> {
     let source = (1..80)
         .map(|i| {

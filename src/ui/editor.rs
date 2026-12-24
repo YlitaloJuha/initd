@@ -1027,8 +1027,8 @@ impl App {
             } else {
                 ui.add_space(12.);
             }
-            // Unfold the Markdown around a match like a selection does.
-            let active = found.current().or(active);
+            // Unfold the Markdown around a selection, or else around the match.
+            let active = active.filter(|r| !r.is_empty()).or(found.current());
             let mut anchors = Vec::new();
             let mut preview_ui = None;
             let mut left;
@@ -1058,7 +1058,7 @@ impl App {
             };
             let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
                 let mut job = if write {
-                    markdown::layout(ui, buf.as_str(), active.filter(|r| !r.is_empty()))
+                    markdown::layout(ui, buf.as_str(), active)
                 } else {
                     syntax(ui, buf.as_str(), lang, self.desk.appearance.code_size)
                 };
