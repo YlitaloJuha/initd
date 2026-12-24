@@ -1246,3 +1246,46 @@ fn cli_exchange_opens_the_saved_command_and_model_output() -> Result<()> {
     assert!(context.contains("Check the threshold") && context.contains("Confirmed the boundary."));
     Ok(())
 }
+
+#[test]
+fn repeating_a_background_command_shows_the_run_still_without_a_reply() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.sidebar = false;
+    let size = [840, 700];
+    let mut entry = Entry::output("Claude", "Fixed the finding and asked Codex again.");
+    let mut work = model::Work::default();
+    let mut step = |name: &str, input: &str, output: String| {
+        work.steps.push((false, name.into()));
+        work.details.push(model::StepDetail {
+            input: input.into(),
+            output,
+            ..Default::default()
+        });
+    };
+    let launched = |id: &str| {
+        format!(
+            "Command running in background with ID: {id}. Output is being written to: /tmp/tasks/{id}.output. You will be notified when it completes."
+        )
+    };
+    let command = "codex exec 'Review the diff'";
+    step("Started Codex CLI · Review", command, launched("one"));
+    step(
+        "Read one.output",
+        "/tmp/tasks/one.output",
+        "One finding.".into(),
+    );
+    step("Started Codex CLI · Review", command, launched("two"));
+    entry.work = Some(work);
+    app.desk.session_mut().history.push(entry);
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let rows = |status: &str| {
+        let texts = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == status));
+        texts.count()
+    };
+    assert_eq!((rows("View output"), rows("Background")), (1, 1));
+    Ok(())
+}
