@@ -199,6 +199,7 @@ fn fonts(ctx: &Context) {
     }
     // Keep platform fallback glyphs for names, paths and non-Latin scripts.
     // Inter is bundled so Windows and macOS measure each control consistently.
+    let mono = "JetBrains Mono";
     for (name, data, family) in [
         (
             "Inter",
@@ -215,6 +216,11 @@ fn fonts(ctx: &Context) {
             include_bytes!("../../assets/fonts/Lucide.ttf").as_slice(),
             art::icon_family(),
         ),
+        (
+            mono,
+            include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf").as_slice(),
+            Monospace,
+        ),
     ] {
         defs.font_data
             .insert(name.into(), FontData::from_static(data).into());
@@ -223,18 +229,6 @@ fn fonts(ctx: &Context) {
             .or_default()
             .insert(0, name.into());
     }
-    let mono = "JetBrains Mono";
-    defs.font_data.insert(
-        mono.into(),
-        FontData::from_static(include_bytes!(
-            "../../assets/fonts/JetBrainsMono-Regular.ttf"
-        ))
-        .into(),
-    );
-    defs.families
-        .get_mut(&Monospace)
-        .unwrap()
-        .insert(0, mono.into());
     // Ensure the same fallback for paths, arrows and shortcuts in headings.
     for family in [Proportional, bold()] {
         defs.families.get_mut(&family).unwrap().push(mono.into());
