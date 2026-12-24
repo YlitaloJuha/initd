@@ -137,14 +137,15 @@ fn edit(text: &str, cursor: CCursorRange, key: Key, shift: bool) -> Option<(Stri
             }
         } else if shift {
             let whitespace = &line[item.quote..item.indent];
-            let n = if whitespace.starts_with('\t') {
+            let n = if whitespace.ends_with('\t') {
                 1
             } else {
-                step.min(whitespace.len())
+                step.min(whitespace.len() - whitespace.trim_end_matches(' ').len())
             };
-            (item.quote, n, String::new())
+            (item.indent - n, n, String::new())
         } else {
-            (item.quote, 0, " ".repeat(step))
+            // Spaces before a tab would disappear into its width.
+            (item.indent, 0, " ".repeat(step))
         };
         replacement.push_str(&line[..start]);
         replacement.push_str(&insert);
