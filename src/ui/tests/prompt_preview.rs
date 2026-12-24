@@ -174,11 +174,8 @@ fn preview_shows_the_ordered_folder_note_separately() -> Result<()> {
 #[cfg(unix)]
 #[test]
 fn group_chat_chip_routes_a_frozen_excerpt_only_to_the_recipient() -> Result<()> {
-    let f = crate::engine::tests::Fixture::new()?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
+    let (_f, _dir, mut app, ctx) = background::stand_in()?;
     let s = app.desk.session_mut();
-    s.folders = vec![f.root.clone()];
     s.order.route = Route::Single(Provider::Claude);
     s.history.push(Entry::output("Claude", "Threshold is €50."));
     s.history

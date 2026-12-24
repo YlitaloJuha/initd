@@ -3,6 +3,15 @@ use crate::engine::tests::Fixture;
 
 mod live;
 
+// An app in the fixture's folder with the stand-in CLIs as its providers.
+pub(super) fn stand_in() -> Result<(Fixture, tempfile::TempDir, App, Context)> {
+    let f = Fixture::new()?;
+    let (dir, mut app, ctx) = app()?;
+    app.setup.info = f.providers.clone();
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    Ok((f, dir, app, ctx))
+}
+
 fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str) -> Result<()> {
     let s = app.desk.session_mut();
     s.order.route = Route::Single(provider);
@@ -38,10 +47,7 @@ fn idle(app: &App) -> bool {
 #[test]
 fn queued_follow_up_uses_the_same_process_after_switching_sessions() -> Result<()> {
     for p in BOTH {
-        let f = Fixture::new()?;
-        let (_dir, mut app, ctx) = app()?;
-        app.setup.info = f.providers.clone();
-        app.desk.session_mut().folders = vec![f.root.clone()];
+        let (_f, _dir, mut app, ctx) = stand_in()?;
         send(&mut app, &ctx, p, "bg-reuse")?;
         send(&mut app, &ctx, p, "Follow up now.")?;
         app.desk.new_session(true);
@@ -80,9 +86,7 @@ fn queued_follow_up_uses_the_same_process_after_switching_sessions() -> Result<(
 #[test]
 fn separate_turns_reuse_a_background_session_with_their_own_macro() -> Result<()> {
     for p in BOTH {
-        let f = Fixture::new()?;
-        let (_dir, mut app, ctx) = app()?;
-        app.setup.info = f.providers.clone();
+        let (_f, _dir, mut app, ctx) = stand_in()?;
         let i = p as usize;
         app.setup.info[i].models.push(model::Model {
             id: "fixture".into(),
@@ -90,7 +94,6 @@ fn separate_turns_reuse_a_background_session_with_their_own_macro() -> Result<()
             ..Default::default()
         });
         let s = app.desk.session_mut();
-        s.folders = vec![f.root.clone()];
         s.order.profiles[i].model = "fixture".into();
         send(&mut app, &ctx, p, "bg-batch")?;
         app.desk.session_mut().order.profiles[i].steering = "Stay brief.".into();
@@ -115,10 +118,7 @@ fn separate_turns_reuse_a_background_session_with_their_own_macro() -> Result<()
 
 #[test]
 fn background_notification_during_a_queued_claude_turn_is_metered_separately() -> Result<()> {
-    let f = Fixture::new()?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
-    app.desk.session_mut().folders = vec![f.root.clone()];
+    let (_f, _dir, mut app, ctx) = stand_in()?;
     send(&mut app, &ctx, Provider::Claude, "bg-race")?;
     send(&mut app, &ctx, Provider::Claude, "Follow up now.")?;
     until(&mut app, &ctx, idle);
@@ -150,10 +150,7 @@ fn background_notification_during_a_queued_claude_turn_is_metered_separately() -
 #[test]
 fn individual_stop_button_targets_the_selected_agent_from_another_session() -> Result<()> {
     for p in BOTH {
-        let f = Fixture::new()?;
-        let (_dir, mut app, ctx) = app()?;
-        app.setup.info = f.providers.clone();
-        app.desk.session_mut().folders = vec![f.root.clone()];
+        let (_f, _dir, mut app, ctx) = stand_in()?;
         send(&mut app, &ctx, p, "bg-siblings")?;
         until(&mut app, &ctx, |a| a.background_jobs.contains_key(&(0, p)));
         app.new_chat(&ctx, true);
@@ -203,10 +200,7 @@ fn individual_stop_button_targets_the_selected_agent_from_another_session() -> R
 
 #[test]
 fn simultaneous_background_providers_only_stop_the_selected_session() -> Result<()> {
-    let f = Fixture::new()?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
-    app.desk.session_mut().folders = vec![f.root.clone()];
+    let (_f, _dir, mut app, ctx) = stand_in()?;
     for p in BOTH {
         send(&mut app, &ctx, p, "bg-stay")?;
         until(&mut app, &ctx, |a| a.background_jobs.contains_key(&(0, p)));
@@ -249,10 +243,7 @@ fn simultaneous_background_providers_only_stop_the_selected_session() -> Result<
 #[test]
 fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> {
     for p in BOTH {
-        let f = Fixture::new()?;
-        let (_dir, mut app, ctx) = app()?;
-        app.setup.info = f.providers.clone();
-        app.desk.session_mut().folders = vec![f.root.clone()];
+        let (_f, _dir, mut app, ctx) = stand_in()?;
         send(&mut app, &ctx, p, "bg-ask")?;
         app.desk.session_mut().draft.text = "Hold this.".into();
         app.desk.new_session(true);
@@ -285,10 +276,7 @@ fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> 
 #[test]
 fn incompatible_permissions_and_timers_wait_for_live_agents() -> Result<()> {
     for p in BOTH {
-        let f = Fixture::new()?;
-        let (_dir, mut app, ctx) = app()?;
-        app.setup.info = f.providers.clone();
-        app.desk.session_mut().folders = vec![f.root.clone()];
+        let (_f, _dir, mut app, ctx) = stand_in()?;
         send(&mut app, &ctx, p, "bg-stay")?;
         until(&mut app, &ctx, |a| !a.background_jobs.is_empty());
         let s = app.desk.session();
@@ -313,10 +301,7 @@ fn incompatible_permissions_and_timers_wait_for_live_agents() -> Result<()> {
 
 // Additional offline tests for recovery and provider event handling.
 fn recovery_probe_restart(p: Provider, extra_save: bool) -> Result<()> {
-    let f = Fixture::new()?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
-    app.desk.session_mut().folders = vec![f.root.clone()];
+    let (_f, _dir, mut app, ctx) = stand_in()?;
     send(&mut app, &ctx, p, "native-stop")?;
     until(&mut app, &ctx, |a| {
         a.desk.session().thread(p, false).id.is_some()
@@ -367,10 +352,7 @@ fn recovery_probe_explicit_save_control() -> Result<()> {
 #[test]
 fn recovery_probe_invited_participant() -> Result<()> {
     use Provider::{Claude, Codex};
-    let f = Fixture::new()?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
-    app.desk.session_mut().folders = vec![f.root.clone()];
+    let (f, _dir, mut app, ctx) = stand_in()?;
     send(&mut app, &ctx, Codex, "native-stop with @Claude")?;
     let known = |p| move |a: &App| a.desk.session().thread(p, false).id.is_some();
     until(&mut app, &ctx, known(Codex));
@@ -390,11 +372,8 @@ fn recovery_probe_invited_participant() -> Result<()> {
 
 #[test]
 fn recovery_probe_failed_before_launch() -> Result<()> {
-    let f = Fixture::new()?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
+    let (_f, _dir, mut app, ctx) = stand_in()?;
     app.setup.info[1].fingerprint.as_mut().unwrap().len += 1;
-    app.desk.session_mut().folders = vec![f.root.clone()];
     send(&mut app, &ctx, Provider::Codex, "Draft a review")?;
     until(&mut app, &ctx, |a| {
         a.jobs.is_empty() && a.desk.session().paused
@@ -415,10 +394,7 @@ fn recovery_probe_failed_before_launch() -> Result<()> {
 #[test]
 fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
     for p in BOTH {
-        let f = Fixture::new()?;
-        let (_dir, mut app, ctx) = app()?;
-        app.setup.info = f.providers.clone();
-        app.desk.session_mut().folders = vec![f.root.clone()];
+        let (_f, _dir, mut app, ctx) = stand_in()?;
         send(&mut app, &ctx, p, "steer-read")?;
         app.desk.session_mut().draft.text = "Use dry run".into();
         app.submit(&ctx, true)?;
@@ -456,10 +432,7 @@ fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
 fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
     for p in BOTH {
         for case in ["steer-read", "steer-reject", "steer-stop"] {
-            let f = Fixture::new()?;
-            let (_dir, mut app, ctx) = app()?;
-            app.setup.info = f.providers.clone();
-            app.desk.session_mut().folders = vec![f.root.clone()];
+            let (f, _dir, mut app, ctx) = stand_in()?;
             send(&mut app, &ctx, p, case)?;
             app.desk.session_mut().draft.text = "Use dry run".into();
             until(&mut app, &ctx, |a| {
@@ -520,10 +493,7 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
 
 #[test]
 fn steering_restart_keeps_an_unconfirmed_correction_without_resending() -> Result<()> {
-    let f = Fixture::new()?;
-    let (_dir, mut app, ctx) = app()?;
-    app.setup.info = f.providers.clone();
-    app.desk.session_mut().folders = vec![f.root.clone()];
+    let (f, _dir, mut app, ctx) = stand_in()?;
     send(&mut app, &ctx, Provider::Codex, "steer-stop")?;
     app.desk.session_mut().draft.text = "Use dry run".into();
     until(&mut app, &ctx, |a| {
