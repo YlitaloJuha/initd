@@ -93,17 +93,17 @@ fn compare(root: &Path, path: &Path) -> Result<String> {
     .concat();
     let mut text = String::from_utf8_lossy(&git(root, &args, &files)?).into_owned();
     // Git diff leaves out untracked files.
-    let untracked = |files| -> Result<bool> {
-        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let untracked = |skip: &[&str], files| -> Result<bool> {
+        let args = [&["ls-files", "--others"][..], skip].concat();
         Ok(!git(root, &args, files)?.is_empty())
     };
     if !text.is_empty() {
-        if text.contains("\ndeleted file mode") && untracked(&files)? {
+        if text.contains("\ndeleted file mode") && untracked(&[], &files)? {
             text.insert_str(0, "Git no longer tracks this file. It is still on disk.\n");
         }
         return Ok(text);
     }
-    if !untracked(&files[..1])? {
+    if !untracked(&["--exclude-standard"], &files[..1])? {
         let args = ["diff", "--cached", "--name-only", &base];
         if !git(root, &args, &files)?.is_empty() {
             text = "Only the staged version has changes.".into();
@@ -326,9 +326,12 @@ mod tests {
 
         // Committing now would still take these from the index.
         run(&["rm", "-q", "--cached", "local"])?;
-        let text = shown("local")?;
-        assert!(text.starts_with("Git no longer tracks this file. It is still on disk.\n"));
-        assert!(text.ends_with("\n-x"));
+        for ignore in ["", "local"] {
+            fs::write(root.join(".gitignore"), ignore)?;
+            let text = shown("local")?;
+            assert!(text.starts_with("Git no longer tracks this file. It is still on disk.\n"));
+            assert!(text.ends_with("\n-x"));
+        }
         fs::write(root.join("staged"), "y\n")?;
         run(&["add", "staged"])?;
         fs::write(root.join("staged"), "x\n")?;
