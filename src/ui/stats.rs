@@ -1752,6 +1752,7 @@ mod tests {
         edit(&mut screen, 3., 0.);
         screen.press("Save rate");
         assert!(screen.shows("$3.30") && !screen.shows("$8.80"));
+        assert!(!screen.shows("Save rate"));
         assert!(screen.app.save_at.take().is_some());
         assert_eq!(screen.app.desk.prices[1][MODEL].input, 3.);
         screen.press(MODEL);
