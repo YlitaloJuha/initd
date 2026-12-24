@@ -182,11 +182,7 @@ fn read(s: &Session, params: &Value) -> Answer {
             let Some(pos) = e.body.to_lowercase().find(q) else {
                 continue;
             };
-            let mut start = pos.saturating_sub(120).min(e.body.len());
-            while !e.body.is_char_boundary(start) {
-                start -= 1
-            }
-            start
+            cut(&e.body, pos.saturating_sub(120)).len()
         } else if id != 0 {
             offset
         } else {
