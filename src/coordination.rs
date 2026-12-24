@@ -16,20 +16,36 @@ type Call = (Value, Reply, Weak<()>);
 pub fn invited(text: &str, primary: Provider) -> Option<Provider> {
     let peer = other(primary);
     let mut code = false;
-    for word in text.split_whitespace() {
-        let inside = code;
-        if word.matches('`').count() % 2 == 1 {
-            code = !code;
-        }
-        if inside || code {
+    let mut fence = 0;
+    for line in text.lines().map(str::trim) {
+        let rest = line.trim_start_matches('`');
+        let ticks = line.len() - rest.len();
+        // A block can hold shorter fences, as in quoted Markdown.
+        if fence > 0 {
+            if ticks >= fence && rest.is_empty() {
+                fence = 0;
+            }
             continue;
         }
-        if word
-            .trim_end_matches([',', '.', ':', ';', '!', '?'])
-            .strip_prefix('@')
-            .is_some_and(|s| s.eq_ignore_ascii_case(peer.name()))
-        {
-            return Some(peer);
+        if ticks >= 3 && !rest.contains('`') {
+            fence = ticks;
+            continue;
+        }
+        for word in line.split_whitespace() {
+            let inside = code;
+            if word.matches('`').count() % 2 == 1 {
+                code = !code;
+            }
+            if inside || code {
+                continue;
+            }
+            if word
+                .trim_end_matches([',', '.', ':', ';', '!', '?'])
+                .strip_prefix('@')
+                .is_some_and(|s| s.eq_ignore_ascii_case(peer.name()))
+            {
+                return Some(peer);
+            }
         }
     }
     None
@@ -315,10 +331,12 @@ mod tests {
 
     #[test]
     fn only_a_standalone_user_mention_invites_the_peer() {
-        assert_eq!(
-            invited("Assess it, then @cOdEx, check it.", Claude),
-            Some(Codex)
-        );
+        for text in [
+            "Assess it, then @cOdEx, check it.",
+            "\x60\x60\x60\nlet x = '\x60';\n\x60\x60\x60\n@Codex check it.",
+        ] {
+            assert_eq!(invited(text, Claude), Some(Codex), "{text}");
+        }
         for text in [
             "@Claude ask me",
             "Review @Codex.md",
@@ -326,6 +344,7 @@ mod tests {
             "@Codex/src",
             "Use `@Codex` here",
             "\x60\x60\x60\n@Codex foo\n\x60\x60\x60",
+            "\x60\x60\x60\x60md\n\x60\x60\x60sh\n@Codex\n\x60\x60\x60\n@Codex\n\x60\x60\x60\x60",
             "@\"Codex\"",
         ] {
             assert_eq!(invited(text, Claude), None, "{text}");
