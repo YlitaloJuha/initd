@@ -212,7 +212,7 @@ pub(super) mod links {
     #[test]
     fn another_width_leaves_no_link_to_a_cut_address() -> Result<()> {
         let (_dir, _root, mut app, ctx) = shell()?;
-        // Half of the wide letter stays in view, and the dot of the other one.
+        // A narrower edge cuts the wide letter in half, and the page at its dot.
         let address = format!("https://shop.example/{}漢{0}end", "x".repeat(18));
         let page = format!("https://ci.example/{}.html", "y".repeat(20));
         app.dock
@@ -255,6 +255,23 @@ pub(super) mod links {
             assert_eq!(link(&mut app, &ctx, "shop"), None);
             assert_eq!(link(&mut app, &ctx, "ci."), None);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_wide_letter_on_the_new_edge_does_not_end_the_terminal() -> Result<()> {
+        let (_dir, _root, mut app, ctx) = shell()?;
+        let row = format!("{}漢end", "x".repeat(39));
+        // Another program's screen covers one of them.
+        app.dock
+            .print(&format!("{row}\x1b[?1049h\x1b[H{row}\r\nstill"));
+        app.dock.resize(8, 40);
+        app.dock.print(" busy");
+        let shown = |app: &mut App| cells(&step(app, &ctx, vec![], false)).0;
+        assert!(shown(&mut app).contains("still busy"));
+        app.dock
+            .print("\x1b[1;40H!\x1b[H\x1b[K\x1b[?1049l\x1b[H\x1b[Kdone");
+        assert!(shown(&mut app).contains("done"));
         Ok(())
     }
 

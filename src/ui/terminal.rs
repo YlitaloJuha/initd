@@ -221,9 +221,12 @@ fn run(
 // vt100 forgets which rows wrapped. Where the panel gets wider, note the ones
 // that no longer reach its edge.
 fn set_size(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16) {
+    let back = parser.screen().scrollback();
+    parser.screen_mut().set_scrollback(0);
+    if cols < parser.screen().size().1 {
+        trim_wide(parser, cols);
+    }
     let screen = parser.screen_mut();
-    let back = screen.scrollback();
-    screen.set_scrollback(0);
     let old = screen.size();
     let mut full = vec![];
     for r in (0..old.0).filter(|_| cols > old.1) {
@@ -238,6 +241,28 @@ fn set_size(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16) {
     let cut = &mut parser.callbacks_mut().cut;
     cut.append(&mut full);
     cut.drain(..cut.len().saturating_sub(HISTORY));
+}
+
+// vt100 panics on the next change to a wide letter that lost its second half.
+// Put another in its place, also on the screen behind another program's.
+fn trim_wide(parser: &mut vt100::Parser<Replies>, cols: u16) {
+    let both: &[_] = if parser.screen().alternate_screen() {
+        &["\x1b[?47l", "\x1b[?47h"]
+    } else {
+        &[""]
+    };
+    for enter in both {
+        parser.process(enter.as_bytes());
+        let screen = parser.screen();
+        let (r, c) = screen.cursor_position();
+        let halves: String = (0..screen.size().0)
+            .filter(|&r| (screen.cell(r, cols - 1)).is_some_and(vt100::Cell::is_wide))
+            .map(|r| format!("\x1b[{};{cols}H…", r + 1))
+            .collect();
+        if !halves.is_empty() {
+            parser.process(format!("{halves}\x1b[{};{}H", r + 1, c + 1).as_bytes());
+        }
+    }
 }
 
 // A foreground command often runs in its own process group. Closing the
