@@ -313,8 +313,49 @@ mod tests {
         let reader = Reader::Cli(root.join("does-not-exist"));
         let result = reader.convert(std::slice::from_ref(&file), &AtomicBool::new(false));
         assert!(result.unwrap_err().to_string().contains("32 MiB"));
+        File::create(&file)?.set_len(SOURCE_BYTES)?;
+        let result = reader.convert(std::slice::from_ref(&file), &AtomicBool::new(false));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Could not convert")
+        );
         let result = reader.convert(&[file], &AtomicBool::new(true));
         assert_eq!(result.unwrap_err().to_string(), "Cancelled");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_attached_file_is_read_and_its_text_fits_the_message() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        // Stands in for MarkItDown and returns whatever it is given.
+        let cli = root.join("reader");
+        fs::write(
+            &cli,
+            "#!/bin/sh\n[ \"$*\" = '--extension csv' ] && exec cat",
+        )?;
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+        let reader = Reader::Cli(cli);
+        let files = ["a".repeat(200), "b".into()].map(|name| root.join(name + ".csv"));
+        let convert = |files: &[PathBuf]| reader.convert(files, &AtomicBool::new(false));
+        let refused = |files: &[PathBuf]| convert(files).unwrap_err().to_string();
+        for file in &files {
+            fs::write(file, format!("City\n{}\n", "x".repeat(MAX_TEXT / 2)))?;
+        }
+        let text = &convert(&files[..1])?[0].1;
+        assert!(text.starts_with("City\nx") && text.ends_with('x'));
+        assert!(refused(&files).contains("exceeds 128 KiB"));
+        // The name and the fences are sent too.
+        fs::write(&files[0], "x".repeat(MAX_TEXT - 100))?;
+        assert!(refused(&files[..1]).contains("exceeds 128 KiB"));
+        // The path now leads to a file the user did not attach.
+        fs::remove_file(&files[0])?;
+        symlink(&files[1], &files[0])?;
+        assert!(refused(&files[..1]).contains("Attach it again"));
         Ok(())
     }
 
