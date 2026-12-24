@@ -137,7 +137,9 @@ fn parse_log(text: &str, head: &str, limit: usize) -> Result<Log> {
             parents,
             subject: next()?.to_owned(),
             author: next()?.to_owned(),
-            timestamp: next()?.parse()?,
+            // Git prints nothing for a missing or negative date. MIN has no
+            // local time, so the view leaves it blank.
+            timestamp: next()?.parse().unwrap_or(i64::MIN),
             refs: next()?.split(", ").filter_map(label).collect(),
             head: id == head,
         });
