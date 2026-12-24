@@ -91,9 +91,7 @@ fn disclosure(
         .on_hover_text(format!("{title} · {status}"))
         .clicked()
     {
-        scroll::keep_place(ui);
-        ui.data_mut(|d| d.insert_temp(id, !open));
-        ui.ctx().request_repaint();
+        scroll::flip(ui, id, open);
     }
     if open {
         Frame::new()

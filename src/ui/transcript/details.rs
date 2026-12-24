@@ -3,27 +3,21 @@
 use super::*;
 use std::{path::Path, sync::Arc};
 
+pub(super) fn toggle(ui: &mut Ui, id: egui::Id, open: bool, caption: &str) {
+    let icon = if open { Icon::Down } else { Icon::Right };
+    let font = egui::FontId::proportional(12.);
+    if chrome::control(ui, Some(icon), caption, colors().muted, false, font).clicked() {
+        scroll::flip(ui, id, open);
+    }
+}
+
 pub(super) fn summary(ui: &mut Ui, text: &str, action: &mut Option<Action>) {
     if text.trim().is_empty() {
         return;
     }
     let id = ui.id().with("reasoning summary");
     let open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-    let icon = if open { Icon::Down } else { Icon::Right };
-    if chrome::control(
-        ui,
-        Some(icon),
-        "Reasoning summary",
-        colors().muted,
-        false,
-        egui::FontId::proportional(12.),
-    )
-    .clicked()
-    {
-        scroll::keep_place(ui);
-        ui.data_mut(|d| d.insert_temp(id, !open));
-        ui.ctx().request_repaint();
-    }
+    toggle(ui, id, open, "Reasoning summary");
     if open {
         ui.push_id("summary", |ui| {
             Frame::new()
@@ -59,9 +53,7 @@ pub(super) fn saved(ui: &mut Ui, mark: Mark, name: &str, detail: &model::StepDet
         .map(model::span)
         .unwrap_or_default();
     if step_row(ui, mark, name, &elapsed, Some(open)).clicked() {
-        scroll::keep_place(ui);
-        ui.data_mut(|d| d.insert_temp(id, !open));
-        ui.ctx().request_repaint();
+        scroll::flip(ui, id, open);
     }
     if !open {
         return;

@@ -606,9 +606,7 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8, _action: &mut Option
                             })
                             .clicked()
                     {
-                        scroll::keep_place(ui);
-                        ui.data_mut(|d| d.insert_temp(id, !wrap));
-                        ui.ctx().request_repaint();
+                        scroll::flip(ui, id, wrap);
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(egui::Label::new(label(lang)).truncate().selectable(false));

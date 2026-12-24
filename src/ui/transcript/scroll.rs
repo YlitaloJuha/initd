@@ -37,6 +37,13 @@ pub(super) fn keep_place(ui: &Ui) {
     ui.data_mut(|d| d.insert_temp(Id::new("hold transcript"), true));
 }
 
+/// Open or close a disclosure without moving the rows being read.
+pub(super) fn flip(ui: &Ui, id: Id, open: bool) {
+    keep_place(ui);
+    ui.data_mut(|d| d.insert_temp(id, !open));
+    ui.ctx().request_repaint();
+}
+
 // Reset to follow mode instead of jumping to a particular row. A new reply
 // could otherwise arrive between the click and the next layout pass.
 pub(super) fn follow(viewport: &Ui) {

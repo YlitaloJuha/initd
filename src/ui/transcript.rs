@@ -483,9 +483,7 @@ fn prompt(
                         )
                         .clicked()
                     {
-                        scroll::keep_place(ui);
-                        ui.data_mut(|d| d.insert_temp(id, !expanded));
-                        ui.ctx().request_repaint();
+                        scroll::flip(ui, id, expanded);
                     }
                 })
                 .response
@@ -1014,21 +1012,7 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
             Some(work) => {
                 let duration = model::span(work.secs);
                 let caption = format!("{} · {duration}", model::count(work.steps.len(), "step"));
-                let icon = if open { Icon::Down } else { Icon::Right };
-                if chrome::control(
-                    ui,
-                    Some(icon),
-                    &caption,
-                    colors().muted,
-                    false,
-                    egui::FontId::proportional(12.),
-                )
-                .clicked()
-                {
-                    scroll::keep_place(ui);
-                    ui.data_mut(|d| d.insert_temp(id, !open));
-                    ui.ctx().request_repaint();
-                }
+                details::toggle(ui, id, open, &caption);
                 let failures = work.steps.iter().filter(|(failed, _)| *failed).count();
                 if failures > 0 {
                     ui.label(label(format!("{failures} failed")).color(colors().red));
