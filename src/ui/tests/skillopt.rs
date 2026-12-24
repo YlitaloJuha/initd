@@ -2,6 +2,7 @@
 use super::*;
 use crate::{sleep::Proposal, store::skills::Plan};
 use Provider::{Claude, Codex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MODEL: &str = "sample";
 const WRITTEN: &str = "Keep the summary short.";
@@ -395,6 +396,46 @@ fn late_sleep_cannot_overwrite_new_rules_or_use_cleared_turns() -> Result<()> {
             assert!(app.notice.contains("fixture CLI error"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn chatting_during_sleep_keeps_the_result_for_the_selected_turns() -> Result<()> {
+    static REPLIED: AtomicBool = AtomicBool::new(false);
+    let (_dir, mut app, ctx) = fixture()?;
+    app.learning.analyze = |request, _| {
+        ensure!(request.turns.len() == 12);
+        while !REPLIED.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Proposal {
+            learned: LEARNED.into(),
+            shared: String::new(),
+            evidence: "Two corrections.".into(),
+            calls: 5,
+        })
+    };
+    let s = app.desk.session_mut();
+    let last = s.history[s.history.len() - 2..].to_vec();
+    for _ in 0..8 {
+        s.history.extend(last.clone());
+    }
+    let folders = s.folders.clone();
+    app.open_macro(Codex);
+    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Select all");
+    press(&mut app, &ctx, CONSENT);
+    press(&mut app, &ctx, "Run Sleep now");
+    assert!(app.learning.running());
+    app.desk.session_mut().history.extend(last);
+    REPLIED.store(true, Ordering::Release);
+    wait(&mut app, &ctx);
+    let pr = app.desk.skills.project(&folders);
+    assert!(
+        pr.is_some_and(|pr| pr.pending(Codex, MODEL)),
+        "{}",
+        app.notice
+    );
     Ok(())
 }
 
