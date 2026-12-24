@@ -97,6 +97,14 @@ fn token(input: &str, lang: &str) -> (usize, Color32) {
     if !hash && let Some(body) = input.strip_prefix("/*") {
         return (body.find("*/").map_or(input.len(), |i| i + 4), COMMENT);
     }
+    // In Rust a quote starts a lifetime unless it closes after one character.
+    if c == '\''
+        && lang == "Rust"
+        && !input.starts_with(r"'\")
+        && input.chars().nth(2) != Some('\'')
+    {
+        return (1, colors().fg);
+    }
     if matches!(c, '"' | '\'' | '\x60') {
         let mut escape = false;
         for (i, ch) in input.char_indices().skip(1) {
