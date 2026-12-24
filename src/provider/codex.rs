@@ -738,6 +738,7 @@ impl Stream {
                             | "mcpToolCall"
                             | "collabAgentToolCall"
                             | "dynamicToolCall"
+                            | "sleep"
                     )
                 ) {
                     self.running.insert(key);
