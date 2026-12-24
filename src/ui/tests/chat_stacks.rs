@@ -240,17 +240,6 @@ fn many_files(app: &mut App, root: &Path) {
     app.sidebar = false;
 }
 
-fn scroll(pos: egui::Pos2, delta: f32) -> Vec<egui::Event> {
-    vec![
-        egui::Event::PointerMoved(pos),
-        egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0., delta),
-            modifiers: Default::default(),
-        },
-    ]
-}
-
 #[test]
 fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
@@ -271,7 +260,7 @@ fn scroll_the_chat_over_a_card_and_follow_a_new_file_after_reading_history() -> 
             &ctx,
             size,
             0.6 + i as f64 * 0.05,
-            scroll(at, 110.),
+            scroll(at, egui::vec2(0., 110.)),
         );
     }
     // egui spreads a large wheel tick across several frames, even if the
@@ -382,7 +371,7 @@ fn the_wheel_scrolls_the_chat_over_its_left_margin_and_the_messages_stay_put() -
             &ctx,
             size,
             0.6 + i as f64 * 0.05,
-            scroll(in_margin, 110.),
+            scroll(in_margin, egui::vec2(0., 110.)),
         );
     }
     for i in 1..=12 {
@@ -437,7 +426,7 @@ fn the_wheel_over_a_long_agent_list_scrolls_the_list_and_not_the_chat() -> Resul
     let mut wheel = |app: &mut App, delta: f32| {
         for _ in 0..12 {
             time += 0.05;
-            frame(app, &ctx, size, time, scroll(fold, delta));
+            frame(app, &ctx, size, time, scroll(fold, egui::vec2(0., delta)));
         }
         for _ in 0..12 {
             time += 0.05;
@@ -470,7 +459,10 @@ fn stack_scroll_cost() -> Result<()> {
         let size = [2038, 1200];
         let mut times = vec![];
         for i in 0..150 {
-            let input = scroll(egui::pos2(1080., 640.), if i < 80 { 52. } else { -52. });
+            let input = scroll(
+                egui::pos2(1080., 640.),
+                egui::vec2(0., if i < 80 { 52. } else { -52. }),
+            );
             let t = Instant::now();
             let out = frame_at_scale(
                 &mut app,

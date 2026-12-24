@@ -87,27 +87,15 @@ fn chapter_preview_and_jump_reach_unloaded_turns() -> Result<()> {
     assert_eq!(marks.len(), 45);
     assert!(app.stacks.at_bottom && app.show_history[&0] == 60);
     let at = marks[2];
-    let hover = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.2,
-        vec![egui::Event::PointerMoved(at)],
-    );
-    label_pos(&hover, "Turn 3 of 45");
-    label_pos(&hover, "Prompt 2");
-    label_pos(&hover, "Reply 2 with code.");
+    let out = frame(&mut app, &ctx, size, 0.2, hover(at));
+    label_pos(&out, "Turn 3 of 45");
+    label_pos(&out, "Prompt 2");
+    label_pos(&out, "Reply 2 with code.");
     assert!(app.stacks.at_bottom);
     click(&mut app, &ctx, size, at);
     let middle = app.stacks.reading.unwrap();
     assert!(middle > 6 && middle < 130, "intermediate row {middle}");
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.6,
-        vec![egui::Event::PointerMoved(egui::pos2(350., 150.))],
-    );
+    let out = frame(&mut app, &ctx, size, 0.6, hover(egui::pos2(350., 150.)));
     label_pos(&out, "Prompt 2");
     assert!(!app.stacks.at_bottom);
     assert!(app.show_history[&0] >= 129);
@@ -120,33 +108,14 @@ fn chapter_preview_and_jump_reach_unloaded_turns() -> Result<()> {
     assert!(!marks.is_empty() && marks.len() < 45);
     let at = marks[3];
     let before = label_pos(&out, "Prompt 2");
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.9,
-        vec![
-            egui::Event::PointerMoved(at),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0., -600.),
-                modifiers: Default::default(),
-            },
-        ],
-    );
+    frame(&mut app, &ctx, size, 0.9, scroll(at, egui::vec2(0., -600.)));
     for i in 1..=8 {
         render(&mut app, &ctx, size, 0.9 + i as f64 * 0.05);
     }
     let out = render(&mut app, &ctx, size, 1.4);
     assert_eq!(label_pos(&out, "Prompt 2"), before);
     let last = *chapter_marks(&out).last().unwrap();
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        1.5,
-        vec![egui::Event::PointerMoved(last)],
-    );
+    let out = frame(&mut app, &ctx, size, 1.5, hover(last));
     label_pos(&out, "Reply 44 with code.");
     Ok(())
 }
@@ -247,13 +216,7 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
     assert_eq!(count(&idle, "Codex"), 1, "provider only on reply");
     assert_eq!(count(&idle, "Wrap"), 0, "short code fits on one line");
     assert_eq!(count(&idle, "Copy"), 1, "code is immediately copyable");
-    let active = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.2,
-        vec![egui::Event::PointerMoved(heading)],
-    );
+    let active = frame(&mut app, &ctx, size, 0.2, hover(heading));
     let reply = label_pos(&active, "Reply");
     let ask = label_pos(&active, "Ask Codex");
     app.desk.session_mut().draft.text = "My pending question".into();
@@ -281,13 +244,7 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
     assert!(s.draft.text.contains("> ### Boundary tests"));
     assert!(s.queue.is_empty() && app.jobs.is_empty());
     let expected = format!("{}One more thing", s.draft.text);
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        1.1,
-        vec![egui::Event::Text("One more thing".into())],
-    );
+    frame(&mut app, &ctx, size, 1.1, typed("One more thing"));
     assert_eq!(app.desk.session().draft.text, expected);
     Ok(())
 }
@@ -306,13 +263,6 @@ fn text_rect(out: &egui::FullOutput, part: &str) -> (egui::Rect, String) {
         .unwrap_or_else(|| panic!("Missing text {part}"))
 }
 
-fn copied(out: &egui::FullOutput) -> bool {
-    out.platform_output
-        .commands
-        .iter()
-        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
-}
-
 // Drag from one point to another like a mouse selecting text.
 fn select(
     app: &mut App,
@@ -322,24 +272,21 @@ fn select(
     to: egui::Pos2,
 ) -> egui::FullOutput {
     let t = ctx.input(|i| i.time);
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
     let steps = [
-        vec![egui::Event::PointerMoved(from)],
-        vec![button(from, true)],
-        vec![egui::Event::PointerMoved(from.lerp(to, 0.5))],
-        vec![egui::Event::PointerMoved(to)],
-        vec![button(to, false)],
+        hover(from),
+        vec![primary(from, true)],
+        hover(from.lerp(to, 0.5)),
+        hover(to),
+        vec![primary(to, false)],
         vec![],
     ];
     let mut last = None;
     for (n, events) in steps.into_iter().enumerate() {
         let out = frame(app, ctx, size, t + 0.05 * (n + 1) as f64, events);
-        assert!(!copied(&out), "selecting never writes the clipboard");
+        assert!(
+            copied(&out).is_none(),
+            "selecting never writes the clipboard"
+        );
         last = Some(out);
     }
     last.unwrap()
@@ -386,16 +333,10 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
         "the control sits below the selection"
     );
     let out = click(&mut app, &ctx, size, pill);
-    assert!(!copied(&out));
+    assert!(copied(&out).is_none());
     assert_eq!(app.desk.session().draft.text, format!("> {codex}\n\n"));
     let t = ctx.input(|i| i.time);
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        t + 0.1,
-        vec![egui::Event::Text("Agreed".into())],
-    );
+    let out = frame(&mut app, &ctx, size, t + 0.1, typed("Agreed"));
     let codex_quote = format!("> {codex}\n\n");
     assert_eq!(
         app.desk.session().draft.text,
@@ -418,7 +359,7 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
     let t = ctx.input(|i| i.time);
     let shortcut = key_with(Key::R, true, command() | egui::Modifiers::SHIFT);
     let out = frame(&mut app, &ctx, size, t + 0.1, vec![shortcut]);
-    assert!(!copied(&out));
+    assert!(copied(&out).is_none());
     render(&mut app, &ctx, size, t + 0.2);
     let draft = app.desk.session().draft.text.clone();
     let claude = draft
@@ -552,31 +493,8 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
     let out = click(&mut app, &ctx, size, label_pos(&out, "Next"));
     label_pos(&out, "last page");
     let pos = label_pos(&out, "Copy output");
-    let mut copied = false;
-    let time = ctx.input(|i| i.time);
-    for (n, pressed) in [true, false].into_iter().enumerate() {
-        let out = frame(
-            &mut app,
-            &ctx,
-            size,
-            time + 0.1 * (n + 1) as f64,
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        copied |= out
-            .platform_output
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &full));
-    }
-    assert!(copied);
+    let out = tap(&mut app, &ctx, size, pos, egui::PointerButton::Primary);
+    assert_eq!(copied(&out), Some(full.as_str()));
     Ok(())
 }
 
@@ -905,14 +823,9 @@ fn eraser_removes_a_quick_stroke_between_its_samples() -> Result<()> {
     // A flick across the picture covers about 60 points between two frames.
     for (i, x) in [270., 330., 390., 450., 450.].into_iter().enumerate() {
         let pos = egui::pos2(x, 300.);
-        let mut events = vec![egui::Event::PointerMoved(pos)];
+        let mut events = hover(pos);
         if i == 0 || i == 4 {
-            events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: i == 0,
-                modifiers: Default::default(),
-            });
+            events.push(primary(pos, i == 0));
         }
         frame(&mut app, &ctx, size, 1. + i as f64 / 60., events);
     }
@@ -941,7 +854,7 @@ fn a_caret_in_chat_does_not_offer_or_insert_a_quote() -> Result<()> {
         let shortcut = key_with(Key::R, true, command() | egui::Modifiers::SHIFT);
         let keyed = frame(&mut app, &ctx, size, t + 0.2, vec![shortcut]);
         for frame in [pressed, settled, keyed] {
-            assert!(!copied(&frame));
+            assert!(copied(&frame).is_none());
             assert!(
                 !frame.shapes.iter().any(
                     |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Quote")

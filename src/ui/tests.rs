@@ -66,6 +66,39 @@ fn key_with(key: Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event 
         modifiers,
     }
 }
+fn typed(text: &str) -> Vec<egui::Event> {
+    vec![egui::Event::Text(text.into())]
+}
+fn hover(at: egui::Pos2) -> Vec<egui::Event> {
+    vec![egui::Event::PointerMoved(at)]
+}
+fn scroll(at: egui::Pos2, delta: egui::Vec2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(at),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    pointer(pos, egui::PointerButton::Primary, pressed)
+}
+fn copied(out: &egui::FullOutput) -> Option<&str> {
+    out.platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+        _ => None,
+    })
+}
 fn frame_at_scale(
     app: &mut App,
     ctx: &Context,
@@ -225,24 +258,22 @@ fn click_with(
     button: egui::PointerButton,
 ) -> egui::FullOutput {
     let t = ctx.input(|i| i.time);
-    for (i, pressed) in [true, false].into_iter().enumerate() {
-        frame(
-            app,
-            ctx,
-            size,
-            t + 0.07 * (i + 1) as f64,
-            vec![
-                egui::Event::PointerMoved(p),
-                egui::Event::PointerButton {
-                    pos: p,
-                    button,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-    }
+    tap(app, ctx, size, p, button);
     render(app, ctx, size, t + 0.27)
+}
+// Click and return the frame of the release, where text is copied and links open.
+fn tap(
+    app: &mut App,
+    ctx: &Context,
+    size: [u32; 2],
+    p: egui::Pos2,
+    button: egui::PointerButton,
+) -> egui::FullOutput {
+    let t = ctx.input(|i| i.time);
+    let [press, release] = [true, false]
+        .map(|pressed| vec![egui::Event::PointerMoved(p), pointer(p, button, pressed)]);
+    frame(app, ctx, size, t + 0.07, press);
+    frame(app, ctx, size, t + 0.14, release)
 }
 #[test]
 fn original_frame_routes_and_queue_controls_work_at_vm_size() -> Result<()> {
@@ -394,13 +425,7 @@ fn model_picker_keeps_filter_mode_and_action_targets_separate() -> Result<()> {
             let search = label_pos(&menu, "Search models…");
             click(&mut app, &ctx, size, search);
             let now = ctx.input(|i| i.time);
-            let menu = frame(
-                &mut app,
-                &ctx,
-                size,
-                now + 0.1,
-                vec![egui::Event::Text("SON".into())],
-            );
+            let menu = frame(&mut app, &ctx, size, now + 0.1, typed("SON"));
             assert!(only_favorite.distance(button_pos(&menu, "Sonnet")) < 1.);
             let menu = click(&mut app, &ctx, size, separate);
             assert!(app.desk.freehand_models[0].contains("opus"));
@@ -489,13 +514,7 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
         )
     };
     assert!(!hint(&menu));
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.5,
-        vec![egui::Event::PointerMoved(target)],
-    );
+    frame(&mut app, &ctx, size, 0.5, hover(target));
     render(&mut app, &ctx, size, 1.5);
     assert!(hint(&render(&mut app, &ctx, size, 1.7)));
     let menu = click(&mut app, &ctx, size, target);
@@ -1631,14 +1650,7 @@ fn questionnaire_uses_the_chat_column_and_resizes_with_it() -> Result<()> {
             if i == 1 {
                 let out = click(&mut app, &ctx, size, label_pos(&out, "Zone 1"));
                 let point = label_pos(&out, "Zone 2");
-                let events = vec![
-                    egui::Event::PointerMoved(point),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: egui::vec2(0., -800.),
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ];
+                let events = scroll(point, egui::vec2(0., -800.));
                 frame(&mut app, &ctx, size, time + 0.5, events);
                 let out = render(&mut app, &ctx, size, time + 0.8);
                 label_pos(&out, "Zone 12");
@@ -2031,16 +2043,11 @@ fn previews() -> Result<()> {
                 egui::Modifiers::NONE
             };
             let events = if name == "polish-hover" {
-                vec![egui::Event::PointerMoved(egui::pos2(300., 465.))]
+                hover(egui::pos2(300., 465.))
             } else if let Some(at) = marker {
-                let mut events = vec![egui::Event::PointerMoved(at)];
+                let mut events = hover(at);
                 if (activity || name == "automation-picker") && matches!(pass, 3 | 4) {
-                    events.push(egui::Event::PointerButton {
-                        pos: at,
-                        button: egui::PointerButton::Primary,
-                        pressed: pass == 3,
-                        modifiers,
-                    });
+                    events.push(primary(at, pass == 3));
                 }
                 events
             } else {
@@ -3191,7 +3198,7 @@ fn automation_selection_keeps_source_and_restores_the_chosen_days_and_folders() 
         &ctx,
         size,
         ctx.input(|i| i.time) + 0.1,
-        vec![egui::Event::Text("17".into())],
+        typed("17"),
     );
     press(&mut app, "00");
     frame(
@@ -3199,7 +3206,7 @@ fn automation_selection_keeps_source_and_restores_the_chosen_days_and_folders() 
         &ctx,
         size,
         ctx.input(|i| i.time) + 0.1,
-        vec![egui::Event::Text("35".into())],
+        typed("35"),
     );
     press(&mut app, "Weekdays");
     press(&mut app, "Tue");

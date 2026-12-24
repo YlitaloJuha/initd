@@ -77,23 +77,11 @@ fn launcher_clears_search_and_opens_all_actions() -> Result<()> {
     app.dock.launch(dock::Launch::New);
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.1);
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.2,
-        vec![egui::Event::Text("localhost:8100".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 0.2, typed("localhost:8100"));
     label_pos(&out, "http://localhost:8100/");
     let out = click(&mut app, &ctx, size, button_pos(&out, "Clear search"));
     label_pos(&out, "Terminal");
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.6,
-        vec![egui::Event::Text("some text".into())],
-    );
+    frame(&mut app, &ctx, size, 0.6, typed("some text"));
     let out = frame(&mut app, &ctx, size, 0.7, vec![key(Key::Escape)]);
     label_pos(&out, "Browser");
     click(
@@ -122,13 +110,7 @@ fn launcher_opens_the_keyboard_selection_instead_of_the_first_match() -> Result<
     app.dock.launch(dock::Launch::New);
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.1);
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.2,
-        vec![egui::Event::Text("cart".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 0.2, typed("cart"));
     label_pos(&out, "tests");
     frame(&mut app, &ctx, size, 0.3, vec![key(Key::ArrowDown)]);
     frame(&mut app, &ctx, size, 0.4, vec![key(Key::Enter)]);
@@ -170,13 +152,7 @@ fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.6,
-        vec![egui::Event::Text("Keep this note".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 0.6, typed("Keep this note"));
     let x = button_pos(&out, &format!("Close tab · {}", theme::shortcut("W")));
     let out = click(&mut app, &ctx, size, x);
     label_pos(&out, "Discard this note?");
@@ -296,34 +272,11 @@ fn lined_notes_copy_and_append_keep_the_original_plain_text() -> Result<()> {
     render(&mut app, &ctx, size, 0.);
     let out = render(&mut app, &ctx, size, 0.1);
     click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.5,
-        vec![egui::Event::Text(note.into())],
-    );
+    frame(&mut app, &ctx, size, 0.5, typed(note));
     let out = render(&mut app, &ctx, size, 0.6);
     let at = button_pos(&out, "Copy note");
-    let press = |pressed| {
-        vec![
-            egui::Event::PointerMoved(at),
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            },
-        ]
-    };
-    frame(&mut app, &ctx, size, 0.7, press(true));
-    let out = frame(&mut app, &ctx, size, 0.8, press(false));
-    assert!(
-        out.platform_output
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd,egui::OutputCommand::CopyText(t) if t==note))
-    );
+    let out = tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+    assert_eq!(copied(&out), Some(note));
     assert!(app.desk.session().draft.text.is_empty());
     click(&mut app, &ctx, size, label_pos(&out, "Add to chat"));
     assert_eq!(app.desk.session().draft.text, note);
@@ -351,35 +304,12 @@ fn browser_actions_fit_and_copy_the_loaded_address() -> Result<()> {
     let location = label_pos(&out, url);
     assert!(at.y > location.y + 300.);
     click(&mut app, &ctx, size, location);
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.5,
-        vec![egui::Event::Text("another".into())],
-    );
+    frame(&mut app, &ctx, size, 0.5, typed("another"));
     let out = render(&mut app, &ctx, size, 0.6);
     let go = button_pos(&out, "Go to address");
     assert!(go.y < at.y && go.x < 750.);
-    let press = |pressed| {
-        vec![
-            egui::Event::PointerMoved(at),
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            },
-        ]
-    };
-    frame(&mut app, &ctx, size, 0.7, press(true));
-    let out = frame(&mut app, &ctx, size, 0.8, press(false));
-    assert!(
-        out.platform_output
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd,egui::OutputCommand::CopyText(t) if t==url))
-    );
+    let out = tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+    assert_eq!(copied(&out), Some(url));
     label_pos(&render(&mut app, &ctx, size, 0.9), "Copied");
     label_pos(&render(&mut app, &ctx, size, 2.1), "Copy link");
     assert!(app.desk.session().draft.text.is_empty() && app.jobs.is_empty());
@@ -449,13 +379,7 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     assert_eq!(app.desk.search_engine, SearchEngine::DuckDuckGo);
     let focus = key_with(Key::L, true, command());
     frame_at_scale(&mut app, &ctx, size, 1., vec![focus], 1., command());
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        1.1,
-        vec![egui::Event::Text("asdasdasd".into())],
-    );
+    frame(&mut app, &ctx, size, 1.1, typed("asdasdasd"));
     let out = frame_at_scale(&mut app, &ctx, size, 1.2, vec![], 1., command());
     label_pos(&out, "asdasdasd");
     let go = button_pos(&out, "Go to address");

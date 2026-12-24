@@ -411,13 +411,7 @@ fn search_links_to_updates_inside_providers() -> Result<()> {
     app.open_palette();
     render(&mut app, &ctx, size, 0.);
     render(&mut app, &ctx, size, 0.1);
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.2,
-        vec![egui::Event::Text("Provider updates".into())],
-    );
+    frame(&mut app, &ctx, size, 0.2, typed("Provider updates"));
     let out = render(&mut app, &ctx, size, 0.4);
     let at = label_pos(&out, "Provider updates");
     click(&mut app, &ctx, size, at);

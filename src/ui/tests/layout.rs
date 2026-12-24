@@ -39,13 +39,7 @@ fn permissions_keep_the_same_geometry_for_every_hint() -> Result<()> {
                     + 14.
                     + (bounds.width() - 28.) * (i as f32 + 0.5) / modes.len() as f32;
                 let t = 0.3 + i as f64 * 0.4;
-                frame(
-                    &mut app,
-                    &ctx,
-                    size,
-                    t,
-                    vec![Event::PointerMoved(pos2(x, anchor.y + 36.))],
-                );
+                frame(&mut app, &ctx, size, t, hover(pos2(x, anchor.y + 36.)));
                 let out = render(&mut app, &ctx, size, t + 0.1);
                 steady(anchor, label_pos(&out, "Permissions"));
                 let actual = popup(&ctx, id);
@@ -201,16 +195,10 @@ fn folders_fit_then_resize_and_reset() -> Result<()> {
     }
     assert!(label_pos(&out, "example.txt").y > at.y);
     let to = at - egui::vec2(0., 180.);
-    let press = |pos, pressed| Event::PointerButton {
-        pos,
-        pressed,
-        button: egui::PointerButton::Primary,
-        modifiers: egui::Modifiers::NONE,
-    };
     for (i, events) in [
-        vec![Event::PointerMoved(at), press(at, true)],
-        vec![Event::PointerMoved(to)],
-        vec![press(to, false)],
+        vec![Event::PointerMoved(at), primary(at, true)],
+        hover(to),
+        vec![primary(to, false)],
     ]
     .into_iter()
     .enumerate()

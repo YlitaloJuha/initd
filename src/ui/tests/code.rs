@@ -226,13 +226,7 @@ fn code_palette_search_works_at_minimum_window_size() -> Result<()> {
     app.open_palette();
     render(&mut app, &ctx, size, 0.1);
     render(&mut app, &ctx, size, 0.2);
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.3,
-        vec![egui::Event::Text("code intelligence".into())],
-    );
+    frame(&mut app, &ctx, size, 0.3, typed("code intelligence"));
     let out = render(&mut app, &ctx, size, 0.4);
     let at = label_pos(
         &out,
@@ -311,13 +305,7 @@ fn code_activity_counts_a_settled_search_once_across_refreshes() -> Result<()> {
     render(&mut app, &ctx, size, t + 1.);
     assert_eq!(usage(&app).searches, 0);
     for (i, key) in ["s", "a", "v", "e"].into_iter().enumerate() {
-        frame(
-            &mut app,
-            &ctx,
-            size,
-            t + 1.1 + (i as f64 * 0.1),
-            vec![egui::Event::Text(key.into())],
-        );
+        frame(&mut app, &ctx, size, t + 1.1 + (i as f64 * 0.1), typed(key));
     }
     assert_eq!(usage(&app).searches, 0);
     render(&mut app, &ctx, size, t + 2.);

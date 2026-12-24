@@ -89,21 +89,7 @@ fn first_run_installs_signs_in_and_prepares_the_selected_chat() -> Result<()> {
         assert!(!shows(&out, "fixture-private"));
         assert_eq!(shows(&out, "Paste code"), p == Provider::Claude);
         let pos = label_pos(&out, "Open sign-in page");
-        let t = ctx.input(|i| i.time);
-        let pointer = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        frame(
-            &mut app,
-            &ctx,
-            SIZE,
-            t + 0.05,
-            vec![egui::Event::PointerMoved(pos), pointer(true)],
-        );
-        let release = frame(&mut app, &ctx, SIZE, t + 0.1, vec![pointer(false)]);
+        let release = tap(&mut app, &ctx, SIZE, pos, egui::PointerButton::Primary);
         let expected = format!("https://{host}/oauth/authorize?state=fixture-private");
         assert!(release.platform_output.commands.iter().any(
             |command| matches!(command, egui::OutputCommand::OpenUrl(url) if url.url == expected)

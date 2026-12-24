@@ -437,13 +437,7 @@ fn add_file_targets_the_selected_tree_or_a_folder_and_opens_the_editor() -> Resu
         thread::sleep(Duration::from_millis(5));
     }
     render(&mut app, &ctx, size, 1.4);
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        1.5,
-        vec![egui::Event::Text("ready".into())],
-    );
+    frame(&mut app, &ctx, size, 1.5, typed("ready"));
     assert_eq!(app.explorer[&0].docs[0].text(), "ready");
     Ok(())
 }
@@ -491,13 +485,7 @@ fn tab_label_and_template_survive_restart() -> Result<()> {
     let out = render(&mut app, &ctx, size, 0.5);
     click(&mut app, &ctx, size, label_pos(&out, "Rename and color…"));
     assert!(matches!(app.dialog, Dialog::EditSession(0)));
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        1.,
-        vec![egui::Event::Text("Release".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 1., typed("Release"));
     let out = click(&mut app, &ctx, size, pink_swatch(&out));
     click(&mut app, &ctx, size, label_pos(&out, "Save changes"));
     assert_eq!(app.desk.session().name(), "Release");
@@ -505,13 +493,7 @@ fn tab_label_and_template_survive_restart() -> Result<()> {
     assert!(color.is_some());
     app.open_session_setup();
     render(&mut app, &ctx, size, 2.);
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        2.1,
-        vec![egui::Event::Text("Release".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 2.1, typed("Release"));
     let out = click(&mut app, &ctx, size, pink_swatch(&out));
     let out = click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
     let out = click(&mut app, &ctx, size, label_pos(&out, "−"));
@@ -597,32 +579,13 @@ fn template_strip_scrolls_and_reveals_saved_selection() -> Result<()> {
         .enumerate()
     {
         let t = 0.5 + n as f64;
-        frame(
-            &mut app,
-            &ctx,
-            size,
-            t,
-            vec![
-                egui::Event::PointerMoved(at),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
+        frame(&mut app, &ctx, size, t, scroll(at, delta));
         let out = render(&mut app, &ctx, size, t + 0.3);
         assert_eq!(label_pos(&out, "+ New template"), pinned);
         assert!(label_pos(&out, "Project number 1").x < at.x - 20. * (n + 1) as f32);
     }
     click(&mut app, &ctx, size, pinned);
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        2.4,
-        vec![egui::Event::Text("Last project".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 2.4, typed("Last project"));
     click(&mut app, &ctx, size, label_pos(&out, "Save template"));
     for i in 0..10 {
         render(&mut app, &ctx, size, 3. + i as f64 * 0.1);
@@ -714,13 +677,7 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     click(&mut app, &ctx, size, plus);
     assert_eq!(app.desk.open_tabs, [0]);
     render(&mut app, &ctx, size, 0.5);
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.6,
-        vec![egui::Event::Text("Fix sidebar".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 0.6, typed("Fix sidebar"));
     click(&mut app, &ctx, size, pink_swatch(&out));
     let out = render(&mut app, &ctx, size, 1.);
     click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
@@ -738,24 +695,12 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     assert_eq!(count(&out, "Shared with “Original”"), 1);
     let help = label_pos(&out, "Git worktrees");
     let switch = label_pos(&out, "Use worktree");
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        2.1,
-        vec![egui::Event::PointerMoved(help)],
-    );
+    frame(&mut app, &ctx, size, 2.1, hover(help));
     render(&mut app, &ctx, size, 3.);
     let hovered = render(&mut app, &ctx, size, 3.1);
     assert!(count(&hovered, "A worktree gives") > 0);
     click(&mut app, &ctx, size, help);
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        3.5,
-        vec![egui::Event::PointerMoved(egui::Pos2::ZERO)],
-    );
+    frame(&mut app, &ctx, size, 3.5, hover(egui::Pos2::ZERO));
     let out = render(&mut app, &ctx, size, 3.6);
     assert_eq!(count(&out, "A worktree gives"), 0);
     assert_eq!(label_pos(&out, "Use worktree"), switch);
@@ -808,13 +753,7 @@ fn project_browser_keeps_session_setup_and_only_lists_on_request() -> Result<()>
     let size = [790, 570];
     app.open_session_setup();
     render(&mut app, &ctx, size, 0.);
-    let out = frame(
-        &mut app,
-        &ctx,
-        size,
-        0.2,
-        vec![egui::Event::Text("Prototype".into())],
-    );
+    let out = frame(&mut app, &ctx, size, 0.2, typed("Prototype"));
     click(&mut app, &ctx, size, label_pos(&out, "Use current folders"));
     let out = render(&mut app, &ctx, size, 0.6);
     click(&mut app, &ctx, size, label_pos(&out, "Find Git projects…"));
@@ -1143,13 +1082,7 @@ fn github_clone_returns_to_new_session_without_editing_current_folders() -> Resu
     let size = [790, 570];
     app.open_session_setup();
     render(&mut app, &ctx, size, 0.);
-    frame(
-        &mut app,
-        &ctx,
-        size,
-        0.1,
-        vec![egui::Event::Text("Prototype".into())],
-    );
+    frame(&mut app, &ctx, size, 0.1, typed("Prototype"));
     for t in [1., 3.] {
         let out = render(&mut app, &ctx, size, t);
         click(&mut app, &ctx, size, label_pos(&out, "Clone from GitHub…"));
