@@ -35,7 +35,7 @@ The most consequential problems involved associating a result or approval with t
 
 ### MCP servers and hooks
 
-- Claude lists `mcp_servers` with a `name` and `status` in every `system/init`. T3’s recording `thread_fork_native_fork_local_rollback` confirms `connected` and `needs-auth`. `failed` comes from T3’s code.
+- Claude lists `mcp_servers` with a `name` and `status` in every `system/init`. T3’s recording `thread_fork_native_fork_local_rollback` confirms `connected` and `needs-auth`. `failed` comes from T3’s code. A server can still be `pending` at that point, and initd does not mention one that fails later.
 - Codex sends `mcpServer/startupStatus/updated` with `name`, `status` and `error`. T3’s recordings confirm `starting`, `ready`, `failed` and `cancelled`. Older ones have no `threadId` or `failureReason`. The recorded failures leave `failureReason` empty. Its value `reauthenticationRequired` comes from the generated schema, and the advice to run `codex mcp login` in the error text from T3’s code. The event has no turn, so initd reads it before a turn starts and ignores other threads.
 - A Codex `hook/completed` with `run.status: "stopped"` carries its reason in an entry of kind `stop`. This comes from the schema and T3’s tests. No recording contains a hook. A hook can also stop only the output of one tool, so initd waits and shows the reason if the turn ends before Codex starts another item.
 - initd leaves out the servers it adds itself. It shows the cause of a failure without the transport details, and only if it contains nothing private.
