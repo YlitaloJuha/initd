@@ -1650,6 +1650,269 @@ mod tests {
         }
     }
 
+    // What the session is told, in the order it is told.
+    fn told(signal: &Signal) -> Option<String> {
+        Some(match signal {
+            Signal::Agent { id, status, .. } => format!("{id} {status}"),
+            Signal::Ask(request) => format!("ask {}", request.id),
+            Signal::Withdraw(id) => format!("withdraw {id}"),
+            Signal::File(path) => format!("file {}", path.display()),
+            Signal::FollowUp(question) => format!("question {}", question.title),
+            Signal::Report(report) => format!("report {}", report.text),
+            Signal::Detached(error) => format!("detached {error:?}"),
+            _ => return None,
+        })
+    }
+
+    #[test]
+    fn unfinished_commands_outlive_the_turn_that_started_them() -> Result<()> {
+        for (frames, expected) in [
+            (
+                &[
+                    ("root", "turn/started", ""),
+                    ("root", "item/started", "inProgress"),
+                    ("root", "turn/completed", "failed"),
+                ][..],
+                &["detached Some(\"Model unavailable\")"][..],
+            ),
+            // Only Stop may end an agent's own command.
+            (
+                &[
+                    ("child", "thread/started", ""),
+                    ("root", "turn/started", ""),
+                    ("child", "turn/started", ""),
+                    ("child", "item/started", "inProgress"),
+                    ("root", "turn/completed", "completed"),
+                    ("child", "turn/completed", "completed"),
+                ],
+                &[
+                    "child started",
+                    "child running",
+                    "detached None",
+                    "report Background agent completed.",
+                    "child completed",
+                ],
+            ),
+        ] {
+            let log = std::cell::RefCell::new(vec![]);
+            let record = |signal| log.borrow_mut().extend(told(&signal));
+            let cancel = AtomicBool::new(false);
+            let events = Events::new(&record, &cancel);
+            let mut queue = Requests::default();
+            let mut runtime = Runtime::new(mpsc::channel().1);
+            let mut stream = Stream {
+                root: "root".into(),
+                ..Stream::default()
+            };
+            for &(thread, method, status) in frames {
+                let error = (status == "failed").then(|| json!({"message":"Model unavailable"}));
+                let params = json!({"threadId":thread,
+                    "thread":{"id":"child","parentThreadId":"root"},
+                    "turn":{"id":thread,"status":status,"error":error},
+                    "item":{"id":"run","type":"commandExecution","command":"serve","status":status}});
+                let ended = receive_frame(
+                    &mut stream,
+                    &mut queue,
+                    &mut runtime,
+                    &events,
+                    method,
+                    &params,
+                )?;
+                assert!(!ended, "{thread} {method} closed Codex under a command");
+            }
+            assert_eq!(log.take(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_thread_that_goes_away_does_not_hold_codex_open() -> Result<()> {
+        for (method, state, ended) in [
+            ("thread/status/changed", "systemError", "child failed"),
+            ("thread/status/changed", "notLoaded", "child stopped"),
+            ("thread/closed", "", "child stopped"),
+        ] {
+            let log = std::cell::RefCell::new(vec![]);
+            let record = |signal| log.borrow_mut().extend(told(&signal));
+            let cancel = AtomicBool::new(false);
+            let events = Events::new(&record, &cancel);
+            let mut queue = Requests::default();
+            let mut runtime = Runtime::new(mpsc::channel().1);
+            let mut stream = Stream {
+                root: "root".into(),
+                ..Stream::default()
+            };
+            let mut send = |thread: &str, method: &str| {
+                let params = json!({"threadId":thread,"status":{"type":state},
+                    "thread":{"id":"child","parentThreadId":"root"},
+                    "turn":{"id":thread,"status":"completed"}});
+                receive_frame(
+                    &mut stream,
+                    &mut queue,
+                    &mut runtime,
+                    &events,
+                    method,
+                    &params,
+                )
+            };
+            send("root", "turn/started")?;
+            send("child", "thread/started")?;
+            send("child", "turn/started")?;
+            send("child", method)?;
+            assert_eq!(log.take().last().unwrap(), ended);
+            let closed = send("root", "thread/closed").unwrap_err().to_string();
+            assert!(closed.contains("before finishing"), "{closed}");
+            assert!(send("root", "turn/completed")?, "{method} {state}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_tool_call_is_marked_and_says_why() {
+        let output = json!([{"type":"text","text":"No stock"}]);
+        for (item, failed, said) in [
+            (
+                json!({"type":"mcpToolCall","error":{"message":"Timed out"}}),
+                true,
+                "Timed out",
+            ),
+            (
+                json!({"type":"mcpToolCall","result":{"isError":true,"content":output}}),
+                true,
+                "No stock",
+            ),
+            (
+                json!({"type":"dynamicToolCall","success":false,"contentItems":output}),
+                true,
+                "No stock",
+            ),
+            (
+                json!({"type":"dynamicToolCall","success":true,"contentItems":output}),
+                false,
+                "No stock",
+            ),
+            (
+                json!({"type":"commandExecution","status":"declined"}),
+                true,
+                "",
+            ),
+            (
+                json!({"type":"commandExecution","status":"completed","exitCode":2}),
+                true,
+                "",
+            ),
+            (
+                json!({"type":"commandExecution","status":"completed","exitCode":0}),
+                false,
+                "",
+            ),
+        ] {
+            let result = step("id", &item, true).unwrap().result.unwrap();
+            assert_eq!((result.0, result.1.as_str()), (failed, said), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_message_to_the_parent_is_not_another_agent() -> Result<()> {
+        let log = std::cell::RefCell::new(vec![]);
+        let record = |signal| log.borrow_mut().extend(told(&signal));
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&record, &cancel);
+        let mut queue = Requests::default();
+        let mut runtime = Runtime::new(mpsc::channel().1);
+        let mut stream = Stream {
+            root: "root".into(),
+            ..Stream::default()
+        };
+        let mut send = |method: &str| {
+            let params = json!({"threadId":"root","turn":{"id":"t","status":"completed"},
+                "item":{"id":"message","type":"collabAgentToolCall","status":"completed",
+                "receiverThreadIds":["root",""]}});
+            receive_frame(
+                &mut stream,
+                &mut queue,
+                &mut runtime,
+                &events,
+                method,
+                &params,
+            )
+        };
+        send("turn/started")?;
+        send("item/completed")?;
+        assert!(
+            send("turn/completed")?,
+            "waits for an agent that never ends"
+        );
+        assert!(log.take().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_restarted_agent_drops_old_approvals_and_reuses_item_ids() -> Result<()> {
+        let log = std::cell::RefCell::new(vec![]);
+        let record = |signal| log.borrow_mut().extend(told(&signal));
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&record, &cancel);
+        let task = crate::provider::tests::sample_turn(Provider::Codex);
+        let mut queue = Requests::default();
+        let mut stream = Stream {
+            root: "root".into(),
+            ..Stream::default()
+        };
+        let question = json!({"id":"ask","type":"agentMessage","delivery":"async","text":"Where?",
+            "questions":[{"title":"Which folder?"}]});
+        let edit = json!({"id":"item","type":"fileChange","status":"completed",
+            "changes":[{"path":"a.txt"}]});
+        let image = json!({"id":"item","type":"imageGeneration","savedPath":"b.png"});
+        let completed = json!([question]);
+        for (thread, turn, method, item) in [
+            ("root", "t", "turn/started", Value::Null),
+            ("root", "t", "item/completed", question),
+            ("child", "", "thread/started", Value::Null),
+            ("child", "one", "turn/started", Value::Null),
+            ("child", "one", "approval", Value::Null),
+            ("child", "one", "item/completed", edit),
+            ("child", "two", "turn/started", Value::Null),
+            ("child", "two", "approval", Value::Null),
+            ("child", "two", "item/completed", image),
+            ("child", "two", "turn/completed", Value::Null),
+            ("root", "t", "turn/completed", Value::Null),
+        ] {
+            let items = if thread == "root" {
+                completed.clone()
+            } else {
+                Value::Null
+            };
+            let params = json!({"threadId":thread,"turnId":turn,"command":"make","item":item,
+                "turn":{"id":turn,"status":"completed","items":items},
+                "thread":{"id":"child","parentThreadId":"root"}});
+            if method == "approval" {
+                let v = json!({"id":turn,"method":"item/commandExecution/requestApproval",
+                    "params":params});
+                assert!(stream.respond(&task, &v, &events, &mut queue)?.is_none());
+            } else {
+                stream.receive(method, &params, &events, &mut queue)?;
+            }
+        }
+        assert_eq!(
+            log.take(),
+            [
+                "question Which folder?",
+                "child started",
+                "child running",
+                "ask 1",
+                "file a.txt",
+                "withdraw 1",
+                "child running",
+                "ask 2",
+                "file b.png",
+                "withdraw 2",
+                "child completed",
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_background_report_lists_each_file_once() {
         let mut stream = Stream::default();

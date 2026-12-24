@@ -154,48 +154,49 @@ fn retries_remove_provisional_summaries_and_mcp_results_keep_text() -> Result<()
 
 #[test]
 fn late_terminal_output_stays_with_its_background_report() -> Result<()> {
-    let events = RefCell::new(Vec::new());
-    let record = |event| events.borrow_mut().push((Provider::Codex, event));
-    let cancel = AtomicBool::new(false);
-    let sink = Events::new(&record, &cancel);
-    let mut stream = codex::Stream::default();
-    stream.root = "root".into();
-    let mut queue = Requests::default();
-    let mut emit = |method: &str, mut params: Value| {
-        params["threadId"] = json!("root");
-        params["turnId"] = json!("one");
-        stream.receive(method, &params, &sink, &mut queue)
-    };
-    emit("turn/started", json!({}))?;
-    emit(
-        "item/started",
-        json!({"item":{"type":"commandExecution","id":"cmd","command":"test"}}),
-    )?;
-    emit("turn/completed", json!({"turn":{"status":"completed"}}))?;
-    emit(
-        "item/completed",
-        json!({"item":{"type":"commandExecution","id":"cmd","command":"test","aggregatedOutput":"late output","exitCode":0,"status":"completed"}}),
-    )?;
-    let ctx = eframe::egui::Context::default();
-    let mut desk = crate::store::Desk::default();
-    let job = Job::replay(
-        Route::Single(Provider::Codex),
-        events.into_inner(),
-        Duration::ZERO,
-        desk.session_mut(),
-        &ctx,
-    );
-    let entry = desk.session().history.last().unwrap();
-    assert_eq!(
-        entry.work.as_ref().unwrap().details[0].output,
-        "late output"
-    );
-    assert!(!entry.body.contains("late output"));
-    assert!(
-        job.sides[Provider::Codex as usize].steps[0]
-            .output
-            .is_empty()
-    );
+    for (status, code) in [("completed", 0), ("failed", 2)] {
+        let events = RefCell::new(Vec::new());
+        let record = |event| events.borrow_mut().push((Provider::Codex, event));
+        let cancel = AtomicBool::new(false);
+        let sink = Events::new(&record, &cancel);
+        let mut stream = codex::Stream::default();
+        stream.root = "root".into();
+        let mut queue = Requests::default();
+        let mut emit = |method: &str, mut params: Value| {
+            params["threadId"] = json!("root");
+            params["turnId"] = json!("one");
+            stream.receive(method, &params, &sink, &mut queue)
+        };
+        emit("turn/started", json!({}))?;
+        emit(
+            "item/started",
+            json!({"item":{"type":"commandExecution","id":"cmd","command":"test"}}),
+        )?;
+        emit("turn/completed", json!({"turn":{"status":"completed"}}))?;
+        emit(
+            "item/completed",
+            json!({"item":{"type":"commandExecution","id":"cmd","command":"test","aggregatedOutput":"late output","exitCode":code,"status":status}}),
+        )?;
+        let ctx = eframe::egui::Context::default();
+        let mut desk = crate::store::Desk::default();
+        let job = Job::replay(
+            Route::Single(Provider::Codex),
+            events.into_inner(),
+            Duration::ZERO,
+            desk.session_mut(),
+            &ctx,
+        );
+        let entry = desk.session().history.last().unwrap();
+        let work = entry.work.as_ref().unwrap();
+        assert_eq!(work.details[0].output, "late output");
+        assert_eq!(entry.body, format!("Background terminal {status}."));
+        assert_eq!((entry.failed, work.steps[0].0), (code != 0, code != 0));
+        assert!(
+            job.sides[Provider::Codex as usize].steps[0]
+                .output
+                .is_empty()
+        );
+    }
     Ok(())
 }
 
