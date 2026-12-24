@@ -14,6 +14,10 @@ fn alerts(out: &egui::FullOutput) -> usize {
 // Frames while the user works in another app, until `done`. Returns how often
 // the Dock or taskbar was asked to call them back.
 fn away(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) -> usize {
+    watch(app, ctx, false, done)
+}
+
+fn watch(app: &mut App, ctx: &Context, focused: bool, done: impl Fn(&App) -> bool) -> usize {
     let end = Instant::now() + Duration::from_secs(12);
     let mut count = 0;
     let mut spare = 5;
@@ -24,7 +28,7 @@ fn away(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) -> usize {
             app.desk.sessions[0].history
         );
         let input = egui::RawInput {
-            focused: false,
+            focused,
             ..Default::default()
         };
         count += alerts(&ctx.run(input, |ctx| app.render(ctx)));
@@ -215,15 +219,12 @@ fn alerts_stay_out_of_the_way() -> Result<()> {
     let p = Provider::Claude;
     // Someone who is looking at the chat needs neither.
     send(&mut app, &ctx, p, "Seen")?;
-    while !idle(&app) {
-        assert_eq!(alerts(&render(&mut app, &ctx, SIZE, 0.)), 0);
-    }
+    assert_eq!(watch(&mut app, &ctx, true, idle), 0);
     assert_eq!(tab(&mut app, &ctx), "");
     // Nor does someone who read an agent's report just before leaving.
     send(&mut app, &ctx, p, "bg-standby")?;
-    while app.desk.sessions[0].history.last().unwrap().body != "Review complete." {
-        assert_eq!(alerts(&render(&mut app, &ctx, SIZE, 0.)), 0);
-    }
+    let told = |a: &App| a.desk.sessions[0].history.last().unwrap().body == "Nothing to add.";
+    assert_eq!(watch(&mut app, &ctx, true, told), 0);
     assert_eq!(app.background_jobs.len(), 1);
     assert_eq!(away(&mut app, &ctx, idle), 0);
     // Missing the same report is worth one, although its chat is in front.
