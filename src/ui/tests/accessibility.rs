@@ -172,6 +172,12 @@ fn keyboard_focus_and_unicode_paste_survive_dpi_and_zoom_changes() -> Result<()>
         assert!((out.pixels_per_point - scale * 1.1 * f32::from(zoom) / 100.).abs() < 0.01);
         assert_eq!(app.desk.session().draft.text, expected);
         assert!(app.jobs.is_empty());
+        // Letting go of the key after a text paste does not also attach the
+        // clipboard's picture.
+        time += 0.1;
+        let release = vec![key_with(Key::V, false, command())];
+        frame_at_scale(&mut app, &ctx, [1240, 800], time, release, scale, command());
+        assert!(!app.paint.saving(0));
     }
     Ok(())
 }

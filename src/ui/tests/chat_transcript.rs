@@ -227,6 +227,38 @@ fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<(
     let expected = format!("{}One more thing", s.draft.text);
     frame(&mut app, &ctx, size, 1.1, typed("One more thing"));
     assert_eq!(app.desk.session().draft.text, expected);
+    // With nothing to lose, the reply becomes a draft for the other provider.
+    app.desk.session_mut().draft.text.clear();
+    let empty = frame(&mut app, &ctx, size, 1.4, hover(heading));
+    click(&mut app, &ctx, size, label_pos(&empty, "Ask Codex"));
+    let s = app.desk.session();
+    assert_eq!(s.order.route, Route::Single(Provider::Codex));
+    assert_eq!(s.draft.text, s.history.last().unwrap().body);
+    assert!(s.queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_suggested_answer_never_replaces_a_started_draft() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let mut entry = Entry::output("Codex", "One question before I start.");
+    entry.questions.push(model::FollowUp {
+        title: "Which folder?".into(),
+        options: vec!["Tests".into()],
+    });
+    let s = app.desk.session_mut();
+    s.history.push(entry);
+    for (draft, after) in [
+        ("My own words", "My own words"),
+        ("", "Which folder?\nTests"),
+    ] {
+        app.desk.session_mut().draft.text = draft.into();
+        let time = ctx.input(|i| i.time);
+        let out = settled(&mut app, &ctx, size, time + 0.1);
+        click(&mut app, &ctx, size, label_pos(&out, "Tests"));
+        assert_eq!(app.desk.session().draft.text, after);
+    }
     Ok(())
 }
 
@@ -1008,6 +1040,10 @@ fn cli_exchange_opens_the_saved_command_and_model_output() -> Result<()> {
     let (to, context) = draft.group.as_ref().unwrap();
     assert_eq!(*to, Provider::Claude);
     assert!(context.contains("Check the threshold") && context.contains("Confirmed the boundary."));
+    // The excerpt goes with this mention, never with a later one.
+    app.desk.session_mut().draft.text = "Something else".into();
+    render(&mut app, &ctx, size, 1.);
+    assert!(app.desk.session().draft.group.is_none());
     Ok(())
 }
 
@@ -1114,6 +1150,76 @@ fn waiting_prompts_are_edited_removed_and_released_from_their_rows() -> Result<(
     // An emptied queue holds nothing back.
     let s = app.desk.session();
     assert!(s.queue.is_empty() && !s.staged);
+    Ok(())
+}
+
+#[test]
+fn removing_an_attached_image_keeps_the_others() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let images = ["a.png", "b.png"].map(|name| dir.path().join(name));
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.draft.images = images.to_vec();
+    let out = settled(&mut app, &ctx, [790, 570], 0.);
+    let marks = controls(&out, egui::accesskit::Role::Button, "Remove image");
+    change(&mut app, &ctx, marks[0]);
+    assert_eq!(app.desk.session().draft.images, images[1..]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_context_panel_sets_a_limit_and_compacts_on_request() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = background::stand_in()?;
+    let s = app.desk.session_mut();
+    let p = s.order.primary();
+    s.thread_mut(p, false).id = Some("saved".into());
+    // A turn at work keeps the request in the queue.
+    running(&mut app, &ctx, p, vec![], 5);
+    app.expand_settings = true;
+    let out = settled(&mut app, &ctx, [790, 570], 0.);
+    for limit in [Some(100_000), None] {
+        change(&mut app, &ctx, label_pos(&out, "Auto-compact limit"));
+        let profile = &app.desk.session().order.profiles[p as usize];
+        assert_eq!(profile.compact, limit);
+    }
+    change(&mut app, &ctx, label_pos(&out, "Compact now"));
+    let queue = &app.desk.session().queue;
+    assert!(queue.len() == 1 && queue[0].order.compact, "{}", app.notice);
+    Ok(())
+}
+
+#[test]
+fn another_model_or_provider_starts_without_the_last_ones_choices() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1060, 730];
+    app.setup.info[0].models = ["Opus", "Sonnet"]
+        .map(|name| model::Model {
+            id: name.to_lowercase(),
+            name: name.into(),
+            efforts: vec!["high".into()],
+            ..Default::default()
+        })
+        .into();
+    let s = app.desk.session_mut();
+    s.order.route = Route::Single(Provider::Claude);
+    s.draft.text = "@Claude Check the totals".into();
+    let profile = &mut s.order.profiles[0];
+    profile.model = "opus".into();
+    profile.effort = "high".into();
+    profile.steering = "Written for Opus.".into();
+    egui::Popup::open_id(&ctx, egui::Id::new("composer models"));
+    let out = settled(&mut app, &ctx, size, 0.);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Sonnet"));
+    let profile = &app.desk.session().order.profiles[0];
+    assert_eq!(profile.model, "sonnet");
+    assert!(profile.effort.is_empty() && profile.steering.is_empty());
+    click(&mut app, &ctx, size, button_pos(&out, "Codex models"));
+    let s = app.desk.session();
+    assert_eq!(s.order.route, Route::Single(Provider::Codex));
+    assert_eq!(s.draft.text, "@Codex Check the totals");
     Ok(())
 }
 
