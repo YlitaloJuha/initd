@@ -224,11 +224,7 @@ impl Line {
             response.clone().on_hover_cursor(egui::CursorIcon::Text);
             if response.clicked() {
                 let i = galley.cursor_from_pos(p.to_vec2()).index;
-                let byte = galley
-                    .text()
-                    .char_indices()
-                    .nth(i)
-                    .map_or(galley.text().len(), |(n, _)| n);
+                let byte = byte(galley.text(), i);
                 if let Some(&(rendered, source, end)) =
                     self.offsets.iter().rev().find(|(at, _, _)| *at <= byte)
                 {

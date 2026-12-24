@@ -5,12 +5,6 @@ use super::*;
 use egui::text::{CCursor, CCursorRange};
 use std::ops::Range;
 
-pub(super) fn byte(text: &str, index: usize) -> usize {
-    text.char_indices()
-        .nth(index)
-        .map_or(text.len(), |(i, _)| i)
-}
-
 fn lines(text: &str, range: Range<usize>) -> Range<usize> {
     let start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
     let end = if text[range.clone()].ends_with('\n') {

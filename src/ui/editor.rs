@@ -2,6 +2,7 @@ use super::*;
 use egui::{
     Align2, FontId,
     text::{LayoutJob, TextFormat},
+    text_selection::text_cursor_state::byte_index_from_char_index as byte,
     vec2,
 };
 use std::borrow::Cow;
@@ -283,12 +284,8 @@ impl Pages {
     }
     fn jump(&mut self, text: &str, cursor: usize) -> usize {
         self.view = View::Source;
-        let byte = text
-            .char_indices()
-            .nth(cursor)
-            .map_or(text.len(), |(i, _)| i);
         self.table = None;
-        self.select_byte(text, byte)
+        self.select_byte(text, byte(text, cursor))
     }
     fn select_byte(&mut self, text: &str, byte: usize) -> usize {
         let index = self
@@ -1213,8 +1210,7 @@ impl App {
                     let caret = TextEdit::load_state(ui.ctx(), edit_id)
                         .and_then(|state| state.cursor.char_range())
                         .map_or(0, |r| r.primary.index);
-                    let before = text.chars().take(caret).map(char::len_utf8).sum::<usize>();
-                    let caret = pages.select_byte(doc.text(), start + before);
+                    let caret = pages.select_byte(doc.text(), start + byte(&text, caret));
                     let mut state = egui::text_edit::TextEditState::default();
                     state
                         .cursor

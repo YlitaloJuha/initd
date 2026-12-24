@@ -76,10 +76,7 @@ impl Paste {
         let link = format!("![Image]({name})");
         let range = self.selection.as_sorted_char_range();
         let mut updated = text.to_owned();
-        updated.replace_range(
-            write::byte(text, range.start)..write::byte(text, range.end),
-            &link,
-        );
+        updated.replace_range(byte(text, range.start)..byte(text, range.end), &link);
         let after = CCursorRange::one(CCursor::new(range.start + link.len()));
         let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
         let mut undo = state.undoer();
