@@ -374,11 +374,7 @@ impl Stream {
         // A start reply can be an acknowledgement of a queued turn.
         // Interrupt only a native start. If the CLI never starts it, Drop
         // still reaps this turn's private process tree promptly.
-        let mut turn = self
-            .turn
-            .as_deref()
-            .filter(|_| self.started)
-            .map(str::to_owned);
+        let mut turn = self.turn.clone().filter(|_| self.started);
         let deadline = Instant::now() + Duration::from_millis(250);
         while turn.is_none() && Instant::now() < deadline {
             let Ok(v) = pipe.next(Some(deadline), || false) else {
