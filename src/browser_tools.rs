@@ -312,8 +312,8 @@ fn host(
                         let _ = authenticate(&mut socket, &client_key, &server_key)
                             .and_then(|()| serve(socket, &live));
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(poll),
-                    Err(_) => break,
+                    // Nothing waiting, or a passing error such as a client that left.
+                    Err(_) => thread::sleep(poll),
                 }
             }
         })?;

@@ -30,7 +30,8 @@ impl Page {
                         Ok((stream, _)) => {
                             let _ = serve(stream, &host, &path, &text);
                         }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        // Nothing waiting, or a passing error such as a client that left.
+                        Err(_) => {
                             if matches!(
                                 rx.recv_timeout(Duration::from_millis(80)),
                                 Err(mpsc::RecvTimeoutError::Disconnected)
@@ -38,7 +39,6 @@ impl Page {
                                 break;
                             }
                         }
-                        Err(_) => break,
                     }
                 }
             })?;
