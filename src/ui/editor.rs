@@ -787,8 +787,9 @@ impl App {
                 }
                 let changed = marks.map(|m| format!("+{} −{}", m.added, m.removed));
                 if let Some(text) = changed.filter(|text| fits(ui, text, 26.)) {
+                    let name = format!("Review changes · {text}");
                     let button = Button::new(label(text).size(11.5)).frame_when_inactive(false);
-                    if art::named(ui.add(button), "Review changes").clicked() {
+                    if art::named(ui.add(button), &name).clicked() {
                         review = Some(doc.path.clone());
                     }
                 }

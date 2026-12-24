@@ -320,8 +320,12 @@ fn a_deleted_row_and_the_line_count_open_the_diff_and_other_rows_the_file() -> R
 
     let out = settled(&mut app, &ctx, SIZE, 3.);
     click(&mut app, &ctx, SIZE, label_pos(&out, "cart.ts"));
+    ctx.enable_accesskit();
     let out = wait_for(&mut app, &ctx, "+2 −0");
     assert!(app.dialog == Dialog::None);
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let name = Some("Review changes · +2 −0");
+    assert!(tree.nodes.iter().any(|(_, node)| node.label() == name));
     click(&mut app, &ctx, SIZE, label_pos(&out, "+2 −0"));
     let out = wait_for(&mut app, &ctx, "+export const currency = 'EUR';");
     let note = "Unsaved edits in the editor are not included.";
