@@ -69,6 +69,20 @@ pub fn working(root: &Path, path: &str) -> Result<Vec<String>> {
     shown(compare(root, path), "No changes since the last commit.")
 }
 
+/// The lines to show for one file in a repository of initd's own, which has no files on disk.
+pub(super) fn between(dir: &Path, trees: &[String; 2], path: &str) -> Result<Vec<String>> {
+    let args = [
+        &["--git-dir=.", "-c", "core.quotePath=false"][..],
+        &["diff-tree", "-r"],
+        &FORMAT,
+        &[&trees[0], &trees[1]],
+    ]
+    .concat();
+    let diff = git(dir, &args, &super::file_pathspecs(Path::new(path)));
+    let diff = diff.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    shown(diff, "No patch available for this file.")
+}
+
 fn shown(diff: Result<String>, none: &str) -> Result<Vec<String>> {
     match diff {
         Ok(text) if text.is_empty() => Ok(vec![none.into()]),

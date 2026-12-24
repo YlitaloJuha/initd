@@ -4,6 +4,7 @@ pub(crate) mod projects;
 pub(crate) mod replace;
 pub mod search;
 pub(crate) mod trees;
+pub(crate) mod turns;
 const DOCUMENT_LIMIT: u64 = 2 * 1024 * 1024;
 /// Files and folders to go through in each session folder.
 const ENTRIES: usize = 50_000;

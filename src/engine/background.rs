@@ -238,6 +238,7 @@ impl Job {
 
     pub fn follow_up(&mut self, plan: Prepared, pending: &Pending) -> Result<()> {
         ensure!(self.compatible(&plan), "Wait for background work to finish");
+        self.beside.clear();
         let turn = plan.turn;
         let stamp = plan.installation.context("Missing CLI version")?;
         self.controls
@@ -292,6 +293,13 @@ impl Job {
         }
         live.checkpoint(s, p);
         let mut line = live.take_output(p.name().into(), error, failed, Some(worked));
+        line.changes = live.changes.take().map(|(mut changes, paths)| {
+            let root = s.folders.first().cloned().unwrap_or_default();
+            let listed = |file: &PathBuf| paths.contains(&root.join(file));
+            changes.others = line.files.iter().filter(|f| !listed(f)).cloned().collect();
+            changes.beside = std::mem::take(&mut self.beside);
+            changes
+        });
         if line.body.trim().is_empty() {
             line.body = if failed { "Stopped." } else { "Turn complete." }.into();
         }

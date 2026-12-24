@@ -373,6 +373,8 @@ pub enum Signal {
         advice: String,
     },
     Detached(Option<String>),
+    /// A follow-up is about to go to the provider that is still running.
+    Submitting,
     Foreground,
     Rejected(String),
     Wake(Option<String>),

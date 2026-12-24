@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import select
+import subprocess
 import sys
 import time
 
@@ -45,6 +46,9 @@ def echo(prompt):
     if prompt == "stop":
         time.sleep(45)
         raise AssertionError("child should have been stopped")
+    # In a group chat other text comes first.
+    script = ("\n" + prompt).partition("\nsh ")[2]
+    subprocess.run(script, shell=True, check=True, stdout=subprocess.DEVNULL)
     return prompt
 
 
@@ -218,6 +222,7 @@ def claude_background(content, req, thread_id):
         expected = "Stay brief.\n\nFirst." if content == "bg-batch" else "Follow up now."
         assert follow["type"] == "user" and follow["message"]["content"] == expected
         assert follow["uuid"] != req["uuid"]
+        Path("followed").touch()
         send(type="command_lifecycle", command_uuid=follow["uuid"], state="started")
         finish("Same conversation.", 2, user_message_uuid=follow["uuid"])
         if content == "bg-batch":
@@ -694,6 +699,7 @@ def codex_background(content, info):
         expected = "Stay brief.\n\nFirst." if content == "bg-batch" else "Follow up now."
         assert follow["params"]["input"] == [dict(type="text",text=expected)]
         assert follow["id"] != 4
+        Path("followed").touch()
         # A reply initd has stopped waiting for says nothing about this turn.
         send(id=999, result={})
         send(id=follow["id"], result=dict(turn=dict(id="second")))

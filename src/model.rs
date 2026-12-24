@@ -575,6 +575,22 @@ pub struct Entry {
     /// arrived. Transcripts saved before this field have no time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
+}
+/// The files that changed on disk during a turn. Their contents are kept elsewhere for a while.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Changes {
+    pub id: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    /// Who else worked in the same folders meanwhile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
+    /// The files of the reply that are not among these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<PathBuf>,
 }
 // Keep the original note format so existing transcripts get dividers too.
 const CLEAR_NOTE: &str = " context cleared. The next prompt starts a new conversation.";
@@ -619,6 +635,7 @@ impl Entry {
             questions: vec![],
             work: None,
             sent: Some(jiff::Timestamp::now().as_second()),
+            changes: None,
         }
     }
 

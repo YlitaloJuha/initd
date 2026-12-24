@@ -163,6 +163,7 @@ impl Runtime {
                     continue;
                 }
                 ensure!(!events.stopped(), "Stopped");
+                events.emit(Signal::Submitting);
                 self.foreground = true;
                 self.reused = true;
                 self.quiet = None;

@@ -2,6 +2,7 @@ use crate::{
     model::{self, Entry, Pending, Provider, Route, Session},
     provider::runtime::{Control, Report, Target},
     provider::{Installation, Signal, StepUpdate, Turn},
+    workspace::turns,
 };
 mod background;
 use anyhow::{Context, Result, ensure};
@@ -10,6 +11,7 @@ use eframe::egui;
 #[cfg(all(test, unix))]
 pub(crate) mod tests;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
@@ -72,6 +74,8 @@ pub struct Live {
     pub answer: String,
     pub questions: Vec<model::FollowUp>,
     pub files: Vec<PathBuf>,
+    /// What the turn changed on disk, with the paths. Known just before it ends.
+    changes: Option<(model::Changes, Vec<PathBuf>)>,
     pub locations: Vec<crate::locations::Location>,
     pub requests: VecDeque<crate::provider::interaction::Request>,
     pub finished: bool,
@@ -84,6 +88,8 @@ impl Live {
 pub struct Job {
     inbox: Option<crate::coordination::Inbox>,
     pub(crate) paired: bool,
+    /// Who else has worked in these folders since the turn began.
+    pub(crate) beside: Vec<String>,
     seen: usize,
     steer_target: Option<String>,
     pub(crate) checkpoint_due: bool,
@@ -101,6 +107,7 @@ pub struct Job {
 enum Event {
     Unsent(Box<Pending>, String),
     Stream(Provider, Signal),
+    Changed(Provider, (model::Changes, Vec<PathBuf>)),
     Finished(Provider, Option<String>),
     Failed(String),
 }
@@ -127,6 +134,8 @@ pub struct Prepared {
     #[cfg(any(windows, target_os = "macos"))]
     code: Option<crate::intelligence::Grant>,
     installation: Option<crate::process::Fingerprint>,
+    /// Where to keep what the turn changes on disk.
+    changes: Option<PathBuf>,
 }
 impl Prepared {
     pub fn coordinate(
@@ -160,6 +169,11 @@ impl Prepared {
         if !folders.is_empty() && !self.turn.compact {
             self.turn.guidance.push_str(&format!("\nAnother session may be working in folder numbers {folders:?} (one-based). Only perform read-only actions there. Before editing, ask the user to finish active work, then right-click the session tab and choose Switch to worktree. For a new session, select Use worktree beside each Git root. Never overwrite another session's changes."));
         }
+        self
+    }
+
+    pub(crate) fn keep_changes(mut self, store: PathBuf) -> Self {
+        self.changes = (!self.turn.compact).then_some(store);
         self
     }
 
@@ -251,6 +265,7 @@ impl Prepared {
             #[cfg(any(windows, target_os = "macos"))]
             code: None,
             installation: installation.fingerprint.clone(),
+            changes: None,
         })
     }
 
@@ -299,8 +314,28 @@ impl Prepared {
         );
         // After preflight delivery may be ambiguous. Never automatically replay.
         *pending = None;
-        let emit = |signal| bus.send(Event::Stream(p, signal));
-        emit(Signal::Activity("Connecting".into()));
+        bus.send(Event::Stream(p, Signal::Activity("Connecting".into())));
+        let store = self.changes;
+        let begin = || turns::begin(folders, store.as_ref()?);
+        let before = RefCell::new(begin());
+        let finish = || {
+            if let Some(before) = before.take()
+                && let Some(changes) = store.as_ref().and_then(|s| turns::finish(before, s))
+            {
+                bus.send(Event::Changed(p, changes));
+            }
+        };
+        let emit = |signal| {
+            match signal {
+                Signal::Submitting => {
+                    before.replace(begin());
+                    return;
+                }
+                Signal::Detached(_) | Signal::OfferSuggestion(_) => finish(),
+                _ => {}
+            }
+            bus.send(Event::Stream(p, signal));
+        };
         let error = turn
             .run(
                 cancel,
@@ -315,7 +350,11 @@ impl Prepared {
             )
             .err()
             .map(|e| format!("{e:#}"));
+        finish();
         bus.send(Event::Finished(p, error));
+        if let Some(store) = &store {
+            turns::prune(store);
+        }
         Ok(())
     }
 }
@@ -369,6 +408,7 @@ impl Job {
         Self {
             inbox,
             paired,
+            beside: vec![],
             seen,
             route,
             steer_target: None,
@@ -556,6 +596,8 @@ impl Job {
                             self.finish_turn(s, p, error, true);
                             return true;
                         }
+                        // Only for the worker.
+                        Signal::Submitting => {}
                         Signal::Foreground => {
                             self.start_follow_up(p);
                         }
@@ -677,6 +719,7 @@ impl Job {
                         }
                     }
                 }
+                Event::Changed(p, changes) => self.sides[p as usize].changes = Some(changes),
                 Event::Finished(p, err) => {
                     if self.phase == Phase::Active {
                         self.finish_turn(s, p, err, false);
@@ -730,6 +773,7 @@ impl Job {
         let mut job = Self {
             inbox: None,
             paired: false,
+            beside: vec![],
             seen: 0,
             route,
             phase: Phase::Active,

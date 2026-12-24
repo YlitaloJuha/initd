@@ -26,6 +26,7 @@ impl App {
             Dialog::Stats => "Usage",
             Dialog::Commit => "Commit details",
             Dialog::Review => "Review changes",
+            Dialog::Reply => "Changes in this reply",
             Dialog::Schedule => "Automations",
             Dialog::GitHub => "Clone from GitHub",
             Dialog::NewFile { .. } => "Add file",
@@ -122,7 +123,10 @@ impl App {
                         });
                     return;
                 }
-                let wide = matches!(dialog, Dialog::Stats | Dialog::Commit | Dialog::Review);
+                let wide = matches!(
+                    dialog,
+                    Dialog::Stats | Dialog::Commit | Dialog::Review | Dialog::Reply
+                );
                 let usage = dialog == Dialog::Stats;
                 let results = dialog == Dialog::Code && self.explorer.get(&self.desk.active)
                     .is_some_and(|ex| ex.code.service.is_some());
@@ -210,6 +214,7 @@ impl App {
                 self.dialog = Dialog::None;
                 self.commit = None;
                 self.review = None;
+                self.past = None;
                 #[cfg(any(windows, target_os = "macos"))]
                 if let Dialog::SetUp(folders, _) = dialog {
                     // A no to this worktree says nothing about the others.
@@ -392,6 +397,7 @@ impl App {
                 }
             }
             Dialog::Review => self.review_changes(ui, ctx),
+            Dialog::Reply => self.reply_changes(ui, ctx),
             Dialog::Schedule => self.schedules(ui, ctx),
             Dialog::GitHub => self.github(ui, ctx),
             Dialog::NewFile { .. } => self.new_file_dialog(ui, ctx),

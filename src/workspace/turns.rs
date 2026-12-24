@@ -1,0 +1,612 @@
+//! What one reply changed on disk. Every repository is read before the provider can change it
+//! and again when the turn ends. Contents go into Git objects in initd's own data, byte for
+//! byte as they are on disk. The person's repository only lists its files and lends objects.
+use super::{ENTRIES, commit::stamp, process, trees, walk};
+use crate::model::Changes;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs::{self, Metadata},
+    io::{Seek, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{atomic::AtomicBool, mpsc},
+    thread,
+    time::{Duration, SystemTime},
+};
+
+/// How long a turn waits before it starts without this, and how long its end can take.
+const START: Duration = Duration::from_secs(2);
+const END: Duration = Duration::from_secs(10);
+const MB: u64 = 1024 * 1024;
+const FILE_LIMIT: u64 = 10 * MB;
+/// What one repository may add at a time, and what everything together may take.
+const COPY_LIMIT: u64 = 200 * MB;
+const STORE_LIMIT: u64 = 1024 * MB;
+const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+const LARGE: &str = "It is larger than 10 MB, so initd kept no copy.";
+const FILTERED: &str = "A Git filter such as LFS handles it, so initd kept no copy.";
+const UNREADABLE: &str = "initd cannot read it.";
+
+/// A file as it was on disk.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Saved {
+    oid: String,
+    mode: u32,
+}
+impl Saved {
+    /// The part of the mode that Git knows.
+    fn kind(&self) -> &'static str {
+        match self.mode {
+            m if m & 0o170000 == 0o120000 => "120000",
+            m if m & 0o100 != 0 => "100755",
+            _ => "100644",
+        }
+    }
+    fn same(&self, other: &Self) -> bool {
+        self.oid == other.oid && self.kind() == other.kind()
+    }
+}
+
+#[cfg(unix)]
+fn mode(meta: &Metadata) -> u32 {
+    std::os::unix::fs::MetadataExt::mode(meta)
+}
+#[cfg(not(unix))]
+fn mode(meta: &Metadata) -> u32 {
+    if meta.is_symlink() {
+        0o120000
+    } else {
+        0o100644
+    }
+}
+
+/// One repository at one moment.
+pub(crate) struct Shot {
+    root: PathBuf,
+    /// A repository of initd's own. Its index remembers what was read, so that only files
+    /// that changed since are read again.
+    cache: PathBuf,
+    format: String,
+    files: BTreeMap<String, Saved>,
+    /// Files without a copy: why, and what tells whether they changed.
+    left: BTreeMap<String, (&'static str, String)>,
+    /// What else was there: ignored files, and folders that end with a slash.
+    hidden: BTreeSet<String>,
+}
+impl Shot {
+    fn hides(&self, name: &str) -> bool {
+        let mut folders = name.match_indices('/').map(|(i, _)| &name[..=i]);
+        self.hidden.contains(name) || folders.any(|folder| self.hidden.contains(folder))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct File {
+    path: String,
+    status: String,
+    before: Option<Saved>,
+    after: Option<Saved>,
+    /// Why there is no copy.
+    left: Option<String>,
+}
+
+/// What a reply changed in one repository. Both trees hold only the files that changed.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Repo {
+    root: PathBuf,
+    git: String,
+    trees: [String; 2],
+    files: Vec<File>,
+}
+
+fn run(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(input)?;
+    file.rewind()?;
+    let limit = 64 * MB as usize;
+    process::read_output(&mut cmd, 60, limit, file.into(), &AtomicBool::new(false))
+}
+
+/// Git in a repository of initd's own, with the person's folder as its files and none of
+/// their settings.
+fn own(dir: &Path, work: &Path, index: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let mut cmd = trees::command(work)?;
+    cmd.env("GIT_DIR", dir)
+        .env("GIT_WORK_TREE", work)
+        .env("GIT_INDEX_FILE", dir.join(index))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["-c", "core.longpaths=true"])
+        .args(args);
+    run(cmd, input)
+}
+
+fn create(dir: &Path, format: &str, objects: &str) -> Result<()> {
+    for folder in ["refs", "info", "objects/info", "objects/pack"] {
+        fs::create_dir_all(dir.join(folder))?;
+    }
+    let config = match format {
+        "sha1" => "[core]\nrepositoryformatversion = 0\n".into(),
+        _ => {
+            format!("[core]\nrepositoryformatversion = 1\n[extensions]\nobjectFormat = {format}\n")
+        }
+    };
+    for (file, text) in [
+        ("HEAD", "ref: refs/heads/none\n"),
+        ("config", &config),
+        // This file has the last word, whatever the project's .gitattributes say.
+        (
+            "info/attributes",
+            "* -text !eol !filter !ident !working-tree-encoding\n",
+        ),
+        ("objects/info/alternates", objects),
+    ] {
+        fs::write(dir.join(file), text)?;
+    }
+    Ok(())
+}
+
+/// Reads files into an index and returns their object IDs.
+fn read(
+    cache: &Path,
+    root: &Path,
+    index: &str,
+    args: &[&str],
+    names: &[&str],
+) -> Result<HashMap<String, String>> {
+    let update = ["--add", "--remove", "--replace", "-z", "--stdin"];
+    let args = [&["update-index"], args, &update].concat();
+    own(cache, root, index, &args, names.join("\0").as_bytes())?;
+    let rows = own(cache, root, index, &["ls-files", "-s", "-z"], &[])?;
+    let rows = String::from_utf8(rows)?;
+    let row = |row: &str| {
+        let (info, name) = row.split_once('\t')?;
+        Some((name.to_owned(), info.split(' ').nth(1)?.to_owned()))
+    };
+    Ok(rows.split_terminator('\0').filter_map(row).collect())
+}
+
+/// Reads a repository, or nothing when Git finds none here.
+fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>> {
+    let person = |args: &[&str], input: &[u8]| {
+        let mut cmd = trees::command(root)?;
+        cmd.args(args);
+        run(cmd, input)
+    };
+    let objects = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+        "--show-object-format",
+    ];
+    let Ok(objects) = person(&objects, &[]) else {
+        return Ok(None);
+    };
+    let objects = String::from_utf8(objects)?;
+    let mut lines = objects.lines();
+    let (Some(objects), Some(format)) = (lines.next(), lines.next()) else {
+        return Ok(None);
+    };
+
+    // Names that are not Unicode are left out in both readings.
+    let list = |args: &[&str]| -> Result<BTreeSet<String>> {
+        let bytes = person(
+            &[&["ls-files", "-z", "--exclude-standard", "-o"], args].concat(),
+            &[],
+        )?;
+        let names = bytes.split(|b| *b == 0).filter(|name| !name.is_empty());
+        Ok(names
+            .filter_map(|name| String::from_utf8(name.into()).ok())
+            .collect())
+    };
+    let (names, ignored) = thread::scope(|s| {
+        // A later reading only needs to know what was ignored at first.
+        let ignored = s.spawn(|| match before {
+            None => list(&["-i", "--directory"]),
+            Some(_) => Ok(BTreeSet::new()),
+        });
+        (list(&["-c"]), ignored.join())
+    });
+    let mut names = names?;
+    let ignored = ignored.ok().context("Git reader stopped")??;
+    // Git also names folders that are not ignored but have only ignored files.
+    let whole = |name: &&String| {
+        let mut inside = ignored.range(name.to_string()..).skip(1);
+        !name.ends_with('/') || !inside.next().is_some_and(|next| next.starts_with(*name))
+    };
+    let mut hidden: BTreeSet<String> = ignored.iter().filter(whole).cloned().collect();
+    if let Some(before) = before {
+        // Git can stop listing a file that is still there. A disk that ignores case also finds
+        // one under the name that it had before.
+        let listed: HashSet<_> = names.iter().map(|name| name.to_lowercase()).collect();
+        let known = before.files.keys().chain(before.left.keys());
+        names.extend(
+            known
+                .filter(|n| !listed.contains(&n.to_lowercase()))
+                .cloned(),
+        );
+    }
+
+    let mut files = BTreeMap::new();
+    let mut left = BTreeMap::new();
+    let mut folders = HashMap::new();
+    for name in names {
+        let file = root.join(&name);
+        if name.ends_with('/') {
+            hidden.insert(name);
+            continue;
+        }
+        let parent = Path::new(&name).parent().unwrap_or(Path::new(""));
+        if !real(root, parent, &mut folders) {
+            continue;
+        }
+        let Ok(meta) = file.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            hidden.insert(name + "/");
+        } else if meta.is_file() && meta.len() > FILE_LIMIT {
+            left.insert(name, (LARGE, format!("{:?}", stamp(&file))));
+        } else if meta.is_file() && !readable(&meta) {
+            left.insert(name, (UNREADABLE, format!("{:?}", stamp(&file))));
+        } else if meta.is_file() || meta.is_symlink() {
+            let saved = Saved {
+                oid: String::new(),
+                mode: mode(&meta),
+            };
+            files.insert(name, saved);
+        }
+    }
+
+    let id = <sha2::Sha256 as sha2::Digest>::digest(root.as_os_str().as_encoded_bytes());
+    let cache = store.join(format!("{id:x}"));
+    fs::create_dir_all(&cache)?;
+    // Other turns in this folder wait, and so does the pruning.
+    let lock = fs::File::create(cache.join("lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    lock.set_modified(SystemTime::now())?;
+    let shot = (|| {
+        for stale in ["index.lock", "copied.lock", "copied"] {
+            let _ = fs::remove_file(cache.join(stale));
+        }
+        create(&cache, format, &format!("{objects}\n"))?;
+        let names: Vec<_> = files.keys().map(String::as_str).collect();
+        // Only IDs for now. Writing would also touch the person's objects.
+        let ids = read(&cache, root, "index", &["--info-only"], &names)?;
+        files.retain(|name, saved| {
+            let id = ids.get(name);
+            saved.oid = id.cloned().unwrap_or_default();
+            id.is_some()
+        });
+        let known = |name: &String| before.and_then(|b| Some(&b.files.get(name)?.oid));
+        let fresh = files.iter().filter(|(name, s)| known(name) != Some(&s.oid));
+        let ids: BTreeSet<_> = fresh.map(|(_, s)| s.oid.as_str()).collect();
+        let ids = ids.into_iter().collect::<Vec<_>>().join("\n");
+        let check = ["cat-file", "--batch-check", "--buffer"];
+        let found = String::from_utf8(own(&cache, root, "index", &check, ids.as_bytes())?)?;
+        let missing = found.lines().filter_map(|row| row.strip_suffix(" missing"));
+        let missing: HashSet<_> = missing.collect();
+        let mut copy: Vec<_> = files
+            .iter()
+            .filter(|(_, s)| missing.contains(&*s.oid))
+            .collect();
+        if copy.is_empty() {
+            return Ok(());
+        }
+        let list = copy.iter().map(|(name, _)| name.as_str());
+        let list = list.collect::<Vec<_>>().join("\0");
+        let filters = person(&["check-attr", "-z", "--stdin", "filter"], list.as_bytes())?;
+        let filters = String::from_utf8(filters)?;
+        let filters: Vec<_> = filters.split('\0').collect();
+        let filtered = filters
+            .as_chunks()
+            .0
+            .iter()
+            .filter_map(|[name, _, filter]| {
+                (!matches!(*filter, "unspecified" | "unset" | "set")).then_some(*name)
+            });
+        let filtered: HashSet<_> = filtered.collect();
+        copy.retain(|(name, _)| !filtered.contains(name.as_str()));
+        let copy: Vec<_> = copy.into_iter().map(|(name, _)| name.clone()).collect();
+        for name in filtered {
+            let saved = files.remove(name).unwrap_or_default();
+            left.insert(name.into(), (FILTERED, saved.oid));
+        }
+        let size = |name: &String| root.join(name).symlink_metadata().map_or(0, |m| m.len());
+        ensure!(
+            copy.iter().map(size).sum::<u64>() <= COPY_LIMIT,
+            "Too much to copy"
+        );
+        let names: Vec<_> = copy.iter().map(String::as_str).collect();
+        // What is stored counts, in case a file was written again meanwhile.
+        let mut ids = read(&cache, root, "copied", &[], &names)?;
+        for name in &copy {
+            match ids.remove(name) {
+                Some(id) => files.get_mut(name).unwrap().oid = id,
+                None => drop(files.remove(name)),
+            }
+        }
+        Ok(())
+    })();
+    if shot.is_err() {
+        // The next turn reads everything again.
+        let _ = fs::remove_file(cache.join("index"));
+    }
+    shot?;
+    Ok(Some(Shot {
+        root: root.to_owned(),
+        cache,
+        format: format.into(),
+        files,
+        left,
+        hidden,
+    }))
+}
+
+/// Whether a folder is reached without following a link.
+fn real(root: &Path, folder: &Path, known: &mut HashMap<PathBuf, bool>) -> bool {
+    let Some(parent) = folder.parent() else {
+        return true;
+    };
+    if let Some(real) = known.get(folder) {
+        return *real;
+    }
+    let is_dir = |m: Metadata| m.is_dir();
+    let real = real(root, parent, known) && root.join(folder).symlink_metadata().is_ok_and(is_dir);
+    known.insert(folder.to_owned(), real);
+    real
+}
+
+/// One file that Git cannot open would end the whole reading.
+#[cfg(unix)]
+fn readable(meta: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no conditions and cannot fail.
+    let (me, mode) = (unsafe { libc::geteuid() }, meta.mode());
+    me == 0 || mode & if meta.uid() == me { 0o400 } else { 0o044 } != 0
+}
+#[cfg(not(unix))]
+fn readable(_: &Metadata) -> bool {
+    true
+}
+
+/// Does the work on a thread of its own. When that takes too long the caller goes on without
+/// it. The thread still finishes, so that the next turn has less to read.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || tx.send(work()));
+    rx.recv_timeout(limit).ok()?.ok()
+}
+
+/// Reads the repositories in these folders before a turn.
+pub(crate) fn begin(folders: &[PathBuf], store: &Path) -> Option<Vec<Shot>> {
+    let (folders, store) = (folders.to_vec(), store.to_owned());
+    within(START, move || shots(&folders, &store))
+}
+
+fn shots(folders: &[PathBuf], store: &Path) -> Result<Vec<Shot>> {
+    let mut roots = BTreeSet::new();
+    thread::scope(|s| {
+        let mut tasks = vec![];
+        for folder in folders {
+            // A folder can also be a part of a repository.
+            let part = folder.ancestors().skip(1).any(|p| p.join(".git").exists())
+                && !folders.iter().any(|f| f != folder && folder.starts_with(f));
+            for entry in walk(folder, |_| false).take(ENTRIES) {
+                let root = entry.file_type().is_dir()
+                    && (entry.path().join(".git").exists() || part && entry.depth() == 0);
+                if root && roots.len() < 64 && roots.insert(entry.path().to_owned()) {
+                    tasks.push(s.spawn(move || take(entry.path(), store, None)));
+                }
+            }
+        }
+        let shots = tasks.into_iter().map(|t| t.join().ok().context("Stopped")?);
+        shots.filter_map(Result::transpose).collect()
+    })
+}
+
+/// Reads them again after the turn and keeps what changed, with the paths of those files.
+pub(crate) fn finish(before: Vec<Shot>, store: &Path) -> Option<(Changes, Vec<PathBuf>)> {
+    let store = store.to_owned();
+    within(END, move || conclude(&before, &store))?
+}
+
+fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBuf>)>> {
+    let mut changes = Changes {
+        id: uuid::Uuid::new_v4().to_string(),
+        ..Default::default()
+    };
+    let dir = store.join(&changes.id);
+    let result = thread::scope(|s| {
+        let tasks = before.iter().enumerate().map(|(n, shot)| {
+            let dir = dir.join(n.to_string());
+            s.spawn(move || {
+                let after = take(&shot.root, store, Some(shot))?;
+                compare(shot, &after.context("No repository any more")?, &dir)
+            })
+        });
+        let tasks: Vec<_> = tasks.collect();
+        let mut repos = vec![];
+        for task in tasks {
+            if let Some((repo, added, removed)) = task.join().ok().context("Stopped")?? {
+                changes.files += repo.files.len();
+                changes.added += added;
+                changes.removed += removed;
+                repos.push(repo);
+            }
+        }
+        if repos.is_empty() {
+            return Ok(None);
+        }
+        save(&dir, &repos)?;
+        let paths = all(&repos).map(|(r, f)| r.root.join(&f.path)).collect();
+        Ok(Some((changes, paths)))
+    });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    result
+}
+
+fn compare(before: &Shot, after: &Shot, dir: &Path) -> Result<Option<(Repo, usize, usize)>> {
+    let names = before.files.keys().chain(after.files.keys());
+    let names = names.chain(before.left.keys()).chain(after.left.keys());
+    let mut files = vec![];
+    for name in names.collect::<BTreeSet<_>>() {
+        let (old, new) = (before.files.get(name), after.files.get(name));
+        let (was, is) = (before.left.get(name), after.left.get(name));
+        let status = match (
+            old.is_some() || was.is_some(),
+            new.is_some() || is.is_some(),
+        ) {
+            (true, true) => "M",
+            (true, false) => "D",
+            // It was ignored before, so it is not clear what the reply did to it.
+            (false, _) if before.hides(name) => continue,
+            (false, _) => "A",
+        };
+        let left = was.or(is).map(|(why, _)| (*why).to_owned());
+        let same = match (old, new) {
+            _ if left.is_some() => was == is,
+            (Some(old), Some(new)) => old.same(new),
+            _ => false,
+        };
+        if !same {
+            files.push(File {
+                path: name.clone(),
+                status: status.into(),
+                before: old.cloned(),
+                after: new.cloned(),
+                left,
+            });
+        }
+    }
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let work = &after.root;
+    let kept = || files.iter().filter(|f| f.left.is_none());
+    let ids = kept().flat_map(|f| [&f.before, &f.after]).flatten();
+    let ids: BTreeSet<_> = ids.map(|s| s.oid.as_str()).collect();
+    let ids = ids.into_iter().collect::<Vec<_>>().join("\n");
+    create(dir, &after.format, "")?;
+    let pack = dir.join("objects/pack/pack");
+    let pack = pack.to_str().context("Git needs a Unicode path")?;
+    let args = ["pack-objects", "-q", "--non-empty", pack];
+    own(&after.cache, work, "index", &args, ids.as_bytes())?;
+    let tree = |index: &str, side: fn(&File) -> &Option<Saved>| -> Result<String> {
+        let row = |f: &File| {
+            let saved = side(f).as_ref()?;
+            Some(format!("{} {}\t{}\0", saved.kind(), saved.oid, f.path))
+        };
+        let rows: String = kept().filter_map(row).collect();
+        let args = ["update-index", "-z", "--index-info"];
+        own(dir, work, index, &args, rows.as_bytes())?;
+        let id = own(dir, work, index, &["write-tree"], &[])?;
+        Ok(String::from_utf8(id)?.trim().to_owned())
+    };
+    let trees = [tree("before", |f| &f.before)?, tree("after", |f| &f.after)?];
+    let count = ["diff-tree", "-r", "--numstat", "--no-renames"];
+    let count = [&count[..], &[&trees[0], &trees[1]]].concat();
+    let count = String::from_utf8(own(dir, work, "before", &count, &[])?)?;
+    let sum = |column| {
+        // Binary files have a dash here.
+        let cell = |row: &str| row.split('\t').nth(column)?.parse::<usize>().ok();
+        count.lines().filter_map(cell).sum()
+    };
+    let (added, removed) = (sum(0), sum(1));
+    let repo = Repo {
+        root: work.clone(),
+        git: dir.file_name().unwrap().to_string_lossy().into(),
+        trees,
+        files,
+    };
+    Ok(Some((repo, added, removed)))
+}
+
+fn save(dir: &Path, repos: &[Repo]) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut file, repos)?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join("changes.json"))?;
+    Ok(())
+}
+
+fn folder(store: &Path, id: &str) -> Result<PathBuf> {
+    ensure!(uuid::Uuid::parse_str(id).is_ok(), "Invalid reply");
+    Ok(store.join(id))
+}
+
+pub(crate) fn open(store: &Path, id: &str) -> Result<Vec<Repo>> {
+    let Ok(bytes) = fs::read(folder(store, id)?.join("changes.json")) else {
+        bail!("initd deleted its copies for this reply, so its changes cannot be shown any more.")
+    };
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Every file with its repository, in the order they are listed.
+fn all(repos: &[Repo]) -> impl Iterator<Item = (&Repo, &File)> {
+    repos
+        .iter()
+        .flat_map(|r| r.files.iter().map(move |f| (r, f)))
+}
+
+/// Status and name of each file. With several repositories the name begins with the folder.
+pub(crate) fn rows(repos: &[Repo]) -> Vec<(String, String)> {
+    let name = |r: &Repo| r.root.file_name().unwrap_or_default().to_owned();
+    let folder = |r: &Repo| match repos.iter().filter(|o| name(o) == name(r)).count() {
+        _ if repos.len() == 1 => PathBuf::new(),
+        1 => name(r).into(),
+        _ => r.root.clone(),
+    };
+    all(repos)
+        .map(|(r, f)| (f.status.clone(), folder(r).join(&f.path)))
+        .map(|(status, path)| (status, path.to_string_lossy().replace('\\', "/")))
+        .collect()
+}
+
+pub(crate) fn path(repos: &[Repo], n: usize) -> PathBuf {
+    let (repo, file) = all(repos).nth(n).unwrap();
+    repo.root.join(&file.path)
+}
+
+/// The lines to show for one of the files.
+pub(crate) fn lines(store: &Path, id: &str, repos: &[Repo], n: usize) -> Result<Vec<String>> {
+    let (repo, file) = all(repos).nth(n).context("No longer listed")?;
+    if let Some(why) = &file.left {
+        return Ok(vec![why.clone()]);
+    }
+    super::patch::between(&folder(store, id)?.join(&repo.git), &repo.trees, &file.path)
+}
+
+/// Deletes copies that were not used for a month, and the oldest once all take over a gigabyte.
+/// What a repository was read into starts anew when it has grown large.
+pub(crate) fn prune(store: &Path) {
+    let mut kept = vec![];
+    for entry in fs::read_dir(store).into_iter().flatten().flatten() {
+        let files = walkdir::WalkDir::new(entry.path()).into_iter().flatten();
+        let files = files.filter_map(|e| e.metadata().ok());
+        let (used, size) = files
+            .filter(Metadata::is_file)
+            .fold((SystemTime::UNIX_EPOCH, 0), |(used, size), m| {
+                (used.max(m.modified().unwrap_or(used)), size + m.len())
+            });
+        kept.push((used, size, entry.path()));
+    }
+    kept.sort_by(|a, b| b.cmp(a));
+    let mut total = 0;
+    for (used, size, path) in kept {
+        total += size;
+        let old = used.elapsed().is_ok_and(|age| age > KEEP);
+        if total > STORE_LIMIT || old || size > COPY_LIMIT && path.join("lock").exists() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}

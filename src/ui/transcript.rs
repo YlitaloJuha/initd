@@ -24,6 +24,8 @@ pub(super) enum Action {
     #[cfg(windows)]
     OpenWith(PathBuf),
     Jump(Location),
+    /// What the reply with these changes did, by their ID.
+    Changes(String),
     Share(Provider, String),
     Direct(Provider, String),
     StartOver(Provider, usize),
@@ -231,6 +233,7 @@ impl App {
             }
             Some(Action::Jump(loc)) => self.open_at(ctx, loc.path.clone(), Some(loc)),
             Some(Action::Open(p)) => self.open_file(ctx, p),
+            Some(Action::Changes(id)) => self.show_reply(ctx, &id),
             #[cfg(windows)]
             Some(Action::OpenWith(path)) => {
                 if let Err(e) = self.open_with(path) {
@@ -724,9 +727,18 @@ fn reply(
                     html::file(ui, path, action);
                 }
             }
-            if !entry.files.is_empty() {
-                let mut group = format!("Files and media   {}", entry.files.len());
-                let preview = entry.files.iter().filter_map(|path| {
+            // The changes name every other file.
+            let apart = |file: &&PathBuf| {
+                let changes = entry.changes.as_ref();
+                changes.is_none_or(|c| c.others.contains(file)) || paint::is_image(file)
+            };
+            let files: Vec<_> = entry.files.iter().filter(apart).collect();
+            if let Some(changes) = &entry.changes {
+                changed(ui, changes, action);
+            }
+            if !files.is_empty() {
+                let mut group = format!("Files and media   {}", files.len());
+                let preview = files.iter().filter_map(|path| {
                     let name = file_name(path);
                     (!(name.len() == 68 && name.ends_with(".png"))).then_some(name)
                 }).take(2).collect::<Vec<_>>().join(", ");
@@ -739,7 +751,7 @@ fn reply(
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         egui::CollapsingHeader::new(group).id_salt("files and media").show(ui, |ui| {
-                            for path in &entry.files {
+                            for path in files {
                                 let name = file_name(path);
                                 let name = if name.len() == 68 && name.ends_with(".png") {
                                     format!("Image · {}", name.chars().take(8).collect::<String>())
@@ -761,6 +773,37 @@ fn reply(
                 reply_actions(ui, s, entry, background.body(entry), action, reduce_motion);
             }
         });
+}
+/// Opens what changed on disk during the turn.
+fn changed(ui: &mut Ui, changes: &model::Changes, action: &mut Option<Action>) {
+    let files = format!("{} changed", model::count(changes.files, "file"));
+    let lines = [
+        (format!("+{}", changes.added), changes.added, colors().good),
+        (
+            format!("−{}", changes.removed),
+            changes.removed,
+            colors().red,
+        ),
+    ];
+    let (r, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.), egui::Sense::click());
+    let base = mix(colors().canvas, colors().accent, 0.045);
+    choice_background(ui, r, &resp, false, base);
+    let p = ui.painter_at(r);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut at = r.left_center() + egui::vec2(16., 0.);
+    Icon::Pencil.draw(&p, at, 14., colors().muted);
+    at.x += 13.;
+    for (text, count, ink) in [(files.clone(), 1, colors().fg)].into_iter().chain(lines) {
+        if count > 0 {
+            let text = p.text(at, egui::Align2::LEFT_CENTER, text, font.clone(), ink);
+            at.x = text.right() + 9.;
+        }
+    }
+    let resp = art::named(resp, &files).on_hover_text("See what changed during this reply");
+    if resp.clicked() {
+        *action = Some(Action::Changes(changes.id.clone()));
+    }
 }
 fn macros(ui: &mut Ui, entry: &Entry) {
     for (p, prefix) in &entry.macros {

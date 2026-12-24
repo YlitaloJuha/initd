@@ -127,6 +127,7 @@ enum Dialog {
     Stats,
     Commit,
     Review,
+    Reply,
     Schedule,
     GitHub,
     NewFile {
@@ -297,6 +298,7 @@ pub struct App {
     commits: history::View,
     commit: Option<history::Inspection>,
     review: Option<history::Review>,
+    past: Option<history::Past>,
     drafts: HashMap<PathBuf, history::Draft>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
@@ -378,6 +380,7 @@ impl App {
             commits: Default::default(),
             commit: None,
             review: None,
+            past: None,
             drafts: Default::default(),
             explorer: HashMap::new(),
             tab: Tab::Files,
@@ -1254,6 +1257,32 @@ impl App {
         )
     }
 
+    /// A reply names who else worked in its folders, so the jobs of a chat that starts now and
+    /// those already there learn of each other.
+    fn introduce(&mut self, i: usize) {
+        let jobs = self.jobs.iter().map(|(k, job)| (*k, job.route.provider()));
+        let mut jobs: Vec<_> = jobs.chain(self.background_jobs.keys().copied()).collect();
+        let sessions = &self.desk.sessions;
+        let here = |a: &PathBuf| sessions[i].folders.iter().any(|b| trees::overlap(a, b));
+        jobs.retain(|(k, _)| sessions[*k].folders.iter().any(here));
+        for &(k, p) in &jobs {
+            for &(other, q) in &jobs {
+                let name = match other == k {
+                    true if q == p => continue,
+                    true => q.name().into(),
+                    false => format!("“{}”", sessions[other].name()),
+                };
+                let front = self.jobs.get_mut(&k).filter(|j| j.route.provider() == p);
+                if (k == i || other == i)
+                    && let Some(job) = front.or(self.background_jobs.get_mut(&(k, p)))
+                    && !job.beside.contains(&name)
+                {
+                    job.beside.push(name);
+                }
+            }
+        }
+    }
+
     // Never reset a thread still owned by a live turn or background agent.
     fn can_clear_held_context(&self) -> bool {
         let i = self.desk.active;
@@ -1276,6 +1305,7 @@ impl App {
         let ex = self.explorer.get(&i);
         Ok(Prepared::from(pending, s, &self.setup.info)?
             .with_shared_folders(&self.shared_roots(i).collect::<Vec<_>>())
+            .keep_changes(self.changes_dir())
             .with_code(ex.and_then(|ex| ex.code.service.as_ref())))
     }
 
@@ -1526,6 +1556,7 @@ impl App {
                 work: None,
                 failed: false,
                 sent: Some(jiff::Timestamp::now().as_second()),
+                changes: None,
             });
             if !self.save_now() {
                 let s = &mut self.desk.sessions[i];
@@ -1555,6 +1586,7 @@ impl App {
                 }
             };
             self.jobs.insert(i, job);
+            self.introduce(i);
             ctx.request_repaint();
         }
     }

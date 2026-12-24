@@ -14,6 +14,9 @@ impl<T: Send + 'static> Reading<T> {
             result: None,
         }
     }
+    pub(super) fn get(&self) -> Option<&T> {
+        self.result.as_ref()?.as_ref().ok()
+    }
     pub(super) fn show(&mut self, ui: &mut Ui, waiting: &str) -> Option<&T> {
         if let Some(reply) = self.task.as_ref().and_then(Task::poll) {
             self.task = None;

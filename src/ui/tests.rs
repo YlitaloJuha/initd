@@ -27,6 +27,8 @@ mod project_commands;
 mod prompt_preview;
 #[cfg(unix)]
 mod provider_messages;
+#[cfg(unix)]
+mod reply_changes;
 mod search;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
@@ -2671,6 +2673,10 @@ export function total(cart: Cart) {
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
     }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reply-")) {
+        return reply_changes::shots(&mut draw);
+    }
     #[cfg(target_os = "macos")]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commands-")) {
         return project_commands::shots(&mut draw);
@@ -3046,6 +3052,7 @@ export function total(cart: Cart) {
         macros: vec![],
         questions: vec![],
         sent: None,
+        changes: None,
     });
     s.history.push(Entry::output("Codex","The cart stores prices in cents. Two tins of Earl Grey at €4.90 and one tin of Sencha at €8.50 come to €18.30."));
     s.order.profiles[1].model = "gpt-6.3-astra".into();
