@@ -529,6 +529,13 @@ mod tests {
         assert_eq!(text, "``a`b``");
         apply(&mut text, cursor, code);
         assert_eq!(text, "a`b");
+        // Without the spaces the inner backtick joins the closing delimiter.
+        let mut text = "run `cargo test`".to_owned();
+        let cursor = selection(&text, 0..text.len());
+        let cursor = apply(&mut text, cursor, code);
+        assert_eq!(text, "`` run `cargo test` ``");
+        apply(&mut text, cursor, code);
+        assert_eq!(text, "run `cargo test`");
     }
 
     #[test]
