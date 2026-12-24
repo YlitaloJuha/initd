@@ -1199,8 +1199,11 @@ mod tests {
         };
         let error = json!({"type":"assistant","error":"authentication_failed"});
         let result = json!({"type":"result","user_message_uuid":"active","is_error":true,"terminal_reason":"api_error"});
-        assert!(!stream.receive(&error, &events).unwrap());
-        assert!(!invalid.get());
+        let peer = json!({"type":"result","origin":{"kind":"peer"},"is_error":true,"terminal_reason":"api_error"});
+        for frame in [&error, &peer] {
+            assert!(!stream.receive(frame, &events).unwrap());
+            assert!(!invalid.get());
+        }
         assert!(
             stream
                 .receive(&result, &events)
@@ -1209,7 +1212,13 @@ mod tests {
                 .contains("claude auth login")
         );
         assert!(invalid.replace(false));
+        // Neither the next turn nor a retry that got past the sign-in is blamed on it.
         stream.reset_turn(Some("active".into()));
+        assert!(stream.receive(&result, &events).is_err());
+        let retry = json!({"type":"system","subtype":"api_retry"});
+        for frame in [&error, &retry] {
+            assert!(!stream.receive(frame, &events).unwrap());
+        }
         assert!(stream.receive(&result, &events).is_err());
         assert!(!invalid.get());
     }
@@ -1233,7 +1242,18 @@ mod tests {
     #[test]
     fn only_a_rejected_login_invalidates_the_cached_sign_in() {
         let cancelled = AtomicBool::new(false);
-        for status in [401, 403, 429, 529] {
+        let status = |code: u16| json!({"api_error_status":code});
+        // Older versions only say it in words.
+        let words = |text: &str| json!({"terminal_reason":"api_error","result":text});
+        for (mut result, rejected) in [
+            (status(401), true),
+            (status(403), false),
+            (status(429), false),
+            (status(529), false),
+            (words("Failed to authenticate: token revoked"), true),
+            (words("OAuth session expired · Please run /login"), true),
+            (words("Prompt is too long"), false),
+        ] {
             let invalid = std::cell::Cell::new(false);
             let send = |event| {
                 if matches!(event, Signal::SignInRequired) {
@@ -1241,9 +1261,10 @@ mod tests {
                 }
             };
             let events = Events::new(&send, &cancelled);
-            let result = json!({"type":"result", "subtype":"error_during_execution", "api_error_status":status});
+            result["type"] = json!("result");
+            result["subtype"] = json!("error_during_execution");
             assert!(check_result(&result, &events).is_err());
-            assert_eq!(invalid.get(), status == 401);
+            assert_eq!(invalid.get(), rejected, "{result}");
         }
     }
 
@@ -1332,6 +1353,12 @@ mod tests {
             t.profile.mode = mode.into();
             let args = arguments(&t);
             assert!(args.windows(2).any(|s| s == ["--permission-mode", mode]));
+            // Without these, no approval reaches the chat and no text streams.
+            assert!(
+                args.windows(2)
+                    .any(|s| s == ["--permission-prompt-tool", "stdio"])
+            );
+            assert!(args.iter().any(|arg| arg == "--include-partial-messages"));
             assert!(args.windows(2).any(|s| s == ["--add-dir", "b"]));
             assert!(args.windows(2).any(|s| s == ["--resume", "previous"]));
             let note = crate::model::folder_context(&t.folders).unwrap();
@@ -1352,6 +1379,172 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn a_chosen_model_and_its_options_reach_claude() {
+        let mut t = crate::provider::tests::sample_turn(Provider::Claude);
+        let sent = |t: &Turn| {
+            let args = arguments(t);
+            ["--model", "--effort", "--autocompact", "--settings"].map(|flag| {
+                let at = args.iter().rposition(|arg| arg == flag)?;
+                Some(args[at + 1].clone())
+            })
+        };
+        for unset in ["", "default"] {
+            t.profile.model = unset.into();
+            let settings = r#"{"fastMode":false}"#.to_owned();
+            assert_eq!(sent(&t), [None, None, None, Some(settings)]);
+        }
+        t.profile.model = "opus".into();
+        t.profile.effort = "high".into();
+        t.profile.compact = Some(150_000);
+        t.fast = Some("fastMode".into());
+        assert_eq!(
+            sent(&t),
+            ["opus", "high", "150000", r#"{"fastMode":true}"#].map(|s| Some(s.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_turn_that_did_not_get_auto_says_so_once() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        for (requested, granted, notices) in [
+            (true, "default", 1),
+            (true, "auto", 0),
+            (false, "default", 0),
+        ] {
+            let said = std::cell::Cell::new(0);
+            let count = |signal| {
+                if matches!(signal, Signal::Notice(text) if text.contains("Auto is unavailable")) {
+                    said.set(said.get() + 1);
+                }
+            };
+            let events = Events::new(&count, &cancel);
+            let mut stream = Stream {
+                requested_auto: requested,
+                ..Default::default()
+            };
+            let init = json!({"type":"system","subtype":"init","permissionMode":granted});
+            stream.receive(&init, &events)?;
+            stream.receive(&init, &events)?;
+            assert_eq!(said.get(), notices, "{requested} {granted}");
+        }
+        Ok(())
+    }
+
+    // An agent that has already finished, and one that is still running.
+    fn agents(events: &Events) -> tasks::Tasks {
+        let mut tasks = tasks::Tasks::default();
+        for frame in [
+            json!({"subtype":"task_started","task_id":"done","description":"Earlier"}),
+            json!({"subtype":"task_notification","task_id":"done","status":"completed"}),
+            json!({"subtype":"task_started","task_id":"live","description":"Review"}),
+        ] {
+            tasks.receive(&frame, &mut HashSet::new(), events);
+        }
+        tasks
+    }
+
+    #[test]
+    fn a_request_nobody_can_answer_is_declined_without_asking() -> Result<()> {
+        let mut t = crate::provider::tests::sample_turn(Provider::Claude);
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(
+            &|signal| assert!(!matches!(signal, Signal::Ask(_))),
+            &cancel,
+        );
+        let tasks = agents(&events);
+        let mut queue = Requests::default();
+        let edit = json!({"subtype":"can_use_tool","tool_name":"Edit",
+            "input":{"file_path":"a.txt"},"tool_use_id":"call"});
+        let with = |field: &str, value: Value| {
+            let mut request = edit.clone();
+            request[field] = value;
+            request
+        };
+        let deny = json!({"behavior":"deny","message":"Request declined","toolUseID":"call"});
+        for (mode, request, expected) in [
+            ("dontAsk", edit.clone(), &deny),
+            ("manual", with("agent_id", json!("done")), &deny),
+            ("manual", with("subtype", json!("unknown")), &deny),
+            ("manual", with("tool_name", json!(" ")), &deny),
+            ("manual", with("input", Value::Null), &deny),
+            (
+                "manual",
+                json!({"subtype":"elicitation","mcp_server_name":"shop","message":"Card number?"}),
+                &json!({"action":"cancel"}),
+            ),
+        ] {
+            t.profile.mode = mode.into();
+            let v = json!({"type":"control_request","request_id":"r","request":request});
+            let reply = control(&t, &v, &mut queue, &events, &tasks)?.context("asked")?;
+            assert_eq!(reply["response"]["response"], *expected, "{v}");
+            assert_eq!(reply["response"]["request_id"], "r");
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn approvals_show_the_whole_call_and_return_the_choice() -> Result<()> {
+        let t = crate::provider::tests::sample_turn(Provider::Claude);
+        let shown = std::cell::RefCell::new(None);
+        let show = |signal| {
+            if let Signal::Ask(request) = signal {
+                shown.replace(Some(request));
+            }
+        };
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&show, &cancel);
+        let tasks = agents(&events);
+        let mut queue = Requests::default();
+        // Echoes what Claude would read.
+        let mut pipe = Pipe::spawn(&mut process::command(Path::new("/bin/cat")))?;
+        for (tool, input, action, detail) in [
+            (
+                "Bash",
+                json!({"command":"make"}),
+                "Allow once",
+                "Agent · Review\nBash\n{\n  \"command\": \"make\"\n}",
+            ),
+            (
+                "ExitPlanMode",
+                json!({"plan":"Ship it."}),
+                "Approve plan and exit plan mode",
+                "Agent · Review\nExitPlanMode\n{\n  \"plan\": \"Ship it.\"\n}",
+            ),
+        ] {
+            let v = json!({"type":"control_request","request_id":"r","request":{"input":input,
+                "subtype":"can_use_tool","tool_name":tool,"tool_use_id":"call","agent_id":"live"}});
+            for (reply, mut expected) in [
+                (
+                    Reply::Approve,
+                    json!({"behavior":"allow","updatedInput":input}),
+                ),
+                (
+                    Reply::Decline,
+                    json!({"behavior":"deny","message":"Request declined"}),
+                ),
+            ] {
+                expected["toolUseID"] = json!("call");
+                assert!(control(&t, &v, &mut queue, &events, &tasks)?.is_none());
+                let request = shown.take().unwrap();
+                assert_eq!((request.action, request.detail.as_str()), (action, detail));
+                request.respond(reply);
+                let sent = loop {
+                    if let Some(v) = queue.poll(&mut pipe, &events)? {
+                        break v;
+                    }
+                };
+                assert_eq!(
+                    sent,
+                    json!({"type":"control_response","response":{"request_id":"r",
+                        "subtype":"success","response":expected}})
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn freehand_keeps_user_text_and_permissions() -> Result<()> {
         let mut t = crate::provider::tests::sample_turn(Provider::Claude);
@@ -1419,8 +1612,10 @@ mod tests {
         assert!(m[0].fast.is_some());
         assert!(m[1].fast.is_none());
         let mut p = Profile::new(Provider::Claude);
-        p.model = "other".into();
         p.effort = "max".into();
-        assert!(p.check(Provider::Claude, &m, false).is_err());
+        for (model, offered) in [("opus", true), ("other", false)] {
+            p.model = model.into();
+            assert_eq!(p.check(Provider::Claude, &m, false).is_ok(), offered);
+        }
     }
 }
