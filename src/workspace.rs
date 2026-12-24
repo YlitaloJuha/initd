@@ -33,6 +33,20 @@ pub struct Repo {
     pub error: Option<String>,
 }
 impl Repo {
+    fn read(root: PathBuf) -> Self {
+        let mut error = None;
+        let (branch, tracking, changes) = status(&root).unwrap_or_else(|e| {
+            error = Some(e.to_string());
+            Default::default()
+        });
+        Self {
+            root,
+            branch,
+            tracking,
+            changes,
+            error,
+        }
+    }
     pub fn status(&self, path: &Path) -> Option<&str> {
         self.changes.status(path.strip_prefix(&self.root).ok()?)
     }
@@ -302,6 +316,10 @@ pub fn scan(roots: Vec<PathBuf>) -> Workspace {
         ..Default::default()
     };
     let mut dirs = BTreeSet::new();
+    let (found, repos) = std::sync::mpsc::channel::<PathBuf>();
+    // Git reads one repository while the walk is still looking for more.
+    let statuses =
+        std::thread::spawn(move || repos.into_iter().map(Repo::read).collect::<Vec<_>>());
     for root in &ws.roots {
         // Prune dependency folders. Discover nested repositories including
         // linked worktrees, for which .git is a plain file.
@@ -333,26 +351,17 @@ pub fn scan(roots: Vec<PathBuf>) -> Workspace {
                 break;
             }
             if e.file_type().is_dir() && e.path().join(".git").exists() {
-                dirs.insert(e.path().to_owned());
+                if dirs.insert(e.path().to_owned()) {
+                    let _ = found.send(e.into_path());
+                }
             } else if e.file_type().is_file() && ws.files.len() < 50000 {
                 ws.files.push(e.into_path());
             }
         }
     }
-    for root in dirs {
-        let mut error = None;
-        let (branch, tracking, changes) = status(&root).unwrap_or_else(|e| {
-            error = Some(e.to_string());
-            Default::default()
-        });
-        ws.repos.push(Repo {
-            root,
-            branch,
-            tracking,
-            changes,
-            error,
-        });
-    }
+    drop(found);
+    ws.repos = statuses.join().unwrap();
+    ws.repos.sort_by(|a, b| a.root.cmp(&b.root));
     for dir in ws.roots.iter().chain(ws.repos.iter().map(|r| &r.root)) {
         if let Ok(nodes) = list(dir) {
             ws.children.insert(dir.clone(), nodes);
@@ -769,6 +778,7 @@ else:
         }
         let ws = scan(vec![root]);
         assert_eq!(ws.repos.len(), 3);
+        assert!(ws.repos.is_sorted_by_key(|repo| &repo.root));
         assert!(
             ws.repos.iter().all(|repo| !repo.branch.is_empty()
                 && repo.changes.status(Path::new("note")) == Some("??"))
