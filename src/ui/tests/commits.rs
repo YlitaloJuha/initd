@@ -19,7 +19,7 @@ export function total(items: Item[], discount = 0) {
 }
 "#;
 
-fn git(root: &Path, step: u8, args: &[&str]) -> Result<()> {
+pub(super) fn git(root: &Path, step: u8, args: &[&str]) -> Result<()> {
     let exe = process::locate("git").context("Git is missing")?;
     let mut cmd = process::command(&exe);
     // In particular, never inherit an index, working tree or hook settings

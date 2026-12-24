@@ -70,8 +70,8 @@ pub fn around(text: &str, hit: Range<usize>, lead: usize) -> (String, Range<usiz
     let start = line.len();
     add(&mut line, &text[hit.clone()]);
     let end = line.len();
-    add(&mut line, &text[hit.end..to]);
-    if to < text.len() {
+    add(&mut line, text[hit.end..to].trim_end());
+    if !text[to..].trim().is_empty() {
         line.push('…');
     }
     (line, start..end)
@@ -93,7 +93,7 @@ mod tests {
             (line[hit].to_owned(), line)
         };
         let (hit, line) = shown("\u{feff}\t\tlet total = 0;\r\n", "TOTAL");
-        assert_eq!((hit.as_str(), line.as_str()), ("total", "let total = 0; "));
+        assert_eq!((hit.as_str(), line.as_str()), ("total", "let total = 0;"));
         let text = format!(
             "{}\n\nThe\u{1b}[1m İzmir\nparcel{}",
             "ä".repeat(900),

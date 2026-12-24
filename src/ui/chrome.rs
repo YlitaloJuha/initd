@@ -101,15 +101,44 @@ impl From<String> for Found {
     }
 }
 
+/// The file that the lines below it are in.
+pub(super) fn file_heading(ui: &mut Ui, path: &std::path::Path, name: &str) -> Rect {
+    let c = colors();
+    let size = vec2(ui.available_width(), MENU_ROW_HEIGHT);
+    let (r, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(r) {
+        art::file_icon(ui.painter(), r.left_center() + vec2(16., 0.), path);
+        // The name first, as a long path is cut at its end.
+        let (folder, name) = name.rsplit_once('/').unwrap_or(("", name));
+        let format = |ink| TextFormat::simple(FontId::proportional(13.), ink);
+        let mut job = LayoutJob {
+            break_on_newline: false,
+            ..Default::default()
+        };
+        job.append(name, 0., format(c.fg));
+        job.append(folder, 10., format(c.muted));
+        let area = r.with_min_x(r.left() + 32.).with_max_x(r.right() - 8.);
+        fitted(ui.painter(), area, job, c.fg);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+    r
+}
+
+/// A line of a file has its number where others have an icon.
 pub(super) fn found_row(
     ui: &mut Ui,
-    icon: Icon,
+    icon: Option<Icon>,
     found: &Found,
     key: Option<&str>,
     selected: bool,
 ) -> Response {
     let c = colors();
-    let format = |ink| TextFormat::simple(FontId::proportional(14.), ink);
+    let font = if icon.is_some() {
+        FontId::proportional(14.)
+    } else {
+        FontId::monospace(12.5)
+    };
+    let format = |ink| TextFormat::simple(font.clone(), ink);
     let mut job = LayoutJob {
         break_on_newline: false,
         ..Default::default()
@@ -125,7 +154,7 @@ pub(super) fn found_row(
     job.append(&text[hit.clone()], 0., mark);
     job.append(&text[hit.end..], 0., format(c.fg));
     let name = format!("{} {text}", found.lead);
-    menu_item(ui, Some(icon), job, name.trim(), key, selected, false)
+    menu_item(ui, icon, job, name.trim(), key, selected, false)
 }
 
 pub(super) fn menu_choice(ui: &mut Ui, text: &str, selected: bool) -> Response {

@@ -1,5 +1,6 @@
 use super::*;
 use chrome::Found;
+mod files;
 use rank::{WORD, best, rank, shown, title};
 
 #[derive(Clone)]
@@ -10,6 +11,7 @@ enum Target {
     Session(usize),
     /// A session and the number of a message in it.
     Message(usize, usize),
+    Line(crate::locations::Location),
     Panel(Tab),
     Stack(stacks::Kind),
     Window(Dialog),
@@ -19,6 +21,7 @@ enum Target {
     Find,
     /// Find in this chat, and whether the shortcut goes there.
     FindChat(bool),
+    FindFiles,
 }
 
 impl Target {
@@ -27,6 +30,7 @@ impl Target {
             Self::Prompt => (Icon::Chat, Some("L")),
             Self::Find => (Icon::Search, Some("F")),
             Self::FindChat(key) => (Icon::Search, key.then_some("F")),
+            Self::FindFiles => (Icon::Search, Some("Shift+F")),
             Self::New => (Icon::Add, Some("N")),
             Self::Panel(Tab::Files) => (Icon::Folder, Some("1")),
             Self::Panel(Tab::Changes) => (Icon::Branch, Some("2")),
@@ -40,7 +44,7 @@ impl Target {
             Self::Window(Dialog::Setup) => (Icon::Package, None),
             Self::Window(Dialog::Help | Dialog::About) => (Icon::Info, None),
             Self::Window(_) => (Icon::Settings, None),
-            Self::File(_) => (Icon::File, None),
+            Self::File(_) | Self::Line(_) => (Icon::File, None),
             Self::Session(_) => (Icon::Sessions, None),
             Self::Message(..) => (Icon::Chat, None),
             #[cfg(any(windows, target_os = "macos"))]
@@ -65,10 +69,11 @@ pub(super) struct Palette {
     /// of messages left and of matches to list at most.
     messages: Vec<(usize, usize, usize)>,
     listed: usize,
+    pub files: Option<files::Files>,
 }
 impl Palette {
     pub fn refresh(&mut self) {
-        self.focus = true;
+        self.focus |= self.files.is_none();
     }
 }
 
@@ -90,6 +95,7 @@ impl App {
             ("New session", Target::New),
             ("Find in file", Target::Find),
             ("Find in this chat", Target::FindChat(ex.active.is_none())),
+            ("Find in files · Text in the project", Target::FindFiles),
             ("Files", Target::Panel(Tab::Files)),
             ("Git changes", Target::Panel(Tab::Changes)),
             ("Sessions", Target::Panel(Tab::Sessions)),
@@ -234,6 +240,8 @@ impl App {
         // Bridge the scroll area's drag target so Tab moves between actual controls.
         let query = ui.make_persistent_id("palette query");
         let mut focus_first = false;
+        // There were no rows in the last frame.
+        let appeared = self.palette.first_result.is_none();
         if let Some(first) = self.palette.first_result.take()
             && ctx.input(|i| i.key_pressed(Key::Tab))
         {
@@ -249,6 +257,22 @@ impl App {
             });
         }
         let c = colors();
+        let files = self.palette.files.is_some();
+        let hint = if files {
+            "Find in files"
+        } else {
+            "Search files, sessions, messages and actions"
+        };
+        let opened = std::mem::take(&mut self.palette.focus);
+        if opened && files {
+            // The next letter replaces the last search.
+            editor::select(ctx, query, 0..self.palette.query.chars().count());
+        }
+        // Fit whole rows, including at the smallest window and largest UI scale.
+        let stride = chrome::MENU_ROW_HEIGHT + 1.;
+        let rows = ((ctx.content_rect().height() - 145.) / stride)
+            .floor()
+            .clamp(1., if files { 14. } else { 9. });
         let field = Frame::new()
             .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
@@ -260,7 +284,7 @@ impl App {
                             .id(query)
                             .frame(false)
                             .desired_width(f32::INFINITY)
-                            .hint_text("Search files, sessions, messages and actions"),
+                            .hint_text(hint),
                     )
                 })
                 .inner
@@ -272,28 +296,52 @@ impl App {
             Stroke::new(1_f32, c.edge),
         );
         ui.add_space(2.);
-        art::field_name(&edit, "Search files, sessions, messages and actions");
-        let reset = self.palette.focus || edit.changed();
-        if reset {
+        art::field_name(&edit, hint);
+        if opened {
             edit.request_focus();
-            self.palette.focus = false;
-            self.palette.select = 0;
-            let old = std::mem::take(&mut self.palette.matches);
-            self.palette.matches = self.search(self.palette.query.trim());
-            if edit.changed() {
-                self.palette.messages = self.chats(self.palette.query.trim());
-                self.palette.listed = 0;
-            } else {
-                // Only the files are new. The messages found so far still hold.
-                let said = |(_, target): &(_, _)| matches!(target, Target::Message(..));
-                self.palette.matches.extend(old.into_iter().filter(said));
-            }
         }
-        self.search_messages(ctx);
+        let reset = edit.changed() || opened && !files;
+        let empty = if files {
+            // The window keeps its size while the lines come and go.
+            ui.set_min_height(rows * stride - 1.);
+            self.search_files(ctx, edit.changed())
+        } else {
+            if reset {
+                self.palette.select = 0;
+                let old = std::mem::take(&mut self.palette.matches);
+                self.palette.matches = self.search(self.palette.query.trim());
+                if edit.changed() {
+                    self.palette.messages = self.chats(self.palette.query.trim());
+                    self.palette.listed = 0;
+                } else {
+                    // Only the files are new. The messages found so far still hold.
+                    let said = |(_, target): &(_, _)| matches!(target, Target::Message(..));
+                    self.palette.matches.extend(old.into_iter().filter(said));
+                }
+            }
+            self.search_messages(ctx);
+            if self.palette.messages.is_empty() {
+                "No matches"
+            } else {
+                "Searching…"
+            }
+        };
+        let quiet = |ui: &mut Ui, text: &str| {
+            let frame = Frame::new().inner_margin(egui::Margin::symmetric(8, 5));
+            if !text.is_empty() {
+                frame.show(ui, |ui| ui.label(label(text)));
+            }
+        };
+        let folders = &self.desk.session().folders;
         let p = &mut self.palette;
+        let note = p.files.as_ref().map_or("", |files| &files.note);
         if p.matches.is_empty() {
-            let done = p.messages.is_empty();
-            ui.label(label(if done { "No matches" } else { "Searching…" }));
+            quiet(ui, empty);
+            quiet(ui, note);
+            if ctx.input(|i| i.key_pressed(Key::Enter)) {
+                // Too early. The field would lose the focus.
+                edit.request_focus();
+            }
             return;
         }
         let (down, up, enter) = ctx.input(|i| {
@@ -310,14 +358,10 @@ impl App {
             p.select = (p.select + p.matches.len() - 1) % p.matches.len();
         }
         let mut chosen = enter.then_some(p.select);
-        // Fit whole rows, including at the smallest window and largest UI scale.
-        let stride = chrome::MENU_ROW_HEIGHT + 1.;
-        let rows = ((ctx.content_rect().height() - 145.) / stride)
-            .floor()
-            .clamp(1., 9.);
+        let rows = if note.is_empty() { rows } else { rows - 1. };
         let height = rows * stride - 1.;
-        let mut results = ScrollArea::vertical();
-        if reset {
+        let mut results = ScrollArea::vertical().animated(false);
+        if reset || appeared {
             results = results.vertical_scroll_offset(0.);
         }
         results
@@ -326,8 +370,17 @@ impl App {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
+                let mut file = None;
                 for (i, (found, target)) in p.matches.iter().enumerate() {
+                    let mut above = None;
+                    if let Target::Line(at) = target
+                        && file.replace(&at.path) != Some(&at.path)
+                    {
+                        let name = shown(rank::listed(folders, &at.path));
+                        above = Some(chrome::file_heading(ui, &at.path, &name));
+                    }
                     let (icon, key) = target.presentation();
+                    let icon = (!matches!(target, Target::Line(_))).then_some(icon);
                     let item = chrome::found_row(ui, icon, found, key, p.select == i);
                     if item.gained_focus() {
                         p.select = i;
@@ -343,11 +396,13 @@ impl App {
                         chosen = Some(i);
                     }
                     if (up || down) && p.select == i {
-                        item.scroll_to_me(None);
+                        ui.scroll_to_rect(above.unwrap_or(item.rect).union(item.rect), None);
                     }
                 }
             });
+        quiet(ui, note);
         if let Some(i) = chosen {
+            p.select = i;
             self.dialog = Dialog::None;
             match p.matches[i].1.clone() {
                 #[cfg(any(windows, target_os = "macos"))]
@@ -361,6 +416,7 @@ impl App {
                     self.stacks.jump = Some(n);
                     self.stacks.mark = Some((n, ctx.input(|i| i.time)));
                 }
+                Target::Line(at) => self.open_at(ctx, at.path.clone(), Some(at)),
                 Target::Panel(t) => self.show_tab(ctx, t),
                 Target::Stack(kind) => self.show_stack(ctx, kind),
                 Target::Window(Dialog::Code) => {
@@ -377,6 +433,7 @@ impl App {
                     self.find_in_file();
                 }
                 Target::FindChat(_) => self.find_in_chat(),
+                Target::FindFiles => self.find_in_files(),
                 Target::Prompt => {
                     self.hide_chat = false;
                     self.focus_prompt = true;

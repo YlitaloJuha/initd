@@ -23,7 +23,8 @@ fn send(app: &mut App, ctx: &Context, events: Vec<egui::Event>) -> egui::FullOut
 }
 
 fn press(app: &mut App, ctx: &Context, k: Key, modifiers: egui::Modifiers) -> egui::FullOutput {
-    send(app, ctx, vec![key_with(k, true, modifiers)])
+    let events = [true, false].map(|down| key_with(k, down, modifiers));
+    send(app, ctx, events.into())
 }
 
 /// The texts on the marked message.
@@ -166,6 +167,7 @@ fn until(
 ) -> egui::FullOutput {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
+        app.messages(ctx);
         let out = send(app, ctx, vec![]);
         if done(&out) {
             return out;
@@ -328,6 +330,210 @@ fn a_word_that_is_everywhere_lists_a_few_messages_from_each_chat() -> Result<()>
     Ok(())
 }
 
+// A session with these files in its folder.
+fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, App, Context, PathBuf)> {
+    let (dir, mut app, ctx) = app()?;
+    app.sidebar = false;
+    let root = model::normalise(dir.path())?.join("shop");
+    fill(&mut app, &root, files)?;
+    settled(&mut app, &ctx, SIZE, 0.);
+    Ok((dir, app, ctx, root))
+}
+
+fn fill(app: &mut App, root: &Path, files: &[(&str, &str)]) -> Result<()> {
+    for (name, text) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, text)?;
+    }
+    app.desk.session_mut().folders = vec![root.to_owned()];
+    app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(vec![root.to_owned()]);
+    Ok(())
+}
+
+fn find_in_files(app: &mut App, ctx: &Context) -> egui::FullOutput {
+    press(app, ctx, Key::F, command() | egui::Modifiers::SHIFT)
+}
+
+fn lines(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
+    app.find_in_files();
+    send(app, ctx, vec![]);
+    send(app, ctx, typed(text));
+    until(app, ctx, |out| !mentions(out, "Searching"))
+}
+
+#[test]
+fn find_in_files_opens_one_line_after_the_other() -> Result<()> {
+    let (_dir, mut app, ctx, root) = project(&[
+        (
+            "src/cart.rs",
+            "// Cart\nfn duty() {\n    let rate = åland();\n}\n",
+        ),
+        ("docs/rates.md", "# Rates\n\nTo **Åland**: 4.90\n"),
+        ("src/ship.rs", "// ÅLAND first\n"),
+    ])?;
+    app.focus_prompt = true;
+    send(&mut app, &ctx, vec![]);
+    find_in_files(&mut app, &ctx);
+    // Enter does nothing while there are no lines yet.
+    let mut keys = typed("ålan");
+    keys.push(key(Key::Enter));
+    send(&mut app, &ctx, keys);
+    // Files that change meanwhile leave what is being typed alone.
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let out = send(&mut app, &ctx, typed("d"));
+    label_pos(&out, "åland");
+    label_pos(&out, "Searching…");
+    let top = label_pos(&out, "Find in files");
+    let rows = [
+        "    3To **Åland**: 4.90",
+        "    3let rate = åland();",
+        "    1// ÅLAND first",
+    ];
+    let out = until(&mut app, &ctx, |out| !mentions(out, "Searching"));
+    assert_eq!(found(&out), rows);
+    let names = ["rates.mdshop/docs", "cart.rsshop/src", "ship.rsshop/src"];
+    for (name, row) in names.into_iter().zip(rows) {
+        assert!(label_pos(&out, name).y < label_pos(&out, row).y);
+    }
+    assert_eq!(label_pos(&out, "Find in files"), top);
+
+    // Rendered Markdown has no such line, so the file opens as text.
+    press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.is_empty());
+    let out = send(&mut app, &ctx, vec![]);
+    assert!(mentions(&out, "To **Åland**: 4.90"));
+
+    // The search is still there for the next line.
+    assert_eq!(found(&find_in_files(&mut app, &ctx)), rows);
+    for ((name, text), n) in [
+        (
+            "cart.rs",
+            "// Cart\nfn duty() {\n    let rate = Xåland();\n}\n",
+        ),
+        ("ship.rs", "// XÅLAND first\n"),
+    ]
+    .into_iter()
+    .zip(1..)
+    {
+        if n == 1 {
+            let at = label_pos(&render(&mut app, &ctx, SIZE, 60.), rows[1]);
+            click(&mut app, &ctx, SIZE, at);
+        } else {
+            press(&mut app, &ctx, Key::ArrowDown, egui::Modifiers::NONE);
+            press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+        }
+        wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.len() == n);
+        send(&mut app, &ctx, vec![]);
+        send(&mut app, &ctx, typed("X"));
+        let doc = &app.explorer[&0].docs[n];
+        assert_eq!(doc.path, root.join("src").join(name));
+        assert_eq!(doc.text(), text);
+        assert_eq!(found(&find_in_files(&mut app, &ctx)), rows);
+    }
+    // The next letters replace the text. An edit matters when it hides or moves a line.
+    for (text, rows, unsaved) in [
+        ("rates", vec!["    1# Rates"], false),
+        ("xåland", vec![], true),
+        ("// å", vec!["    1// ÅLAND first"], true),
+    ] {
+        let out = lines(&mut app, &ctx, text);
+        assert_eq!(found(&out), rows);
+        assert_eq!(mentions(&out, "Unsaved edits are not searched."), unsaved);
+    }
+    // The last line was open when it went away.
+    lines(&mut app, &ctx, "åland");
+    press(&mut app, &ctx, Key::ArrowUp, egui::Modifiers::NONE);
+    press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+    std::fs::write(root.join("src/ship.rs"), "")?;
+    find_in_files(&mut app, &ctx);
+    until(&mut app, &ctx, |out| found(out) == rows[..2]);
+    press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].active != Some(1));
+    Ok(())
+}
+
+#[test]
+fn find_in_files_drops_what_is_no_longer_asked_for() -> Result<()> {
+    let line = "the parcel goes by sea, and then it waits for the next boat to the island\n";
+    let files: Vec<_> = (0..12).map(|n| format!("{n}.txt")).collect();
+    let text = line.repeat(30);
+    let files: Vec<_> = files.iter().map(|n| (n.as_str(), text.as_str())).collect();
+    let (_dir, mut app, ctx, root) = project(&files)?;
+    // One frame at a time, as a search can end within the next.
+    let step = |app: &mut App, events| {
+        let now = ctx.input(|i| i.time) + 0.1;
+        frame(app, &ctx, SIZE, now, events)
+    };
+    let started = |app: &mut App, text: &str| {
+        find_in_files(app, &ctx);
+        step(app, typed(text));
+        std::thread::sleep(Duration::from_millis(200));
+        step(app, vec![]);
+        let search = app.palette.files.as_ref().unwrap().search.as_ref();
+        let cancel = search.unwrap().cancel.clone();
+        move || cancel.load(std::sync::atomic::Ordering::Acquire)
+    };
+    let stopped = started(&mut app, "parcel");
+    assert!(!stopped());
+    // Its lines are ready, but the text is another by now.
+    std::thread::sleep(Duration::from_millis(400));
+    let out = step(&mut app, typed("s"));
+    assert!(stopped() && found(&out).is_empty() && mentions(&out, "Searching…"));
+    let out = until(&mut app, &ctx, |out| !mentions(out, "Searching"));
+    label_pos(&out, "No matches");
+
+    let stopped = started(&mut app, "parcel");
+    step(&mut app, vec![key(Key::Escape)]);
+    step(&mut app, vec![]);
+    assert!(stopped() && app.dialog == Dialog::None);
+
+    // Too many lines have it, and the list says so.
+    let out = lines(&mut app, &ctx, "PARCEL");
+    label_pos(&out, "More lines match. Type more to narrow them down.");
+    let all = found(&out);
+    assert!(all.iter().all(|row| row.contains("the parcel goes by sea")));
+    // Up goes to the last line. Other lines start from the top again.
+    let out = press(&mut app, &ctx, Key::ArrowUp, egui::Modifiers::NONE);
+    assert!(!found(&out)[0].starts_with("    1"));
+    let first = &found(&lines(&mut app, &ctx, "boat"))[0];
+    assert!(first.starts_with("    1…"), "{first}");
+    assert!(!mentions(&step(&mut app, typed("s")), "More lines"));
+    lines(&mut app, &ctx, "boat");
+    press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.is_empty());
+    send(&mut app, &ctx, vec![]);
+    send(&mut app, &ctx, typed("X"));
+    let text = app.explorer[&0].docs[0].text();
+    assert!(text.lines().next().unwrap().contains("next Xboat"));
+
+    // Another session has its own search, here without a folder.
+    app.desk.new_session(false);
+    app.activate(&ctx, 1);
+    palette(&mut app, &ctx, "in files");
+    let out = press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+    label_pos(&out, "Choose folders for this session first.");
+    assert!(!mentions(&out, "boat"));
+    // A folder is searched once it is known which repositories it holds.
+    let inner = root.join("inner");
+    std::fs::create_dir(&inner)?;
+    std::fs::write(inner.join("a.txt"), "Harbour\n")?;
+    for dir in [&root, &inner] {
+        commits::git(dir, 0, &["init", "-q"])?;
+    }
+    app.desk.session_mut().folders = vec![root];
+    step(&mut app, typed("harbour"));
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(200));
+        label_pos(&step(&mut app, vec![]), "Searching…");
+    }
+    app.refresh(&ctx, 1);
+    let out = until(&mut app, &ctx, |out| !mentions(out, "Searching"));
+    assert_eq!(found(&out), ["    1Harbour"]);
+    Ok(())
+}
+
 type Draw<'a> = &'a mut dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()>;
 
 // Rendered by `previews` with INITD_SHOTS=text-….
@@ -344,7 +550,39 @@ pub(super) fn shots(app: &mut App, root: &Path, draw: Draw) -> Result<()> {
         app.find_in_chat();
         draw(app, name, size)?;
     }
+    let island = "docs/shipping to remote islands/heavy parcels and pallets in the winter season/rates-2026.md";
+    let long = format!("{}ship(){}\n", "let a=1;".repeat(90), ";let b=2".repeat(90));
+    fill(
+        app,
+        &root.join("shop"),
+        &[
+            (
+                "src/cart.rs",
+                "use crate::shipping;\n\n/// Free shipping from this total.\nconst FREE_SHIPPING_FROM: u32 = 5_000;\n\npub fn total(cart: &Cart) -> u32 {\n    let shipping = shipping::rate(cart);\n    cart.sum() + shipping\n}\n",
+            ),
+            (
+                "src/shipping.rs",
+                "pub fn rate(cart: &Cart) -> u32 {\n    if cart.sum() >= FREE_SHIPPING_FROM { 0 } else { 499 }\n}\n",
+            ),
+            (island, "# Rates\n\nHeavy parcels ship twice a week.\n"),
+            ("web/app.min.js", &long),
+        ],
+    )?;
     app.chat_find = None;
+    for (name, scheme, size) in [
+        ("text-files-dark", Dark, [1240, 800]),
+        ("text-files-light", Light, [1240, 800]),
+        ("text-files-small", Dark, [500, 400]),
+    ] {
+        app.desk.appearance.scheme = scheme;
+        app.palette = Default::default();
+        app.find_in_files();
+        if name == "text-files-small" {
+            let zones = "ship,4.90\n".repeat(30);
+            std::fs::write(root.join("shop/web/zones.csv"), zones)?;
+        }
+        draw(app, name, size)?;
+    }
     for (title, author, text) in [
         (
             "Island rates",

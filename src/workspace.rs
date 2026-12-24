@@ -1,6 +1,7 @@
 pub mod history;
 pub(crate) mod projects;
 pub(crate) mod replace;
+pub mod search;
 pub(crate) mod trees;
 const DOCUMENT_LIMIT: u64 = 2 * 1024 * 1024;
 /// Files and folders to go through in each session folder.

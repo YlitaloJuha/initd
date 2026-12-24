@@ -6,6 +6,9 @@ impl App {
         if dialog != Dialog::Setup {
             self.setup.confirm_update = None;
         }
+        if dialog != Dialog::Palette {
+            self.palette.stop();
+        }
         let name = match &dialog {
             Dialog::Worktrees => self.trees.heading().0,
             Dialog::None => return,
@@ -14,7 +17,7 @@ impl App {
             Dialog::SessionTemplates => "New session",
             Dialog::Stack => return self.stack_dialog(ctx),
             Dialog::PromptPreview => "Prompt preview",
-            Dialog::Palette => "Search everywhere",
+            Dialog::Palette => self.palette.window().0,
             Dialog::Code => "Code index",
             Dialog::Macro(_, _) => "Model macro",
             Dialog::Setup | Dialog::Appearance | Dialog::Learning | Dialog::About => "Settings",
@@ -85,7 +88,7 @@ impl App {
                     return;
                 }
                 if compact {
-                    let width: f32 = if dialog == Dialog::Palette { 490. } else { 434. };
+                    let width = if dialog == Dialog::Palette { self.palette.window().1 } else { 434. };
                     ui.set_width(width.min(ctx.content_rect().width() - 42.));
                     ui.spacing_mut().item_spacing.y = 0.;
                     close = chrome::compact_header(ui, name);

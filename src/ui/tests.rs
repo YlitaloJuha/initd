@@ -2252,6 +2252,7 @@ fn previews() -> Result<()> {
             "review-count" => Some("+2 −0"),
             "review" | "review-light" | "review-small" => Some("+++ b/src/cart.ts"),
             "review-long" => Some("+++ b/src/shipping/rates/international-express.ts"),
+            _ if name.starts_with("text-files") => Some("cart.rsshop/src"),
             _ => None,
         };
         let deadline = Instant::now() + Duration::from_secs(12);

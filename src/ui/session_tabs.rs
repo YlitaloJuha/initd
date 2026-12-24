@@ -170,6 +170,10 @@ impl App {
         if free && hints::pressed(ctx, M::COMMAND | M::SHIFT, Key::T) {
             self.reopen(ctx);
         }
+        // So would the find in the terminal, the file and the chat.
+        if free && hints::pressed(ctx, M::COMMAND | M::SHIFT, Key::F) {
+            self.find_in_files();
+        }
         #[cfg(any(windows, target_os = "macos"))]
         if terminal::focused(ctx) {
             return;

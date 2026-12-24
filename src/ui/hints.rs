@@ -198,6 +198,9 @@ pub(super) fn status(ui: &mut Ui, closed: bool) {
             legend(ui, "B", if current.writing { "Bold" } else { "Sidebar" });
         }
         legend(ui, "F", "Find");
+        if room > 880. {
+            legend(ui, "Shift+F", "Find in files");
+        }
         if closed && room > 720. {
             legend(ui, "Shift+T", "Reopen");
         }

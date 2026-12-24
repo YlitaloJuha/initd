@@ -384,6 +384,43 @@ pub(crate) fn read_output(
     }
 }
 
+/// Hands over what `read` makes of the output, piece by piece, until `take` has enough or the
+/// command ends. Only then is there an exit code. Returning stops the command.
+pub(crate) fn stream<T: Send + 'static>(
+    cmd: &mut Command,
+    until: Instant,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
+    mut take: impl FnMut(T) -> bool,
+) -> Result<Option<i32>> {
+    let mut group = Group::start(cmd.stdin(Stdio::null()))?;
+    let mut out = BufReader::new(group.child.stdout.take().unwrap());
+    capture(group.child.stderr.take().unwrap(), 0);
+    let (tx, rx) = mpsc::sync_channel(64);
+    thread::spawn(move || while read(&mut out).is_some_and(|item| tx.send(item).is_ok()) {});
+    loop {
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::Acquire),
+            "Cancelled"
+        );
+        ensure!(Instant::now() < until, "Timed out");
+        match rx.recv_timeout(Duration::from_millis(30)) {
+            Ok(item) => {
+                if !take(item) {
+                    return Ok(None);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Some(status) = group.child.try_wait()? {
+                    return Ok(status.code());
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
 
 // A provider failure can be saved with the conversation. Discard terminal
@@ -713,6 +750,36 @@ mod tests {
         assert_eq!(out, b"started\n");
         // The leftover command keeps the other end open for as long as it runs.
         held.read_to_end(&mut vec![])?;
+        assert!(start.elapsed() < Duration::from_secs(20));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_read_as_it_goes_stops_when_there_is_enough_or_no_time() -> Result<()> {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let run = |seconds, more: &dyn Fn() -> bool| {
+            let mut pid = 0;
+            let mut cmd = command(Path::new("/bin/sh"));
+            cmd.args(["-c", "echo $$; exec /bin/sleep 30"]);
+            let line = |out: &mut dyn BufRead| out.lines().next()?.ok()?.parse().ok();
+            let until = Instant::now() + Duration::from_secs(seconds);
+            let result = stream(&mut cmd, until, &stop, line, |n| {
+                pid = n;
+                more()
+            });
+            // SAFETY: signal 0 only asks whether the process exists.
+            assert!(pid > 0 && unsafe { libc::kill(pid, 0) } != 0);
+            result.map_err(|e| e.to_string())
+        };
+        let start = Instant::now();
+        assert_eq!(run(20, &|| false), Ok(None));
+        assert_eq!(run(3, &|| true), Err("Timed out".into()));
+        let cancel = || {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            true
+        };
+        assert_eq!(run(20, &cancel), Err("Cancelled".into()));
         assert!(start.elapsed() < Duration::from_secs(20));
         Ok(())
     }

@@ -84,6 +84,7 @@ Use the same modifier with the keys below.
 | U | Open Usage |
 | T | Open a side tab |
 | W | Close the current side tab. With the side panel closed, close the open file |
+| Shift+F | Find text in the project files |
 | Shift+T | Reopen the last closed session tab or file |
 | Shift+B | Toggle the side panel |
 | Backtick | Open a terminal. On macOS, Control + backtick also works |
@@ -148,6 +149,10 @@ In **Write**, select text and use the toolbar for bold, italics, strikethrough, 
 Return to **Preview** to see rendered tables or follow a link. Web links open in the built-in browser. Relative file links open within the workspace.
 
 Press **⌘F** on macOS or **Ctrl+F** on Windows to find text in the open file, or choose **Find in file** with **⌘K** or **Ctrl+K**. The search ignores case and covers all pages of a long file. It starts at the cursor, and text selected on one line becomes the search text. **Enter** goes to the next match, **Shift+Enter** goes back, and **Esc** returns to the text at that match. When you move the cursor away from a match, the bar shows how many there are. In **Preview**, the first match opens **Source**. The search text stays when you switch files. Closing the file closes the bar.
+
+Press **⇧⌘F** on macOS or **Ctrl+Shift+F** on Windows, or choose **Find in files** in search, to find text in all folders of the session. It is plain text and case does not matter. The lines are listed under their file. **Enter** or a click opens the file at that line. Press the shortcut again to go on with the same list, or type to replace the text.
+
+In Git repositories, including nested ones and submodules, this covers tracked and new files but not ignored ones. In other folders it covers the files that search lists, up to 2 MiB each. Binary files are left out. The list holds up to 200 lines, with 20 from each file, and says when there are more. A search stops after 20 seconds. The files are read as they are on disk, so save your edits to find them.
 
 The editor handles UTF-8 files up to 2 MiB. It pages large documents, checks for external changes before saving and pauses waiting queues on a save conflict. Generic `file:line[:column]` and `file#L12` links open files inside the workspace. Quote paths containing spaces. There is no debugger.
 
