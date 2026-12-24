@@ -599,9 +599,7 @@ impl Stream {
             }
             "hook/completed" if root && turn_id == active => {
                 let run = &p["run"];
-                if let Some(key) = run["id"].as_str().filter(|k| !k.is_empty())
-                    && self.hooks.insert(key.into())
-                {
+                if let Some(key) = run["id"].as_str().filter(|k| !k.is_empty()) {
                     let mut warning = String::new();
                     for entry in run["entries"]
                         .as_array()
@@ -633,7 +631,8 @@ impl Stream {
                         }
                         warning.push(' ');
                     }
-                    if !warning.trim().is_empty() {
+                    // The id names the hook, which can fire again in a turn.
+                    if !warning.trim().is_empty() && self.hooks.insert(format!("{key} {warning}")) {
                         events.emit(Signal::Notice(format!(
                             "Codex hook warning · {}",
                             warning.trim()
