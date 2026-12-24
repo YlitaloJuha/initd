@@ -173,6 +173,46 @@ mod tests {
         assert_eq!(a.render(), a.original);
         Ok(())
     }
+    #[test]
+    fn a_stroke_follows_the_pointer_to_the_edge_of_the_picture() {
+        let image = Annotation {
+            original: RgbaImage::from_pixel(60, 50, image::Rgba([255; 4])),
+            strokes: vec![Stroke {
+                points: vec![[10., 10.], [10., 40.], [59., 49.]],
+                ink: Ink::Marker,
+                colour: [255, 0, 0],
+                radius: 5.,
+            }],
+        }
+        .render();
+        let inked = |[x, y]: [u32; 2]| image.get_pixel(x, y).0 == [255, 0, 0, 255];
+        for point in [[10, 10], [10, 25], [14, 25], [59, 49]] {
+            assert!(inked(point), "{point:?}");
+        }
+        // The tip is round, so the corner beside its start stays clean.
+        for point in [[6, 6], [10, 4], [16, 25], [59, 0]] {
+            assert!(!inked(point), "{point:?}");
+        }
+    }
+    #[test]
+    fn large_pictures_are_reduced_and_huge_ones_refused_unread() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("picture");
+        for (size, reduced) in [((4096, 100), (2048, 50)), ((100, 4096), (50, 2048))] {
+            RgbaImage::new(size.0, size.1).save_with_format(&path, ImageFormat::Png)?;
+            assert_eq!(load(&path)?.dimensions(), reduced);
+        }
+        // A small file can claim any size. This one would need 432 MB.
+        let mut jpeg = Cursor::new(Vec::new());
+        image::RgbImage::new(64, 32).write_to(&mut jpeg, ImageFormat::Jpeg)?;
+        let mut bytes = jpeg.into_inner();
+        let frame = bytes.windows(2).position(|w| w == b"\xff\xc0").unwrap();
+        let side = 12_000_u16.to_be_bytes();
+        bytes[frame + 5..frame + 9].copy_from_slice(&[side, side].concat());
+        std::fs::write(&path, bytes)?;
+        assert_eq!(load(&path).unwrap_err().to_string(), "Image too large");
+        Ok(())
+    }
     // Phones store a portrait photo as landscape pixels plus an Exif flag.
     #[test]
     fn photos_are_attached_the_right_way_up() -> Result<()> {
