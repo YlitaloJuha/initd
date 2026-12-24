@@ -386,18 +386,7 @@ fn codex_children_with_an_earlier_parent_completion() -> Result<()> {
 #[test]
 #[ignore = "Reads public T3 Code recordings from INITD_T3_SOURCE"]
 fn codex_recordings() -> Result<()> {
-    let task = Turn {
-        suggest: false,
-        guidance: String::new(),
-        provider: Provider::Codex,
-        exe: PathBuf::new(),
-        folders: vec![],
-        profile: Profile::new(Provider::Codex),
-        fast: None,
-        resume: None,
-        compact: false,
-        draft: Draft::default(),
-    };
+    let task = tests::sample_turn(Provider::Codex);
     for (name, turns, prompts) in [
         ("simple", 1, 0),
         ("multi_turn", 2, 0),

@@ -218,18 +218,7 @@ mod tests {
 
     #[test]
     fn unavailable_confirmation_interfaces_do_not_become_generic_approvals() -> Result<()> {
-        let task = Turn {
-            suggest: false,
-            guidance: String::new(),
-            provider: Provider::Codex,
-            exe: PathBuf::new(),
-            profile: Profile::new(Provider::Codex),
-            folders: vec![],
-            fast: None,
-            resume: None,
-            compact: false,
-            draft: Draft::default(),
-        };
+        let task = crate::provider::tests::sample_turn(Provider::Codex);
         let stream = Stream {
             root: "a".into(),
             turn: Some("t".into()),
