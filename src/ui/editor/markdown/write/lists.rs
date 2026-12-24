@@ -283,4 +283,25 @@ mod tests {
         assert_eq!(nested, "> > note");
         assert_eq!(edit(&nested, cursor, Key::Tab, true).unwrap().0, "> note");
     }
+    #[test]
+    fn repeated_tabs_stop_one_level_below_the_item_above() {
+        // Deeper indentation turns an item into code or into its parent's text.
+        for (text, nested) in [
+            ("- only", "- only"),
+            ("10. only", "10. only"),
+            ("- a\n- b", "- a\n  - b"),
+            ("Intro\n\n1. a\n\n- b", "Intro\n\n1. a\n\n   - b"),
+            ("- a\n\nIntro\n\n- b", "- a\n\nIntro\n\n- b"),
+        ] {
+            let (mut out, mut cursor) = (text.to_owned(), end(text));
+            for _ in 0..3 {
+                if let Some(next) = edit(&out, cursor, Key::Tab, false) {
+                    (out, cursor) = next;
+                }
+            }
+            assert_eq!(out, nested);
+            assert_eq!(cursor, end(&out));
+            assert_eq!(edit(&out, cursor, Key::Tab, true).unwrap().0, text);
+        }
+    }
 }
