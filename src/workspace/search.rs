@@ -75,10 +75,13 @@ impl Search<'_> {
 
     /// Whether Git could search this folder.
     fn grep(&mut self, dir: &Path) -> Result<bool> {
-        // It would find nothing in a folder that it ignores.
+        // It would find nothing in a folder that it ignores. A pattern such as * also names the
+        // top of a new repository, which Git does search.
         let mut check = history::git(dir)?;
         check.args(["check-ignore", "-q", "."]);
-        if self.run(&mut check, |_| None::<()>, |_, _| true)? != Some(1) {
+        if !dir.join(".git").exists()
+            && self.run(&mut check, |_| None::<()>, |_, _| true)? != Some(1)
+        {
             return Ok(false);
         }
         // `--untracked` leaves out tracked files that match an ignore rule.
@@ -323,6 +326,21 @@ mod tests {
         let build = list(&shop, &[shop.join("build")], "åland");
         assert_eq!(build, ["build/out.js:1:1 [åland] ignored"]);
         assert!(!trap.exists());
+        // A new repository can ignore everything except what it names.
+        let new = root.join("new");
+        write(
+            &new,
+            &[
+                (".gitignore", "*\n!*.md\n"),
+                ("a.md", "åland\n"),
+                ("b.log", "åland\n"),
+            ],
+        )?;
+        run(&new, &["init", "-q"])?;
+        assert_eq!(
+            list(&new, std::slice::from_ref(&new), "åland"),
+            ["a.md:1:1 [åland]"]
+        );
         Ok(())
     }
     #[test]
