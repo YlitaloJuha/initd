@@ -118,6 +118,16 @@ fn closed_files_and_tabs_come_back_and_unsaved_edits_are_asked_about() -> Result
     }
     let out = press(&mut app, &ctx, Key::W, command());
     click(&mut app, &ctx, SIZE, label_pos(&out, "Discard"));
+    app.open_file(&ctx, model::normalise(dir.path())?.join("b.txt"));
+    wait_while(&mut app, &ctx, |app| names(app).len() < 2);
+    // Held down, it closes one file.
+    let t = ctx.input(|i| i.time);
+    for n in 1..5 {
+        let event = vec![key_with(Key::W, n < 4, command())];
+        let now = t + 0.05 * f64::from(n);
+        frame_at_scale(&mut app, &ctx, SIZE, now, event, 1., command());
+    }
+    assert_eq!(names(&app), ["a.txt"]);
     press(&mut app, &ctx, Key::W, command());
     assert!(names(&app).is_empty());
     // With no file left it closes nothing else, and the draft lost no word.
@@ -532,5 +542,35 @@ fn digits_choose_only_where_they_are_offered() -> Result<()> {
         assert_eq!(shown.unwrap_or_default(), hint);
         press(&mut app, &ctx, Key::Tab, Modifiers::NONE);
     }
+    Ok(())
+}
+
+#[test]
+fn requests_from_both_providers_are_told_apart() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let none = Modifiers::NONE;
+    let codex = (0, Provider::Codex);
+    running(&mut app, &ctx, Provider::Codex, vec![approval(1)], 0);
+    settled(&mut app, &ctx, SIZE, 0.);
+    let job = app.jobs.remove(&0).unwrap();
+    app.background_jobs.insert(codex, job);
+    running(&mut app, &ctx, Provider::Claude, vec![approval(1)], 0);
+    settled(&mut app, &ctx, SIZE, 1.);
+    // The first request, then on to the other, which starts on Deny both ways.
+    let back = Modifiers::SHIFT;
+    for (key, mods, button) in [
+        (Key::J, command(), "Deny"),
+        (Key::Tab, none, "Allow once"),
+        (Key::Tab, none, "Allow for this run"),
+        (Key::Tab, none, "Deny"),
+        (Key::Tab, back, "Deny"),
+        (Key::Tab, none, "Allow once"),
+        (Key::Enter, none, "Message"),
+    ] {
+        assert_eq!(focus(&mut app, &ctx, key, mods), button);
+    }
+    assert!(requests(&mut app).is_empty());
+    assert_eq!(app.background_jobs[&codex].sides[1].requests.len(), 1);
     Ok(())
 }
