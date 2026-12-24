@@ -609,11 +609,17 @@ impl App {
                     if (response.clicked() || response.dragged())
                         && let Some(p) = response.interact_pointer_pos()
                     {
-                        let [x, y] = local(p);
+                        let p = egui::Pos2::from(local(p));
+                        // A quick stroke has wide gaps between its points.
+                        // Measure to the segments drawn through them.
                         let hit = |line: &Mark| {
-                            line.points
-                                .iter()
-                                .any(|[a, b]| (a - x).hypot(b - y) <= line.radius + reach)
+                            let points = line.points.iter().copied().map(egui::Pos2::from);
+                            let next = points.clone().skip(1).chain(points.clone().next_back());
+                            points.zip(next).any(|(a, b)| {
+                                let ab = b - a;
+                                let t = (p - a).dot(ab) / ab.length_sq().max(f32::EPSILON);
+                                p.distance(a + ab * t.clamp(0., 1.)) <= line.radius + reach
+                            })
                         };
                         if editor.lines.iter().any(hit) {
                             editor.undo.push(editor.lines.clone());
