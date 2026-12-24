@@ -440,6 +440,16 @@ mod tests {
     }
 
     #[test]
+    fn app_guidance_starts_on_its_own_line_after_untrusted_folder_names() {
+        let mut turn = sample_turn(Provider::Claude);
+        turn.guidance = "Use the built-in Browser first.".into();
+        let note = turn.application_context().unwrap();
+        assert!(note.ends_with("\n2 = \"b\"\nUse the built-in Browser first."));
+        turn.folders.pop();
+        assert_eq!(turn.application_context(), Some(turn.guidance));
+    }
+
+    #[test]
     fn burst_text_is_coalesced_without_reordering_or_losing_the_tail() {
         let received = std::cell::RefCell::new(Vec::new());
         let sink = |s| received.borrow_mut().push(s);
@@ -492,6 +502,21 @@ mod tests {
             let mut changed = installation.clone();
             changed.fingerprint.as_mut().unwrap().len += 1;
             assert!(run_update(&changed, Some(exe)).is_err());
+        }
+        // Codex comes with the ChatGPT app, often through a link in PATH.
+        let bundled = fixture.root.join("ChatGPT.app/Contents/codex");
+        std::fs::create_dir_all(bundled.parent().unwrap())?;
+        std::fs::copy(exe, &bundled)?;
+        let link = fixture.root.join("codex");
+        std::os::unix::fs::symlink(&bundled, &link)?;
+        for exe in [bundled, link] {
+            let installation = Installation {
+                fingerprint: process::fingerprint(&exe),
+                exe: exe.clone(),
+                ..Default::default()
+            };
+            let error = run_update(&installation, Some(&exe)).unwrap_err();
+            assert!(error.to_string().contains("bundled CLI"));
         }
         Ok(())
     }
