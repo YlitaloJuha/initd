@@ -131,14 +131,11 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
         assert!(app.desk.session().draft.markdown.is_empty());
         fs::write(&file, "changed after queuing")?;
         assert!(app.save_now());
-        let dir = app.store.dir.clone();
-        drop(app);
-        let (store, disk) = Store::open(dir)?;
+        let mut app = restart(app)?;
         assert_eq!(
-            disk.session().queue[0].for_provider(provider).text,
+            app.desk.session().queue[0].for_provider(provider).text,
             expected
         );
-        let mut app = App::new(store, disk);
         app.setup.info = f.providers.clone();
         assert!(app.desk.session().paused);
         app.desk.session_mut().paused = false;

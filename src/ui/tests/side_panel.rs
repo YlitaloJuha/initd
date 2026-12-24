@@ -339,7 +339,7 @@ fn recent_files_are_bounded_and_move_reopened_files_to_the_top() {
 #[test]
 fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<()> {
     use crate::store::SearchEngine;
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
     let size = [790, 570];
     assert_eq!(app.desk.search_engine, SearchEngine::System);
@@ -371,8 +371,7 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     let out = click(&mut app, &ctx, size, go);
     label_pos(&out, "https://duckduckgo.com/?q=asdasdasd");
     assert!(app.save_now());
-    drop(app);
-    let (_, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     assert_eq!(desk.search_engine, SearchEngine::DuckDuckGo);
     assert!(desk.session_cookies);
     Ok(())

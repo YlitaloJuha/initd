@@ -25,13 +25,29 @@ use std::collections::HashMap;
 
 fn app() -> Result<(tempfile::TempDir, App, Context)> {
     let dir = tempfile::tempdir()?;
-    let (store, desk) = Store::open(dir.path().join("store"))?;
     let ctx = Context::default();
     configure(&ctx);
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = open(dir.path().join("store"))?;
     app.explorer.entry(0).or_default();
     Ok((dir, app, ctx))
+}
+// Start on a profile without polling the installed CLIs.
+fn open(profile: PathBuf) -> Result<App> {
+    let (store, desk) = Store::open(profile)?;
+    let mut app = App::new(store, desk);
+    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    Ok(app)
+}
+fn restart(app: App) -> Result<App> {
+    let profile = app.store.dir.clone();
+    drop(app);
+    open(profile)
+}
+// Quit and read back what the next start would find.
+fn saved(app: App) -> Result<Desk> {
+    let profile = app.store.dir.clone();
+    drop(app);
+    Ok(Store::open(profile)?.1)
 }
 fn render(app: &mut App, ctx: &Context, size: [u32; 2], time: f64) -> egui::FullOutput {
     frame(app, ctx, size, time, vec![])
@@ -786,10 +802,7 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
         Job::replay(Route::Single(p), said, Duration::ZERO, s, &ctx).end(p, s, &ctx);
     }
     app.store.save(&mut app.desk)?;
-    drop(app);
-    let (store, desk) = Store::open(dir.path().join("store"))?;
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = restart(app)?;
     app.dialog = Dialog::Stats;
     app.stats.section = stats::Section::History;
     render(&mut app, &ctx, size, 0.);
@@ -1092,10 +1105,7 @@ fn clean_marks_the_break_and_only_dims_the_cleared_conversation() -> Result<()> 
     );
     s.history.push(Entry::output("Codex", "Fresh reply"));
     app.store.save(&mut app.desk)?;
-    drop(app);
-    let (store, desk) = Store::open(dir.path().join("store"))?;
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = restart(app)?;
     app.explorer.entry(0).or_default();
     for (i, size) in [[790, 570], [1360, 830]].into_iter().enumerate() {
         render(&mut app, &ctx, size, i as f64);
@@ -1780,7 +1790,8 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
         app.store.dir.join("sessions.json"),
         checkpoint.join("sessions.json"),
     )?;
-    let (store, desk) = Store::open(checkpoint)?;
+    let mut restored = open(checkpoint)?;
+    let desk = &restored.desk;
     assert_eq!(desk.session().queue, [schedule.task]);
     assert!(desk.session().paused);
     assert!(desk.schedules[0].status.ends_with("Queued"));
@@ -1788,8 +1799,6 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
     for saved in &desk.schedules {
         assert_eq!(saved.last_day, Some(crate::model::schedule_day(now.date())));
     }
-    let mut restored = App::new(store, desk);
-    restored.setup.next_poll = Instant::now() + Duration::from_secs(3600);
     restored.desk.session_mut().queue.clear();
     restored.desk.session_mut().paused = false;
     restored.timers(&ctx, &now);
@@ -3140,10 +3149,8 @@ fn automation_selection_keeps_source_and_restores_the_chosen_days_and_folders() 
     press(&mut app, "17:35 · Mon, Wed, Fri");
     press(&mut app, "Sun");
     press(&mut app, "Done");
-    let path = app.store.dir.clone();
     assert!(app.save_now());
-    drop(app);
-    let (_store, desk) = Store::open(path)?;
+    let desk = saved(app)?;
     assert_eq!(desk.session().folders, source);
     let saved = &desk.schedules[0];
     assert_eq!(
@@ -3231,8 +3238,7 @@ fn clear_from_enter_or_send_keeps_waiting_messages_on_hold_after_reopen() -> Res
         let s = app.desk.session();
         assert_eq!((s.paused, s.staged), (!staged, staged));
         check(s);
-        drop(app);
-        let (_, desk) = Store::open(dir.path().join("store"))?;
+        let desk = saved(app)?;
         assert!(desk.session().paused);
         check(desk.session());
     }

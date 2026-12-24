@@ -162,8 +162,7 @@ fn check(p: Provider) -> Result<()> {
         app.ready_to_exit() && app.save_now(),
         "Could not finish saving"
     );
-    drop(app);
-    let (_, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let s = &desk.sessions[0];
     ensure!(
         native.is_some() && s.threads[i].id == native,
@@ -362,9 +361,7 @@ fn signed_in_codex_parallel_children_and_resume() -> Result<()> {
         let id = s.threads[i].id.clone().context("No native thread")?;
         assert_eq!(&id, original.get_or_insert(id.clone()));
         assert!(app.save_now());
-        drop(app);
-        let (store, desk) = Store::open(dir.path().join("store"))?;
-        app = App::new(store, desk);
+        app = restart(app)?;
         assert_eq!(app.desk.session().threads[i].id, original);
     }
     Ok(())
@@ -496,8 +493,7 @@ fn steering(p: Provider) -> Result<()> {
     );
     s.paused = false;
     wait(&mut app, "resumed", idle)?;
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let s = desk.session();
     ensure!(
         !s.paused
@@ -671,8 +667,7 @@ fn signed_in_group_chat() -> Result<()> {
     }
     ensure!(fs::read_dir(root)?.next().is_none());
     ensure!(app.save_now());
-    drop(app);
-    let (_, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let names = desk
         .session()
         .history
@@ -826,8 +821,7 @@ fn signed_in_coordination() -> Result<()> {
         }
         ensure!(fs::read_dir(root)?.next().is_none());
         ensure!(app.save_now());
-        drop(app);
-        let (_, desk) = Store::open(dir.path().join("store"))?;
+        let desk = saved(app)?;
         ensure!(desk.session().history[204].body.contains(&key));
     }
     Ok(())

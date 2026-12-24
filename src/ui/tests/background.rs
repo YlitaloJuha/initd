@@ -39,7 +39,7 @@ fn idle(app: &App) -> bool {
 fn queued_follow_up_uses_the_same_process_after_switching_sessions() -> Result<()> {
     for p in BOTH {
         let f = Fixture::new()?;
-        let (dir, mut app, ctx) = app()?;
+        let (_dir, mut app, ctx) = app()?;
         app.setup.info = f.providers.clone();
         app.desk.session_mut().folders = vec![f.root.clone()];
         send(&mut app, &ctx, p, "bg-reuse")?;
@@ -49,8 +49,7 @@ fn queued_follow_up_uses_the_same_process_after_switching_sessions() -> Result<(
         assert!(app.desk.session().history.is_empty());
         assert_eq!(app.desk.active, 1);
         assert!(app.ready_to_exit());
-        drop(app);
-        let (_, desk) = Store::open(dir.path().join("store"))?;
+        let desk = saved(app)?;
         let s = &desk.sessions[0];
         assert!(!s.interrupted && !s.paused && !s.background.contains(&true));
         let messages: Vec<_> = s.history.iter().map(|e| e.body.as_str()).collect();
@@ -315,7 +314,7 @@ fn incompatible_permissions_and_timers_wait_for_live_agents() -> Result<()> {
 // Additional offline tests for recovery and provider event handling.
 fn recovery_probe_restart(p: Provider, extra_save: bool) -> Result<()> {
     let f = Fixture::new()?;
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     app.setup.info = f.providers.clone();
     app.desk.session_mut().folders = vec![f.root.clone()];
     send(&mut app, &ctx, p, "native-stop")?;
@@ -335,8 +334,7 @@ fn recovery_probe_restart(p: Provider, extra_save: bool) -> Result<()> {
     // Suppress the graceful Drop save so we read the last on-disk checkpoint.
     // The test still drops the provider job, cancelling the fixture process.
     app.ready_to_close = true;
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let s = desk.session();
     assert!(s.paused && !s.interrupted && s.queue.is_empty());
     assert_eq!(s.history[0].body, "native-stop");
@@ -370,7 +368,7 @@ fn recovery_probe_explicit_save_control() -> Result<()> {
 fn recovery_probe_invited_participant() -> Result<()> {
     use Provider::{Claude, Codex};
     let f = Fixture::new()?;
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     app.setup.info = f.providers.clone();
     app.desk.session_mut().folders = vec![f.root.clone()];
     send(&mut app, &ctx, Codex, "native-stop with @Claude")?;
@@ -381,8 +379,7 @@ fn recovery_probe_invited_participant() -> Result<()> {
     until(&mut app, &ctx, known(Claude));
     // As in recovery_probe_restart, read the last checkpoint before shutdown.
     app.ready_to_close = true;
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let threads = BOTH.map(|p| desk.session().thread(p, false).id.clone());
     assert_eq!(
         threads,
@@ -394,7 +391,7 @@ fn recovery_probe_invited_participant() -> Result<()> {
 #[test]
 fn recovery_probe_failed_before_launch() -> Result<()> {
     let f = Fixture::new()?;
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     app.setup.info = f.providers.clone();
     app.setup.info[1].fingerprint.as_mut().unwrap().len += 1;
     app.desk.session_mut().folders = vec![f.root.clone()];
@@ -402,8 +399,7 @@ fn recovery_probe_failed_before_launch() -> Result<()> {
     until(&mut app, &ctx, |a| {
         a.jobs.is_empty() && a.desk.session().paused
     });
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let s = desk.session();
     assert!(s.history.last().unwrap().body.contains("CLI changed"));
     assert!(s.ledger.records.is_empty() && s.paused);
@@ -420,7 +416,7 @@ fn recovery_probe_failed_before_launch() -> Result<()> {
 fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
     for p in BOTH {
         let f = Fixture::new()?;
-        let (dir, mut app, ctx) = app()?;
+        let (_dir, mut app, ctx) = app()?;
         app.setup.info = f.providers.clone();
         app.desk.session_mut().folders = vec![f.root.clone()];
         send(&mut app, &ctx, p, "steer-read")?;
@@ -441,8 +437,7 @@ fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
         assert!(app.desk.session().queue.is_empty());
         assert_eq!(app.desk.session().draft.text, "Next draft");
         until(&mut app, &ctx, idle);
-        drop(app);
-        let (_, desk) = Store::open(dir.path().join("store"))?;
+        let desk = saved(app)?;
         let s = desk.session();
         assert!(s.steering.is_none() && s.queue.is_empty() && !s.paused);
         assert_eq!(s.draft.text, "Next draft");
@@ -462,7 +457,7 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
     for p in BOTH {
         for case in ["steer-read", "steer-reject", "steer-stop"] {
             let f = Fixture::new()?;
-            let (dir, mut app, ctx) = app()?;
+            let (_dir, mut app, ctx) = app()?;
             app.setup.info = f.providers.clone();
             app.desk.session_mut().folders = vec![f.root.clone()];
             send(&mut app, &ctx, p, case)?;
@@ -494,8 +489,7 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
                 app.jobs[&0].stop();
             }
             until(&mut app, &ctx, idle);
-            drop(app);
-            let (_, desk) = Store::open(dir.path().join("store"))?;
+            let desk = saved(app)?;
             let s = desk.session();
             assert_eq!(s.draft.text, "Next draft");
             assert!(s.steering.is_none() && s.queue.is_empty());
@@ -527,7 +521,7 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
 #[test]
 fn steering_restart_keeps_an_unconfirmed_correction_without_resending() -> Result<()> {
     let f = Fixture::new()?;
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     app.setup.info = f.providers.clone();
     app.desk.session_mut().folders = vec![f.root.clone()];
     send(&mut app, &ctx, Provider::Codex, "steer-stop")?;
@@ -540,8 +534,7 @@ fn steering_restart_keeps_an_unconfirmed_correction_without_resending() -> Resul
     app.steer_now()?;
     until(&mut app, &ctx, |_| f.root.join("ack").exists());
     app.ready_to_close = true;
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let s = desk.session();
     assert!(s.steering.is_none() && s.paused && s.queue.is_empty() && s.draft.text.is_empty());
     assert_eq!(

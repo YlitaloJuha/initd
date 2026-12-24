@@ -241,10 +241,8 @@ fn scoped_opt_in_snapshot_survives_queue_schedule_and_restart() -> Result<()> {
     pr.shared.rollback();
     pr.learned_mut(Codex, MODEL)
         .propose("New proposal".into(), "fixture", "evidence");
-    let path = app.store.dir.clone();
     assert!(app.save_now());
-    drop(app);
-    let (_store, mut desk) = Store::open(path)?;
+    let mut desk = saved(app)?;
     assert_eq!(desk.macros[1][MODEL], WRITTEN);
     let s = desk.session();
     assert!(desk.skills.project(&folders).unwrap().pending(Codex, MODEL));
@@ -296,12 +294,8 @@ fn idle_consent_is_local_and_reversible() -> Result<()> {
         freehand: false,
     };
     assert_eq!(app.desk.skills.idle.as_ref(), Some(&plan));
-    let path = app.store.dir.clone();
-    drop(app);
-    let (store, desk) = Store::open(path)?;
-    assert_eq!(desk.skills.idle.as_ref(), Some(&plan));
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = restart(app)?;
+    assert_eq!(app.desk.skills.idle.as_ref(), Some(&plan));
     app.explorer.entry(0).or_default();
     app.open_macro(Codex);
     press(&mut app, &ctx, "Sleep");
@@ -569,9 +563,7 @@ fn learning_settings_require_opt_in_and_keep_existing_rules() -> Result<()> {
     press(&mut app, &ctx, "SkillOpt");
     assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
     assert!(app.desk.skills.idle.is_none());
-    let path = app.store.dir.clone();
-    drop(app);
-    let (_store, desk) = Store::open(path)?;
+    let desk = saved(app)?;
     assert!(!desk.skills.enabled && !desk.skills.sleep_enabled && desk.skills.idle.is_none());
     assert_eq!(desk.skills.project(&folders).unwrap().shared.text, SHARED);
     assert_eq!(
@@ -591,10 +583,7 @@ fn legacy_idle_plan_does_not_authorize_sleep() -> Result<()> {
     }
     app.desk.skills = serde_json::from_value(legacy)?;
     assert!(app.save_now());
-    let path = app.store.dir.clone();
-    drop(app);
-    let (store, desk) = Store::open(path)?;
-    let app = App::new(store, desk);
+    let app = restart(app)?;
     assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
     assert!(app.desk.skills.idle.is_none());
     Ok(())

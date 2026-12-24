@@ -479,9 +479,7 @@ fn tab_label_and_template_survive_restart() -> Result<()> {
     click(&mut app, &ctx, size, label_pos(&out, "Save template"));
     assert_eq!(app.desk.session_templates.len(), 1);
     assert!(app.save_now());
-    drop(app);
-    let (store, desk) = Store::open(dir.path().join("store"))?;
-    let mut app = App::new(store, desk);
+    let mut app = restart(app)?;
     assert_eq!(app.desk.session().label_color, color);
     assert_eq!(app.desk.session().folders, [a.clone(), b]);
     app.open_templates();
@@ -589,9 +587,7 @@ fn template_strip_scrolls_and_reveals_saved_selection() -> Result<()> {
 fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() -> Result<()> {
     let (dir, profile, source) = workspace::trees::tests::fixture()?;
     let shared = project(dir.path(), "notes")?;
-    let (store, desk) = Store::open(profile.clone())?;
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = open(profile.clone())?;
     let ctx = Context::default();
     configure(&ctx);
     let size = [1100, 800];
@@ -615,8 +611,7 @@ fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() 
     assert_eq!(app.desk.session().folders, [linked.clone(), shared.clone()]);
     assert!(app.desk.session().draft.text.is_empty());
     fs::write(linked.join("file"), "pending")?;
-    drop(app);
-    let (_store, desk) = Store::open(profile)?;
+    let desk = saved(app)?;
     assert_eq!(desk.session().folders, [linked.clone(), shared]);
     assert_eq!(desk.sessions[0].draft.text, "Private draft");
     assert_eq!(fs::read(source.join("file"))?, b"base\n");
@@ -628,9 +623,7 @@ fn mixed_worktree_session_restores_real_paths_and_shared_drafts_stay_separate() 
 fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() -> Result<()> {
     let (dir, profile, source) = workspace::trees::tests::fixture()?;
     let notes = project(dir.path(), "notes")?;
-    let (store, desk) = Store::open(profile.clone())?;
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = open(profile.clone())?;
     let ctx = Context::default();
     configure(&ctx);
     ctx.enable_accesskit();
@@ -674,10 +667,7 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
     assert_eq!(app.desk.session_templates.len(), 1);
     assert!(workspace::trees::list(&profile)?.is_empty());
     assert!(app.save_now());
-    drop(app);
-    let (store, desk) = Store::open(profile.clone())?;
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = restart(app)?;
     let template = app.desk.session_templates[0].clone();
     assert_eq!(template.worktrees, std::slice::from_ref(&source));
     assert!(template.color.is_some());
@@ -746,9 +736,7 @@ fn project_browser_keeps_session_setup_and_only_lists_on_request() -> Result<()>
 fn automation_worktree_is_reused_and_never_falls_back_to_source() -> Result<()> {
     let (dir, profile, source) = workspace::trees::tests::fixture()?;
     let shared = project(dir.path(), "notes")?;
-    let (store, desk) = Store::open(profile.clone())?;
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = open(profile.clone())?;
     app.explorer.entry(0).or_default();
     chat_transcript::collaboration(&mut app, dir.path());
     app.desk.session_mut().folders = vec![source.clone(), shared.clone()];
@@ -792,10 +780,7 @@ fn automation_worktree_is_reused_and_never_falls_back_to_source() -> Result<()> 
     assert_eq!(app.desk.sessions.len(), 2);
     assert_eq!(workspace::trees::list(&profile)?.len(), 1);
     assert!(app.save_now());
-    drop(app);
-    let (store, desk) = Store::open(profile)?;
-    let mut restored = App::new(store, desk);
-    restored.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut restored = restart(app)?;
     let now = Local::now();
     let a = &mut restored.desk.schedules[0];
     a.hour = now.hour() as u32;
@@ -905,9 +890,7 @@ fn editor_keeps_active_tab_and_actions_visible_through_overflow() -> Result<()> 
 #[test]
 fn existing_tab_switches_checkout_with_history_and_draft_intact() -> Result<()> {
     let (_dir, profile, source) = workspace::trees::tests::fixture()?;
-    let (store, desk) = Store::open(profile.clone())?;
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = open(profile.clone())?;
     let ctx = Context::default();
     configure(&ctx);
     let size = [1100, 800];
@@ -941,8 +924,7 @@ fn existing_tab_switches_checkout_with_history_and_draft_intact() -> Result<()> 
     assert!(app.dialog == Dialog::None);
     let tree = workspace::trees::list(&profile)?.remove(0);
     assert!(!app.concurrent_folders());
-    drop(app);
-    let (_store, desk) = Store::open(profile)?;
+    let desk = saved(app)?;
     let s = desk.session();
     assert_eq!(s.id, id);
     assert_eq!(s.history[0].body, "Original chat");

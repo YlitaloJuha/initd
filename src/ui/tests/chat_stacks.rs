@@ -195,7 +195,7 @@ fn the_viewer_stays_on_a_draft_image_when_the_agent_adds_one() -> Result<()> {
 
 #[test]
 fn light_and_dark_are_per_context_and_saved() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     app.desk.appearance.scheme = Scheme::Light;
     app.desk.appearance.theme = 2;
     app.desk.appearance.chat_size = 17;
@@ -204,8 +204,7 @@ fn light_and_dark_are_per_context_and_saved() -> Result<()> {
     render(&mut app, &ctx, [790, 570], 0.);
     assert!(colors().light && !ctx.style().visuals.dark_mode);
     assert!(app.save_now());
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     assert_eq!(desk.appearance.chat_size, 17);
     assert_eq!(desk.appearance.code_size, 15);
     assert_eq!(desk.appearance.scheme, Scheme::Light);

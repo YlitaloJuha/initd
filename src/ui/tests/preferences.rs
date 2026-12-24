@@ -82,7 +82,7 @@ fn start_queue_runs_one_turn_at_a_time_even_for_an_old_batch_session() -> Result
 
 #[test]
 fn saved_provider_choices_are_for_new_chats_and_never_grant_full_access() -> Result<()> {
-    let (dir, mut app, _ctx) = app()?;
+    let (_dir, mut app, _ctx) = app()?;
     let mut profile = Profile::new(Provider::Claude);
     profile.mode = "plan".into();
     profile.model = "selected".into();
@@ -95,8 +95,7 @@ fn saved_provider_choices_are_for_new_chats_and_never_grant_full_access() -> Res
     app.desk.defaults[1] = Some(profile);
     app.desk.default_route = Some(Route::Single(Provider::Codex));
     assert!(app.save_now());
-    drop(app);
-    let (_store, mut desk) = Store::open(dir.path().join("store"))?;
+    let mut desk = saved(app)?;
     desk.new_session(false);
     let new = &desk.session().order;
     assert_eq!(new.route, Route::Single(Provider::Codex));
@@ -150,7 +149,7 @@ fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> 
 
 #[test]
 fn interface_scale_follows_the_zoom_shortcuts_and_is_saved() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     let size = [1240, 800];
     let press = |app: &mut App, key: Key, time: f64| {
         let event = |pressed| key_with(key, pressed, command());
@@ -173,8 +172,7 @@ fn interface_scale_follows_the_zoom_shortcuts_and_is_saved() -> Result<()> {
     assert_eq!(app.desk.appearance.scale, 100);
     app.desk.appearance.scale = 125;
     assert!(app.save_now());
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     assert_eq!(desk.appearance.scale, 125);
     Ok(())
 }
@@ -203,11 +201,10 @@ fn scroll_speed_scales_wheel_scrolling_but_not_zoom_and_is_saved() -> Result<()>
     let mut input = wheel(2., command());
     scroll_speed(&mut input, 250);
     assert!((delta(&input) - 2.).abs() < 1e-5);
-    let (dir, mut app, _ctx) = app()?;
+    let (_dir, mut app, _ctx) = app()?;
     app.desk.appearance.scroll = 175;
     assert!(app.save_now());
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     assert_eq!(desk.appearance.scroll, 175);
     Ok(())
 }
@@ -236,7 +233,7 @@ fn appearance_changes_are_live_and_restore_neutral() -> Result<()> {
 
 #[test]
 fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
+    let (_dir, mut app, ctx) = app()?;
     let size = [1100, 970];
     app.dialog = Dialog::Appearance;
     render(&mut app, &ctx, size, 0.);
@@ -272,8 +269,7 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
     assert!(prefs.reduce_motion && !prefs.thumbnails && !prefs.agents && !prefs.keep_details);
     assert_eq!(prefs.width, 1160);
     assert!(app.save_now());
-    drop(app);
-    let (_, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     assert!(desk.appearance == prefs);
     Ok(())
 }

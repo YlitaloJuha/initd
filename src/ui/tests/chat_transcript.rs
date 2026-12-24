@@ -459,16 +459,13 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
     let mut job = app.jobs.remove(&0).unwrap();
     assert!(job.end(p, app.desk.session_mut(), &ctx));
     assert!(app.save_now());
-    drop(app);
-    let (store, desk) = Store::open(dir.path().join("store"))?;
-    let entry = desk.session().history.last().unwrap();
+    let mut app = restart(app)?;
+    let entry = app.desk.session().history.last().unwrap();
     assert_eq!(entry.body, "One test failed.");
     let steps = format!(
         "1 step · {}",
         model::span(entry.work.as_ref().unwrap().secs)
     );
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
     app.explorer.entry(0).or_default();
     render(&mut app, &ctx, size, 1.);
     let out = render(&mut app, &ctx, size, 1.1);
