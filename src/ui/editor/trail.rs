@@ -116,8 +116,13 @@ impl Explorer {
         n: usize,
         line: Option<usize>,
     ) {
-        if let Some(from) = self.place(ctx, session) {
-            self.trail.jumped(from, &self.docs[n].path, line, false);
+        // A place still on its way to the screen is nowhere to return to.
+        if self.jump.is_some() {
+            return;
+        }
+        match self.place(ctx, session) {
+            Some(from) => (self.trail).jumped(from, &self.docs[n].path, line, false),
+            None => self.trail.forward.clear(),
         }
     }
 }

@@ -512,6 +512,39 @@ mod trail {
     }
 
     #[test]
+    fn only_places_that_were_on_screen_count() -> Result<()> {
+        let source = code(300);
+        let files = [("a.rs", &*source), ("b.rs", &*source), ("c.rs", &*source)];
+        let (_dir, mut app, ctx) = opened(&files)?;
+        link(&mut app, &ctx, "a.rs", 40);
+        // Two links open at the same time, and only the second is seen.
+        for (n, line) in [(1, 60), (0, 200)] {
+            let doc = app.explorer[&0].docs[n].clone();
+            let loc = crate::locations::Location {
+                path: doc.path.clone(),
+                line,
+                column: 1,
+            };
+            app.tx.send(Message::Loaded(0, Ok(doc), Some(loc)))?;
+        }
+        quick(&mut app, &ctx, vec![egui::Event::PointerGone; 2]);
+        assert_eq!(place(&app), at("a.rs", 200));
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("a.rs", 40));
+        // From an empty window to a new place.
+        for _ in 0..3 {
+            press(&mut app, &ctx, Key::W, command());
+        }
+        assert!(app.explorer[&0].active.is_none());
+        link(&mut app, &ctx, "c.rs", 9);
+        step(&mut app, &ctx, false);
+        assert_eq!(place(&app), at("c.rs", 9));
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("a.rs", 1));
+        Ok(())
+    }
+
+    #[test]
     fn typing_after_going_back_only_adds_to_the_text() -> Result<()> {
         let source = code(300);
         let (dir, mut app, ctx) = opened(&[("a.rs", &source), ("b.rs", &source)])?;
