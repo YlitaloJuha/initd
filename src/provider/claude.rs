@@ -1405,6 +1405,63 @@ mod tests {
     }
 
     #[test]
+    fn a_result_is_metered_for_its_own_turn_and_model() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        // From 2.1.280 a resumed conversation reports what it cost before.
+        for (resume, version, restored) in [
+            (None, "2.1.332", false),
+            (Some("s"), "2.1.279", false),
+            (Some("s"), "2.1.280", true),
+        ] {
+            let reports = std::cell::RefCell::new(vec![]);
+            let window = std::cell::Cell::new(None);
+            let record = |signal| match signal {
+                Signal::ClaudeUsage(report) => reports.borrow_mut().push(report),
+                Signal::Usage(usage) => window.set(usage.limit),
+                _ => {}
+            };
+            let events = Events::new(&record, &cancel);
+            let mut stream = Stream {
+                resume: resume.map(str::to_owned),
+                ..Default::default()
+            };
+            let reply = |uuid: &str, id: &str, output: u64| {
+                json!({"type":"assistant","uuid":uuid,"message":{"id":id,"content":[],
+                    "usage":{"input_tokens":10,"output_tokens":output}}})
+            };
+            // Each block of a message repeats its counters so far.
+            for frame in [
+                json!({"type":"system","subtype":"init","session_id":"s","model":"opus[1m]",
+                    "claude_code_version":version}),
+                reply("1", "a", 1),
+                reply("2", "a", 5),
+                reply("3", "b", 5),
+            ] {
+                stream.receive(&frame, &events)?;
+            }
+            let result = json!({"type":"result","subtype":"success","result":"Done","total_cost_usd":0.5,
+                "modelUsage":{"opus":{"inputTokens":20,"outputTokens":10,"contextWindow":1_000_000},
+                    "haiku":{"inputTokens":1,"outputTokens":1,"contextWindow":200_000}}});
+            assert!(stream.receive(&result, &events)?);
+            stream.reset_turn(Some("next".into()));
+            assert!(stream.receive(&result, &events)?);
+            let [first, next] = &reports.take()[..] else {
+                panic!("Expected one report for each turn")
+            };
+            assert_eq!(first.turn.unwrap().total(), 30);
+            assert!(next.turn.is_none());
+            assert_eq!(
+                (first.usd, first.restored),
+                (Some(0.5), restored),
+                "{version}"
+            );
+            assert!(next.restored, "The same process keeps counting");
+            assert_eq!(window.get(), Some(1_000_000));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_turn_that_did_not_get_auto_says_so_once() -> Result<()> {
         let cancel = AtomicBool::new(false);
         for (requested, granted, notices) in [

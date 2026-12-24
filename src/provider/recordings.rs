@@ -536,7 +536,10 @@ mod harness_probe {
         if status == "completed" {
             let item =
                 json!({"id":"f","type":"agentMessage","phase":"final_answer","text":"Final"});
-            send("item/completed", json!({"item":item}))?;
+            // Some servers name the final message only when the turn ends.
+            if notice {
+                send("item/completed", json!({"item":item}))?;
+            }
             items.push(item);
         }
         let result = send(
@@ -605,14 +608,10 @@ mod harness_probe {
             "original_model":"original","fallback_model":"replacement","content":"Switched to replacement"}), &events)?;
         events.flush();
         let o = observed.take();
-        assert!(
-            o.models
-                .iter()
-                .chain(&o.notices)
-                .any(|s| s.contains("replacement")),
-            "models={:?}, notices={:?}",
-            o.models,
-            o.notices
+        assert_eq!(o.models, ["original", "replacement"]);
+        assert_eq!(
+            o.notices,
+            ["Claude switched from original to replacement for this session."]
         );
         Ok(())
     }
