@@ -2252,7 +2252,6 @@ export function total(cart: Cart) {
     draw(&mut app, "welcome", [1100, 720])?;
     app.dialog = Dialog::About;
     draw(&mut app, "initd-updates", [1100, 720])?;
-    app.dialog = Dialog::None;
     app.dialog = Dialog::Connect(Provider::Claude);
     draw(&mut app, "provider-setup", [790, 570])?;
     app.dialog = Dialog::None;
@@ -2416,7 +2415,6 @@ export function total(cart: Cart) {
     }
     let s = app.desk.session_mut();
     s.folders = dirs.clone();
-    s.title = "Keep the session lightweight".into();
     s.order.route = Route::Single(Provider::Codex);
     s.threads[1].usage = model::Usage {
         used: Some(42_000),
