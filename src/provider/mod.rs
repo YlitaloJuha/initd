@@ -11,6 +11,7 @@ pub(crate) mod setup;
 mod suggestion;
 mod transcript;
 use crate::{
+    locations::{self, Location},
     model::{Draft, Model, Profile, Provider, Usage},
     process::{self, Pipe},
 };
@@ -340,7 +341,7 @@ pub enum Signal {
     Report(runtime::Report),
     BackgroundResult,
     File(PathBuf),
-    Locations(Vec<crate::locations::Location>),
+    Locations(Vec<Location>),
     AgentMoved(String, String),
     Agent {
         id: String,
@@ -373,6 +374,15 @@ impl<'a> Events<'a> {
         if !text.is_empty() {
             self.last.set(Some(Instant::now()));
             (self.send)(Signal::Delta(text));
+        }
+    }
+    // Links found by detached work belong to its report, not to the answer.
+    fn locations(&self, report: Option<&mut runtime::Report>, found: Vec<Location>) {
+        if let Some(report) = report {
+            let room = 24usize.saturating_sub(report.locations.len());
+            report.locations.extend(found.into_iter().take(room));
+        } else if !found.is_empty() {
+            self.emit(Signal::Locations(found));
         }
     }
     fn emit(&self, v: Signal) {

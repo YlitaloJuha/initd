@@ -628,18 +628,8 @@ impl Stream {
                         }
                     }
                     if let Some(output) = block["content"].as_str() {
-                        let paths = crate::locations::find(output, None);
-                        if !paths.is_empty() {
-                            if let Some(report) = self.tasks.attachment(v) {
-                                report.locations.extend(
-                                    paths
-                                        .into_iter()
-                                        .take(24usize.saturating_sub(report.locations.len())),
-                                );
-                            } else {
-                                events.emit(Signal::Locations(paths));
-                            }
-                        }
+                        let found = locations::find(output, None);
+                        events.locations(self.tasks.attachment(v), found);
                     }
                 }
             }

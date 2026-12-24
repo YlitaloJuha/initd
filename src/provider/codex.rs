@@ -779,19 +779,9 @@ impl Stream {
                     }
                     "commandExecution" if completed => {
                         if let Some(output) = item["aggregatedOutput"].as_str() {
-                            let paths =
-                                crate::locations::find(output, item["cwd"].as_str().map(Path::new));
-                            if !paths.is_empty() {
-                                if let Some(report) = self.attachment(thread) {
-                                    report.locations.extend(
-                                        paths
-                                            .into_iter()
-                                            .take(24usize.saturating_sub(report.locations.len())),
-                                    );
-                                } else {
-                                    events.emit(Signal::Locations(paths));
-                                }
-                            }
+                            let cwd = item["cwd"].as_str().map(Path::new);
+                            let found = locations::find(output, cwd);
+                            events.locations(self.attachment(thread), found);
                         }
                     }
                     "commandExecution" | "webSearch" | "mcpToolCall" | "fileChange"
