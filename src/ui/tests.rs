@@ -1201,6 +1201,32 @@ fn completions_edit_the_draft_without_submitting_or_changing_permissions() -> Re
     Ok(())
 }
 #[test]
+fn enter_sends_a_fully_typed_file_mention_unchanged() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1100, 720];
+    app.desk.session_mut().folders = vec![dir.path().to_owned()];
+    // The index lists files in directory order, so a nested namesake can come first.
+    app.explorer.get_mut(&0).unwrap().workspace.files = ["docs/README.md", "README.md"]
+        .map(|p| dir.path().join(p))
+        .into();
+    app.desk.session_mut().draft.text = "Read @README.md".into();
+    app.focus_prompt = true;
+    render(&mut app, &ctx, size, 0.);
+    render(&mut app, &ctx, size, 0.12);
+    let enter = egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&mut app, &ctx, size, 0.2, vec![enter]);
+    assert_eq!(app.desk.session().draft.text, "Read @README.md");
+    // No provider is installed here, so sending says so.
+    assert!(app.notice.contains("CLI unavailable"));
+    Ok(())
+}
+#[test]
 fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [790, 570];
