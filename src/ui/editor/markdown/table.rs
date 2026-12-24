@@ -21,8 +21,8 @@ pub(super) fn alignment(align: Alignment) -> egui::Align {
     }
 }
 
-// Keep the Markdown inside cells (including links and emphasis). A pipe is a
-// separator only when preceded by an even number of backslashes.
+// Keep the Markdown inside cells (including links and emphasis). Any backslash
+// before a pipe keeps it in the cell, even one that follows another backslash.
 fn cells(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
@@ -34,7 +34,7 @@ fn cells(line: &str) -> Vec<String> {
             row.push(line[start..i].trim().replace("\\|", "|"));
             start = i + 1;
         }
-        escaped = c == '\\' && !escaped;
+        escaped = c == '\\';
     }
     if start < line.len() {
         row.push(line[start..].trim().replace("\\|", "|"));
@@ -43,20 +43,7 @@ fn cells(line: &str) -> Vec<String> {
 }
 
 fn write_cell(out: &mut String, cell: &str) {
-    let mut escaped = false;
-    for c in cell.chars() {
-        if c == '|' {
-            if !escaped {
-                out.push('\\');
-            }
-            out.push('|');
-        } else if c == '\n' || c == '\r' {
-            out.push(' ');
-        } else {
-            out.push(c);
-        }
-        escaped = c == '\\' && !escaped;
-    }
+    out.push_str(&cell.replace('|', "\\|").replace(['\n', '\r'], " "));
 }
 
 impl Table {
