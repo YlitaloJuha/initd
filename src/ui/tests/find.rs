@@ -238,6 +238,21 @@ fn a_selection_that_starts_at_a_match_unfolds_every_line_in_write() -> Result<()
 }
 
 #[test]
+fn the_rest_of_a_match_on_the_next_page_is_not_the_current_one() -> Result<()> {
+    // A long line without breaks is cut wherever the page ends.
+    let source = format!("{}needle{}", "x".repeat(32 * 1024 - 3), "y".repeat(70_000));
+    let (_dir, mut app, ctx) = opened(&[("app.min.js", &source)])?;
+    find(&mut app, &ctx);
+    let out = send(&mut app, &ctx, typed("needle"));
+    label_pos(&out, "1 / 1");
+    assert_eq!(marked(&out), "nee");
+    let out = click(&mut app, &ctx, SIZE, label_pos(&out, "Next"));
+    label_pos(&out, "1 found");
+    assert_eq!((marked(&out).as_str(), quiet(&out)), ("", 1));
+    Ok(())
+}
+
+#[test]
 fn a_match_stays_in_view_beside_a_synchronized_preview() -> Result<()> {
     let source = (1..80)
         .map(|i| {

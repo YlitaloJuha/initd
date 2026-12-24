@@ -139,8 +139,10 @@ impl Find {
             .take_while(|h| h.start < page.end)
             .map(|h| offset(h.start.max(page.start))..offset(h.end.min(page.end)))
             .collect();
-        let caret = selected(ctx, id).start;
-        let current = hits.binary_search_by_key(&caret, |h| h.start).ok();
+        // The first of these may start on the page before.
+        let caret = page.start + byte(&doc.text()[page.clone()], selected(ctx, id).start);
+        let starts = &self.hits[first..];
+        let current = starts.binary_search_by_key(&caret, |h| h.start).ok();
         Marks { hits, current }
     }
 }
