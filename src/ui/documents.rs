@@ -263,4 +263,42 @@ mod tests {
         assert!(docs.poll(&mut s));
         assert!(s.draft.markdown.is_empty() && !docs.pending(&s));
     }
+    #[test]
+    fn a_failed_setup_in_another_chat_no_longer_blocks_this_one() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut docs = Documents::default();
+        let route = Route::Single(Provider::Codex);
+        let mut left = Session::new(vec![], route);
+        left.draft.add_reference("@a.pdf".into(), "a.pdf".into());
+        let mut front = Session::new(vec![], route);
+        front.draft = left.draft.clone();
+        let (tx, rx) = mpsc::channel();
+        for (s, step) in [(&left, Step::Running(rx, true)), (&front, Step::Setup)] {
+            let job = Job {
+                paths: s.draft.documents(),
+                cancel: Arc::default(),
+                step,
+                external_cli: false,
+            };
+            docs.jobs.insert(s.id.clone(), job);
+        }
+        let mut shows = |text: &str| {
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    docs.poll(&mut front);
+                    docs.control(ui, &mut front, Path::new("data"));
+                });
+            });
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+        };
+        assert!(shows("Setup in progress") && !shows("Install MarkItDown"));
+        // Only the front chat is drawn while the other one's setup ends.
+        tx.send(Err("offline".into())).unwrap();
+        assert!(shows("Install MarkItDown") && !shows("Setup in progress"));
+        docs.poll(&mut left);
+        assert!(matches!(&docs.jobs[&left.id].step, Step::Failed(e) if e == "offline"));
+    }
 }
