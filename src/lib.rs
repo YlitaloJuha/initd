@@ -18,7 +18,25 @@ mod usage;
 mod windows_renderer;
 mod workspace;
 
+/// The first use of OpenGL loads its driver, which would otherwise hold up the
+/// window. The system keeps the driver, so the format itself is not needed.
+#[cfg(target_os = "macos")]
+fn load_graphics() {
+    use std::ffi::c_void;
+    #[link(name = "OpenGL", kind = "framework")]
+    unsafe extern "C" {
+        fn CGLChoosePixelFormat(wanted: *const i32, format: *mut *mut c_void, n: *mut i32) -> i32;
+    }
+    const ACCELERATED: i32 = 73;
+    let (mut format, mut n) = (std::ptr::null_mut(), 0);
+    // SAFETY: the list ends with zero and both results are writable. CGL takes
+    // calls on any thread, and a failure here is met again by the window.
+    unsafe { CGLChoosePixelFormat([ACCELERATED, 0].as_ptr(), &mut format, &mut n) };
+}
+
 pub fn run() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(load_graphics);
     // Setting up a window takes longer than reading the profile, so do both at
     // once. The file list takes longer still, so it starts before the window is there.
     let profile = std::thread::spawn(|| {
