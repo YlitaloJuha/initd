@@ -1,7 +1,7 @@
 mod activity;
 
 use super::*;
-use crate::intelligence::{Index, Lookup, Mode, Results, Service};
+use crate::intelligence::{Index, Lookup, Mode, Results, Service, lifetime::MODES};
 use egui::text_selection::text_cursor_state::byte_index_from_char_index;
 use std::sync::{Arc, Weak};
 
@@ -412,13 +412,7 @@ impl View {
                 }
             }
         } else {
-            let modes = [
-                Mode::Definitions,
-                Mode::References,
-                Mode::Callers,
-                Mode::Impact,
-            ];
-            self.requested |= chrome::segments(ui, &mut self.mode, &modes.map(|m| (m, m.label())));
+            self.requested |= chrome::segments(ui, &mut self.mode, &MODES.map(|m| (m, m.label())));
             ui.add_space(4.);
             let edit = ui.add(
                 TextEdit::singleline(&mut self.query)
