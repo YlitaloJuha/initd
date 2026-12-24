@@ -405,7 +405,7 @@ impl App {
                             ("Unread", colors().fg)
                         } else if s.background.contains(&true) {
                             ("Background", colors().good)
-                        } else if s.paused {
+                        } else if s.paused && (!s.queue.is_empty() || self.automated(i)) {
                             ("Paused", colors().muted)
                         } else {
                             (s.order.route.name(), colors().muted)

@@ -1164,7 +1164,9 @@ impl App {
         if !enqueue && self.prompt_must_wait() {
             let queue = shortcut("Enter");
             bail!(if s.paused {
-                format!("The queue is on hold. Choose Resume queue, or press {queue} to add this.")
+                format!(
+                    "The queue is paused. Send or remove the waiting prompts first, or press {queue} to add this."
+                )
             } else {
                 format!("A turn is running. Press {queue} to queue this prompt.")
             });
@@ -1172,7 +1174,7 @@ impl App {
         let s = self.desk.session_mut();
         if enqueue {
             s.push(pending)?;
-            // On an idle chat the prompt waits until Start queue or Enter.
+            // On an idle chat the prompt waits for Send now or Enter.
             s.staged |= idle;
         } else {
             // Ahead of any prompts held with Ctrl+Enter.
@@ -1243,6 +1245,13 @@ impl App {
         Ok(Prepared::from(pending, s, &self.setup.info)?
             .with_shared_folders(&self.shared_roots(i).collect::<Vec<_>>())
             .with_code(ex.and_then(|ex| ex.code.service.as_ref())))
+    }
+
+    /// Whether a paused chat holds back automations too, not only its queue.
+    fn automated(&self, i: usize) -> bool {
+        let id = &self.desk.sessions[i].id;
+        let mut schedules = self.desk.schedules.iter();
+        schedules.any(|a| a.enabled && a.session == *id)
     }
 
     fn waiting_for_background(&self, i: usize) -> bool {

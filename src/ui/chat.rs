@@ -1096,23 +1096,10 @@ impl App {
                 _ => self.asking = asked,
             }
         }
-        if !self.desk.session().paused && self.waiting_for_background(idx) {
-            ui.label(label("Queue waiting for background work"));
-        }
         let session_id = egui::Id::new(("prompt", idx));
         let keys = !self.covered();
         let active_job = self.jobs.get(&idx).filter(|job| turn_line(job).is_some());
-        let queue = queue::show(
-            ui,
-            self.desk.session_mut(),
-            session_id,
-            chat_size,
-            keys,
-            active_job,
-        );
-        changed |= queue.changed;
-        let must_wait = self.prompt_must_wait() || queue.editing;
-        let clear_held = self.can_clear_held_context() && !queue.editing;
+        let editing = queue::edited(ctx, self.desk.session());
         let mut steer = false;
         if let Some((_, p, text)) = &self.desk.session().steering {
             inset().inner_margin(7).show(ui, |ui| {
@@ -1125,7 +1112,7 @@ impl App {
                     .on_hover_text(text);
             });
         } else if keys
-            && !queue.editing
+            && !editing
             && !self.documents.pending(self.desk.session())
             && !self.paint.saving(idx)
             && let Some(job) = active_job
@@ -1147,10 +1134,27 @@ impl App {
         }
         let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
         let mut compact = self.compact_first(ui);
-        let s = &mut self.desk.sessions[idx];
+        let route = self.desk.session().order.route;
         if let Some(job) = active_job {
-            turn_status(ui, idx, job, s.order.route, self.desk.appearance);
+            turn_status(ui, idx, job, route, self.desk.appearance);
         }
+        let hold = queue::Hold {
+            background: self.waiting_for_background(idx),
+            automations: self.automated(idx),
+        };
+        let queue = queue::show(
+            ui,
+            self.desk.session_mut(),
+            session_id,
+            chat_size,
+            keys,
+            active_job,
+            hold,
+        );
+        changed |= queue.changed;
+        let must_wait = self.prompt_must_wait() || queue.editing;
+        let clear_held = self.can_clear_held_context() && !queue.editing;
+        let s = &mut self.desk.sessions[idx];
         // While this chat's own turn runs, the send button is its Stop. Enter
         // still opens local commands and Ctrl+Enter still queues the draft.
         let running = active_job.map(|j| (j.route.provider(), j.stopping()));

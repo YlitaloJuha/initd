@@ -79,20 +79,23 @@ pub(crate) fn queue_focused(ctx: &Context, s: &Session) -> bool {
 // an edit must not release the original behind the editor, even in a hidden
 // tab. A regular pause is visible in Sessions and needs an explicit Resume.
 pub(crate) fn editing_queue(ctx: &Context, s: &mut Session) -> bool {
-    if !s.queue.is_empty() && ctx.data(|d| d.get_temp::<Option<Edit>>(id(s)).is_some()) {
-        s.paused = true;
-        return true;
-    }
-    false
+    let editing = !s.queue.is_empty() && edited(ctx, s);
+    s.paused |= editing;
+    editing
+}
+
+pub(super) fn edited(ctx: &Context, s: &Session) -> bool {
+    ctx.data(|d| d.get_temp::<Option<Edit>>(id(s)).is_some())
 }
 
 fn attached(draft: &Draft) -> String {
     let mut text = String::new();
     if !draft.images.is_empty() {
-        text = format!(" · {}", model::count(draft.images.len(), "image"));
+        text = model::count(draft.images.len(), "image");
     }
     if !draft.markdown.is_empty() {
-        text.push_str(" · MarkItDown");
+        text.push_str(if text.is_empty() { "" } else { " · " });
+        text.push_str("MarkItDown");
     }
     text
 }
@@ -101,32 +104,86 @@ enum Action {
     Edit(usize),
     Remove(usize),
     Steer(usize),
+    Send(usize),
+    Move(usize, usize),
+}
+
+fn reorder(s: &mut Session, from: usize, to: usize) {
+    if let Some(p) = s.queue.remove(from) {
+        s.queue.insert(to, p);
+    }
+}
+
+/// The tray behind the top edge of the message box.
+fn tray() -> Frame {
+    Frame::new()
+        .outer_margin(egui::Margin::symmetric(14, 0))
+        .inner_margin(egui::Margin::symmetric(6, 5))
+        .corner_radius(egui::CornerRadius {
+            nw: 12,
+            ne: 12,
+            ..Default::default()
+        })
+        .fill(colors().surface)
+        .stroke(Stroke::new(1_f32, colors().edge))
+}
+
+fn grip(p: &egui::Painter, center: egui::Pos2, ink: Color32) {
+    for (x, y) in [-2., 2.]
+        .into_iter()
+        .flat_map(|x| [-4., 0., 4.].map(|y| (x, y)))
+    {
+        p.circle_filled(center + vec2(x, y), 1.1, ink);
+    }
 }
 
 fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action> {
     let mut action = None;
-    let height = (size * 2.4).max(36.);
+    let height = (size * 2.2).max(32.).round();
+    let count = s.queue.len();
+    let held = s.paused || s.staged;
+    let fits = if ui.ctx().content_rect().height() < 640. {
+        3
+    } else {
+        5
+    };
+    // Half a row shows that more prompts follow.
+    let peek = if count > fits { 0.5 } else { 0. };
     ScrollArea::vertical()
         .id_salt(("queue", &s.id))
-        .max_height(3. * height + 10.)
+        .max_height((fits as f32 + peek) * height)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 5.;
-            let width = ui.available_width();
+            ui.spacing_mut().item_spacing.y = 0.;
+            let (list, width, top) = (ui.id(), ui.available_width(), ui.cursor().top());
+            let mut line = None;
             for (i, p) in s.queue.iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-                let x = chrome::close_rect(r);
-                let key = ui.id().with((i, s.queue.len(), &p.draft.text));
-                let dismiss = ui.interact(x, key.with("remove"), egui::Sense::click());
+                let place = |i: usize| list.with((i, count, &p.draft.text));
+                let key = place(i);
                 let editable = editable(p);
                 let mut target = r;
+                let handle = (count > 1).then(|| {
+                    let area = r.with_max_x(r.left() + 20.);
+                    target.min.x = area.right();
+                    let grip = ui.interact(area, key.with("grip"), egui::Sense::drag());
+                    art::named(grip, "Drag to reorder · or press ↑ and ↓")
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                });
+                let x = chrome::close_rect(r);
+                let dismiss = ui.interact(x, key.with("remove"), egui::Sense::click());
                 target.max.x = x.left() - 3.;
-                let steer = job.filter(|_| editable).map(|job| {
-                    let ready = job.steer_input(s, Some(i));
-                    let width = if r.width() < 370. { 53. } else { 82. };
-                    let button = egui::Rect::from_center_size(
-                        target.right_center() - vec2(width / 2. + 2., 0.), vec2(width, 26.));
-                    target.max.x = button.left() - 3.;
-                    (button, ready, width)
+                // A held prompt can be sent, and one behind a turn can steer it.
+                let act = match job.filter(|_| editable) {
+                    _ if held && width < 370. => Some(("Send", 50., Ok(()))),
+                    _ if held => Some(("Send now", 74., Ok(()))),
+                    Some(job) => Some(("Steer", 52., job.steer_input(s, Some(i)).map(drop))),
+                    None => None,
+                }
+                .map(|(caption, width, ready)| {
+                    let middle = target.right_center() - vec2(width / 2. + 2., 0.);
+                    let button = egui::Rect::from_center_size(middle, vec2(width, 23.));
+                    target.max.x = button.left() - 5.;
+                    (caption, ready, button)
                 });
                 let sense = if editable {
                     egui::Sense::click()
@@ -143,55 +200,118 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                         .collect::<Vec<_>>()
                         .join(" ")
                 };
+                let dragged = handle.as_ref().is_some_and(Response::dragged);
                 if ui.is_rect_visible(r) {
                     let paint = ui.painter();
                     let hot = editable && (row.hovered() || row.has_focus());
-                    if editable {
-                        choice_background(ui, r, &row, false, colors().surface);
-                    } else {
-                        paint.rect_filled(r, 4., colors().surface);
+                    if dragged {
+                        paint.rect_filled(r, 6., colors().select);
+                    } else if editable {
+                        choice_background(ui, r, &row, false, Color32::TRANSPARENT);
                     }
-                    let mut to = p.order.route.name().to_owned();
-                    if let Some((q,_))=&p.draft.peer {to.push_str(&format!(" + {}",q.name()));}
-                    to.push_str(&attached(&p.draft));
-                    let to = paint.layout_no_wrap(to, FontId::proportional(12.), colors().muted);
-                    let mut line = target.shrink2(vec2(12., 0.));
-                    line.min.x += to.size().x + 10.;
-                    paint.galley(
-                        r.left_center() + vec2(12., -0.5 * to.size().y),
-                        to,
-                        colors().muted,
-                    );
-                    if editable {
-                        line.max.x -= 17.;
-                        Icon::Pencil.draw(
-                            paint,
-                            target.right_center() - vec2(11., 0.),
-                            14.,
-                            if hot { colors().fg } else { colors().muted },
-                        );
+                    let mut at = target.left_center() + vec2(12., 0.);
+                    if let Some(handle) = &handle {
+                        let center = handle.rect.center();
+                        let lit = dragged || handle.hovered() || handle.has_focus();
+                        grip(paint, center, if lit { colors().fg } else { colors().faint });
+                        if handle.has_focus() {
+                            let edge = Stroke::new(1.5_f32, colors().accent);
+                            let inside = egui::StrokeKind::Inside;
+                            paint.rect_stroke(handle.rect.shrink2(vec2(2., 5.)), 4., edge, inside);
+                        }
+                        at.x -= 3.;
                     }
-                    chrome::line(paint, line, &text, FontId::proportional(size), colors().fg);
+                    let peer = p.draft.peer.as_ref().map(|(q, _)| *q);
+                    for who in [p.order.route.provider()].into_iter().chain(peer) {
+                        let (icon, tint) = Icon::route(Route::Single(who));
+                        icon.draw(paint, at, 14., tint);
+                        at.x += 18.;
+                    }
+                    let mut space = target.with_min_x(at.x - 5.).shrink2(vec2(2., 0.));
+                    if hot {
+                        space.max.x -= 20.;
+                        let at = target.right_center() - vec2(11., 0.);
+                        Icon::Pencil.draw(paint, at, 13., colors().muted);
+                    }
+                    let files = attached(&p.draft);
+                    if !files.is_empty() {
+                        let font = FontId::proportional(12.);
+                        let files = paint.layout_no_wrap(files, font, colors().muted);
+                        space.max.x -= files.size().x + 8.;
+                        let at = space.right_center() + vec2(8., -0.5 * files.size().y);
+                        paint.galley(at, files, colors().muted);
+                    }
+                    chrome::line(paint, space, &text, FontId::proportional(size), colors().fg);
                     chrome::close_mark(paint, &dismiss, colors().muted);
                 }
-                if let Some((button, ready, width)) = steer {
-                    let caption = if width < 60. { "Steer" } else { "Steer now" };
-                    let mut controls = ui.new_child(egui::UiBuilder::new()
-                        .id_salt(key.with(("steer", ready.ok())))
-                        .max_rect(button).layout(egui::Layout::top_down(egui::Align::Center)));
-                    let action_button = primary(caption).min_size(button.size());
-                    if controls.add_enabled(ready.is_ok(), action_button)
+                if let Some((caption, ready, button)) = act {
+                    let mut controls = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(key.with((caption, ready.is_ok())))
+                            .max_rect(button),
+                    );
+                    let font = FontId::proportional(12.5);
+                    let hint = if held {
+                        "Send this now. The other prompts follow in order."
+                    } else {
+                        "Send this text to the running turn with its current settings and remove it from the queue. No extra macro."
+                    };
+                    if controls
+                        .add_enabled_ui(ready.is_ok(), |ui| {
+                            chrome::tinted(ui, None, caption, colors().fg, false, font)
+                        })
+                        .inner
                         .on_disabled_hover_text(ready.err().unwrap_or_default())
-                        .on_hover_text("Send this text to the running turn with its current settings and remove it from the queue. No extra macro.")
-                        .clicked() {
-                        action = Some(Action::Steer(i));
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        action = Some(if held {
+                            Action::Send(i)
+                        } else {
+                            Action::Steer(i)
+                        });
                     }
                 }
-                let details = format!("{}
-
-{}", p.order.describe(), chrome::short(&text, 600));
+                if let Some(handle) = handle {
+                    let pointer = ui.ctx().pointer_interact_pos();
+                    if (dragged || handle.drag_stopped())
+                        && let Some(at) = pointer
+                    {
+                        let gap = ((at.y - top) / height).round().clamp(0., count as f32);
+                        let to = gap as usize - usize::from(gap as usize > i);
+                        if handle.drag_stopped() {
+                            action = (to != i).then_some(Action::Move(i, to));
+                        } else {
+                            line = (to != i).then_some(top + gap * height);
+                            let clip = ui.clip_rect();
+                            let past = (clip.top() - at.y).max(0.) - (at.y - clip.bottom()).max(0.);
+                            ui.scroll_with_delta(vec2(0., past.clamp(-6., 6.)));
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
+                    }
+                    if handle.has_focus() {
+                        let arrows = egui::EventFilter {
+                            vertical_arrows: true,
+                            ..Default::default()
+                        };
+                        ui.memory_mut(|m| m.set_focus_lock_filter(handle.id, arrows));
+                        for (key, to) in [
+                            (Key::ArrowUp, i.checked_sub(1)),
+                            (Key::ArrowDown, Some(i + 1).filter(|&n| n < count)),
+                        ] {
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+                                && let Some(to) = to
+                            {
+                                action = Some(Action::Move(i, to));
+                                let next = place(to).with("grip");
+                                ui.memory_mut(|m| m.request_focus(next));
+                            }
+                        }
+                    }
+                }
+                let details = format!("{}\n\n{}", p.order.describe(), chrome::short(&text, 600));
                 if editable {
-                    let hint = if i + 1 == s.queue.len() {
+                    let hint = if i + 1 == count {
                         if cfg!(target_os = "macos") {
                             "Edit queued prompt · Option+↑"
                         } else {
@@ -209,6 +329,10 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                 if art::named(dismiss, "Remove from queue").clicked() {
                     action = Some(Action::Remove(i));
                 }
+            }
+            if let Some(y) = line {
+                let x = ui.min_rect().x_range().shrink(4.);
+                ui.painter().hline(x, y, Stroke::new(2_f32, colors().accent));
             }
         });
     action
@@ -234,11 +358,10 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
     }
     let p = &edit.original;
     let name = p.order.route.name();
-    let title = format!("Editing queued prompt · {name}{}", attached(&p.draft));
-    Frame::new()
-        .fill(colors().bar)
-        .stroke(Stroke::new(1_f32, colors().border))
-        .corner_radius(8)
+    let files = Some(attached(&p.draft)).filter(|s| !s.is_empty());
+    let title = [Some(format!("Editing queued prompt · {name}")), files];
+    let title = title.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    tray()
         .inner_margin(10)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -289,6 +412,14 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
         .inner
 }
 
+/// What else keeps a queue or this chat's automations from running.
+#[derive(Default)]
+pub(super) struct Hold {
+    pub background: bool,
+    pub automations: bool,
+}
+
+#[derive(Default)]
 pub(super) struct Outcome {
     pub changed: bool,
     pub editing: bool,
@@ -302,6 +433,7 @@ pub(super) fn show(
     size: f32,
     keys: bool,
     job: Option<&Job>,
+    hold: Hold,
 ) -> Outcome {
     let mut steer = None;
     let key = id(s);
@@ -339,36 +471,36 @@ pub(super) fn show(
             ui.memory_mut(|m| m.request_focus(prompt));
             ui.ctx().request_repaint();
         }
-    } else if s.paused || !s.queue.is_empty() {
-        let start = if s.paused {
-            Some(("Resume queue", "Run the remaining prompts in order"))
-        } else if s.staged {
-            Some(("Start queue", "Run the waiting prompts in order"))
-        } else {
-            None
+    } else if !s.queue.is_empty() || (s.paused && hold.automations) {
+        let empty = s.queue.is_empty();
+        let state = match (empty, s.paused) {
+            (true, _) => "Automations paused",
+            (_, true) => "Queue paused",
+            _ if hold.background && !s.staged => "Waiting for background work",
+            _ => "",
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                label(format!("{} waiting", s.queue.len())).color(if s.paused {
-                    colors().warn
-                } else {
-                    colors().accent
-                }),
-            );
-            if let Some((caption, hint)) = start
-                && ui.button(caption).on_hover_text(hint).clicked()
-            {
-                s.paused = false;
-                s.staged = false;
-                changed = true;
+        let action = tray().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.;
+            if !state.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(6.);
+                    let ink = if s.paused {
+                        colors().warn
+                    } else {
+                        colors().muted
+                    };
+                    ui.label(label(state).color(ink));
+                    let hint = "Let the automations of this chat run again";
+                    if empty && ui.button("Resume").on_hover_text(hint).clicked() {
+                        s.paused = false;
+                        changed = true;
+                    }
+                });
             }
+            if empty { None } else { rows(ui, s, size, job) }
         });
-        if s.paused && !s.queue.is_empty() {
-            ui.label(label(
-                "Queue paused. Resume starts a new turn with the next message.",
-            ));
-        }
-        match rows(ui, s, size, job) {
+        match action.inner {
             Some(Action::Steer(index)) => steer = Some(index),
             Some(Action::Remove(index)) => {
                 s.queue.remove(index);
@@ -377,13 +509,27 @@ pub(super) fn show(
                 }
                 changed = true;
             }
+            Some(Action::Send(index)) => {
+                reorder(s, index, 0);
+                s.paused = false;
+                s.staged = false;
+                changed = true;
+            }
+            Some(Action::Move(from, to)) => {
+                reorder(s, from, to);
+                changed = true;
+            }
             Some(Action::Edit(index)) => {
                 editing = Edit::new(s, index);
                 ui.ctx().request_repaint();
             }
             None => {}
         }
+    } else {
+        return Outcome::default();
     }
+    // The message box covers the lower edge.
+    ui.add_space(-ui.spacing().item_spacing.y - 1.);
     let active = editing.is_some();
     if active {
         ui.data_mut(|d| d.insert_temp(key, editing));
@@ -494,7 +640,7 @@ mod tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show(ui, s, prompt, 15., true, None);
+                    show(ui, s, prompt, 15., true, None, Hold::default());
                     draft_field(ui, &mut s.draft.text, prompt, 15., "", 5);
                     assert!(ui.min_rect().right() <= ui.clip_rect().right() + 1.);
                 });

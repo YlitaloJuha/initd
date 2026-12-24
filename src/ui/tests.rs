@@ -1485,28 +1485,13 @@ fn shift_enter_adds_a_line_and_waiting_prompts_are_rows() -> Result<()> {
     let out = settled(&mut app, &ctx, size, 0.4);
     let first = label_pos(&out, "First waiting prompt");
     let second = label_pos(&out, "Second waiting prompt");
-    assert!(second.y > first.y);
+    assert!(second.y - first.y >= 32.);
     // Each row reads at the chat's own text size, not a smaller caption.
     let text = texts(&out)
         .find(|t| t.galley.text() == "First waiting prompt")
         .expect("the first waiting prompt");
     let font = text.galley.job.sections[0].format.font_id.size;
     assert_eq!(font, app.desk.appearance.chat_size as f32);
-    let row = out
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.fill == colors().surface && r.rect.contains(second) => {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .min_by(|a, b| a.height().total_cmp(&b.height()))
-        .expect("a row for the second waiting prompt");
-    assert!(row.height() >= 36.);
-    click(&mut app, &ctx, size, chrome::close_rect(row).center());
-    let left = app.desk.session().queue.iter().map(|p| &p.draft.text);
-    assert_eq!(left.collect::<Vec<_>>(), ["First waiting prompt", "Third"]);
     Ok(())
 }
 
@@ -1522,17 +1507,41 @@ fn a_running_queue_has_no_pause_and_a_held_one_resumes() -> Result<()> {
         .push_back(Pending::plain(s.order.clone(), "Run the cart tests again"));
     running(&mut app, &ctx, p, working(), 5);
     let out = settled(&mut app, &ctx, size, 0.);
-    assert!(shows(&out, "1 waiting"));
-    for caption in ["Pause", "Resume queue", "Start queue"] {
+    assert!(shows(&out, "Run the cart tests again"));
+    for caption in ["Pause", "Queue paused", "Send now", "Resume queue"] {
         assert!(!shows(&out, caption), "{caption}");
     }
     // Stop, a failure or a restart holds the queue until the user goes on.
     app.desk.session_mut().paused = true;
     let out = settled(&mut app, &ctx, size, 0.2);
     assert!(!shows(&out, "Pause"));
-    click(&mut app, &ctx, size, label_pos(&out, "Resume queue"));
+    label_pos(&out, "Queue paused");
+    click(&mut app, &ctx, size, label_pos(&out, "Send now"));
     let s = app.desk.session();
     assert!(!s.paused && s.queue.len() == 1);
+
+    // With nothing waiting there is nothing to resume, except automations.
+    app.jobs.clear();
+    let s = app.desk.session_mut();
+    s.interrupted = false;
+    s.paused = true;
+    let task = s.queue.pop_front().unwrap();
+    let session = s.id.clone();
+    let out = settled(&mut app, &ctx, size, 0.6);
+    for caption in ["Queue paused", "Automations paused", "Send now"] {
+        assert!(!shows(&out, caption), "{caption}");
+    }
+    assert!(!app.prompt_must_wait());
+    let schedule = Schedule {
+        session,
+        task,
+        ..schedule_for(app.desk.session(), &Local::now())
+    };
+    app.desk.schedules.push(schedule);
+    let out = settled(&mut app, &ctx, size, 0.8);
+    label_pos(&out, "Automations paused");
+    click(&mut app, &ctx, size, label_pos(&out, "Resume"));
+    assert!(!app.desk.session().paused);
     Ok(())
 }
 
@@ -3130,6 +3139,36 @@ export function total(cart: Cart) {
         job.sides[p as usize].steps[2].shown = true;
         draw(&mut chat, "activity", [1300, 960])?;
         draw(&mut chat, "activity-small", [790, 570])?;
+        let s = chat.desk.session_mut();
+        for (text, images, peer) in [
+            (
+                "Run the cart tests again and show me anything that still fails.",
+                0,
+                false,
+            ),
+            (
+                "Match the summary to these screens and keep the spacing of the old one.",
+                2,
+                false,
+            ),
+            (
+                "Agree on how refunds round, then write it down in the README.",
+                0,
+                true,
+            ),
+            ("/clear", 0, false),
+        ] {
+            let mut next = Pending::plain(s.order.clone(), text);
+            next.draft.images = vec!["screen.png".into(); images];
+            next.draft.peer = peer.then(|| (Provider::Codex, Default::default()));
+            s.queue.push_back(next);
+        }
+        draw(&mut chat, "queue", [1300, 960])?;
+        draw(&mut chat, "queue-small", [790, 570])?;
+        chat.desk.appearance.scheme = crate::store::Scheme::Light;
+        draw(&mut chat, "queue-light", [1300, 960])?;
+        chat.desk.appearance.scheme = crate::store::Scheme::Dark;
+        chat.desk.session_mut().queue.clear();
         let mut ask = provider::interaction::Request::questionnaire(vec![]);
         let bash = |command: &str| format!("Bash\n{{\n  \"command\": \"{command}\"\n}}");
         ask.detail = bash("cargo test --locked cart");

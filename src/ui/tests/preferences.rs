@@ -59,14 +59,15 @@ fn send_and_queue_shortcuts_keep_prompts_distinct() -> Result<()> {
 }
 
 #[test]
-fn start_queue_runs_one_turn_at_a_time_even_for_an_old_batch_session() -> Result<()> {
+fn a_sent_queue_runs_one_turn_at_a_time_even_for_an_old_batch_session() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     prepare(dir.path(), &mut app, &ctx);
-    for text in ["first", "second"] {
+    for text in ["second", "first"] {
         enter(&mut app, &ctx, text, command());
     }
     let out = render(&mut app, &ctx, [1240, 800], 1.);
-    click(&mut app, &ctx, [1240, 800], label_pos(&out, "Start queue"));
+    // The lower one, which then goes first.
+    click(&mut app, &ctx, [1240, 800], label_pos(&out, "Send now"));
     assert!(!app.desk.session().staged);
     let mut legacy = serde_json::to_value(app.desk.session())?;
     legacy.as_object_mut().unwrap().remove("staged");

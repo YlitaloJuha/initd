@@ -1169,7 +1169,10 @@ fn waiting_prompts_are_edited_removed_and_released_from_their_rows() -> Result<(
     let out = change(&mut app, &ctx, remove(&out)[0]);
     assert_eq!(waiting(&app), expected[1..]);
     assert!(app.desk.session().staged);
-    let out = change(&mut app, &ctx, label_pos(&out, "Start queue"));
+    // Sending one takes it to the front, and the rest follow.
+    let last = controls(&out, egui::accesskit::Role::Button, "Send")[1];
+    let out = change(&mut app, &ctx, last);
+    assert_eq!(waiting(&app), ["Third prompt", "Second prompt"]);
     assert!(!app.desk.session().staged);
     app.desk.session_mut().staged = true;
     let out = change(&mut app, &ctx, remove(&out)[0]);
@@ -1177,6 +1180,84 @@ fn waiting_prompts_are_edited_removed_and_released_from_their_rows() -> Result<(
     // An emptied queue holds nothing back.
     let s = app.desk.session();
     assert!(s.queue.is_empty() && !s.staged);
+    Ok(())
+}
+
+#[test]
+fn waiting_prompts_are_reordered_by_dragging_or_with_the_arrows() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.paused = true;
+    for text in ["one", "two", "three", "four", "five"] {
+        s.queue.push_back(Pending::plain(s.order.clone(), text));
+    }
+    let order = |app: &App| {
+        let texts = app.desk.session().queue.iter();
+        texts.map(|p| p.draft.text.clone()).collect::<Vec<_>>()
+    };
+    let name = "Drag to reorder · or press ↑ and ↓";
+    let grips = |out: &egui::FullOutput| controls(out, egui::accesskit::Role::Button, name);
+    let out = settled(&mut app, &ctx, size, 0.);
+    let at = grips(&out);
+    let drag = |app: &mut App, from: egui::Pos2, to: egui::Pos2, release: bool| {
+        let button = egui::PointerButton::Primary;
+        let mut t = ctx.input(|i| i.time);
+        let mut step = |events| {
+            t += 0.05;
+            frame(app, &ctx, size, t, events)
+        };
+        step(vec![egui::Event::PointerMoved(from)]);
+        step(vec![pointer(from, button, true)]);
+        step(vec![egui::Event::PointerMoved(from.lerp(to, 0.5))]);
+        step(vec![egui::Event::PointerMoved(to)]);
+        if release {
+            step(vec![pointer(to, button, false)]);
+        }
+    };
+    let below = egui::vec2(0., 10.);
+    drag(&mut app, at[0], at[2] + below, true);
+    assert_eq!(order(&app), ["two", "three", "one", "four", "five"]);
+    assert!(app.save_at.is_some());
+    drag(&mut app, at[2], at[0] - below, true);
+    assert_eq!(order(&app), ["one", "two", "three", "four", "five"]);
+    // Let go where it was, or after the queue moved on, it changes nothing.
+    drag(&mut app, at[1], at[1] + below, true);
+    drag(&mut app, at[0], at[2] + below, false);
+    app.desk.session_mut().queue.pop_front();
+    let t = ctx.input(|i| i.time);
+    render(&mut app, &ctx, size, t + 0.05);
+    let up = pointer(at[2], egui::PointerButton::Primary, false);
+    frame(&mut app, &ctx, size, t + 0.1, vec![up]);
+    assert_eq!(order(&app), ["two", "three", "four", "five"]);
+
+    // The focus stays with the prompt that moves.
+    let out = settled(&mut app, &ctx, size, t + 0.2);
+    let update = out.platform_output.accesskit_update.unwrap();
+    let grips = update.nodes.iter().filter(|(_, n)| n.label() == Some(name));
+    let top = |n: &egui::accesskit::Node| n.bounds().unwrap().y0;
+    let first = grips.min_by(|a, b| top(&a.1).total_cmp(&top(&b.1)));
+    let focus = egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Focus,
+        target: first.unwrap().0,
+        data: None,
+    };
+    let focus = vec![egui::Event::AccessKitActionRequest(focus)];
+    frame(&mut app, &ctx, size, t + 0.8, focus);
+    let press = |app: &mut App, k| {
+        let t = ctx.input(|i| i.time);
+        render(app, &ctx, size, t + 0.05);
+        frame(app, &ctx, size, t + 0.1, vec![key(k)]);
+    };
+    press(&mut app, Key::ArrowUp);
+    for _ in 0..2 {
+        press(&mut app, Key::ArrowDown);
+    }
+    assert_eq!(order(&app), ["three", "four", "two", "five"]);
+    press(&mut app, Key::ArrowUp);
+    assert_eq!(order(&app), ["three", "two", "four", "five"]);
     Ok(())
 }
 

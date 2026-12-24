@@ -523,10 +523,9 @@ fn queued_steer_delivers_once_and_preserves_a_separate_draft() -> Result<()> {
         });
         ctx.enable_accesskit();
         let size = [1100, 720];
-        let out = settled(&mut app, &ctx, size, 0.);
-        let at = label_pos(&out, "Steer now");
         app.desk.session_mut().draft.text = "Next draft".into();
-        click(&mut app, &ctx, size, at);
+        let out = settled(&mut app, &ctx, size, 0.);
+        click(&mut app, &ctx, size, label_pos(&out, "Steer"));
         assert!(app.desk.session().queue.is_empty());
         assert_eq!(app.desk.session().draft.text, "Next draft");
         until(&mut app, &ctx, idle);
