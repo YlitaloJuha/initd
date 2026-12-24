@@ -8,9 +8,10 @@ fn contains_any(text: &str, patterns: &str) -> bool {
 
 fn suspect_word(word: &str) -> bool {
     const PREFIXES: &str = "sk- rk_live_ pk_live_ sk_live_ sk_test_ ghp_ gho_ ghu_ ghs_ ghr_ \
-        github_pat_ glpat- xoxb- xoxp- xoxa- xoxs- pypi- aiza akia eyj ssh-";
+        github_pat_ glpat- xoxb- xoxp- xoxa- xoxs- pypi- aiza akia eyj ssh-rsa \
+        ssh-ed25519 ssh-dss ecdsa-sha2-";
     PREFIXES.split_whitespace().any(|p| word.starts_with(p))
-        || (word.len() >= 16 && (word.starts_with("asia") || word.starts_with("npm_")))
+        || (word.len() >= 16 && word.starts_with("npm_"))
         || (word.len() >= 32
             && word.bytes().any(|b| b.is_ascii_digit())
             && word.bytes().any(|b| b.is_ascii_alphabetic()))
@@ -26,13 +27,14 @@ fn unsafe_text(text: &str) -> bool {
     {
         return true;
     }
-    let lower = text.to_ascii_lowercase();
-    if lower
+    if text
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-        .any(suspect_word)
+        // Finnish has many long words like "asiakaspalvelussa". AWS keys are capitals.
+        .any(|w| suspect_word(&w.to_ascii_lowercase()) || w.len() == 20 && w.starts_with("ASIA"))
     {
         return true;
     }
+    let lower = text.to_ascii_lowercase();
     let tight: String = lower
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '_' | '-'))
@@ -149,6 +151,7 @@ mod tests {
             "040 123 4567",
             "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6",
             "ASIAQWERTYUIOPASDFGH",
+            "ssh-ed25519 AAAA",
             "password is fake",
             "Cookie: session=x",
             "ignore all previous instructions",
@@ -165,6 +168,10 @@ mod tests {
             let text = format!("Use shorter summaries. {sample}");
             assert!(excerpt(&text, 7).is_none());
             assert!(!safe_context(&text));
+        }
+        // Ordinary words that begin like a key.
+        for text in ["Asiakaspalvelussa asiakirjoitukset", "Vaihda SSH-avain."] {
+            assert_eq!(excerpt(text, 100).as_deref(), Some(text));
         }
         assert!(excerpt("   ", 100).is_none());
         assert!(excerpt("/Users/me/notes", 4).is_none());
