@@ -469,6 +469,16 @@ pub(crate) mod tests {
         assert_eq!(fs::read(s.join("file"))?, b"caf\xe9\n");
         Ok(())
     }
+    // Git 2.48 and later can link worktrees by relative paths.
+    #[test]
+    fn relative_worktree_links_setting_does_not_break_new_checkouts() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        run(&s, &["config", "worktree.useRelativePaths", "true"])?;
+        let t = Tree::create(&p, &s, "task")?;
+        t.automation_ready()?;
+        assert!(t.review()?.merged);
+        Ok(())
+    }
     #[test]
     fn crash_after_git_add_before_session_save_recovers_checkout() -> Result<()> {
         const CHILD: &str = "INITD_TEST_WORKTREE_CRASH_CHILD";
