@@ -701,18 +701,18 @@ impl Stream {
                         },
                     );
                 }
-                if top && usage["input_tokens"].is_number() {
-                    self.usage.used = Some(
-                        [
-                            "input_tokens",
-                            "cache_read_input_tokens",
-                            "cache_creation_input_tokens",
-                            "output_tokens",
-                        ]
-                        .iter()
-                        .filter_map(|k| usage[k].as_u64())
-                        .fold(0, u64::saturating_add),
-                    );
+                let used = [
+                    "input_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                    "output_tokens",
+                ]
+                .iter()
+                .filter_map(|k| usage[k].as_u64())
+                .fold(0, u64::saturating_add);
+                // Claude Code's own messages carry zeros instead of a measurement.
+                if top && used > 0 {
+                    self.usage.used = Some(used);
                     events.emit(Signal::Usage(self.usage.clone()));
                 }
                 for part in msg["content"].as_array().into_iter().flatten() {
