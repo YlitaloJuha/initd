@@ -54,7 +54,7 @@ case "${1:-mac}" in
     }
     app="$dest/initd Rust.app"
     setup="$dest/initd Setup.app"
-    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dest/initd.iconset" \
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" \
         "$setup/Contents/MacOS" "$setup/Contents/Resources"
     app_bin="$app/Contents/MacOS/initd"
     setup_bin="$setup/Contents/MacOS/setup"
@@ -87,13 +87,8 @@ case "${1:-mac}" in
     done
     cp scripts/Credits.html "$app/Contents/Resources/"
     icon="$app/Contents/Resources/initd.icns"
-    for png in assets/initd.iconset/*.png; do
-        if [ ! -s "$icon" ] || [ "$png" -nt "$icon" ]; then
-            cp assets/initd.iconset/*.png "$dest/initd.iconset/"
-            iconutil -c icns -o "$icon" "$dest/initd.iconset"
-            break
-        fi
-    done
+    iconutil -c icns -o "$icon" assets/initd.iconset
+    python3 scripts/pack-icon.py "$icon"
     sed "s/@VERSION@/$version/g" scripts/rust-Info.plist > "$app/Contents/Info.plist"
     archive="$dest/initd-macos-$arch.zip"
     bundle_zip "$app" "$archive"
