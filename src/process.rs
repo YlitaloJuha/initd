@@ -669,6 +669,18 @@ mod tests {
         assert!(e.contains("Invalid JSON") && !e.contains("private"));
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn an_emoji_cut_in_half_does_not_stop_the_provider() -> Result<()> {
+        // What JSON.stringify writes when Claude Code shortens text inside an emoji.
+        let frame = r#"{"text":"cut \ud83d","whole":"\ud83d\ude00","path":"C:\\ud83d"}"#;
+        let pipe = Pipe::spawn(command(Path::new("/usr/bin/printf")).args(["%s\n", frame]))?;
+        assert_eq!(
+            pipe.next(None, || false)?,
+            serde_json::json!({"text":"cut \u{fffd}","whole":"\u{1f600}","path":"C:\\ud83d"})
+        );
+        Ok(())
+    }
     #[test]
     fn windows_claude_package_launchers_need_no_shell() -> Result<()> {
         let temp = tempfile::tempdir()?;
