@@ -162,10 +162,20 @@ fn cli_calls_require_an_executable_and_a_generation_mode() {
         ),
         (Codex, "cd project;codex exec 'Check totals'"),
         (Codex, "cd app && codex exec -m custom 'Check totals'"),
+        (Codex, r"codex exec -C my\ project 'Check totals'"),
+        (
+            Codex,
+            "cat > a.md <<EOF\nHi.\nEOF\ncodex exec 'Check totals'\ncat <<EOF\nDone.\nEOF",
+        ),
     ] {
         assert_eq!(invocation(target, command).as_deref(), Some("Check totals"));
     }
+    assert_eq!(
+        invocation(Codex, "codex exec 'Is a=b?'").as_deref(),
+        Some("Is a=b?")
+    );
     for command in [
+        "codex exec --unknown value",
         "codex exec -o answer.md -",
         "codex exec --json - <<'EOF'\nDon't guess the totals.\nEOF",
         "cat > ask.md <<-EOF\n\tDon't guess.\n\tEOF\ncodex exec - < ask.md",
@@ -175,6 +185,7 @@ fn cli_calls_require_an_executable_and_a_generation_mode() {
     for command in [
         "echo 'claude -p yes'",
         "codex --version",
+        "cd project; codex",
         "claude auth status",
         "echo codex exec",
         "cat transcript.txt",
