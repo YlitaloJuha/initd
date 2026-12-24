@@ -66,8 +66,12 @@ pub fn working(root: &Path, path: &str) -> Result<Vec<String>> {
         path.file_name().is_some() && path.components().all(|c| matches!(c, Component::Normal(_))),
         "Expected a repository-relative file path"
     );
-    match compare(root, path) {
-        Ok(text) if text.is_empty() => Ok(vec!["No changes since the last commit.".into()]),
+    shown(compare(root, path), "No changes since the last commit.")
+}
+
+fn shown(diff: Result<String>, none: &str) -> Result<Vec<String>> {
+    match diff {
+        Ok(text) if text.is_empty() => Ok(vec![none.into()]),
         Ok(text) => Ok(readable(&text)),
         Err(e) if e.to_string() == process::TOO_LARGE => {
             Ok(vec!["This change is too large to show here.".into()])

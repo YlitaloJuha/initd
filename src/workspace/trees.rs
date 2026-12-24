@@ -7,6 +7,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,7 +31,8 @@ pub(crate) struct Review {
 fn path_str(p: &Path) -> Result<&str> {
     p.to_str().context("Git needs a Unicode path")
 }
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+/// Git without anything that the person's environment or hooks could add.
+pub(super) fn command(root: &Path) -> Result<Command> {
     let mut cmd = history::git(root)?;
     for (key, _) in std::env::vars_os() {
         if key
@@ -57,8 +59,12 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         // verify and automation_ready read absolute links.
         "-c",
         "worktree.useRelativePaths=false",
-    ])
-    .args(args);
+    ]);
+    Ok(cmd)
+}
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = command(root)?;
+    cmd.args(args);
     // The path list grows with the project, a patch is for reading.
     let megabytes = if args[0] == "ls-files" { 64 } else { 2 };
     let bytes = process::output(&mut cmd, 120, megabytes * 1024 * 1024)?;

@@ -420,7 +420,9 @@ pub(crate) fn read_output(
             "Timed out running {}",
             cmd.get_program().to_string_lossy()
         );
-        thread::sleep(Duration::from_millis(30));
+        // Most Git commands take a few milliseconds and some run in a row.
+        let wait = (start.elapsed() / 4).clamp(Duration::from_millis(1), Duration::from_millis(30));
+        thread::sleep(wait);
     }
 }
 
