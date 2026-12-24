@@ -383,9 +383,7 @@ impl App {
                     };
                     for (i, s) in self.desk.sessions.iter().enumerate().rev() {
                         let selected = i == index;
-                        let (status, status_ink) = if self
-                            .session_jobs(i)
-                            .any(|job| job.sides.iter().any(|side| !side.requests.is_empty()))
+                        let (status, status_ink) = if self.session_jobs(i).any(Job::waiting_on_user)
                         {
                             ("Needs you", colors().warn)
                         } else if self.jobs.contains_key(&i) {

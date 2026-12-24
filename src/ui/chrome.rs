@@ -335,10 +335,7 @@ impl App {
         }
     }
     pub(super) fn keeper(&self) -> (Flick, &'static str) {
-        if self
-            .all_jobs()
-            .any(|j| j.sides.iter().any(|s| !s.requests.is_empty()))
-        {
+        if self.all_jobs().any(Job::waiting_on_user) {
             (Flick::Waiting, "Waiting for you")
         } else if !self.jobs.is_empty() {
             (Flick::Working, "Working")

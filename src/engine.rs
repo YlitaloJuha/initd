@@ -458,6 +458,9 @@ impl Job {
     pub fn waiting_on_peer(&self) -> bool {
         self.inbox.as_ref().is_some_and(|i| i.waiting())
     }
+    pub fn waiting_on_user(&self) -> bool {
+        self.sides.iter().any(|side| !side.requests.is_empty())
+    }
     pub fn drain(&mut self, s: &mut Session, ctx: &egui::Context) -> bool {
         if let Some(inbox) = &mut self.inbox {
             inbox.serve(s);
