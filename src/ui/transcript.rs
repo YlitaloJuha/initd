@@ -409,7 +409,16 @@ fn history(
                     ui.add_space(8.);
                     let lost = BOTH.into_iter().find(|&p| lost[p as usize] == Some(n));
                     let offer = lost.map(|p| Action::StartOver(p, n));
-                    reply(ui, s, dir, entry, offer, action, prefs.reduce_motion, &background);
+                    reply(
+                        ui,
+                        s,
+                        dir,
+                        entry,
+                        offer,
+                        action,
+                        prefs.reduce_motion,
+                        &background,
+                    );
                 }
             });
         anchors.row(n, row);
