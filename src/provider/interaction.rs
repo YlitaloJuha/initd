@@ -401,6 +401,27 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_sleep_has_no_silence_deadline() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut requests = Requests::default();
+        let mut stream = codex::Stream::default();
+        stream.root = "root".into();
+        for (method, outlasts) in [
+            ("turn/started", false),
+            ("item/started", true),
+            ("item/completed", false),
+        ] {
+            let params = json!({"threadId":"root","turnId":"turn","turn":{"id":"turn"},
+                "item":{"type":"sleep","id":"nap","durationMs":1_200_000}});
+            stream.receive(method, &params, &events, &mut requests)?;
+            let end = requests.since + Duration::from_millis(1_200_000);
+            assert_eq!(requests.check_timeout(end).is_ok(), outlasts, "{method}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn withdrawals_and_duplicate_ids_are_scoped_to_the_requesting_thread() -> Result<()> {
         let seen = std::cell::RefCell::new(vec![]);
         let collect = |s| seen.borrow_mut().push(s);
