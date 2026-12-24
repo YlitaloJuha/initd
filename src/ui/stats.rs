@@ -1289,10 +1289,6 @@ fn table_row(ui: &mut Ui, height: f32, sense: Sense) -> (Rect, Response) {
     );
     (rect, resp)
 }
-fn no_activity(ui: &mut Ui) {
-    ui.add_space(16.);
-    ui.vertical_centered(|ui| ui.label(label("No activity in this window.")));
-}
 /// A thin bar under a name, proportional to the largest row.
 fn proportion(pen: &egui::Painter, at: Pos2, room: f32, value: f64, peak: f64, colour: Color32) {
     if value > 0. && peak > 0. {
@@ -1309,10 +1305,6 @@ fn model_table(ui: &mut Ui, r: &Report, metric: Metric) -> Option<(Provider, Str
     }
     table_head(ui, "Model", &columns, true);
     let rows = r.ranked_models(metric);
-    if rows.is_empty() {
-        no_activity(ui);
-        return None;
-    }
     let peak = rows
         .iter()
         .map(|(_, s)| s.amount(metric))
@@ -1402,12 +1394,7 @@ fn day_table(ui: &mut Ui, r: &Report, hourly: bool) {
     let mut columns = active.iter().map(|p| (p.name(), 96.)).collect::<Vec<_>>();
     columns.extend([("Total", 96.), ("Tokens", 80.)]);
     table_head(ui, if hourly { "Hour" } else { "Day" }, &columns, false);
-    let periods = r.periods();
-    if periods.is_empty() {
-        no_activity(ui);
-        return;
-    }
-    for period in periods {
+    for period in r.periods() {
         let (rect, resp) = table_row(ui, 34., Sense::hover());
         let pen = ui.painter();
         let y = rect.center().y;
