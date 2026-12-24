@@ -117,7 +117,12 @@ impl Table {
                 continue;
             }
             match event {
-                Event::Start(Tag::Table(align)) => return Self::existing(source, span, align),
+                // The span of a final table includes the empty line below it.
+                Event::Start(Tag::Table(align))
+                    if end < source.len() || !source.ends_with('\n') =>
+                {
+                    return Self::existing(source, span, align);
+                }
                 Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
                     bail!("Move the cursor outside the code or HTML block to insert a table.")
                 }
