@@ -512,6 +512,36 @@ mod trail {
     }
 
     #[test]
+    fn typing_after_going_back_only_adds_to_the_text() -> Result<()> {
+        let source = code(300);
+        let (dir, mut app, ctx) = opened(&[("a.rs", &source), ("b.rs", &source)])?;
+        // Nobody has clicked in this file yet.
+        link(&mut app, &ctx, "b.rs", 60);
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("a.rs", 1));
+        send(&mut app, &ctx, typed("// "));
+        assert!(app.explorer[&0].docs[0].text().starts_with("// let row1 "));
+        press(&mut app, &ctx, Key::Z, command());
+
+        link(&mut app, &ctx, "a.rs", 100);
+        let down = key_with(Key::ArrowDown, true, Modifiers::SHIFT);
+        send(&mut app, &ctx, vec![down]);
+        assert_eq!(selection(&mut app, &ctx), "let row100 = 100;\n");
+        link(&mut app, &ctx, "b.rs", 200);
+        // An agent changes what was selected.
+        let changed = source.replace("let row100 ", "let mut row100 ");
+        std::fs::write(dir.path().join("a.rs"), &changed)?;
+        app.refresh(&ctx, 0);
+        wait_while(&mut app, &ctx, |app| {
+            app.explorer[&0].docs[0].text() != changed
+        });
+        step(&mut app, &ctx, true);
+        assert_eq!(place(&app), at("a.rs", 100));
+        assert_eq!(selection(&mut app, &ctx), "");
+        Ok(())
+    }
+
+    #[test]
     fn the_place_is_what_the_person_reads_not_a_caret_left_behind() -> Result<()> {
         let guide = "# Guide\n\nSome text.\n\n".repeat(80);
         let (_dir, mut app, ctx) = opened(&[("a.rs", &code(900)), ("guide.md", &guide)])?;

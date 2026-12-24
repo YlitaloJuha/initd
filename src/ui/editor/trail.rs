@@ -8,11 +8,11 @@ const PLACES: usize = 50;
 /// Lines that still count as the same part of a file.
 const NEAR: usize = 10;
 
-/// Where someone is in a file, and how many letters they selected there.
+/// Where someone is in a file, and what they selected there.
 #[derive(Clone, PartialEq)]
 pub(in crate::ui) struct Place {
     at: Location,
-    selected: usize,
+    selected: String,
     view: View,
 }
 
@@ -39,14 +39,14 @@ impl Place {
                 line,
                 column: skipped + before[start..].chars().count() + 1,
             },
-            selected: caret.len(),
+            selected: text[before.len()..byte(text, caret.end)].to_owned(),
             view,
         };
         // Reading scrolls the text and leaves the caret behind.
         let shown = &pages.shown;
         if view != View::Preview && !shown.is_empty() && !shown.contains(&line) {
             place.at.line = shown.start + shown.len() / 2;
-            (place.at.column, place.selected) = (1, 0);
+            (place.at.column, place.selected) = (1, String::new());
         }
         place
     }
@@ -149,11 +149,20 @@ impl App {
             let doc = &ex.docs[n];
             let pages = ex.pages.entry(path.clone()).or_default();
             pages.prepare(doc.text());
+            // Without a caret the text field would start at the end of the page.
+            let lost = place.view != View::Preview
+                && pages.table.is_none()
+                && TextEdit::load_state(ctx, pages.edit_id(session, path))
+                    .is_none_or(|state| state.cursor.char_range().is_none());
             // Left alone, the file still has its selection and scroll position.
-            if Place::of(ctx, session, doc, pages) != place {
+            if lost || Place::of(ctx, session, doc, pages) != place {
                 let start = pages.jump(doc.text(), place.at.offset(doc.text()));
                 pages.view = place.view;
-                pages.inline_caret = Some(start..start + place.selected);
+                let page = &doc.text()[pages.range()];
+                // The text may have changed since.
+                let same = page[byte(page, start)..].starts_with(&place.selected);
+                let letters = place.selected.chars().count();
+                pages.inline_caret = Some(start..start + if same { letters } else { 0 });
             }
             // At the end of this frame.
             self.dialog_return_focus = Some(pages.edit_id(session, path));
