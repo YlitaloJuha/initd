@@ -204,11 +204,12 @@ impl<'a> Background<'a> {
                 if name.starts_with("Started Codex CLI ·")
                     && let Some(path) = task_output(&detail.output)
                 {
-                    launches.insert(path, detail.input.as_str());
+                    launches.insert(path, detail);
                 } else if name.starts_with("Read ")
                     && (!detail.output.is_empty() || detail.output_file.is_some())
-                    && let Some(&command) = launches.get(detail.input.as_str())
+                    && let Some(&launch) = launches.get(detail.input.as_str())
                 {
+                    let command = launch.input.as_str();
                     // A wrapper may print the location of redirected JSONL.
                     // Require both the reported path and a subsequent recorded Read.
                     let reply = redirected(command, &detail.output)
@@ -226,6 +227,7 @@ impl<'a> Background<'a> {
                         })
                         .unwrap_or(detail);
                     result.commands.insert(std::ptr::from_ref(reply), command);
+                    result.commands.insert(std::ptr::from_ref(launch), command);
                     result.resolved.insert(command);
                 }
             }
@@ -314,20 +316,17 @@ pub(super) fn saved(
     for (n, (failed, name)) in work.steps.iter().enumerate() {
         let detail = work.details.get(n);
         let input = detail.map_or("", |d| d.input.as_str());
-        if (name.starts_with("Started Codex CLI ·") && background.resolved.contains(input))
+        // The same command can run again, so match the launch itself.
+        let linked = detail
+            .and_then(|d| background.commands.get(&std::ptr::from_ref(d)))
+            .copied();
+        if (name.starts_with("Started Codex CLI ·") && linked.is_some())
             || (name == "Codex CLI output"
                 && background.resolved.contains(input)
                 && detail.is_some_and(|d| d.output.is_empty() && d.output_file.is_none()))
         {
             continue;
         }
-        let linked = if p == Provider::Claude && name.starts_with("Read ") {
-            detail
-                .and_then(|d| background.commands.get(&std::ptr::from_ref(d)))
-                .copied()
-        } else {
-            None
-        };
         let command = linked.unwrap_or(input);
         if !cli(p, name) && linked.is_none() && !name.starts_with("Ran ") {
             continue;
