@@ -314,7 +314,7 @@ impl Tree {
             &self.path,
             &[
                 "status",
-                "--short",
+                "--porcelain=v1",
                 "--untracked-files=normal",
                 "--ignore-submodules=none",
                 if merged {
