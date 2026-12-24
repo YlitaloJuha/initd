@@ -421,3 +421,24 @@ fn no_key_answers_a_request_by_accident() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn tab_has_no_hidden_stop_in_a_long_question() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let none = Modifiers::NONE;
+    questionnaire(&mut app, &ctx, Provider::Claude);
+    settled(&mut app, &ctx, SIZE, 0.);
+    press(&mut app, &ctx, Key::J, command());
+    // Past twelve options, too many to fit, to the field below them.
+    for _ in 0..12 {
+        press(&mut app, &ctx, Key::Tab, none);
+    }
+    write(&mut app, &ctx, "Zone");
+    assert_eq!(focus(&mut app, &ctx, Key::Tab, none), "Skip");
+    press(&mut app, &ctx, Key::Tab, Modifiers::SHIFT);
+    write(&mut app, &ctx, " 13");
+    assert_eq!(requests(&mut app)[0].questions[0].other, "Zone 13");
+    assert_eq!(focus(&mut app, &ctx, Key::Escape, none), "Message");
+    Ok(())
+}

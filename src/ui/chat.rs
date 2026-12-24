@@ -82,7 +82,13 @@ fn provider_request(
     } else {
         (64., 124.)
     };
+    // Tab would stop at the scroll bar, where no outline shows.
+    let bar = !ui.input(|i| i.key_pressed(Key::Tab));
     ScrollArea::vertical()
+        .scroll_source(egui::scroll_area::ScrollSource {
+            scroll_bar: bar,
+            ..Default::default()
+        })
         .auto_shrink([false, true])
         .min_scrolled_height(min_height)
         .max_height(max_height)
