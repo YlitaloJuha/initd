@@ -155,6 +155,10 @@ impl App {
         // Checkpointed history is append-only. Only the live tail and draft
         // change between entries. Keep repeated paths from different turns.
         let old_count = deck.files.len();
+        let selected_file = deck
+            .selection
+            .filter(|(kind, _)| *kind == Kind::Files)
+            .and_then(|(_, n)| Some((n, deck.files.get(n)?.path.clone())));
         if !deck.at_bottom && deck.entries < s.history.len() {
             *self.show_history.entry(idx).or_insert(60) += s.history.len() - deck.entries;
         }
@@ -240,6 +244,13 @@ impl App {
             deck.new_file = true;
         }
         deck.extend(Source::Draft, &s.draft.inputs());
+        // Live images arrive ahead of the draft's.
+        if let Some((n, path)) = selected_file
+            && deck.files.get(n).is_none_or(|f| f.path != path)
+            && let Some(n) = deck.files.iter().rposition(|f| f.path == path)
+        {
+            deck.selection = Some((Kind::Files, n));
+        }
         // Keep the latest recorded run for each provider when it goes idle.
         // An old thread id alone does not mean a process is running.
         for p in BOTH {
