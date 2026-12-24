@@ -2,7 +2,7 @@
 //! Uncommitted changes compare the saved files with HEAD.
 use super::history;
 use crate::process;
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use std::{
     ffi::OsString,
     fs,
@@ -72,7 +72,12 @@ pub fn working(root: &Path, path: &str) -> Result<Vec<String>> {
         Err(e) if e.to_string() == process::TOO_LARGE => {
             Ok(vec!["This change is too large to show here.".into()])
         }
-        Err(e) => Err(e.context("Could not compare this file")),
+        Err(e) => {
+            let text = e.to_string();
+            let reason = text.split_once(" · ").map_or(&*text, |(_, reason)| reason);
+            let reason = reason.lines().next().unwrap_or_default();
+            bail!("Could not compare this file · {reason}")
+        }
     }
 }
 
@@ -410,6 +415,11 @@ mod tests {
         for path in ["", "..", "../secret", "/etc/hosts", "a/../../b"] {
             assert!(working(root, path).is_err(), "{path}");
         }
+        // A failure gives the reason, not the command and its whole output.
+        fs::write(root.join(".git/index"), "damaged")?;
+        let error = format!("{:#}", working(root, "big").unwrap_err());
+        assert!(!error.contains("exit") && !error.contains('\n'), "{error}");
+        assert!(error.starts_with("Could not compare this file · "));
         Ok(())
     }
 
