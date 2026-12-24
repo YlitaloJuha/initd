@@ -657,6 +657,9 @@ impl App {
                         return;
                     }
                 }
+                if self.undoing.is_some() {
+                    ui.label("Waiting for files to be put back.");
+                }
                 if self.explorer.values().any(|ex| !ex.saving.is_empty()) {
                     ui.label("Waiting for files to finish saving.");
                 }

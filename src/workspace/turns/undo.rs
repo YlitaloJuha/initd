@@ -1,0 +1,288 @@
+//! Puts files back as they were before a reply, or as the reply left them. Only a file that
+//! is still exactly what is expected on disk is touched.
+use super::*;
+use crate::workspace::replace;
+use std::{
+    fs::File as Disk,
+    io::{BufRead, BufReader, ErrorKind, Read},
+    path::Component,
+    process::{Child, ChildStdout, Stdio},
+};
+
+/// Positions in the list of files. Those that were left alone come with the reason.
+#[derive(Default)]
+pub(crate) struct Outcome {
+    pub done: Vec<usize>,
+    pub left: Vec<(usize, String)>,
+}
+
+/// Undoes what a reply did to files, or with `redo` takes that back. Without `chosen` files
+/// this only tells what it would do.
+pub(crate) fn restore(
+    store: &Path,
+    id: &str,
+    redo: bool,
+    unsaved: &[PathBuf],
+    chosen: Option<&BTreeSet<usize>>,
+) -> Result<Outcome> {
+    let dir = folder(store, id)?;
+    let mut repos = open(store, id)?;
+    let picked = match chosen {
+        Some(chosen) => chosen.clone(),
+        None => {
+            let files = all(&repos).enumerate();
+            let files = files.filter(|(_, (_, file))| file.undone == redo);
+            files.map(|(n, _)| n).collect()
+        }
+    };
+    let copies = repos
+        .iter()
+        .map(|r| Copies::open(&dir.join(&r.git), &r.root));
+    let copies = copies.collect::<Result<Vec<_>>>()?;
+    if chosen.is_some() {
+        // If this is cut short, the way back is there for every file.
+        let files = repos.iter_mut().flat_map(|r| &mut r.files).enumerate();
+        for (_, file) in files.filter(|(n, _)| picked.contains(n)) {
+            file.undone = !redo;
+        }
+        save(&dir, &repos)?;
+    }
+    let mut outcome = Outcome::default();
+    let mut first = 0;
+    for (repo, copies) in repos.iter_mut().zip(copies) {
+        let mut place = Place {
+            root: &repo.root,
+            made: &mut repo.made,
+            copies,
+            unsaved,
+            gone: chosen.is_none().then(HashSet::new),
+        };
+        let count = repo.files.len();
+        let files = (first..).zip(&mut repo.files);
+        let mut files: Vec<_> = files.filter(|(n, _)| picked.contains(n)).collect();
+        // Removing files first makes room where a file was a folder or had another case.
+        files.sort_by_key(|(_, file)| file.sides(redo).1.is_some());
+        for (n, file) in files {
+            match place.put(file, redo) {
+                Ok(()) => outcome.done.push(n),
+                Err(e) => {
+                    file.undone = redo;
+                    outcome.left.push((n, format!("{e:#}")));
+                }
+            }
+        }
+        first += count;
+    }
+    if chosen.is_some() {
+        save(&dir, &repos)?;
+    }
+    Ok(outcome)
+}
+
+/// The folders above a file inside its repository, from the top down.
+pub(super) fn above(name: &Path) -> impl Iterator<Item = &Path> {
+    let folders: Vec<_> = name.ancestors().skip(1).collect();
+    folders.into_iter().rev().skip(1)
+}
+
+impl File {
+    /// What is on disk now, if nobody touched it, and what it should become.
+    fn sides(&self, redo: bool) -> (&Option<Saved>, &Option<Saved>) {
+        match redo {
+            false => (&self.after, &self.before),
+            true => (&self.before, &self.after),
+        }
+    }
+}
+
+struct Place<'a> {
+    root: &'a Path,
+    made: &'a mut BTreeSet<PathBuf>,
+    copies: Copies,
+    unsaved: &'a [PathBuf],
+    /// Files that would be gone by now, in lower case. Nothing is written when this is set.
+    gone: Option<HashSet<String>>,
+}
+
+type Content<'a> = Option<(&'a Saved, Vec<u8>)>;
+
+impl Place<'_> {
+    fn put(&mut self, file: &File, redo: bool) -> Result<()> {
+        if let Some(why) = &file.left {
+            bail!("{why}");
+        }
+        ensure!(
+            !file.older,
+            "It was made before this reply, so it may be yours."
+        );
+        let name = Path::new(&file.path);
+        ensure!(
+            name.components().all(|c| matches!(c, Component::Normal(_))),
+            "Its name is not valid here."
+        );
+        let path = self.root.join(name);
+        ensure!(
+            !self.unsaved.contains(&path),
+            "It has unsaved edits in the editor."
+        );
+        let (from, to) = file.sides(redo);
+        let from = self.copies.content(from)?;
+        let to = self.copies.content(to)?;
+        #[cfg(not(unix))]
+        ensure!(
+            [&from, &to]
+                .into_iter()
+                .flatten()
+                .all(|(s, _)| s.kind() != "120000"),
+            "initd cannot put a link back on this system."
+        );
+        if !self.expected(name, &from, &to)? {
+            return Ok(());
+        }
+        if let Some(gone) = &mut self.gone {
+            if to.is_none() {
+                gone.insert(file.path.to_lowercase());
+            }
+            return Ok(());
+        }
+        let folder = path.parent().context("No folder")?;
+        let Some((saved, bytes)) = &to else {
+            fs::remove_file(&path)?;
+            let mut folder = name.parent();
+            while let Some(name) = folder.filter(|f| self.made.contains(*f)) {
+                if fs::remove_dir(self.root.join(name)).is_err() {
+                    break;
+                }
+                self.made.remove(name);
+                folder = name.parent();
+            }
+            return Ok(());
+        };
+        for name in above(name) {
+            if fs::create_dir(self.root.join(name)).is_ok() {
+                self.made.insert(name.into());
+            }
+        }
+        let new = tempfile::Builder::new();
+        #[cfg(unix)]
+        if saved.kind() == "120000" {
+            use std::os::unix::{ffi::OsStrExt, fs::symlink};
+            let target = std::ffi::OsStr::from_bytes(bytes);
+            let link = new.make_in(folder, |at| symlink(target, at))?;
+            if self.expected(name, &from, &to)? {
+                match from {
+                    None => link.persist_noclobber(&path)?,
+                    Some(_) => link.persist(&path)?,
+                };
+            }
+            return Ok(());
+        }
+        #[cfg(not(unix))]
+        let _ = saved;
+        let mut new = new.tempfile_in(folder)?;
+        new.write_all(bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::Permissions::from_mode(saved.mode & 0o7777);
+            new.as_file().set_permissions(mode)?;
+        }
+        new.as_file().sync_all()?;
+        // Someone may have written to it in the meantime.
+        if self.expected(name, &from, &to)? {
+            match from {
+                None => drop(new.persist_noclobber(&path)?),
+                Some((old, _)) if old.kind() == "120000" => drop(new.persist(&path)?),
+                Some(_) => replace::existing(new, &path)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the file is there exactly as `from`. It can also be as wanted already.
+    fn expected(&self, name: &Path, from: &Content, to: &Content) -> Result<bool> {
+        let freed = |name: &Path| {
+            let gone = |g: &HashSet<_>| g.contains(&*name.to_string_lossy().to_lowercase());
+            self.gone
+                .as_ref()
+                .is_some_and(|g| gone(g) || self.made.contains(name))
+        };
+        for name in above(name) {
+            let Some(meta) = there(&self.root.join(name))? else {
+                break;
+            };
+            ensure!(
+                meta.is_dir() || freed(name),
+                "Its folder was replaced since."
+            );
+        }
+        let path = self.root.join(name);
+        match (there(&path)?, from, to) {
+            (None, None, _) => Ok(true),
+            (None, _, None) => Ok(false),
+            (None, ..) => bail!("It was deleted since."),
+            (Some(meta), Some(from), _) if holds(&path, &meta, from)? => {
+                ensure!(
+                    to.is_none() || !meta.is_file() || replace::links(&Disk::open(&path)?)? == 1,
+                    "It has several hard links."
+                );
+                Ok(true)
+            }
+            (Some(meta), _, Some(to)) if holds(&path, &meta, to)? => Ok(false),
+            (Some(_), None, _) if freed(name) => Ok(true),
+            (Some(_), None, _) => bail!("Another file has its name now."),
+            _ => bail!("It was changed since."),
+        }
+    }
+}
+
+fn there(path: &Path) -> Result<Option<Metadata>> {
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn holds(path: &Path, meta: &Metadata, (saved, bytes): &(&Saved, Vec<u8>)) -> Result<bool> {
+    if meta.is_symlink() {
+        let target = fs::read_link(path)?;
+        return Ok(saved.kind() == "120000" && target.as_os_str().as_encoded_bytes() == bytes);
+    }
+    Ok(mode(meta) == saved.mode && meta.len() == bytes.len() as u64 && fs::read(path)? == *bytes)
+}
+
+/// The kept contents, by object ID.
+struct Copies(Child, BufReader<ChildStdout>);
+impl Copies {
+    fn open(dir: &Path, work: &Path) -> Result<Self> {
+        ensure!(work.is_dir(), "This folder is no longer there.");
+        let mut cmd = command(dir, work, "before")?;
+        cmd.args(["cat-file", "--batch"]);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut git = cmd.spawn()?;
+        let out = BufReader::new(git.stdout.take().context("No output")?);
+        Ok(Self(git, out))
+    }
+    fn content<'a>(&mut self, saved: &'a Option<Saved>) -> Result<Content<'a>> {
+        let Some(saved) = saved else { return Ok(None) };
+        let input = self.0.stdin.as_mut().context("No input")?;
+        writeln!(input, "{}", saved.oid)?;
+        let mut head = String::new();
+        self.1.read_line(&mut head)?;
+        let size = head.trim().strip_prefix(&format!("{} blob ", saved.oid));
+        let size: usize = size.context("initd's copy of it is damaged.")?.parse()?;
+        let mut bytes = vec![0; size + 1];
+        self.1.read_exact(&mut bytes)?;
+        bytes.pop();
+        Ok(Some((saved, bytes)))
+    }
+}
+impl Drop for Copies {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}

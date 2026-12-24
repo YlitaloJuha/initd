@@ -55,13 +55,13 @@ pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn links(file: &File) -> Result<u64> {
+pub(crate) fn links(file: &File) -> Result<u64> {
     use std::os::unix::fs::MetadataExt;
     Ok(file.metadata()?.nlink())
 }
 
 #[cfg(windows)]
-fn links(file: &File) -> Result<u64> {
+pub(crate) fn links(file: &File) -> Result<u64> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,

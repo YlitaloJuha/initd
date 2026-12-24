@@ -1,10 +1,25 @@
 //! What one reply changed on disk, however the folder looks by now.
 use super::files::{Files, Reading};
 use super::*;
-use crate::workspace::turns::{self, Repo};
-use std::sync::Arc;
+use crate::workspace::turns::{self, Outcome, Repo};
+use std::{collections::BTreeSet, sync::Arc};
 
 type Row = (String, String);
+
+/// What takes the place of the files for a moment.
+enum Panel {
+    /// What an undo would do, before it is confirmed.
+    Ask(Reading<Outcome>),
+    /// What was left alone after all.
+    Left(Reply<Vec<(usize, String)>>),
+}
+
+enum Ask {
+    Open(PathBuf),
+    Plan,
+    /// Undo these files, or take that back.
+    Restore(bool, BTreeSet<usize>),
+}
 
 pub(in crate::ui) struct Past {
     store: PathBuf,
@@ -13,6 +28,7 @@ pub(in crate::ui) struct Past {
     heading: String,
     record: Reading<(Arc<Vec<Repo>>, Vec<Row>)>,
     files: Files,
+    panel: Option<Panel>,
 }
 
 impl Past {
@@ -25,32 +41,39 @@ impl Past {
             let line = prompt.body.trim().lines().next().unwrap_or_default();
             heading.push(format!("“{}”", model::short(line, 200)));
         }
-        let (dir, id) = (store.clone(), changes.id.clone());
-        let record = Reading::new(ctx, move || {
-            let repos = turns::open(&dir, &id)?;
-            let rows = turns::rows(&repos);
-            Ok((Arc::new(repos), rows))
-        });
         Some(Self {
+            record: Self::read(ctx, &store, &changes.id),
             store,
             changes,
             heading: heading.join("   ·   "),
-            record,
             files: Files::select(String::new()),
+            panel: None,
         })
     }
 
-    /// Returns a file to open in the editor.
-    fn show(&mut self, ui: &mut Ui) -> Option<PathBuf> {
-        let mut open = None;
+    fn read(ctx: &Context, store: &Path, id: &str) -> Reading<(Arc<Vec<Repo>>, Vec<Row>)> {
+        let (store, id) = (store.to_owned(), id.to_owned());
+        Reading::new(ctx, move || {
+            let repos = turns::open(&store, &id)?;
+            let rows = turns::rows(&repos);
+            Ok((Arc::new(repos), rows))
+        })
+    }
+
+    /// `off` says why files cannot be put back now.
+    fn show(&mut self, ui: &mut Ui, off: Option<&str>, running: bool) -> Option<Ask> {
+        let mut ask = None;
+        let row = vec2(ui.available_width(), 26.);
         let side = egui::Layout::right_to_left(egui::Align::Center);
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.), side, |ui| {
+        ui.allocate_ui_with_layout(row, side, |ui| {
             let file = self.record.get().and_then(|(repos, rows)| {
                 let n = rows.iter().position(|(_, f)| *f == self.files.selected)?;
                 Some(turns::path(repos, n)).filter(|path| path.is_file())
             });
-            let button = ui.add_enabled(file.is_some(), Button::new("Open file"));
-            open = file.filter(|_| button.clicked());
+            if self.panel.is_none() {
+                let button = ui.add_enabled(file.is_some(), Button::new("Open file"));
+                ask = file.filter(|_| button.clicked()).map(Ask::Open);
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(label(&self.heading)).truncate())
                     .on_hover_text(&self.heading);
@@ -69,19 +92,126 @@ impl Past {
             .on_hover_text(&note);
         ui.separator();
         let (repos, rows) = self.record.show(ui, "Reading changes…")?;
-        let id = &self.changes.id;
-        self.files.show(ui, id, rows, None, None, |file| {
-            let (store, id, repos) = (self.store.clone(), id.clone(), repos.clone());
-            let n = rows.iter().position(|(_, name)| name == file);
-            move || {
-                Ok((
-                    None,
-                    turns::lines(&store, &id, &repos, n.unwrap_or_default())?,
-                ))
+        let up = egui::Layout::bottom_up(egui::Align::Min);
+        ui.allocate_ui_with_layout(ui.available_size(), up, |ui| {
+            let row = vec2(ui.available_width(), 28.);
+            let mut close = false;
+            ui.allocate_ui_with_layout(row, side, |ui| {
+                let enabled = off.is_none() && !running;
+                // Another button takes the place of the one that was pressed.
+                let repeated = repeated(ui);
+                let undone = turns::open_ends(repos, true);
+                let mut text = match undone.len() {
+                    0 => String::new(),
+                    1 => "1 file is back as it was before this reply.".into(),
+                    n => format!("{n} files are back as they were before this reply."),
+                };
+                match &self.panel {
+                    Some(Panel::Ask(plan)) => {
+                        let done = plan.get().map_or(&[][..], |plan| &plan.done);
+                        let name = match done.len() {
+                            0 => "Undo".into(),
+                            n => format!("Undo {}", model::count(n, "file")),
+                        };
+                        let button = ui.add_enabled(enabled && !done.is_empty(), primary(&name));
+                        if button.clicked() && !repeated {
+                            ask = Some(Ask::Restore(false, done.iter().copied().collect()));
+                        }
+                        close = ui.button("Cancel").clicked();
+                        text = "The agent is not told.".into();
+                    }
+                    Some(Panel::Left(_)) => close = ui.button("Back").clicked(),
+                    None => {
+                        let open = !turns::open_ends(repos, false).is_empty();
+                        let undo = Button::new("Undo these changes…");
+                        if open && ui.add_enabled(enabled, undo).clicked() {
+                            ask = Some(Ask::Plan);
+                        }
+                        let back = Button::new("Put them back");
+                        if !undone.is_empty()
+                            && ui.add_enabled(enabled, back).clicked()
+                            && !repeated
+                        {
+                            ask = Some(Ask::Restore(true, undone));
+                        }
+                    }
+                }
+                let mut ink = colors().muted;
+                if let Some(off) = off {
+                    (text, ink) = (off.into(), colors().warn);
+                } else if running {
+                    text = "Putting files back…".into();
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if running {
+                        Flick::busy(ui);
+                    }
+                    ui.add(egui::Label::new(label(&text).color(ink)).truncate())
+                        .on_hover_text(&text);
+                });
+            });
+            if turns::moved(repos) && matches!(self.panel, Some(Panel::Ask(_))) {
+                ui.label(label("Commits and branches stay as this reply left them."));
+            }
+            ui.separator();
+            let rest = egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(egui::Layout::top_down(egui::Align::Min));
+            ui.scope_builder(rest, |ui| match &mut self.panel {
+                Some(Panel::Ask(plan)) => {
+                    if let Some(plan) = plan.show(ui, "Checking files…") {
+                        list(ui, rows, &plan.done, &plan.left);
+                    }
+                }
+                Some(Panel::Left(Ok(left))) => list(ui, rows, &[], left),
+                Some(Panel::Left(Err(message))) => {
+                    ui.colored_label(colors().warn, message);
+                }
+                None => {
+                    let id = &self.changes.id;
+                    self.files.show(ui, id, rows, None, None, |file| {
+                        let (store, id, repos) = (self.store.clone(), id.clone(), repos.clone());
+                        let n = rows.iter().position(|(_, name)| name == file);
+                        let n = n.unwrap_or_default();
+                        move || Ok((None, turns::lines(&store, &id, &repos, n)?))
+                    });
+                }
+            });
+            if close {
+                self.panel = None;
             }
         });
-        open
+        ask
     }
+}
+
+/// The files that an undo touches, by what happens to them, and those that it leaves alone.
+fn list(ui: &mut Ui, rows: &[Row], done: &[usize], left: &[(usize, String)]) {
+    let named = |status: &str| {
+        let rows = done.iter().map(|&n| &rows[n]);
+        let rows = rows.filter(|(s, _)| (s == "A") == (status == "A"));
+        rows.map(|(_, name)| (name, "")).collect::<Vec<_>>()
+    };
+    let alone = left.iter().map(|(n, why)| (&rows[*n].1, why.as_str()));
+    let groups = [
+        ("Put back as they were before this reply", named("")),
+        ("Removed, because they are new in this reply", named("A")),
+        ("Left alone", alone.collect()),
+    ];
+    ScrollArea::vertical()
+        .id_salt("undo")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (heading, files) in groups.iter().filter(|(_, files)| !files.is_empty()) {
+                section(ui, &format!("{heading}   {}", files.len()));
+                for (name, why) in files {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(*name);
+                        ui.label(label(*why).color(colors().warn));
+                    });
+                }
+            }
+        });
 }
 
 impl App {
@@ -104,10 +234,76 @@ impl App {
         let Some(mut past) = self.past.take() else {
             return;
         };
-        if let Some(file) = past.show(ui) {
-            self.dialog = Dialog::None;
-            self.open_file(ctx, file);
+        let roots = past.record.get().map(|(repos, _)| turns::roots(repos));
+        let roots = roots.unwrap_or_default();
+        let off = if let Some(who) = self.worker(&roots) {
+            Some(format!("Off while “{who}” works in this folder."))
+        } else if self.committing(&roots) {
+            Some("Off while a commit runs in this folder.".into())
+        } else {
+            let busy = self.trees.busy;
+            busy.then(|| "Off while a worktree is being changed.".into())
+        };
+        let (store, id) = (past.store.clone(), past.changes.id.clone());
+        match past.show(ui, off.as_deref(), self.undoing.is_some()) {
+            Some(Ask::Open(file)) => {
+                self.dialog = Dialog::None;
+                self.open_file(ctx, file);
+            }
+            Some(Ask::Plan) => {
+                let unsaved = self.unsaved();
+                past.panel = Some(Panel::Ask(Reading::new(ctx, move || {
+                    turns::restore(&store, &id, false, &unsaved, None)
+                })));
+            }
+            Some(Ask::Restore(redo, files)) => {
+                let unsaved = self.unsaved();
+                self.undoing = Some(roots);
+                self.background(ctx, move || {
+                    let result = turns::restore(&store, &id, redo, &unsaved, Some(&files));
+                    Message::Restored(id, redo, result.map_err(|e| format!("{e:#}")))
+                });
+            }
+            None => {}
         }
         self.past = Some(past);
+    }
+
+    /// Agents wait while files are put back in one of their folders.
+    pub(in crate::ui) fn undoing(&self, folders: &[PathBuf]) -> bool {
+        let mut roots = self.undoing.iter().flatten();
+        roots.any(|root| folders.iter().any(|f| trees::overlap(f, root)))
+    }
+
+    pub(in crate::ui) fn restored(
+        &mut self,
+        ctx: &Context,
+        id: &str,
+        redo: bool,
+        result: Reply<Outcome>,
+    ) {
+        self.undoing = None;
+        self.refresh(ctx, self.desk.active);
+        let shown = self.past.as_mut().filter(|past| past.changes.id == id);
+        if let Some(past) = shown.filter(|_| self.dialog == Dialog::Reply) {
+            past.record = Past::read(ctx, &past.store, id);
+            past.panel = match result {
+                Ok(outcome) if outcome.left.is_empty() => None,
+                Ok(outcome) => Some(Panel::Left(Ok(outcome.left))),
+                Err(e) => Some(Panel::Left(Err(e))),
+            };
+            return;
+        }
+        self.notice = match result {
+            Err(e) => e,
+            Ok(outcome) => {
+                let files = model::count(outcome.done.len(), "file");
+                let how = if redo { "Put back" } else { "Undid" };
+                match outcome.left.len() {
+                    0 => format!("{how} the changes to {files}."),
+                    n => format!("{how} the changes to {files} and left {n} alone."),
+                }
+            }
+        };
     }
 }

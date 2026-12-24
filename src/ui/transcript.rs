@@ -793,7 +793,7 @@ fn changed(ui: &mut Ui, changes: &model::Changes, action: &mut Option<Action>) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let mut at = r.left_center() + egui::vec2(16., 0.);
     Icon::Pencil.draw(&p, at, 14., colors().muted);
-    at.x += 13.;
+    at.x += 11.;
     for (text, count, ink) in [(files.clone(), 1, colors().fg)].into_iter().chain(lines) {
         if count > 0 {
             let text = p.text(at, egui::Align2::LEFT_CENTER, text, font.clone(), ink);

@@ -1,7 +1,7 @@
 //! What one reply changed on disk. Every repository is read before the provider can change it
 //! and again when the turn ends. Contents go into Git objects in initd's own data, byte for
 //! byte as they are on disk. The person's repository only lists its files and lends objects.
-use super::{ENTRIES, commit::stamp, process, trees, walk};
+use super::{ENTRIES, commit::stamp, history, process, trees, walk};
 use crate::model::Changes;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+mod undo;
+pub(crate) use undo::{Outcome, restore};
+
 /// How long a turn waits before it starts without this, and how long its end can take.
-const START: Duration = Duration::from_secs(2);
+/// Tests share the machine with hundreds of others.
+const START: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 2 });
 const END: Duration = Duration::from_secs(10);
 const MB: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 10 * MB;
@@ -35,6 +39,10 @@ const UNREADABLE: &str = "initd cannot read it.";
 struct Saved {
     oid: String,
     mode: u32,
+    /// Tells a file that was renamed from one that came from elsewhere.
+    #[serde(skip)]
+    #[cfg(unix)]
+    inode: u64,
 }
 impl Saved {
     /// The part of the mode that Git knows.
@@ -70,6 +78,8 @@ pub(crate) struct Shot {
     /// that changed since are read again.
     cache: PathBuf,
     format: String,
+    began: SystemTime,
+    head: String,
     files: BTreeMap<String, Saved>,
     /// Files without a copy: why, and what tells whether they changed.
     left: BTreeMap<String, (&'static str, String)>,
@@ -91,6 +101,10 @@ struct File {
     after: Option<Saved>,
     /// Why there is no copy.
     left: Option<String>,
+    /// It is new here but was made before the turn, so it is not the agent's to remove.
+    older: bool,
+    /// Whether it was put back as it was before the reply.
+    undone: bool,
 }
 
 /// What a reply changed in one repository. Both trees hold only the files that changed.
@@ -100,6 +114,10 @@ pub(crate) struct Repo {
     git: String,
     trees: [String; 2],
     files: Vec<File>,
+    /// Folders that the reply or an undo made, which may go when they are empty again.
+    made: BTreeSet<PathBuf>,
+    /// Whether another commit was checked out afterwards.
+    moved: bool,
 }
 
 fn run(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
@@ -110,17 +128,21 @@ fn run(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
     process::read_output(&mut cmd, 60, limit, file.into(), &AtomicBool::new(false))
 }
 
-/// Git in a repository of initd's own, with the person's folder as its files and none of
+/// Git for a repository of initd's own, with the person's folder as its files and none of
 /// their settings.
-fn own(dir: &Path, work: &Path, index: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+fn command(dir: &Path, work: &Path, index: &str) -> Result<Command> {
     let mut cmd = trees::command(work)?;
     cmd.env("GIT_DIR", dir)
         .env("GIT_WORK_TREE", work)
         .env("GIT_INDEX_FILE", dir.join(index))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args(["-c", "core.longpaths=true"])
-        .args(args);
+        .args(["-c", "core.longpaths=true"]);
+    Ok(cmd)
+}
+fn own(dir: &Path, work: &Path, index: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let mut cmd = command(dir, work, index)?;
+    cmd.args(args);
     run(cmd, input)
 }
 
@@ -171,6 +193,7 @@ fn read(
 
 /// Reads a repository, or nothing when Git finds none here.
 fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>> {
+    let began = SystemTime::now();
     let person = |args: &[&str], input: &[u8]| {
         let mut cmd = trees::command(root)?;
         cmd.args(args);
@@ -203,13 +226,14 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
             .filter_map(|name| String::from_utf8(name.into()).ok())
             .collect())
     };
-    let (names, ignored) = thread::scope(|s| {
+    let (names, ignored, head) = thread::scope(|s| {
         // A later reading only needs to know what was ignored at first.
         let ignored = s.spawn(|| match before {
             None => list(&["-i", "--directory"]),
             Some(_) => Ok(BTreeSet::new()),
         });
-        (list(&["-c"]), ignored.join())
+        let head = s.spawn(|| history::head(root));
+        (list(&["-c"]), ignored.join(), head.join())
     });
     let mut names = names?;
     let ignored = ignored.ok().context("Git reader stopped")??;
@@ -257,6 +281,8 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
             let saved = Saved {
                 oid: String::new(),
                 mode: mode(&meta),
+                #[cfg(unix)]
+                inode: std::os::unix::fs::MetadataExt::ino(&meta),
             };
             files.insert(name, saved);
         }
@@ -341,6 +367,8 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         root: root.to_owned(),
         cache,
         format: format.into(),
+        began,
+        head: head.ok().context("Git reader stopped")??,
         files,
         left,
         hidden,
@@ -479,7 +507,20 @@ fn compare(before: &Shot, after: &Shot, dir: &Path) -> Result<Option<(Repo, usiz
             _ => false,
         };
         if !same {
+            let older = |new: &Saved| {
+                let from = |old: &Saved| {
+                    #[cfg(unix)]
+                    if old.inode == new.inode {
+                        return true;
+                    }
+                    old.oid == new.oid
+                };
+                created(&after.root, name).is_some_and(|at| at < before.began)
+                    && !before.files.values().any(from)
+            };
             files.push(File {
+                older: status == "A" && new.is_some_and(older),
+                undone: false,
                 path: name.clone(),
                 status: status.into(),
                 before: old.cloned(),
@@ -522,13 +563,24 @@ fn compare(before: &Shot, after: &Shot, dir: &Path) -> Result<Option<(Repo, usiz
         count.lines().filter_map(cell).sum()
     };
     let (added, removed) = (sum(0), sum(1));
+    let new = files.iter().filter(|f| f.before.is_none());
+    let folders = new.flat_map(|f| undo::above(Path::new(&f.path)));
+    let made = folders.filter(|name| created(work, name).is_some_and(|at| at >= before.began));
+    let made = made.map(Path::to_owned).collect();
     let repo = Repo {
         root: work.clone(),
+        made,
+        moved: before.head != after.head,
         git: dir.file_name().unwrap().to_string_lossy().into(),
         trees,
         files,
     };
     Ok(Some((repo, added, removed)))
+}
+
+/// When a file or folder was made, where the disk knows.
+fn created(root: &Path, name: impl AsRef<Path>) -> Option<SystemTime> {
+    root.join(name).symlink_metadata().ok()?.created().ok()
 }
 
 fn save(dir: &Path, repos: &[Repo]) -> Result<()> {
@@ -575,6 +627,19 @@ pub(crate) fn rows(repos: &[Repo]) -> Vec<(String, String)> {
 pub(crate) fn path(repos: &[Repo], n: usize) -> PathBuf {
     let (repo, file) = all(repos).nth(n).unwrap();
     repo.root.join(&file.path)
+}
+
+/// The files that can be undone, or with `redo` those that were.
+pub(crate) fn open_ends(repos: &[Repo], redo: bool) -> BTreeSet<usize> {
+    let files = all(repos).enumerate();
+    let files = files.filter(|(_, (_, f))| f.undone == redo && f.left.is_none() && !f.older);
+    files.map(|(n, _)| n).collect()
+}
+pub(crate) fn moved(repos: &[Repo]) -> bool {
+    repos.iter().any(|r| r.moved)
+}
+pub(crate) fn roots(repos: &[Repo]) -> Vec<PathBuf> {
+    repos.iter().map(|r| r.root.clone()).collect()
 }
 
 /// The lines to show for one of the files.

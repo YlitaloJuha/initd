@@ -432,7 +432,7 @@ def claude():
     if content == "aborted":
         send(type="result", subtype="success", terminal_reason="aborted_streaming")
         return
-    if content == "tools":
+    if content.startswith("tools"):
         send(type="assistant", message=dict(id="t", content=[
             dict(type="tool_use", id="a", name="Agent", input=dict(description="Check")),
             dict(type="tool_use", id="e", name="Edit", input=dict(file_path="never-written")),

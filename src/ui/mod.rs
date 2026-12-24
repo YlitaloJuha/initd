@@ -93,6 +93,7 @@ enum Message {
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
     Committed(workspace::commit::Order, Reply<Option<String>>),
+    Restored(String, bool, Reply<workspace::turns::Outcome>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -299,6 +300,8 @@ pub struct App {
     commit: Option<history::Inspection>,
     review: Option<history::Review>,
     past: Option<history::Past>,
+    /// The repositories where files of a reply are being put back.
+    undoing: Option<Vec<PathBuf>>,
     drafts: HashMap<PathBuf, history::Draft>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
@@ -381,6 +384,7 @@ impl App {
             commit: None,
             review: None,
             past: None,
+            undoing: None,
             drafts: Default::default(),
             explorer: HashMap::new(),
             tab: Tab::Files,
@@ -706,6 +710,7 @@ impl App {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
                 Message::Committed(order, result) => self.committed(ctx, order, result),
+                Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
                 Message::Connecting(p, event) => self.setup.progress(p, event),
@@ -1321,7 +1326,7 @@ impl App {
         let Some(next) = s.queue.front() else {
             return false;
         };
-        if self.committing(&s.folders) {
+        if self.committing(&s.folders) || self.undoing(&s.folders) {
             return true;
         }
         let p = next.order.primary();
@@ -1782,6 +1787,7 @@ impl App {
                 .any(onboarding::Connection::running)
             && !self.github.busy
             && !self.drafts.values().any(history::Draft::running)
+            && self.undoing.is_none()
     }
     fn dirty(&self) -> bool {
         self.explorer

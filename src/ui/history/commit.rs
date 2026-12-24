@@ -201,13 +201,8 @@ impl App {
         let Some(mut review) = self.review.take() else {
             return;
         };
-        let docs = self.explorer.values().flat_map(|ex| &ex.docs);
-        let unsaved: Vec<_> = docs.filter(|d| d.dirty()).map(|d| d.path.clone()).collect();
-        let working = self
-            .running_sessions()
-            .map(|i| &self.desk.sessions[i])
-            .find(|s| s.folders.iter().any(|f| trees::overlap(f, &review.root)))
-            .map(|s| s.name().to_owned());
+        let unsaved = self.unsaved();
+        let working = self.worker(std::slice::from_ref(&review.root));
         let draft = self.drafts.entry(review.root.clone()).or_default();
         let ex = &self.explorer[&i];
         match review.show(ui, ex, draft, &unsaved, working.as_deref()) {
@@ -224,6 +219,20 @@ impl App {
             None => {}
         }
         self.review = Some(review);
+    }
+
+    pub(super) fn unsaved(&self) -> Vec<PathBuf> {
+        let docs = self.explorer.values().flat_map(|ex| &ex.docs);
+        let unsaved = docs.filter(|d| d.dirty()).map(|d| d.path.clone());
+        unsaved.collect()
+    }
+
+    /// The chat whose agent works in one of these folders.
+    pub(super) fn worker(&self, roots: &[PathBuf]) -> Option<String> {
+        let here = |f: &PathBuf| roots.iter().any(|root| trees::overlap(f, root));
+        let mut sessions = self.running_sessions().map(|i| &self.desk.sessions[i]);
+        let session = sessions.find(|s| s.folders.iter().any(here))?;
+        Some(session.name().to_owned())
     }
 
     pub(in crate::ui) fn committed(
