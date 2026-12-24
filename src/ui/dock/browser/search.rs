@@ -110,11 +110,14 @@ mod tests {
                 "asdasdasd",
                 "rust & C++ #1",
                 "foo.bar examples",
+                "C#",
+                "why?",
                 "ä ö / hello?",
             ] {
                 let dest = Url::parse(&destination(query, engine).unwrap()).unwrap();
                 assert_eq!(dest.scheme(), "https");
-                assert_eq!(dest.query_pairs().next().unwrap().1, query);
+                let sent = dest.query_pairs().next().map(|(_, value)| value);
+                assert_eq!(sent, Some(query.into()), "{dest}");
             }
             for address in [
                 "example.org",
