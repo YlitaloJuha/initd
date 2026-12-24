@@ -473,16 +473,12 @@ impl View {
         let mut action = None;
         ui.add_space(6.);
         let note = if self.file.is_some() {
-            format!(
-                "{} {} definition{}",
-                results.seeds,
-                if self.lines.is_some() {
-                    "changed"
-                } else {
-                    "file"
-                },
-                if results.seeds == 1 { "" } else { "s" }
-            )
+            let kind = if self.lines.is_some() {
+                "changed definition"
+            } else {
+                "file definition"
+            };
+            model::count(results.seeds, kind)
         } else {
             match self.mode {
                 Mode::Definitions => "Select a location to open it".into(),

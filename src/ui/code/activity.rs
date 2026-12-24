@@ -76,14 +76,10 @@ impl Panel {
                         } else {
                             "searches"
                         };
-                        let calls = if agents == 1 {
-                            "agent call"
-                        } else {
-                            "agent calls"
-                        };
                         ui.label(label(format!(
-                            "{} {searches}   ·   {agents} {calls}",
-                            usage.searches
+                            "{} {searches}   ·   {}",
+                            usage.searches,
+                            model::count(agents, "agent call")
                         )));
                     });
                 });
