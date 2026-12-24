@@ -318,7 +318,8 @@ fn a_deleted_row_and_the_line_count_open_the_diff_and_other_rows_the_file() -> R
     click(&mut app, &ctx, SIZE, label_pos(&out, "Close"));
     assert!(app.dialog == Dialog::None && !shop.join("tests/cart.test.ts").exists());
 
-    let out = settled(&mut app, &ctx, SIZE, 3.);
+    let now = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, SIZE, now + 0.1);
     click(&mut app, &ctx, SIZE, label_pos(&out, "cart.ts"));
     ctx.enable_accesskit();
     let out = wait_for(&mut app, &ctx, "+2 −0");
@@ -332,7 +333,8 @@ fn a_deleted_row_and_the_line_count_open_the_diff_and_other_rows_the_file() -> R
     assert!(!shows(&out, note));
     let doc = &mut app.explorer.get_mut(&0).unwrap().docs[0];
     doc.edit(|text| text.push_str("// mine\n"));
-    let out = settled(&mut app, &ctx, SIZE, 6.);
+    let now = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, SIZE, now + 0.1);
     label_pos(&out, note);
     assert!(!shows(&out, "+// mine"));
     // Only the edited file carries the note.
