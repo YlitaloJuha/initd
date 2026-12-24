@@ -756,8 +756,9 @@ mod trail {
         {
             // The page under the pointer has its own history.
             app.dock.launch(dock::Launch::Browser);
+            ctx.enable_accesskit();
             let out = send(&mut app, &ctx, vec![]);
-            let browser = label_pos(&out, "Settings");
+            let browser = button_pos(&out, "Browser settings");
             side(&mut app, browser, egui::PointerButton::Extra1);
             assert_eq!(place(&app), at("b.rs", 60));
             app.dock.toggle();
