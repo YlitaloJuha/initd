@@ -1669,3 +1669,59 @@ fn limit_bar(ui: &mut Ui, p: Provider, w: &Window, remaining: Option<f64>, now: 
         egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, spoken.join(" "))
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::ToSpan;
+
+    #[test]
+    fn a_clock_change_keeps_every_turn_on_its_own_day() -> anyhow::Result<()> {
+        const CHILD: &str = "INITD_TEST_CLOCK_CHANGE";
+        if std::env::var_os(CHILD).is_none() {
+            // The clocks went forward, or back, ten days ago.
+            let day = (Local::now() - 10.days()).day_of_year().min(365);
+            let other = (day + 180) % 365 + 1;
+            for (start, end) in [(day, other), (other, day)] {
+                let status = std::process::Command::new(std::env::current_exe()?)
+                    .args([
+                        "--exact",
+                        "ui::stats::tests::a_clock_change_keeps_every_turn_on_its_own_day",
+                    ])
+                    .env(CHILD, "1")
+                    .env("TZ", format!("EET-2EEST,J{start},J{end}"))
+                    .status()?;
+                assert!(status.success());
+            }
+            return Ok(());
+        }
+        let mut desk = Desk::default();
+        let mut expected = vec![];
+        for ago in 0..20 {
+            let at = (Local::now().date() - ago.days())
+                .at(0, 30, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::system())?;
+            desk.session_mut().ledger.records.push(usage::Record {
+                at: at.timestamp().as_second(),
+                provider: Provider::Claude,
+                fast: false,
+                freehand: false,
+                background: false,
+                ms: 1,
+                failed: false,
+                charges: vec![],
+            });
+            expected.push((at.strftime("%-d %b").to_string(), 1));
+        }
+        let mut view = View::default();
+        view.filter.days = 30;
+        let listed = view
+            .report(&desk)
+            .periods()
+            .iter()
+            .map(|p| (period_label(p.start, false), p.total.requests))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, expected);
+        Ok(())
+    }
+}
