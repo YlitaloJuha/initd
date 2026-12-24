@@ -196,17 +196,33 @@ fn prefix_lines(text: &mut String, r: Range<usize>, prefix: &str) -> CCursorRang
                 return Some(digits + 2);
             }
         }
+        if prefix == "> " {
+            // An empty line in a quote often has no space after its marker.
+            let body = rest.strip_prefix('>')?;
+            return Some(1 + usize::from(body.starts_with(' ')));
+        }
         rest.starts_with(prefix).then_some(prefix.len())
     };
-    let remove = original
-        .split('\n')
-        .all(|line| marker_len(line.trim_start_matches([' ', '\t'])).is_some());
+    // Blank lines separate items and paragraphs. Only a quote runs through them.
+    let blank = |line: &str| line.trim().is_empty();
+    let skip = !original.split('\n').all(blank);
+    let remove = skip
+        && original
+            .split('\n')
+            .filter(|line| !blank(line))
+            .all(|line| marker_len(line.trim_start_matches([' ', '\t'])).is_some());
     let mut replacement = String::new();
     let mut caret = r.start;
+    let mut number = 0;
     for (i, line) in original.split('\n').enumerate() {
         if i > 0 {
             replacement.push('\n');
         }
+        if skip && blank(line) && (remove || prefix != "> ") {
+            replacement.push_str(line);
+            continue;
+        }
+        number += 1;
         let rest = line.trim_start_matches([' ', '\t']);
         let indent = line.len() - rest.len();
         replacement.push_str(&line[..indent]);
@@ -227,11 +243,11 @@ fn prefix_lines(text: &mut String, r: Range<usize>, prefix: &str) -> CCursorRang
                 0
             }
         } else {
-            0
+            marker_len(rest).unwrap_or(0)
         };
         if !remove {
             if prefix == "1. " {
-                replacement.push_str(&format!("{}. ", i + 1));
+                replacement.push_str(&format!("{number}. "));
             } else {
                 replacement.push_str(prefix);
             }
