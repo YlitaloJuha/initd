@@ -529,22 +529,157 @@ mod tests {
     #[test]
     fn a_long_non_english_skill_can_opt_out_of_the_menu() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        let claude = dir.path().join(".claude");
         // Pad by a byte at a time so a character straddles the header limit.
-        for pad in 0..3 {
-            let skill = dir
-                .path()
-                .join(format!(".claude/skills/initd-hidden-{pad}"));
+        for (name, invocable) in [
+            ("hidden-0", false),
+            ("hidden-1", false),
+            ("hidden-2", false),
+            ("shown", true),
+        ] {
+            let skill = claude.join(format!("skills/initd-test-{name}"));
             std::fs::create_dir_all(&skill)?;
+            let pad = name.split('-').nth(1).map_or(0, |n| n.parse().unwrap());
             let text = format!(
-                "---\nname: hidden\nuser-invocable: false\n---\n{}{}",
+                "---\nname: sample\nuser-invocable: {invocable}\n---\n{}{}",
                 "-".repeat(pad),
                 "説明".repeat(2000)
             );
             std::fs::write(skill.join("SKILL.md"), text)?;
         }
+        std::fs::create_dir_all(claude.join("commands/initd-test"))?;
+        std::fs::write(claude.join("commands/initd-test/clean.md"), "Clean up.")?;
+        // The scan also covers this machine's own skills.
         let mut names = claude_names(&[dir.path().to_owned()]);
-        names.retain(|n| n.starts_with("initd-hidden"));
-        assert!(names.is_empty(), "{names:?}");
+        names.retain(|n| n.starts_with("initd-test"));
+        assert_eq!(names, ["initd-test-shown", "initd-test:clean"]);
         Ok(())
+    }
+
+    // Press a key, if any, with the caret at the end of the draft. Returns the
+    // text then on screen and whether the draft changed.
+    fn menu(
+        menu: &mut Suggestions,
+        ctx: &Context,
+        s: &mut model::Session,
+        ex: &Explorer,
+        key: Option<Key>,
+    ) -> (Vec<String>, bool) {
+        let id = egui::Id::new("menu draft");
+        let press = key.map(|key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let (mut texts, mut changed) = (vec![], false);
+        // A menu that opens is measured first and drawn on the next frame.
+        for events in [press.into_iter().collect(), vec![]] {
+            let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+            let end = egui::text::CCursor::new(s.draft.text.chars().count());
+            let caret = egui::text::CCursorRange::one(end);
+            state.cursor.set_char_range(Some(caret));
+            state.store(ctx, id);
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add_space(500.);
+                    changed |= menu.complete(ui, id, s, ex, &Default::default());
+                });
+            });
+            let shown = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            });
+            texts = shown.collect();
+        }
+        (texts, changed)
+    }
+    // A scan of skills that ends when the test says so.
+    fn scanning(s: &model::Session, names: &[&str]) -> (Suggestions, Sender<Vec<String>>) {
+        let (tx, rx) = mpsc::channel();
+        let catalog = Catalog {
+            route: s.order.route,
+            roots: s.folders.clone(),
+            version: String::new(),
+            started: Instant::now(),
+            names: names.iter().map(|&name| name.into()).collect(),
+            rx: Some(rx),
+        };
+        let menu = Suggestions {
+            catalog: Some(catalog),
+            ..Default::default()
+        };
+        (menu, tx)
+    }
+    #[test]
+    fn found_skills_join_the_open_menu_and_a_shorter_one_starts_at_its_first_row() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let ex = Explorer::default();
+        let route = Route::Single(Provider::Claude);
+        let mut s = model::Session::new(vec![], route);
+        let (mut list, found) = scanning(&s, &["review"]);
+        s.draft.text = "/re".into();
+        let (rows, _) = menu(&mut list, &ctx, &mut s, &ex, None);
+        assert!(rows.contains(&"/review".into()) && !rows.contains(&"/release".into()));
+        found
+            .send(vec!["release".into(), "review".into(), "two words".into()])
+            .unwrap();
+        let (rows, changed) = menu(&mut list, &ctx, &mut s, &ex, None);
+        let rows: Vec<_> = rows.iter().filter(|t| t.starts_with('/')).collect();
+        assert_eq!(rows, ["/reset", "/resume", "/release", "/review"]);
+        assert!(!changed && s.draft.text == "/re");
+        // Up from the first row is the last, which a longer word leaves behind.
+        menu(&mut list, &ctx, &mut s, &ex, Some(Key::ArrowUp));
+        s.draft.text = "/rel".into();
+        let (_, changed) = menu(&mut list, &ctx, &mut s, &ex, Some(Key::Enter));
+        assert!(changed);
+        assert_eq!(s.draft.text, "/release ");
+    }
+    #[test]
+    fn files_indexed_while_typing_appear_and_a_dismissed_menu_returns_for_a_new_word() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut s = model::Session::new(vec!["project".into()], Route::Single(Provider::Codex));
+        let mut list = Suggestions::default();
+        let mut ex = Explorer {
+            loading: true,
+            ..Default::default()
+        };
+        s.draft.text = "Read @no".into();
+        let shown = |rows: &[String]| rows.iter().any(|t| t == "@notes.md");
+        assert!(!shown(&menu(&mut list, &ctx, &mut s, &ex, None).0));
+        ex.loading = false;
+        ex.workspace.files = vec!["project/notes.md".into()];
+        assert!(shown(&menu(&mut list, &ctx, &mut s, &ex, None).0));
+        menu(&mut list, &ctx, &mut s, &ex, Some(Key::Escape));
+        assert!(!shown(&menu(&mut list, &ctx, &mut s, &ex, None).0));
+        s.draft.text = "Read ".into();
+        menu(&mut list, &ctx, &mut s, &ex, None);
+        s.draft.text = "Read @no".into();
+        assert!(shown(&menu(&mut list, &ctx, &mut s, &ex, None).0));
+    }
+    #[test]
+    fn an_empty_skill_list_says_whether_codex_is_still_looking() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let ex = Explorer::default();
+        let mut s = model::Session::new(vec![], Route::Single(Provider::Codex));
+        s.draft.text = "$".into();
+        let missing = "No skills found. Check Codex in Providers.";
+        for (names, hint) in [(vec![], missing), (vec!["review".into()], "$review")] {
+            let (mut list, found) = scanning(&s, &[]);
+            let (rows, _) = menu(&mut list, &ctx, &mut s, &ex, None);
+            assert_eq!(rows, ["Checking Codex skills…"]);
+            found.send(names).unwrap();
+            let (rows, _) = menu(&mut list, &ctx, &mut s, &ex, None);
+            assert!(rows.contains(&hint.into()), "{rows:?}");
+            assert_eq!(rows.contains(&missing.into()), hint == missing);
+        }
     }
 }
