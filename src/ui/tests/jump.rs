@@ -212,14 +212,19 @@ pub(super) mod links {
     #[test]
     fn a_narrower_panel_leaves_no_link_to_a_cut_address() -> Result<()> {
         let (_dir, _root, mut app, ctx) = shell()?;
-        // Half of the wide letter stays in view.
+        // Half of the wide letter stays in view, and the dot of the other one.
         let address = format!("https://shop.example/{}漢{0}end", "x".repeat(18));
+        let page = format!("https://ci.example/{}.html", "y".repeat(20));
         app.dock
-            .print(&format!("{address}\r\nhttps://ci.example/ "));
-        assert_eq!(link(&mut app, &ctx, "shop").unwrap().0, address);
+            .print(&format!("{address}\r\n{page}\r\nhttp://docs.example "));
+        for (word, whole) in [("shop", &address), ("ci.", &page)] {
+            assert_eq!(&link(&mut app, &ctx, word).unwrap().0, whole);
+        }
         app.dock.resize(8, 40);
-        assert_eq!(link(&mut app, &ctx, "shop"), None);
-        assert!(link(&mut app, &ctx, "ci.example").is_some());
+        for word in ["shop", "ci."] {
+            assert_eq!(link(&mut app, &ctx, word), None);
+        }
+        assert!(link(&mut app, &ctx, "docs").is_some());
         // The history keeps what is out of sight in the middle of an address.
         app.dock.resize(8, 48);
         app.dock
