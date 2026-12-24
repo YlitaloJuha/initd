@@ -16,6 +16,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+#[cfg(all(test, unix))]
+mod tests;
 mod undo;
 pub(crate) use undo::{Outcome, restore};
 
@@ -287,6 +289,28 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
             files.insert(name, saved);
         }
     }
+    // A disk that ignores case or accents finds one file under names that Git tells apart. Only
+    // the name on disk counts. Otherwise the file would go together with its other name.
+    let file = |name: &String| {
+        #[cfg(unix)]
+        {
+            files[name].inode
+        }
+        #[cfg(not(unix))]
+        {
+            name.to_lowercase()
+        }
+    };
+    let mut spellings = HashMap::<_, Vec<_>>::new();
+    for name in files.keys() {
+        spellings.entry(file(name)).or_default().push(name.clone());
+    }
+    for names in spellings.into_values().filter(|names| names.len() > 1) {
+        let (real, other): (Vec<_>, Vec<_>) = names.into_iter().partition(|n| spelled(root, n));
+        for name in other.iter().skip(real.is_empty().into()) {
+            files.remove(name);
+        }
+    }
 
     let id = <sha2::Sha256 as sha2::Digest>::digest(root.as_os_str().as_encoded_bytes());
     let cache = store.join(format!("{id:x}"));
@@ -387,6 +411,18 @@ fn real(root: &Path, folder: &Path, known: &mut HashMap<PathBuf, bool>) -> bool 
     let real = real(root, parent, known) && root.join(folder).symlink_metadata().is_ok_and(is_dir);
     known.insert(folder.to_owned(), real);
     real
+}
+
+/// Whether the disk has a file under exactly this name.
+fn spelled(root: &Path, name: &str) -> bool {
+    let mut parts = Path::new(name)
+        .ancestors()
+        .take_while(|p| *p != Path::new(""));
+    parts.all(|part| {
+        let folder = root.join(part.parent().unwrap_or(part));
+        let mut entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.any(|e| Some(&*e.file_name()) == part.file_name())
+    })
 }
 
 /// One file that Git cannot open would end the whole reading.
