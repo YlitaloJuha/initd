@@ -1062,6 +1062,17 @@ mod tests {
             );
             assert!(focused(&ctx) && !draw(vec![]).contains_key(choice));
         }
+        let shown = draw(vec![]);
+        for events in click(shown["Ctrl+C"]) {
+            draw(events);
+        }
+        assert_eq!(typed.try_recv().unwrap(), b"\x03");
+        // A shell that stops reading never silently loses what is typed.
+        for _ in 0..4 {
+            assert!(!draw(vec![Event::Text("x".into())]).contains_key("Input not sent"));
+        }
+        draw(vec![Event::Text("x".into())]);
+        assert!(draw(vec![]).contains_key("Input not sent"));
     }
 
     #[test]

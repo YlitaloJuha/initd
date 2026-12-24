@@ -33,6 +33,7 @@ fn shortcut_badges_launch_the_tools_they_label() -> Result<()> {
 #[test]
 fn launcher_and_split_work_at_minimum_width() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
     let size = [790, 570];
     app.dock.launch(dock::Launch::New);
     let out = settled(&mut app, &ctx, size, 0.);
@@ -52,18 +53,32 @@ fn launcher_and_split_work_at_minimum_width() -> Result<()> {
     let out = click(&mut app, &ctx, size, note);
     label_pos(&out, "Settings");
     label_pos(&out, "Temporary note");
-    let out = click(
-        &mut app,
-        &ctx,
-        size,
-        egui::pos2(size[0] as f32 - 40. - 37., tabs.y),
-    );
-    label_pos(&out, "Notes");
-    label_pos(&out, "Browser");
+    app.dock.launch(dock::Launch::Notes);
+    let out = settled(&mut app, &ctx, size, 1.2);
+    click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
+    let out = frame(&mut app, &ctx, size, 1.8, typed("Keep this note"));
+    // Merge from the lower pane. The tab in use there stays in use.
+    let lower = label_below(&out, "Notes", tabs.y + 100.).y;
+    let hide = format!("Hide side panel · {}", theme::shortcut("Shift+B"));
+    let at = egui::pos2(button_pos(&out, &hide).x, lower);
+    let out = click(&mut app, &ctx, size, at);
+    label_pos(&out, "Keep this note");
+    assert!(!shows(&out, "Settings"));
+    assert_eq!(label_pos(&out, "Notes").y, tabs.y);
+    // So does the tab in use when one to its left closes.
+    let empty = texts(&out)
+        .find(|t| t.galley.text() == "Notes" && t.pos.y < 100.)
+        .map(|t| t.pos + t.galley.size() * 0.5)
+        .expect("the empty note's tab");
+    let out = click(&mut app, &ctx, size, empty);
+    let browser = label_pos(&out, "Browser");
+    let out = click_with(&mut app, &ctx, size, browser, egui::PointerButton::Middle);
+    label_pos(&out, "Write a note…");
+    assert!(!shows(&out, "Browser"));
     app.show_tab(&ctx, Tab::Files);
     assert!(!app.dock.open);
     assert!(app.sidebar);
-    let out = render(&mut app, &ctx, size, 1.8);
+    let out = render(&mut app, &ctx, size, 4.);
     label_pos(&out, "Files");
     Ok(())
 }
@@ -169,6 +184,16 @@ fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()
     render(&mut app, &ctx, size, 2.6);
     close(&mut app);
     assert!(!app.dock.open && app.dialog == Dialog::None);
+    for text in ["First note", "Second note"] {
+        app.dock.launch(dock::Launch::Notes);
+        let out = settled(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+        click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
+        let t = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, size, t + 0.1, typed(text));
+    }
+    let out = close(&mut app);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Discard note"));
+    label_pos(&out, "First note");
     Ok(())
 }
 

@@ -213,7 +213,9 @@ fn late_clone_leaves_sessions_and_parked_notes_untouched() -> Result<()> {
     let current = project(dir.path(), "current")?;
     let size = [1170, 730];
     app.dock.launch(dock::Launch::Notes);
-    label_pos(&render(&mut app, &ctx, size, 0.), "Temporary note");
+    let out = settled(&mut app, &ctx, size, 0.);
+    click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
+    frame(&mut app, &ctx, size, 0.5, typed("Ask about shipping"));
     app.new_chat(&ctx, false);
     assert!(!app.dock.open);
     app.add_folders(vec![current.clone()], &ctx);
@@ -232,7 +234,7 @@ fn late_clone_leaves_sessions_and_parked_notes_untouched() -> Result<()> {
     app.activate(&ctx, 0);
     assert!(app.desk.session().folders.is_empty());
     assert!(app.dock.open);
-    label_pos(&render(&mut app, &ctx, size, 0.1), "Temporary note");
+    label_pos(&render(&mut app, &ctx, size, 0.6), "Ask about shipping");
     app.activate(&ctx, 1);
     assert!(!app.dock.open);
     Ok(())
