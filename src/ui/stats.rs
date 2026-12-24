@@ -48,8 +48,7 @@ pub(super) struct View {
     quota_error: String,
     windows: Vec<Window>,
     editing: Option<(Provider, String, Rate)>,
-    cached: Option<(i64, usize, Report)>,
-    cached_session: usize,
+    cached: Option<((i64, usize, usize), Report)>,
     code: code::View,
 }
 
@@ -84,16 +83,16 @@ impl View {
 
     fn report(&mut self, desk: &Desk) -> &Report {
         let local = Local::now();
-        let now = local.timestamp().as_second();
         let size = desk
             .sessions
             .iter()
             .map(|s| s.ledger.records.len())
             .sum::<usize>();
-        if self.cached_session != desk.active
-            || self.cached.as_ref().is_none_or(|(minute, n, r)| {
-                *minute != now / 60 || *n != size || r.filter != self.filter
-            })
+        let key = (local.timestamp().as_second() / 60, size, desk.active);
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|(k, r)| *k != key || r.filter != self.filter)
         {
             let end = summary::period_end(&local, self.filter.days);
             let mut r = Report::new(self.filter, &end);
@@ -114,10 +113,9 @@ impl View {
                     }
                 }
             }
-            self.cached = Some((now / 60, size, r));
-            self.cached_session = desk.active;
+            self.cached = Some((key, r));
         }
-        &self.cached.as_ref().unwrap().2
+        &self.cached.as_ref().unwrap().1
     }
     fn metric(&self) -> Metric {
         if self.section == Section::Cost {
