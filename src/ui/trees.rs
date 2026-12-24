@@ -352,7 +352,6 @@ impl App {
             Ok(Outcome::Done(msg)) => {
                 self.trees.message = msg.into();
                 self.refresh(ctx, self.desk.active);
-                self.refresh_documents(ctx, self.desk.active);
             }
             Err(error) if self.dialog == Dialog::SessionTemplates => {
                 self.session_editor.error =
