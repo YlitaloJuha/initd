@@ -205,8 +205,12 @@ fn a_password_from_the_page_itself_closes_only_that_page() {
     assert_eq!(shared::may_touch(Some(&site(address)), Page::Clean), Ok(()));
     for action in every_action() {
         let leaves = matches!(action, Task::Navigate { .. });
-        let answer = tab.allow(action).answer();
-        assert!(answer.is_ok() == leaves);
+        let asked = tab.allow(action);
+        if !leaves {
+            // The password is still there.
+            tab.check("8");
+        }
+        assert!(asked.answer().is_ok() == leaves);
     }
     // The user types over it.
     tab.send(PASSWORD);
@@ -214,6 +218,49 @@ fn a_password_from_the_page_itself_closes_only_that_page() {
     tab.open("https://demo-login.test/home");
     tab.send(CLEAN);
     assert!(tab.allow(Task::Inspect).waiting());
+}
+
+#[test]
+fn a_page_opens_again_once_its_own_password_is_gone() {
+    let mut tab = Tab::on("https://demo-dashboard.test/login");
+    let asked = tab.allow(Task::Scroll { x: 0, y: 9 });
+    tab.check("8");
+    assert_eq!(asked.answer(), Err(Refusal::Filled.to_string()));
+    // It is still there, so nothing runs on the page.
+    let asked = tab.allow(Task::Scroll { x: 0, y: 9 });
+    tab.check("8");
+    assert_eq!(asked.answer(), Err(Refusal::Filled.to_string()));
+    let asked = tab.allow(Task::Scroll { x: 0, y: 9 });
+    tab.check("0");
+    assert!(
+        asked.waiting()
+            && matches!(
+                tab.0.running,
+                Some(Running {
+                    step: Step::Act,
+                    ..
+                })
+            )
+    );
+    // A page with an entered password never opens again.
+    tab.send(PASSWORD);
+    let asked = tab.allow(Task::Inspect);
+    assert_eq!(asked.answer(), Err(Refusal::Password.to_string()));
+}
+
+#[test]
+fn an_agent_cannot_press_show_password_before_anything_is_typed() {
+    let mut tab = Tab::on("https://show-password.test/login");
+    let click = || Task::Click {
+        selector: "#show".into(),
+    };
+    let asked = tab.allow(click());
+    tab.check("18");
+    assert!(asked.answer().is_err() && tab.0.running.is_none());
+    // A login box that nobody has opened does not get in the way on macOS.
+    let asked = tab.allow(click());
+    tab.check("2");
+    assert_eq!(asked.waiting(), !cfg!(windows));
 }
 
 #[test]

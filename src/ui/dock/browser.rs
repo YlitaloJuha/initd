@@ -474,7 +474,6 @@ impl Browser {
         let Some(run) = self.running.take_if(|r| r.seq == seq) else {
             return;
         };
-        let picture = matches!(run.request.action, Task::Screenshot);
         let refusal = match result {
             Err(e) => Some(e),
             Ok(seen) if seen.password => {
@@ -488,11 +487,16 @@ impl Browser {
                 self.page = Page::Filled;
                 self.may_touch().err().map(|r| r.to_string())
             }
-            Ok(seen) => self
-                .may_touch()
-                .err()
-                .map(|r| r.to_string())
-                .or_else(|| seen.refusal(picture, cfg!(windows)).map(str::to_owned)),
+            Ok(seen) => {
+                // The page's own password may be gone without a new page.
+                if self.page == Page::Filled {
+                    self.page = Page::Clean;
+                }
+                self.may_touch().err().map(|r| r.to_string()).or_else(|| {
+                    seen.refusal(&run.request.action, cfg!(windows))
+                        .map(str::to_owned)
+                })
+            }
         };
         match (refusal, run.step) {
             (Some(reason), _) => run.request.reply(Err(reason)),
@@ -559,7 +563,9 @@ impl Browser {
             req.reply(Err("Wait for a live web page to finish loading.".into()));
             return;
         }
-        if let Err(reason) = self.may_touch() {
+        if let Err(reason) = self.may_touch()
+            && reason != Refusal::Filled
+        {
             req.reply(Err(reason.to_string()));
             return;
         }

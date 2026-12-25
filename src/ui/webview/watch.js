@@ -3,25 +3,40 @@
 // it. It never passes on any text: only whether a password was here.
 say => {
     const id = Math.random().toString(36).slice(2);
-    // Fields that are or were for a password, and those that took the place of one.
-    const known = new WeakSet(), swapped = new WeakSet(), seen = new WeakSet();
-    // Which places in a parent had a password field before it was taken away.
-    const taken = new WeakMap();
+    // Fields that are or were for a password.
+    const known = new WeakSet(), held = new Set(), seen = new WeakSet();
+    // What such a field held when the page brought it, unless the user typed it before.
+    const came = new WeakMap();
+    // Where each password field was last on show, and the ordinary fields beside it.
+    const places = new Map(), usual = new WeakSet();
+    // What hides a password field that is not on show yet, such as a login box.
+    const boxes = new Set();
     // The last text the user typed into each ordinary field.
     const typed = new Map();
     // A page keeps these for as long as it lives, also while Back can return to it.
     let password = false, field = false, heard = false;
-    let foreign = false, filled = false;
+    let foreign = false, filled = false, shownOnce = false;
     const kinds = ["password", "text", "email", "tel", "url", "search", "number"];
-    const named = /passw|passcode|pwd|salasana|lösenord|adgangskode|wachtwoord|contrase|mot de passe|senha|hasło|пароль|密码|密碼|パスワード|비밀번호/i;
-    const about = /passwordless|reset|forgot|recover|policy|rule|hint|strength|length|expir|manager|search|filter|mail$/i;
+    const named = /^pass$|passw|passcode|pwd|kennwort|salasana|lösenord|adgangskode|wachtwoord|contrase|mot de passe|senha|hasło|пароль|密码|密碼|パスワード|비밀번호/i;
+    const about = /passwordless|reset|forgot|recover|policy|rule|hint|strength|length|expir|manager|search|filter|mail$|name (this|your|the) /i;
     const other = /user|mail|login|search|phone|mobile|name|address|code|otp/i;
-    const note = el => {
-        if (el.localName === "input" && el.type === "password") {
-            known.add(el);
-            field = true;
-        }
+    const short = /(^|[^a-z])pass$/i;
+    const wrote = text => [...typed.values()].includes(text);
+    const keep = el => {
+        if (known.has(el)) return;
+        known.add(el);
+        held.add(new WeakRef(el));
+        field = true;
+        if (!wrote(el.value)) came.set(el, el.value);
     };
+    const note = el => {
+        if (el.localName === "input" && el.type === "password") keep(el);
+    };
+    const passwords = () => [...held].flatMap(ref => {
+        const el = ref.deref();
+        if (!el) held.delete(ref);
+        return el ? [el] : [];
+    });
     const shown = el => el.getClientRects().length > 0;
     const hints = el => [el.name, el.id, el.placeholder, el.getAttribute("aria-label"),
         ...[...el.labels ?? []].map(label => label.textContent),
@@ -29,18 +44,54 @@ say => {
             .map(label => el.getRootNode().getElementById?.(label)?.textContent),
         // Many ordinary fields say "new-password" to keep the browser from filling them.
         el.autocomplete === "new-password" ? "" : el.autocomplete,
-    ].map(hint => (hint ?? "").trim()).filter(hint => hint && hint.length <= 80);
-    // Show password can also put a plain field in place of the first one, or
-    // show one that was there beside it.
-    const instead = el => (swapped.has(el) || shown(el) &&
-        [...el.parentNode?.children ?? []].some(beside => known.has(beside) && !shown(beside))) &&
-        !hints(el).some(hint => other.test(hint));
+        // "Forgot it?" is a link inside the label, not the name of the field.
+    ].map(hint => (hint ?? "").replace(/forgot[^?]*\?/i, "").trim()).filter(hint => hint && hint.length <= 80);
+    const onShow = el => el.type === "password" && shown(el);
+    // Show password can also put a plain field where the first one was. However
+    // the page does that, the new one shows up in the same place.
+    const instead = el => {
+        if (usual.has(el) || !places.size && !boxes.size || !shown(el)) return false;
+        // A box that opens without the password field it had is no different.
+        if ([...boxes].some(box => box.contains(el) &&
+            !passwords().some(old => onShow(old) && box.contains(old)))) return true;
+        const empty = [...places].filter(([old]) => old !== el && !onShow(old));
+        if (!empty.length) return false;
+        const box = el.getBoundingClientRect();
+        const x = (box.left + box.right) / 2 + scrollX, y = (box.top + box.bottom) / 2 + scrollY;
+        return empty.some(([, at]) => x > at.left && x < at.right &&
+            y > at.top - box.height && y < at.bottom + box.height);
+    };
+    // Before anything is pressed: which fields are there, and where?
+    const glance = () => {
+        if (!field) return;
+        const now = passwords().filter(onShow);
+        for (const el of passwords()) {
+            if (!el.isConnected || el.type !== "password" || shown(el)) continue;
+            let box = null;
+            for (let at = el.parentElement; at; at = at.parentElement)
+                if (getComputedStyle(at).display === "none") box = at;
+            if (box && boxes.size < 20) boxes.add(box);
+        }
+        if (!now.length) return;
+        shownOnce = true;
+        for (const el of now) {
+            const box = el.getBoundingClientRect();
+            places.delete(el);
+            places.set(el, {left: box.left + scrollX, right: box.right + scrollX,
+                top: box.top + scrollY, bottom: box.bottom + scrollY});
+            if (places.size > 20) places.delete(places.keys().next().value);
+        }
+        for (const root of new Set([document, ...now.map(el => el.getRootNode())]))
+            for (const el of root.querySelectorAll("input"))
+                if (!usual.has(el) && shown(el) && !instead(el)) usual.add(el);
+    };
     const secret = el => {
         if (el.localName !== "input" || !kinds.includes(el.type)) return false;
         note(el);
         if (known.has(el) || !["", "none", undefined].includes(getComputedStyle(el).webkitTextSecurity)) return true;
         return el.type === "text" &&
-            (hints(el).some(hint => named.test(hint) && !about.test(hint)) && shown(el) || instead(el));
+            (hints(el).some(hint => named.test(hint) && !about.test(hint)) && shown(el) ||
+                instead(el) && (hints(el).some(hint => short.test(hint)) || !hints(el).some(hint => other.test(hint))));
     };
     const found = () => {
         if (!password) {
@@ -48,36 +99,13 @@ say => {
             say("password " + id);
         }
     };
-    const inputs = nodes => [...nodes].flatMap(el => el.nodeType !== 1 ? [] :
-        [el, ...el.querySelectorAll("input")].filter(el => el.localName === "input" && kinds.includes(el.type)));
     const changes = new MutationObserver(list => {
         arm();
-        const gone = new Map(), added = new Map();
-        const collect = (into, at, nodes) => {
-            const more = inputs(nodes);
-            if (more.length) into.set(at, [...into.get(at) ?? [], ...more]);
-        };
         for (const change of list) {
             // Show password turns the field into an ordinary one.
-            if (change.oldValue === "password") {
-                known.add(change.target);
-                field = true;
-            }
+            if (change.oldValue === "password") keep(change.target);
+            else if (change.type === "attributes") note(change.target);
             for (const el of change.addedNodes) if (el.nodeType === 1) fields(el);
-            collect(gone, change.target, change.removedNodes);
-            collect(added, change.target, change.addedNodes);
-        }
-        for (const [at, old] of gone) {
-            const places = old.map(el => known.has(el));
-            if (places.includes(true)) taken.set(at, places);
-        }
-        for (const [at, now] of added) {
-            const places = taken.get(at);
-            if (!places) continue;
-            taken.delete(at);
-            now.forEach((el, n) => {
-                if (now.length === 1 || now.length === places.length && places[n]) swapped.add(el);
-            });
         }
     });
     const fields = root => {
@@ -106,8 +134,22 @@ say => {
             // The event of a closed shadow root names only its host.
             !["textarea", "select"].includes(el.localName) && el.ownerDocument.designMode !== "on") found();
     };
+    // A page can take the keys itself, or show keys of its own. Then its code
+    // fills the field, but the text is the user's: after a key pressed in the
+    // field, or when each press adds one character.
+    const hand = event => {
+        if (!event.isTrusted || !field || password) return;
+        const at = event.type === "click" ? null : event.composedPath()[0];
+        const before = passwords().map(el => [el, el.value]);
+        const compare = () => {
+            if (before.some(([el, old]) => el.value && el.value !== old &&
+                (el === at || el.value.length === old.length + 1))) found();
+        };
+        for (const time of [0, 150]) setTimeout(compare, time);
+    };
     const reach = event => {
         if (event.isTrusted) heard = true;
+        glance();
         for (const node of event.composedPath()) if (node.nodeType === 11) follow(node);
     };
     // A page can send events of its own. They must not hide a frame.
@@ -120,7 +162,8 @@ say => {
     // document.open() takes the listeners away. Adding one twice changes nothing.
     const arm = () => {
         for (const kind of ["input", "change"]) window.addEventListener(kind, input, true);
-        for (const kind of ["focusin", "click", "readystatechange"]) window.addEventListener(kind, reach, true);
+        for (const kind of ["focusin", "pointerdown", "click", "readystatechange"]) window.addEventListener(kind, reach, true);
+        for (const kind of ["keydown", "beforeinput", "paste", "click"]) window.addEventListener(kind, hand, true);
         window.addEventListener("pageshow", show, true);
         window.addEventListener("pagehide", hide, true);
     };
@@ -130,7 +173,8 @@ say => {
                 if (!el.value || !secret(el)) continue;
                 // Nobody typed this: it came with the page, or its code put it there.
                 // A page that may run no script sends no events, so there we cannot know.
-                if (el.value === el.defaultValue || heard && ![...typed.values()].includes(el.value)) filled = true;
+                if (came.get(el) === el.value ||
+                    !wrote(el.value) && (heard || el.value === el.defaultValue)) filled = true;
                 else found();
             } else if (el.localName === "iframe" || el.localName === "frame") {
                 let inside = null;
@@ -147,12 +191,14 @@ say => {
     };
     // Asked before an agent may do anything: 1 a password was entered, 2 the page
     // has or had a field for one, 4 a frame that cannot be searched from here,
-    // 8 the page itself filled one in.
+    // 8 the page itself filled one in, 16 a field for one is or was on show.
     Object.defineProperty(window, "initdWatch", {value: () => {
         arm();
         foreign = filled = false;
+        glance();
         search(document);
-        return String((password ? 1 : 0) + (field ? 2 : 0) + (foreign ? 4 : 0) + (filled ? 8 : 0));
+        glance();
+        return String((password ? 1 : 0) + (field ? 2 : 0) + (foreign ? 4 : 0) + (filled ? 8 : 0) + (shownOnce ? 16 : 0));
     }});
     arm();
     follow(document);

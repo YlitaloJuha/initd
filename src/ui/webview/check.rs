@@ -3,6 +3,8 @@
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
 #[path = "check_ads.rs"]
 mod ads;
+#[path = "check_show.rs"]
+mod show;
 use super::{Event, Seen, WebView, plain_world};
 use crate::shared::{self, Page, Refusal, Site};
 use anyhow::{Context as _, Result, ensure};
@@ -34,6 +36,7 @@ const opened = inside("open", "open"), closed = inside("closed", "closed");
 </script>"#;
 // Different ways to show a password, and fields that only sound like one.
 const FIELDS: &str = r#"<!doctype html><title>fields</title>
+<script>const press = then => { const at = document.createElement("button"); at.onclick = then; document.body.append(at); at.click(); at.remove(); }</script>
 <div><input id=swap type=password><button onclick="swap.outerHTML = '<input id=swapped>'"></button></div>
 <form><input name=user><input id=later type=password></form>
 <div><input id=masked type=password><input id=plain style="display:none"></div>
@@ -66,6 +69,7 @@ fn serve() -> Result<u16> {
                 while request.next().transpose()?.is_some_and(|l| !l.is_empty()) {}
                 let path = line.split(' ').nth(1).unwrap_or_default();
                 let body = match path.split('?').next().unwrap_or_default() {
+                    path if path.starts_with("/show/") => show::page(path).unwrap_or_default(),
                     "/login" => LOGIN.to_owned(),
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
@@ -354,18 +358,18 @@ pub(crate) fn run() -> Result<()> {
         ),
         (
             "a form drawn again with a plain field",
-            "const form = later.form; form.innerHTML = '<input name=user><input id=drawn>'",
+            "const form = later.form; press(() => form.innerHTML = '<input name=user><input id=drawn>')",
             "drawn",
         ),
         (
             "a field put there a moment later",
-            "const at = swap.parentNode; swap.remove(); \
-             setTimeout(() => at.prepend(Object.assign(document.createElement('input'), {id: 'late'})), 50)",
+            "const at = swap.parentNode; press(() => { swap.remove(); \
+             setTimeout(() => at.prepend(Object.assign(document.createElement('input'), {id: 'late'})), 50) })",
             "late",
         ),
         (
             "a plain field beside a hidden one",
-            "masked.style.display = 'none'; plain.style.display = ''",
+            "press(() => { masked.style.display = 'none'; plain.style.display = '' })",
             "plain",
         ),
         ("a placeholder", "", "byplaceholder"),
@@ -390,6 +394,8 @@ pub(crate) fn run() -> Result<()> {
     }
     let seen = lab.check(long)?;
     ensure!(!seen.password && !seen.filled, "ordinary fields: {seen:?}");
+
+    show::run(&mut lab).context("Show password")?;
 
     // What the page fills in closes that page, and never the site.
     for (path, fill) in [

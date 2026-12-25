@@ -1,6 +1,7 @@
 //! Both native engines expose the same events, navigation policy and accelerators.
 use crate::{
     blocklist::Cover,
+    browser_tools::Action,
     shared::{self, Site},
 };
 use eframe::egui::{Context, Rect};
@@ -65,27 +66,38 @@ pub(super) struct Seen {
     foreign: bool,
     /// The page itself filled in a password. The user did not enter it here.
     pub filled: bool,
+    /// A password field is on show or was, also an empty one.
+    shown: bool,
 }
 impl Seen {
     pub(super) fn read(answer: &str) -> Option<Self> {
         let bits: u8 = answer.trim_matches('"').parse().ok()?;
-        (bits < 16).then_some(Self {
+        (bits < 32).then_some(Self {
             password: bits & 1 != 0,
             field: bits & 2 != 0,
             foreign: bits & 4 != 0,
             filled: bits & 8 != 0,
+            shown: bits & 16 != 0,
         })
     }
 
+    /// An agent that presses Show password on an empty field could get a plain
+    /// one, and nothing would tell what is typed there. No list of such buttons
+    /// is complete, so agents click nothing once a password field is on show.
+    ///
     /// On Windows the script shares the page's own world and sees no field that
     /// a frame of another site holds. Until it has a better place, agents do
-    /// nothing beside a password field, so none can press Show password first.
-    pub(super) fn refusal(self, picture: bool, strict: bool) -> Option<&'static str> {
+    /// nothing at all on such a page, even while the field is hidden.
+    pub(super) fn refusal(self, action: &Action, strict: bool) -> Option<&'static str> {
         if strict && self.field {
             Some("This page has a password field, so it is closed to agents on Windows.")
-        } else if strict && picture && self.foreign {
+        } else if strict && self.foreign && matches!(action, Action::Screenshot) {
             Some(
                 "This page shows a frame of another site, so agents get no screenshot of it on Windows. Use inspect.",
+            )
+        } else if self.shown && matches!(action, Action::Click { .. }) {
+            Some(
+                "This page shows or showed a password field, so agents cannot click on it. Do not retry. Ask the user to click, or open another page.",
             )
         } else {
             None
@@ -129,19 +141,24 @@ fn browser_shortcut(key: char, shift: bool) -> bool {
 }
 
 #[test]
-fn only_windows_closes_a_page_for_an_empty_password_field() {
-    let [clean, field, foreign] = ["0", "\"2\"", "4"].map(|s| Seen::read(s).unwrap());
-    for picture in [false, true] {
-        for seen in [clean, field, foreign] {
-            assert_eq!(seen.refusal(picture, false), None);
+fn agents_click_nothing_beside_a_password_field_and_do_nothing_there_on_windows() {
+    let click = Action::Click {
+        selector: "#show".into(),
+    };
+    let [clean, hidden, foreign, shown] = ["0", "\"2\"", "4", "18"].map(|s| Seen::read(s).unwrap());
+    for action in [&Action::Screenshot, &Action::Inspect, &click] {
+        let refused = |seen: Seen, strict| seen.refusal(action, strict).is_some();
+        for strict in [false, true] {
+            assert!(!refused(clean, strict));
+            assert_eq!(refused(hidden, strict), strict);
+            assert_eq!(refused(shown, strict), strict || *action == click);
         }
-        assert_eq!(clean.refusal(picture, true), None);
-        assert!(field.refusal(picture, true).is_some());
-        assert_eq!(foreign.refusal(picture, true).is_some(), picture);
+        assert!(!refused(foreign, false));
+        assert_eq!(refused(foreign, true), *action == Action::Screenshot);
     }
     assert!(Seen::read("7").unwrap().password);
     assert!(Seen::read("10").unwrap().filled);
-    for answer in ["", "null", "16", "-1", "{}"] {
+    for answer in ["", "null", "32", "-1", "{}"] {
         assert_eq!(Seen::read(answer), None, "{answer}");
     }
 }

@@ -430,6 +430,7 @@ impl Check {
                 all.field |= seen.field;
                 all.foreign |= seen.foreign;
                 all.filled |= seen.filled;
+                all.shown |= seen.shown;
             }
             (all, Err(e)) => *all = Err(e),
             _ => {}
