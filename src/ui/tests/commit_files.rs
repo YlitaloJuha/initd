@@ -318,9 +318,15 @@ fn one_press_is_one_commit() -> Result<()> {
         t,
         vec![key_with(Key::Tab, true, back)],
     );
-    for i in 0..60 {
-        let t = t + 0.1 + f64::from(i) * 0.05;
+    // The key repeats for a while after the hook has refused the commit.
+    let (mut t, mut left) = (t + 0.1, 20);
+    while left > 0 {
+        assert!(Instant::now() < deadline + Duration::from_secs(20));
         frame(&mut app, &ctx, SIZE, t, vec![key(Key::Enter)]);
+        if runs() > 1 && !app.drafts.values().any(history::Draft::running) {
+            left -= 1;
+        }
+        t += 0.05;
         thread::sleep(Duration::from_millis(20));
     }
     label_pos(&now(&mut app, &ctx, SIZE), "Commit 1 file");

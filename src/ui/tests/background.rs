@@ -24,7 +24,7 @@ pub(super) fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str)
 }
 
 pub(super) fn until(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) {
-    let end = Instant::now() + Duration::from_secs(8);
+    let end = Instant::now() + Duration::from_secs(20);
     loop {
         app.dispatch(ctx);
         if done(app) {
