@@ -191,9 +191,7 @@ impl Section {
         }
         let kind = page.kind?;
         if page.start.is_some() {
-            ui.label(label(
-                "The address of the remote does not say where the web pages are.",
-            ));
+            ui.label(label("Where are its web pages?"));
             ui.horizontal(|ui| {
                 ui.with_layout(side, |ui| {
                     let start = host::web_start(&self.start);
@@ -267,19 +265,14 @@ impl Section {
         if !kind.has_form() {
             // Only the server can know such a page, and its link is above.
             if page.repo.web.is_empty() {
-                ui.label(label(
-                    "If the server prints a link after a push, it is shown here.",
-                ));
+                ui.label(label("initd knows no page for this server."));
             } else if ui.button(format!("Open {}", page.host)).clicked() {
                 ask = Some(Ask::Browse(page.repo.web.clone()));
             }
             return ask;
         }
         if !pushed {
-            ui.label(label(format!(
-                "Push first. Then you can open a {} here.",
-                kind.noun()
-            )));
+            ui.label(label(format!("Push first to open a {}.", kind.noun())));
             return ask;
         }
         self.fields(ui, plan, kind).or(ask)
@@ -369,10 +362,7 @@ impl Section {
                 .on_hover_text(orders.join("\n"));
         }
         if !host::CHECKED && (tool || kind.takes_text()) {
-            ui.colored_label(
-                colors().warn,
-                "Title and description are not checked for keys",
-            );
+            ui.colored_label(colors().warn, "Not checked for keys");
         }
         let order = || {
             Box::new(Order {
@@ -428,10 +418,8 @@ impl Section {
                 let text = if self.making {
                     Flick::busy(ui);
                     "Asking the host…"
-                } else if tool {
-                    ""
                 } else {
-                    "Your browser opens. You create it there."
+                    ""
                 };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(label(text)).truncate());
@@ -440,8 +428,7 @@ impl Section {
         });
         match formed {
             Some(Ok(Done::Form(address, cut))) => {
-                let long =
-                    "The description is too long for an address. Copy it and paste it there.";
+                let long = "Too long for the address. Copy the description.";
                 self.said = cut.then(|| (long.into(), String::new()));
                 ask = Some(Ask::Browse(address));
             }
@@ -454,15 +441,12 @@ impl Section {
         };
         let (text, command, why) = match &page.ready {
             Ready::Missing => (
-                format!(
-                    "With {} initd can create it here. initd does not install it.",
-                    tool.name
-                ),
+                format!("Install {} to create it here.", tool.name),
                 tool.install.to_owned(),
                 "",
             ),
             Ready::Off(why) => (
-                format!("{} is not signed in there or cannot reach it.", tool.name),
+                format!("Sign in with {} to create it here.", tool.name),
                 format!("{} auth login --hostname {}", tool.name, page.sign_in),
                 why.as_str(),
             ),
@@ -543,7 +527,7 @@ impl App {
                 (title, why.clone())
             }
             Ok(Done::Held(_)) => {
-                let title = format!("No {noun} was created. The text looks like it has a key.");
+                let title = format!("No {noun} was created. The text may have a key.");
                 (title, String::new())
             }
             Ok(Done::Form(..)) => return,

@@ -93,7 +93,7 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
     label_pos(&out, "GitHub on github.com as mira");
-    label_pos(&out, "Title and description are not checked for keys");
+    label_pos(&out, "Not checked for keys");
     fill(&mut app, &ctx, "Title", ", tested");
     press(&mut app, &ctx, SIZE, "Draft");
     let secrets = "Through workflows they may also reach the fork's secrets.";
@@ -288,11 +288,7 @@ fn a_merged_one_is_over_once_the_branch_has_more() -> Result<()> {
     assert!(!shows(&out, "Create pull request"));
     fixture_git(&shop, &["commit", "-q", "--allow-empty", "-m", "More"])?;
     app.open_push(&ctx, shop.clone());
-    wait_for(
-        &mut app,
-        &ctx,
-        "Push first. Then you can open a pull request here.",
-    );
+    wait_for(&mut app, &ctx, "Push first to open a pull request.");
     fixture_git(&shop, &["push", "-q", "../server", "totals"])?;
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
@@ -349,7 +345,7 @@ fn a_missing_or_signed_out_tool_is_explained_and_the_browser_stays() -> Result<(
     app.tools = Some(Tools::default());
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Open on GitHub");
-    assert!(mentions(&out, "initd does not install it."));
+    assert!(mentions(&out, "Install gh to create it here."));
     let link = opens(&mut app, &ctx, "Open on GitHub").unwrap();
     assert!(
         link.starts_with("https://github.com/mira/shop/compare/main...totals?"),
