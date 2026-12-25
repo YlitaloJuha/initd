@@ -1245,7 +1245,8 @@ mod tests {
         // The server has everything and still works when the person stops it.
         script(
             &server.join("hooks/pre-receive"),
-            "#!/bin/sh\necho > started; sleep 2\n",
+            "#!/bin/sh\necho > started\n\
+             for i in $(seq 400); do [ -e go ] && exit 0; sleep 0.05; done\n",
         )?;
         let plan = look()?;
         assert!(!plan.address.contains(&token), "{}", plan.address);
@@ -1263,6 +1264,7 @@ mod tests {
             matches!(&done, Done::Missing(why) if why == "Stopped."),
             "{done:?}"
         );
+        fs::write(server.join("go"), "")?;
         while arrived(&shop.root, &plan, env()) == There::No
             && start.elapsed() < Duration::from_secs(20)
         {
