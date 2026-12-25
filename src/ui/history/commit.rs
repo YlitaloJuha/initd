@@ -1,5 +1,5 @@
 //! Choosing changed files and committing them.
-use super::{files::Files, *};
+use super::{comments::Notes, files::Files, outbox::Go, *};
 use crate::workspace::commit::{self, Order, Stamp};
 use std::{
     collections::BTreeSet,
@@ -12,6 +12,7 @@ use std::{
 pub(super) enum Ask {
     Refresh,
     Commit(Order),
+    Comments(Go),
 }
 
 /// A commit being prepared for one repository. It outlives the dialog.
@@ -188,11 +189,13 @@ impl Draft {
 
 impl App {
     pub(in crate::ui) fn review_file(&mut self, path: &Path) {
-        self.review = Review::new(&self.explorer[&self.desk.active], path);
-        if let Some(review) = &self.review {
+        // One that is open stays if there is no repository.
+        if let Some(review) = Review::new(&self.explorer[&self.desk.active], path) {
             let draft = self.drafts.entry(review.root.clone()).or_default();
             draft.keep(&review.changes);
+            self.outbox.opened();
             self.dialog = Dialog::Review;
+            self.review = Some(review);
         }
     }
 
@@ -206,9 +209,23 @@ impl App {
         let undoing = "Off while files are put back in this folder.";
         let off = self.worker(root);
         let off = off.or_else(|| self.undoing(root).then(|| undoing.into()));
+        let offer = self.offer(ctx);
         let draft = self.drafts.entry(review.root.clone()).or_default();
         let ex = &self.explorer[&i];
-        match review.show(ui, ex, draft, &unsaved, off.as_deref()) {
+        let mut notes = Notes::new(&mut self.desk.sessions[i].comments);
+        notes.locked = offer.looking;
+        let ask = review.show(
+            ui,
+            ex,
+            draft,
+            &unsaved,
+            off.as_deref(),
+            (&mut notes, &offer),
+        );
+        let (changed, edited) = (notes.changed, notes.edited);
+        let mut go = None;
+        match ask {
+            Some(Ask::Comments(ask)) => go = Some(ask),
             Some(Ask::Refresh) => self.refresh(ctx, i),
             Some(Ask::Commit(order)) => {
                 let stop = Arc::new(AtomicBool::new(false));
@@ -222,6 +239,7 @@ impl App {
             None => {}
         }
         self.review = Some(review);
+        self.noted(ctx, changed, edited, go);
     }
 
     pub(super) fn unsaved(&self) -> Vec<PathBuf> {

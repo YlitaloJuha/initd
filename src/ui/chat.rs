@@ -4,7 +4,7 @@ mod queue;
 use super::*;
 use crate::model::{format_token_limit, token_count};
 use egui::{FontId, Response, vec2};
-pub(super) use queue::{editing_queue, queue_focused};
+pub(super) use queue::{edited, editing_queue, queue_focused};
 
 /// Where the keyboard is in a request. It only gets there when the user asks.
 struct Keyboard {
@@ -730,13 +730,17 @@ fn draft_field(
 impl App {
     /// Add a paragraph to the draft in front, ready to type after it.
     pub(super) fn add_to_draft(&mut self, ctx: &Context, text: &str) {
-        let draft = &mut self.desk.session_mut().draft.text;
+        self.hide_chat = false;
+        self.add_to_draft_of(ctx, self.desk.active, text);
+    }
+
+    pub(super) fn add_to_draft_of(&mut self, ctx: &Context, i: usize, text: &str) {
+        let draft = &mut self.desk.sessions[i].draft.text;
         while !draft.is_empty() && !draft.ends_with("\n\n") {
             draft.push('\n');
         }
         draft.push_str(text);
-        self.hide_chat = false;
-        focus_end(ctx, self.desk.active);
+        focus_end(ctx, i);
         self.changed(ctx);
     }
 
@@ -1179,6 +1183,7 @@ impl App {
         }
         let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
         let mut compact = self.compact_first(ui);
+        let unsent = self.unsent(ui);
         let route = self.desk.session().order.route;
         if let Some(job) = active_job {
             turn_status(ui, idx, job, route, self.desk.appearance);
@@ -1682,6 +1687,9 @@ impl App {
         }
         if explore {
             self.explore_code(Default::default(), String::new());
+        }
+        if let Some(go) = unsent {
+            self.comments(ctx, go);
         }
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();

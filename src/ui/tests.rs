@@ -14,6 +14,7 @@ mod code;
 mod commit_files;
 mod commits;
 mod compose;
+mod diff_comments;
 mod find;
 mod find_text;
 mod jump;
@@ -36,6 +37,8 @@ mod reply_changes;
 #[cfg(unix)]
 mod saving;
 mod search;
+#[cfg(unix)]
+mod send_comments;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
@@ -2681,6 +2684,10 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("comments-")) {
+        return diff_comments::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reply-")) {

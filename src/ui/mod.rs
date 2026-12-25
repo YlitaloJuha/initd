@@ -96,6 +96,8 @@ enum Message {
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
     Committed(workspace::commit::Order, Reply<Option<String>>),
+    /// Where the lines of comments are, just before they are sent.
+    Looked(Vec<crate::review::Found>, Vec<String>),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
     Plugins(Provider, plugins::Event),
 }
@@ -308,6 +310,7 @@ pub struct App {
     /// The repositories where files of a reply are being put back.
     undoing: Option<Vec<PathBuf>>,
     drafts: HashMap<PathBuf, history::Draft>,
+    outbox: history::Outbox,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -402,6 +405,7 @@ impl App {
             past: None,
             undoing: None,
             drafts: Default::default(),
+            outbox: Default::default(),
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,
@@ -727,6 +731,7 @@ impl App {
                 Message::Trees(result) => self.tree_result(ctx, result),
                 Message::Plugins(p, event) => self.plugin_event(ctx, p, event),
                 Message::Committed(order, result) => self.committed(ctx, order, result),
+                Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
@@ -1205,6 +1210,29 @@ impl App {
             draft: s.chat_draft(&order),
             order,
         };
+        self.send(self.desk.active, pending, None, enqueue)?;
+        self.desk.session_mut().draft = Draft::default();
+        self.focus_prompt = true;
+        self.notice.clear();
+        ctx.request_repaint();
+        self.changed(ctx);
+        Ok(())
+    }
+
+    /// Starts a finished prompt in a chat, or adds it to the queue. Messages and comments
+    /// on changes both come through here, so this is the place to check them for secrets.
+    /// `check` follows it and looks at the result. An error leaves everything as it was.
+    fn send(
+        &mut self,
+        i: usize,
+        pending: Pending,
+        check: Option<Pending>,
+        enqueue: bool,
+    ) -> Result<()> {
+        let s = &self.desk.sessions[i];
+        if let Some(check) = &check {
+            Prepared::from(check, s, &self.setup.info)?;
+        }
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
             if let Some(guest) = pending.guest() {
@@ -1215,11 +1243,8 @@ impl App {
                 Prepared::from(&guest, s, &self.setup.info)?;
             }
         }
-        let idle = !self.jobs.contains_key(&self.desk.active)
-            && s.queue.is_empty()
-            && !s.interrupted
-            && !s.paused;
-        if !enqueue && self.prompt_must_wait() {
+        let idle = !self.jobs.contains_key(&i) && s.queue.is_empty() && !s.interrupted && !s.paused;
+        if !enqueue && self.must_wait(i) {
             let queue = shortcut("Enter");
             bail!(if s.paused {
                 format!(
@@ -1229,8 +1254,11 @@ impl App {
                 format!("A turn is running. Press {queue} to queue this prompt.")
             });
         }
-        let s = self.desk.session_mut();
-        if enqueue {
+        let s = &mut self.desk.sessions[i];
+        if let Some(check) = check {
+            s.push_checked(pending, check, !enqueue)?;
+            s.staged |= enqueue && idle;
+        } else if enqueue {
             s.push(pending)?;
             // On an idle chat the prompt waits for Send now or Enter.
             s.staged |= idle;
@@ -1238,11 +1266,6 @@ impl App {
             // Ahead of any prompts held with Ctrl+Enter.
             s.send_now(pending)?;
         }
-        s.draft = Draft::default();
-        self.focus_prompt = true;
-        self.notice.clear();
-        ctx.request_repaint();
-        self.changed(ctx);
         Ok(())
     }
     fn compact(&mut self, ctx: &Context) -> Result<()> {
@@ -1321,7 +1344,10 @@ impl App {
     /// Whether Enter would leave the prompt waiting. Then only Ctrl+Enter
     /// adds it, so nothing is queued without the user choosing to.
     pub(super) fn prompt_must_wait(&self) -> bool {
-        self.jobs.contains_key(&self.desk.active) || self.desk.session().must_wait()
+        self.must_wait(self.desk.active)
+    }
+    fn must_wait(&self, i: usize) -> bool {
+        self.jobs.contains_key(&i) || self.desk.sessions[i].must_wait()
     }
     fn prepare(&self, i: usize, pending: &Pending) -> Result<Prepared> {
         let s = &self.desk.sessions[i];
@@ -1349,7 +1375,7 @@ impl App {
         }
         let p = next.order.primary();
         let job = self.background_jobs.get(&(i, p));
-        if next.draft.peer.is_some() {
+        if next.draft.peer.is_some() || next.draft.check {
             return BOTH
                 .iter()
                 .any(|q| self.background_jobs.contains_key(&(i, *q)));

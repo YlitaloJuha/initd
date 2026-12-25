@@ -817,13 +817,27 @@ pub(crate) fn rows(repos: &[Repo]) -> Vec<(String, String)> {
     };
     all(repos)
         .map(|(r, f)| (f.status.clone(), folder(r).join(&f.path)))
-        .map(|(status, path)| (status, path.to_string_lossy().replace('\\', "/")))
+        .map(|(status, path)| (status, slashes(&path)))
         .collect()
 }
 
 pub(crate) fn path(repos: &[Repo], n: usize) -> PathBuf {
     let (repo, file) = all(repos).nth(n).unwrap();
     repo.root.join(&file.path)
+}
+/// The repository of a file, and the path in it with slashes.
+pub(crate) fn file(repos: &[Repo], n: usize) -> (&Path, String) {
+    let (repo, file) = all(repos).nth(n).unwrap();
+    (&repo.root, slashes(Path::new(&file.path)))
+}
+/// A backslash is part of the name everywhere but on Windows.
+fn slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
 }
 
 /// The files that can be undone, or with `redo` those that were.
@@ -848,10 +862,15 @@ pub(crate) fn roots(repos: &[Repo]) -> Vec<PathBuf> {
 }
 
 /// The lines to show for one of the files.
-pub(crate) fn lines(store: &Path, id: &str, repos: &[Repo], n: usize) -> Result<Vec<String>> {
+pub(crate) fn lines(
+    store: &Path,
+    id: &str,
+    repos: &[Repo],
+    n: usize,
+) -> Result<Vec<super::patch::Row>> {
     let (repo, file) = all(repos).nth(n).context("No longer listed")?;
     if let Some(why) = &file.left {
-        return Ok(vec![why.clone()]);
+        return Ok(vec![super::patch::Row::note(why)]);
     }
     super::patch::between(&folder(store, id)?.join(&repo.git), &repo.trees, &file.path)
 }

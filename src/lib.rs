@@ -11,6 +11,7 @@ mod news;
 mod plugins;
 mod process;
 mod provider;
+mod review;
 pub mod sleep;
 mod store;
 mod text;

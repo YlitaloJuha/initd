@@ -1183,7 +1183,11 @@ fn repeating_a_background_command_shows_the_run_still_without_a_reply() -> Resul
 }
 
 // Controls that share a name, from the top left.
-fn controls(out: &egui::FullOutput, role: egui::accesskit::Role, name: &str) -> Vec<egui::Pos2> {
+pub(super) fn controls(
+    out: &egui::FullOutput,
+    role: egui::accesskit::Role,
+    name: &str,
+) -> Vec<egui::Pos2> {
     let tree = out.platform_output.accesskit_update.as_ref().unwrap();
     let named = tree.nodes.iter().map(|(_, node)| node);
     let named = named.filter(|n| n.role() == role && n.label() == Some(name));

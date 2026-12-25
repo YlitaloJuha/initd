@@ -135,12 +135,13 @@ impl App {
                     Dialog::Stats | Dialog::Commit | Dialog::Review | Dialog::Reply
                 );
                 let usage = dialog == Dialog::Stats;
+                let diff = matches!(dialog, Dialog::Commit | Dialog::Review | Dialog::Reply);
                 let results = dialog == Dialog::Code && self.explorer.get(&self.desk.active)
                     .is_some_and(|ex| ex.code.service.is_some());
                 let multi = results && self.desk.session().folders.len() > 1;
                 let width = match dialog {
                     Dialog::Schedule => 474.,
-                    Dialog::Stats => 1080.,
+                    _ if usage || diff => 1080.,
                     _ if multi => 1000.,
                     _ if wide || results => 875.,
                     _ => 590.,
@@ -151,7 +152,7 @@ impl App {
                     // The project finder needs room for its results.
                     ui.set_height(room.min(450.));
                 } else if wide || results {
-                    ui.set_height(room.min(if usage { 780. } else if multi { 710. } else { 580. }));
+                    ui.set_height(room.min(if usage || diff { 780. } else if multi { 710. } else { 580. }));
                 } else {
                     ui.set_max_height(room);
                 }
@@ -222,6 +223,8 @@ impl App {
                 self.commit = None;
                 self.review = None;
                 self.past = None;
+                let comments = &mut self.desk.session_mut().comments;
+                comments.retain(|c| !c.blank());
                 #[cfg(any(windows, target_os = "macos"))]
                 if let Dialog::SetUp(folders, _) = dialog {
                     // A no to this worktree says nothing about the others.
@@ -405,11 +408,7 @@ impl App {
             Dialog::Appearance => self.appearance(ui, ctx),
             Dialog::About => about::show(self, ui, ctx),
             Dialog::Stats => self.usage(ui, ctx),
-            Dialog::Commit => {
-                if let Some(commit) = &mut self.commit {
-                    commit.show(ui);
-                }
-            }
+            Dialog::Commit => self.commit_details(ui, ctx),
             Dialog::Review => self.review_changes(ui, ctx),
             Dialog::Reply => self.reply_changes(ui, ctx),
             Dialog::Schedule => self.schedules(ui, ctx),
