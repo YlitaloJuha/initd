@@ -62,13 +62,33 @@ pub(crate) fn restore(
         let mut files: Vec<_> = files.filter(|(n, _)| picked.contains(n)).collect();
         // Removing files first makes room where a file was a folder or had another case.
         files.sort_by_key(|(_, file)| file.sides(redo).1.is_some());
+        let (mut removed, mut stuck) = (vec![], HashMap::new());
         for (n, file) in files {
-            match place.put(file, redo) {
-                Ok(()) => outcome.done.push(n),
-                Err(e) => {
+            let result = place.put(file, redo);
+            match (result, file.sides(redo)) {
+                (Ok(()), (_, Some(_))) => outcome.done.push(n),
+                (Ok(()), (_, None)) => removed.push((n, file)),
+                (Err(e), (_, to)) => {
+                    if let Some(to) = to {
+                        stuck.insert(to.oid.clone(), file.path.clone());
+                    }
                     file.undone = redo;
                     outcome.left.push((n, format!("{e:#}")));
                 }
+            }
+        }
+        // A reply can also move a file. That stays while its old place cannot be filled.
+        for (n, file) in removed {
+            let from = file.sides(redo).0.as_ref();
+            let old = from.and_then(|from| stuck.get(&from.oid));
+            if let Some(old) = old
+                && (place.gone.is_some() || place.put(file, !redo).is_ok())
+            {
+                let why = format!("It has the content of {old}, which cannot be put back.");
+                file.undone = redo;
+                outcome.left.push((n, why));
+            } else {
+                outcome.done.push(n);
             }
         }
         first += count;

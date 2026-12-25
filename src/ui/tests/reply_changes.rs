@@ -574,7 +574,7 @@ fn an_undo_never_touches_what_is_no_longer_the_work_of_the_reply() -> Result<()>
     let plan = turns::restore(&store, &id, false, &unsaved, None)?;
     let rows = turns::rows(&turns::open(&store, &id)?);
     let named = |list: &[usize]| list.iter().map(|&n| rows[n].1.as_str()).collect::<Vec<_>>();
-    assert_eq!(named(&plan.done), ["fine.txt", "new.txt", "late"]);
+    assert_eq!(named(&plan.done), ["late", "fine.txt", "new.txt"]);
     let left = plan
         .left
         .iter()

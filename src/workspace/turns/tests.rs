@@ -120,3 +120,32 @@ fn what_is_saved_during_an_undo_stays() -> Result<()> {
     }
     Ok(())
 }
+
+/// The work of the person can be in a file that the reply only moved.
+#[test]
+fn a_moved_file_stays_while_its_old_place_is_taken() -> Result<()> {
+    let p = Project::new("echo Mine > plan.md; mkdir locked; echo Mine too > locked/list.md")?;
+    let id = p.reply("mv plan.md docs.md; mv locked/list.md list.md; echo x > new.md")?;
+    p.sh("echo Another > plan.md")?;
+    let left = p.undo(&id, false)?;
+    let why = "docs.md It has the content of plan.md, which cannot be put back.";
+    assert_eq!(left, ["plan.md Another file has its name now.", why]);
+    let files = p.files();
+    let names: Vec<_> = files.keys().map(|name| &**name).collect();
+    assert_eq!(names, ["docs.md", "locked/list.md", "plan.md"]);
+    assert_eq!(files["docs.md"], "Mine\n");
+
+    // The place can also be lost while the undo runs.
+    let id = p.reply("mv locked/list.md list.md")?;
+    let plan = restore(&p.store, &id, false, &[], None)?.done;
+    assert_eq!(plan.len(), 2);
+    p.sh("chmod 555 locked")?;
+    let outcome = restore(&p.store, &id, false, &[], Some(&plan.into_iter().collect()))?;
+    p.sh("chmod 755 locked")?;
+    assert_eq!((outcome.done.len(), outcome.left.len()), (0, 2));
+    assert_eq!(p.files()["list.md"], "Mine too\n");
+    // Nothing of it was undone, so it can be tried again.
+    assert!(p.undo(&id, false)?.is_empty());
+    assert_eq!(p.files()["locked/list.md"], "Mine too\n");
+    Ok(())
+}
