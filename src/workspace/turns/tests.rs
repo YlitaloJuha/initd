@@ -452,7 +452,8 @@ fn files_for_keys_are_named_but_never_copied() -> Result<()> {
     ];
     assert_eq!(p.listed(&id)?, rows);
     let repos = open(&p.store, &id)?;
-    assert_eq!(lines(&p.store, &id, &repos, 0)?, [KEYS]);
+    let shown = lines(&p.store, &id, &repos, 0)?;
+    assert!(matches!(&shown[..], [row] if row.text == KEYS && !row.numbered()));
     let text = stored(&p.store)?;
     assert!(text.contains("Agent") && text.contains("KEY=x"));
     assert!(!text.contains("made-up"));
