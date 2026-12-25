@@ -232,7 +232,7 @@ Drag the left edge to resize. **Split below** opens a second launcher with its o
 
 ### Ads and trackers
 
-The browser blocks ads and trackers from the start. initd carries a list of about 100,000 domains from [EasyList and EasyPrivacy](https://easylist.to/). When a page asks another site on that list for something, the request is never sent. You can still open a listed site yourself.
+The browser blocks ads and trackers from the start. initd carries a list of about 100,000 domains from [EasyList and EasyPrivacy](https://easylist.to/). When a page asks another site on that list for something, the request is never sent. On Windows, WebSocket connections are not covered. You can still open a listed site yourself.
 
 Both switches are in **Browser settings**:
 
@@ -271,7 +271,8 @@ To give access back, leave the page where the password was entered, open **Brows
 
 - A site is its registered name with everything below it, on every port. `login.example.org` also closes `app.example.org`, but `news.co.uk` and `bank.co.uk` are two sites. initd knows such endings from the [public suffix list](https://publicsuffix.org/). For `localhost` and numeric addresses it is the whole host. A password in a frame from another site closes both sites.
 - The page that holds the password stays closed for as long as it lives, also when you return to it with Back. **Annotate** is off there too.
-- Agents cannot click on a page once a password field is on show there, even while it is empty. A click could show the password before you type it. They can still read the page, scroll and open other pages. A login box that is still closed does not count.
+- Agents cannot click or type on a page once a password field is on show there, even while it is empty. A click could show the password before you type it, and typing would move your keyboard to another field. They can still read the page, scroll and open other pages. A login box that is still closed does not count if the page has taken it out of view completely. One that is only transparent, off the screen or folded away in a closed section still counts.
+- Before an agent clicks, types or opens a page, initd takes your keyboard out of the shared page, so that nothing you type lands there. This also covers the next page that opens. Click in the page to go on typing.
 - A password that the page filled in by itself, such as the details of a demo login, closes only that page, and only while it is there. The rest of the site stays open to agents.
 - The site stays closed after a restart, because you may still be signed in. initd saves the names of closed sites and nothing else about them. Names from tabs with **Session-only cookies** are never saved, and those sites are open again after a restart. If it cannot read that list, every site is closed until you choose **Let agents in again** there.
 - Before each action, initd checks the page for a password. It checks again before an agent gets text or a screenshot. If a page does not answer within a second, the action is refused.
@@ -280,7 +281,8 @@ To give access back, leave the page where the password was entered, open **Brows
 This does not cover everything:
 
 - The site itself receives the password. An agent that controls the site, such as a local server it wrote, can read it.
-- initd knows a password field by its type, by names, labels and hints such as “Password”, and by a **Show password** button that puts a plain one in the same place. A plain text field without any such sign looks like any other field.
+- initd knows a password field by its type, by names, labels and hints such as “Password”, and by a **Show password** button that puts a plain one in its place or gives it the same name. A plain text field without any such sign looks like any other field. That also goes for one that a **Show password** button puts somewhere else on the page.
+- A page may fill its password field by its own code while you type. If that takes longer than half a second, the password is noticed only when an agent next tries to use the page.
 - An agent's click on a page where the password field is still hidden is allowed. If that click makes the page draw the whole login box again with a plain field, initd may not notice.
 - On a page that may not run scripts, a typed password is noticed only when an agent next tries to use that page.
 - Signing in through another service closes the site where you typed the password, not every site that uses that sign-in.
