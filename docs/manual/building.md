@@ -10,7 +10,7 @@ Windows and macOS build the same Rust and egui app from `src/`. The editor, chat
 
 On Windows, initd uses OpenGL when the primary display adapter is Parallels so the VM can send drawing work to Metal. Other Windows systems use Direct3D 12. To override detection, set `INITD_RENDERER` to `dx12` or `glow` before launching initd. The app keeps both on purpose. Without OpenGL it would be about 0.2 MB smaller, and Parallels would draw on the processor. Without Direct3D it would be about 3.2 MB smaller, but could not start where the graphics driver has no OpenGL 2.
 
-[Background agents](chat.md#background-agents) · [FreeHand](workflows.md#freehand) · [SkillOpt and Sleep](workflows.md#skillopt-and-sleep) · [Group chat](workflows.md#group-chat) · [CLI compatibility](../provider-compatibility.md)
+[Background agents](chat.md#background-agents) · [FreeHand](workflows.md#freehand) · [Project rules and suggestions](workflows.md#project-rules-and-suggestions) · [Group chat](workflows.md#group-chat) · [CLI compatibility](../provider-compatibility.md)
 
 ### Keys and passwords
 
@@ -26,7 +26,7 @@ A commit stops when a changed file has something that looks like a key or passwo
 
 Use the pinned Rust toolchain and the platform build tools below. Both installers take their numeric `major.minor.patch` version from `Cargo.toml`. Bump it and refresh `Cargo.lock` before building an update. Keep the application IDs stable across releases.
 
-Open **Settings → About** for the version, the GitHub repository and license notices.
+Open **Settings → About** for the version, the GitHub repository and **Licenses** with all notices.
 
 Both installers include the [MIT license](../../LICENSE), [third-party notices](../../licenses/THIRD-PARTY.txt) and the standard library copyright file from the active Rust toolchain. Find them in the Windows installation directory or under **Show Package Contents → Contents → Resources** in either macOS app. The Windows portable ZIP also includes all three files. See the [release and recovery guide](../release.md) for signing, notarization and rollback.
 
@@ -88,7 +88,7 @@ sh scripts/check-rust.sh
 sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 ```
 
-Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and Sleep panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`.
+Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and suggestion panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`. `INITD_SHOTS=settings-learning,settings-about` renders only the pictures with these names.
 
 Run `cargo test --locked --lib -- onboarding provider::setup setup_does_not_wait` for the setup tests alone. They run the [welcome screen and settings](../../src/ui/tests/onboarding.rs) offscreen and compile a [local stand-in](../../scripts/fixtures/provider-setup.rs) into temporary storage. No provider download, browser session, user account or model usage is needed.
 

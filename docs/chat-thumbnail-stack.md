@@ -1,6 +1,6 @@
 # Chat thumbnails and agents
 
-The thumbnail stack and the agent list live in the active conversation. Files and Git can stay open on the left. **Settings → Appearance** shows or hides each one.
+The thumbnail stack and the agent list live in the active conversation. Files and Git can stay open on the left. **Settings → Chat** shows or hides each one.
 
 ## Thumbnails
 
