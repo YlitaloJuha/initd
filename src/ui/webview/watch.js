@@ -15,7 +15,7 @@ say => {
     const typed = new Map();
     // A page keeps these for as long as it lives, also while Back can return to it.
     let password = false, field = false, heard = false;
-    let foreign = false, filled = false, shownOnce = false;
+    let foreign = false, filled = false, shownOnce = false, login = false;
     const kinds = ["password", "text", "email", "tel", "url", "search", "number"];
     const named = /^pass$|passw|passcode|pwd|kennwort|salasana|lösenord|adgangskode|wachtwoord|contrase|mot de passe|senha|hasło|пароль|密码|密碼|パスワード|비밀번호/i;
     const about = /passwordless|reset|forgot|recover|policy|rule|hint|strength|length|expir|manager|search|filter|mail$|name (this|your|the) /i;
@@ -107,6 +107,8 @@ say => {
             else if (change.type === "attributes") note(change.target);
             for (const el of change.addedNodes) if (el.nodeType === 1) fields(el);
         }
+        // The field may be gone without another one taking the keyboard.
+        if (login || field) turned();
     });
     const fields = root => {
         if (root.localName) note(root);
@@ -119,6 +121,19 @@ say => {
             attributeFilter: ["type"], attributeOldValue: true});
         fields(root);
     };
+    // Whether a name or a password can be chosen for the field with the keyboard.
+    const wants = el => el?.localName === "input" && !el.readOnly && !el.disabled &&
+        (el.type === "password" || known.has(el) || ["text", "email", "tel"].includes(el.type) &&
+            (/\busername\b/.test(el.autocomplete) || field && hints(el).some(hint => /user|login|mail/i.test(hint))));
+    const look = () => {
+        let el = document.activeElement;
+        while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+        if (wants(el) === login) return;
+        login = !login;
+        say((login ? "login " : "other ") + id);
+    };
+    // It stays the page's choice while the keyboard is elsewhere in initd.
+    const turned = () => setTimeout(look, 0);
     const input = event => {
         const el = event.composedPath()[0];
         if (event.isTrusted) heard = true;
@@ -156,7 +171,10 @@ say => {
     const show = event => {
         if (!event.isTrusted) return;
         heard = true;
-        if (event.persisted) say((password ? "password " : "clean ") + id);
+        if (!event.persisted) return;
+        say((password ? "password " : "clean ") + id);
+        login = false;
+        look();
     };
     const hide = event => { if (event.isTrusted) say("gone " + id); };
     // document.open() takes the listeners away. Adding one twice changes nothing.
@@ -164,6 +182,7 @@ say => {
         for (const kind of ["input", "change"]) window.addEventListener(kind, input, true);
         for (const kind of ["focusin", "pointerdown", "click", "readystatechange"]) window.addEventListener(kind, reach, true);
         for (const kind of ["keydown", "beforeinput", "paste", "click"]) window.addEventListener(kind, hand, true);
+        for (const kind of ["focusin", "focusout"]) window.addEventListener(kind, turned, true);
         window.addEventListener("pageshow", show, true);
         window.addEventListener("pagehide", hide, true);
     };

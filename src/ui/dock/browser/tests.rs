@@ -263,6 +263,27 @@ fn an_agent_cannot_press_show_password_before_anything_is_typed() {
     assert_eq!(asked.waiting(), !cfg!(windows));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn agents_do_nothing_while_the_user_chooses_a_login() {
+    let mut tab = Tab::on("https://choosing-login.test/");
+    let running = tab.allow(Task::Type {
+        selector: "#note".into(),
+        text: "hello".into(),
+    });
+    tab.send(Event::Login(true));
+    // A selected field alone changes nothing.
+    assert!(running.waiting());
+    tab.send(Event::Choosing(true));
+    assert_eq!(running.answer(), Err(CHOOSING.into()));
+    for action in every_action() {
+        assert_eq!(tab.allow(action).answer(), Err(CHOOSING.into()));
+    }
+    assert!(tab.0.running.is_none() && tab.0.source.contains("choosing-login"));
+    tab.send(Event::Choosing(false));
+    assert!(tab.allow(Task::Inspect).waiting());
+}
+
 #[test]
 fn a_page_still_loading_does_not_lend_its_name_to_the_one_on_show() {
     let mut tab = Tab::on("https://on-show.test/");

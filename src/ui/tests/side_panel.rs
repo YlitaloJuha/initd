@@ -499,6 +499,36 @@ fn recent_files_are_bounded_and_move_reopened_files_to_the_top() {
     assert_eq!(files, ["two", "four", "three"].map(PathBuf::from));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_key_button_is_there_only_while_a_login_field_is_selected() -> Result<()> {
+    use crate::ui::webview::Event;
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    const KEY: &str = "Choose a login";
+    app.dock
+        .loaded_browser("https://login.shop.example/sign-in");
+    app.dock.offer_logins();
+    let mut time = 0.;
+    let mut seen = |app: &mut App, event| {
+        app.dock.browser_event(&ctx, event);
+        time += 1.;
+        let out = settled(app, &ctx, size, time);
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let there = update.nodes.iter().any(|(_, n)| n.label() == Some(KEY));
+        // Beside the address, before the other buttons.
+        assert!(!there || button_pos(&out, KEY).x < button_pos(&out, "Copy link").x);
+        there
+    };
+    assert!(!seen(&mut app, Event::Watch { password: false }));
+    assert!(seen(&mut app, Event::Login(true)));
+    assert!(!seen(&mut app, Event::Loading(true)));
+    assert!(seen(&mut app, Event::Loading(false)));
+    assert!(!seen(&mut app, Event::Login(false)));
+    Ok(())
+}
+
 #[test]
 fn ads_are_blocked_until_the_user_says_otherwise_for_a_site_or_for_all() -> Result<()> {
     use crate::{blocklist::Cover, store::Blocking};

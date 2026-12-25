@@ -3,6 +3,8 @@
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
 #[path = "check_ads.rs"]
 mod ads;
+#[path = "check_fill.rs"]
+mod fill;
 #[path = "check_show.rs"]
 mod show;
 use super::{Event, Seen, WebView, plain_world};
@@ -507,5 +509,9 @@ pub(crate) fn run() -> Result<()> {
 
     let view = WebView::new(parent, dir.path(), Default::default(), true)?;
     view.view.setFrame(frame);
-    ads::run(&mut lab, dir.path(), view).context("Ads and trackers")
+    ads::run(&mut lab, dir.path(), view).context("Ads and trackers")?;
+
+    let view = WebView::new(parent, dir.path(), Default::default(), true)?;
+    view.view.setFrame(frame);
+    fill::run(&mut lab, view).context("Choosing a login")
 }

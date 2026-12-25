@@ -40,7 +40,7 @@ impl Blocking {
 
 /// Nothing is blocked on these pages. A project must not lose a file because
 /// its name looks like that of an ad server.
-fn local(page: &str) -> bool {
+pub(crate) fn local(page: &str) -> bool {
     let Ok(url) = Url::parse(page) else {
         return true;
     };

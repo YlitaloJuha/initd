@@ -3,8 +3,11 @@
 #[cfg(debug_assertions)]
 #[path = "check.rs"]
 pub(crate) mod check;
+#[path = "menu.rs"]
+mod menu;
 #[path = "rules.rs"]
 mod rules;
+pub(crate) use menu::add_edit_menu;
 
 use anyhow::{Context as _, ensure};
 use block2::{DynBlock, RcBlock};
@@ -15,13 +18,14 @@ use objc2::{
     runtime::{AnyClass, AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags, NSImage,
+    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSImage, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification,
     NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSDictionary, NSError, NSKeyValueObservingOptions, NSObject,
-    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
-    NSURL, NSURLRequest, NSUUID, ns_string,
+    MainThreadMarker, NSDictionary, NSError, NSKeyValueObservingOptions, NSNotification,
+    NSNotificationCenter, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
+    NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID, ns_string,
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction,
@@ -39,7 +43,9 @@ use std::{
     time::Instant,
 };
 
-use super::{Event, LIST_WAIT, Seen, Shield, browser_shortcut, password_entered, watch, web_url};
+use super::{
+    Event, LIST_WAIT, Seen, Shield, browser_shortcut, may_fill, password_entered, watch, web_url,
+};
 use crate::{blocklist::Cover, store::Blocking};
 use rules::Rules;
 
@@ -57,6 +63,13 @@ struct State {
     shield: Cell<Shield>,
     /// An address that waits for the rules, and since when.
     waiting: RefCell<Option<(String, Instant)>>,
+    /// The frame whose login field has the keyboard.
+    login: RefCell<Option<String>>,
+    /// A menu is open while the page has the keyboard.
+    menu: Cell<bool>,
+    /// From the key button, or any menu on a login field, until the user goes
+    /// on in the page.
+    choosing: Cell<bool>,
 }
 
 impl State {
@@ -80,6 +93,23 @@ impl State {
                 _ => {}
             }
             *applied = list;
+        }
+    }
+
+    fn login(&self, frame: Option<&str>) {
+        let before = self.login.replace(frame.map(str::to_owned));
+        if before.is_some() != frame.is_some() {
+            self.send(Event::Login(frame.is_some()));
+        }
+        // A right click selects the field that its menu is for.
+        if frame.is_some() && self.menu.get() {
+            self.choosing(true);
+        }
+    }
+
+    fn choosing(&self, on: bool) {
+        if self.choosing.replace(on) != on {
+            self.send(Event::Choosing(on));
         }
     }
 
@@ -181,6 +211,15 @@ define_class!(
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             state.page.replace(page.clone());
+            // A page that crashed never says that it is gone.
+            state.login(None);
+            // What the user is choosing was meant for the page before.
+            if state.choosing.get()
+                && let Some(window) = view.window()
+            {
+                window.makeFirstResponder(unsafe { view.superview() }.as_deref().map(|v| &**v));
+            }
+            state.choosing(false);
             // Another address may have been asked for since this one was.
             state.protect(view, &page);
             state.send(Event::Opened(page));
@@ -227,7 +266,14 @@ define_class!(
                     frames.push((id.to_owned(), frame.clone()));
                 }
             }
+            let here = state.login.borrow().as_deref() == Some(id);
+            if word == "login" && may_fill(&state.page.borrow(), &origin(&frame)) {
+                state.login(Some(id));
+            } else if here && matches!(word, "other" | "gone") {
+                state.login(None);
+            }
             if word == "password" {
+                state.choosing(false);
                 password_entered(&state.page.borrow(), &origin(&frame), state.session_only);
                 state.send(Event::Watch { password: true });
             } else if word == "clean" && main {
@@ -328,6 +374,11 @@ fn shortcut(event: &NSEvent) -> Option<char> {
     browser_shortcut(key, flags.contains(Mods::Shift)).then_some(key)
 }
 
+fn page_has_keyboard(window: &objc2_app_kit::NSWindow) -> bool {
+    let responder = window.firstResponder();
+    responder.is_some_and(|r| r.downcast_ref::<WKWebView>().is_some())
+}
+
 /// AppKit takes Ctrl+Tab to step through native views and winit never hears
 /// of it. Hand it to the egui view while that has the focus. A page keeps it.
 pub(crate) fn deliver_control_tab() {
@@ -340,6 +391,7 @@ pub(crate) fn deliver_control_tab() {
         // The local AppKit monitor receives a live NSEvent on the main thread.
         let event = unsafe { ptr.as_ref() };
         let flags = event.modifierFlags();
+        menu::shortcuts(event.window(mtm).is_some_and(|w| page_has_keyboard(&w)));
         if event.keyCode() == TAB
             && flags.contains(Mods::Control)
             && !flags.intersects(Mods::Command | Mods::Option)
@@ -364,9 +416,17 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
     let handler = RcBlock::new(move |ptr: NonNull<NSEvent>| {
         // The local AppKit monitor receives a live NSEvent on the main thread.
         let event = unsafe { ptr.as_ref() };
-        if let Some(state) = weak.upgrade()
-            && !view.isHidden()
-            && focused(&view)
+        let Some(state) = weak
+            .upgrade()
+            .filter(|_| !view.isHidden() && focused(&view))
+        else {
+            return ptr.as_ptr();
+        };
+        // The list of macOS has a window of its own. This is the page again.
+        if event.windowNumber() == view.window().map_or(0, |w| w.windowNumber()) {
+            state.choosing(false);
+        }
+        if event.r#type() == NSEventType::KeyDown
             && let Some(key) = shortcut(event)
         {
             if !event.isARepeat() {
@@ -376,7 +436,36 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
         }
         ptr.as_ptr()
     });
-    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler) }
+    let mask = NSEventMask::KeyDown | NSEventMask::LeftMouseDown;
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) }
+}
+
+/// The list of macOS opens from a right click and from the menu bar as well.
+/// initd cannot tell what is chosen there, so any menu on a login field counts.
+fn menus(
+    view: &Retained<WKWebView>,
+    state: &Rc<State>,
+) -> [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2] {
+    let center = NSNotificationCenter::defaultCenter();
+    let heard = |name, open: bool| {
+        let (weak, view) = (Rc::downgrade(state), view.clone());
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            let Some(state) = weak.upgrade() else { return };
+            let here = open && !view.isHidden() && focused(&view);
+            state.menu.set(here);
+            if here && state.login.borrow().is_some() {
+                state.choosing(true);
+            }
+        });
+        // SAFETY: menus open and close on the main thread, where this is too.
+        unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) }
+    };
+    unsafe {
+        [
+            heard(NSMenuDidBeginTrackingNotification, true),
+            heard(NSMenuDidEndTrackingNotification, false),
+        ]
+    }
 }
 
 fn observed_keys() -> [&'static NSString; 3] {
@@ -413,6 +502,7 @@ pub(in crate::ui) struct WebView {
     delegate: Retained<Delegate>,
     world: Retained<WKContentWorld>,
     monitor: Option<Retained<AnyObject>>,
+    menus: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2],
 }
 
 /// One question to the page and all its frames.
@@ -477,6 +567,9 @@ impl WebView {
             applied: RefCell::default(),
             shield: Cell::new(Shield::Set(Cover::Off)),
             waiting: RefCell::default(),
+            login: RefCell::default(),
+            menu: Cell::new(false),
+            choosing: Cell::new(false),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
@@ -520,6 +613,7 @@ impl WebView {
             view
         };
         let monitor = monitor(&view, &state);
+        let menus = menus(&view, &state);
         state.send(Event::Ready);
         Ok(Self {
             _jar: store,
@@ -528,6 +622,7 @@ impl WebView {
             delegate,
             world,
             monitor,
+            menus,
         })
     }
 
@@ -592,6 +687,51 @@ impl WebView {
         {
             window.makeFirstResponder(Some(&self.parent));
         }
+        // Without the keyboard, the page gets nothing any more.
+        self.delegate.ivars().choosing(false);
+    }
+
+    /// Whether macOS has a list of logins to choose from.
+    pub(in crate::ui) fn offers_logins(&self) -> bool {
+        menu::offers_logins()
+    }
+
+    /// Opens the Edit menu below the key button, with the field in the page
+    /// selected again. Only for the user's own click.
+    pub(in crate::ui) fn choose_login(&self, button: [i32; 4]) {
+        let state = self.delegate.ivars();
+        let Some(window) = self.parent.window() else {
+            return;
+        };
+        state.choosing(true);
+        let flipped = self.parent.isFlipped();
+        let area = appkit_frame(
+            button,
+            self.parent.bounds(),
+            flipped,
+            window.backingScaleFactor(),
+        );
+        let below = if flipped {
+            area.origin.y + area.size.height + 4.
+        } else {
+            area.origin.y - 4.
+        };
+        let at = NSPoint::new(area.origin.x, below);
+        let (view, weak) = (self.view.clone(), Rc::downgrade(state));
+        let ready = move || {
+            // The field may be gone since the button was drawn.
+            weak.upgrade()
+                .is_some_and(|state| state.choosing.get() && state.login.borrow().is_some())
+                && view
+                    .window()
+                    .is_some_and(|window| window.makeFirstResponder(Some(&view)))
+        };
+        let weak = Rc::downgrade(state);
+        menu::open(self.parent.clone(), at, ready, move |chosen| {
+            if !chosen && let Some(state) = weak.upgrade() {
+                state.choosing(false);
+            }
+        });
     }
 
     pub(in crate::ui) fn navigate(&self, url: &str) {
@@ -757,6 +897,9 @@ impl Drop for WebView {
         unsafe {
             if let Some(monitor) = self.monitor.take() {
                 NSEvent::removeMonitor(&monitor);
+            }
+            for menu in &self.menus {
+                NSNotificationCenter::defaultCenter().removeObserver(menu.as_ref());
             }
             self.view.setNavigationDelegate(None);
             self.view

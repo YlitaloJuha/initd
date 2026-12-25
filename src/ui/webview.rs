@@ -10,9 +10,9 @@ mod macos;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(crate) use macos::check::run as check_webview;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::deliver_control_tab;
-#[cfg(target_os = "macos")]
 pub(super) use macos::{WebView, clear_website_data};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{add_edit_menu, deliver_control_tab};
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
@@ -47,6 +47,13 @@ pub(super) enum Event {
         password: bool,
     },
     Checked(u64, Result<Seen, String>),
+    /// A field for a login has the keyboard in the page, where one may be
+    /// chosen from the list of macOS. Or it no longer has it.
+    #[cfg(target_os = "macos")]
+    Login(bool),
+    /// The user is choosing a login, which goes to whatever has the keyboard.
+    #[cfg(target_os = "macos")]
+    Choosing(bool),
     Loading(bool),
     Source(String),
     Title(String),
@@ -119,6 +126,19 @@ fn password_entered(page: &str, frame: &str, session_only: bool) {
     }
 }
 
+/// Whether the key button may stand beside a page. A local page or one without
+/// `https` may come from an agent, which could then read what is filled in. A
+/// frame of another site would get a login while the address names this one.
+#[cfg(target_os = "macos")]
+fn may_fill(page: &str, frame: &str) -> bool {
+    let site = Site::of(page);
+    page.starts_with("https://")
+        && frame.starts_with("https://")
+        && !crate::blocklist::local(page)
+        && site.is_some()
+        && site == Site::of(frame)
+}
+
 /// Physical pixels for a native view, or nothing when it is hidden or squeezed out.
 pub(super) fn pixels(ctx: &Context, area: Option<Rect>) -> Option<[i32; 4]> {
     let scale = ctx.pixels_per_point();
@@ -160,6 +180,29 @@ fn agents_click_nothing_beside_a_password_field_and_do_nothing_there_on_windows(
     assert!(Seen::read("10").unwrap().filled);
     for answer in ["", "null", "32", "-1", "{}"] {
         assert_eq!(Seen::read(answer), None, "{answer}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_login_is_offered_only_on_the_https_page_that_the_address_names() {
+    let page = "https://login.shop.example/sign-in";
+    for frame in ["https://login.shop.example", "https://id.shop.example"] {
+        assert!(may_fill(page, frame), "{frame}");
+    }
+    for (page, frame) in [
+        (page, "https://ads.example"),
+        (page, "http://login.shop.example"),
+        (page, "null://"),
+        ("http://login.shop.example/", "http://login.shop.example"),
+        ("https://localhost:8443/", "https://localhost"),
+        ("https://app.localhost/", "https://app.localhost"),
+        ("https://127.0.0.1/", "https://127.0.0.1"),
+        ("https://192.168.1.4/", "https://192.168.1.4"),
+        ("https://news.co.uk/", "https://bank.co.uk"),
+        ("", ""),
+    ] {
+        assert!(!may_fill(page, frame), "{page} {frame}");
     }
 }
 

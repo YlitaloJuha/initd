@@ -217,6 +217,21 @@ enum Step {
     CheckAgain(Instant, Reply<String>),
 }
 const CHECK: Duration = Duration::from_secs(1);
+#[cfg(target_os = "macos")]
+const CHOOSING: &str =
+    "The user is choosing a login for this page. Do not retry until they say that it is done.";
+
+/// Choosing a login from the list of macOS.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Fill {
+    /// macOS has such a list.
+    offered: bool,
+    /// The page has the keyboard in a field for one.
+    field: bool,
+    /// The user is choosing now.
+    choosing: bool,
+}
 
 pub(super) struct Browser {
     view: Option<WebView>,
@@ -236,6 +251,8 @@ pub(super) struct Browser {
     loading: bool,
     error: String,
     area: Option<Rect>,
+    #[cfg(target_os = "macos")]
+    fill: Fill,
     capture: Option<u64>,
     annotation: Option<Annotation>,
     picking: Option<u64>,
@@ -262,6 +279,8 @@ impl Browser {
             loading: false,
             error: String::new(),
             area: None,
+            #[cfg(target_os = "macos")]
+            fill: Fill::default(),
             capture: None,
             annotation: None,
             picking: None,
@@ -403,6 +422,15 @@ impl Browser {
                 }
             }
             Event::Checked(seq, result) => self.checked(seq, result),
+            #[cfg(target_os = "macos")]
+            Event::Login(field) => self.fill.field = field,
+            #[cfg(target_os = "macos")]
+            Event::Choosing(on) => {
+                self.fill.choosing = on;
+                if on && let Some(run) = self.running.take() {
+                    run.request.reply(Err(CHOOSING.into()));
+                }
+            }
             Event::Loading(start) => {
                 self.loading = start;
                 if start {
@@ -536,6 +564,13 @@ impl Browser {
         }
         if let Some(reason) = self.closed() {
             req.reply(Err(reason.to_string()));
+            return;
+        }
+        // What the user chooses goes to the field with the keyboard. An agent
+        // must not move that to another one.
+        #[cfg(target_os = "macos")]
+        if self.fill.choosing {
+            req.reply(Err(CHOOSING.into()));
             return;
         }
         if self.annotation.is_some() || self.capture.is_some() {
@@ -693,6 +728,8 @@ impl Browser {
             if page {
                 self.copy_link(ui);
             }
+            #[cfg(target_os = "macos")]
+            self.key_button(ui);
         });
         let (from, to) = (left.min_rect().right(), right.min_rect().left() - 8.);
         let mut field = Rect::from_x_y_ranges(from..=to, line.y_range());
@@ -857,6 +894,28 @@ impl Browser {
                 view.screenshot(self.serial);
             }
         });
+    }
+
+    /// A shortcut to the Edit menu, there only while a login can be chosen.
+    #[cfg(target_os = "macos")]
+    fn key_button(&mut self, ui: &mut Ui) {
+        if let Some(view) = &self.view {
+            self.fill.offered = self.fill.field && view.offers_logins();
+        }
+        if !(self.fill.offered && self.fill.field && self.live()) {
+            return;
+        }
+        let Some(site) = self.site() else { return };
+        let button =
+            tool(ui, Icon::Key, None, colors().accent, "Choose a login").on_hover_text(format!(
+                "Opens the Edit menu. Choose AutoFill, then Passwords, and a login for {site}."
+            ));
+        if button.clicked()
+            && let Some(view) = &self.view
+            && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
+        {
+            view.choose_login(at);
+        }
     }
 
     fn copy_link(&mut self, ui: &mut Ui) {
@@ -1221,6 +1280,13 @@ impl Dock {
         browser.page = Page::Clean;
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));
+    }
+    /// As if macOS had its list of logins in the Edit menu.
+    #[cfg(target_os = "macos")]
+    pub(in crate::ui) fn offer_logins(&mut self) {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        browser.fill.offered = true;
     }
     /// What the web view of the tab on show would have sent.
     pub(in crate::ui) fn browser_event(&mut self, ctx: &Context, event: Event) {

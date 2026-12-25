@@ -95,6 +95,8 @@ pub fn run() -> eframe::Result {
             ui::configure(&cc.egui_ctx);
             #[cfg(target_os = "macos")]
             ui::deliver_control_tab();
+            #[cfg(target_os = "macos")]
+            ui::add_edit_menu();
             let dir = store::Store::path()?;
             let (store, mut desk, chosen, files) = match profile.join().unwrap() {
                 Ok(opened) => opened,
