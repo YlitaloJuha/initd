@@ -18,6 +18,7 @@ done
 
 python3 scripts/check-secrets.py
 python3 scripts/test-secrets.py
+python3 scripts/test-blocklist.py
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked

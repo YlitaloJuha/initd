@@ -84,6 +84,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
             "Lucide icon licenses",
             include_str!("../../licenses/Lucide.txt"),
         ),
+        (
+            "EasyList and EasyPrivacy license",
+            include_str!("../../licenses/EasyList.txt"),
+        ),
     ] {
         ui.collapsing(name, |ui| {
             ui.add(egui::Label::new(label(text)).wrap().selectable(true));

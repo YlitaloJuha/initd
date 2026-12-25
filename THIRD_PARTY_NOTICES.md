@@ -23,6 +23,8 @@ The OpenAI mark is based on the [Simple Icons](https://simpleicons.org/) asset. 
 
 The [public suffix list](https://publicsuffix.org/) tells which part of an address names a site. The app carries a [shortened copy](assets/site-endings/README.md) under the [Mozilla Public License 2.0](licenses/public-suffix-list.txt).
 
+The browser blocks ads and trackers with domains from [EasyList and EasyPrivacy](https://easylist.to/) by the EasyList authors. The app carries a [changed copy](assets/blocklist/README.md) under [Creative Commons Attribution-ShareAlike 3.0](licenses/EasyList.txt). The code of initd stays under its own license.
+
 ## References
 
 [CodeGraph](https://github.com/colbymchenry/codegraph) informed the design of the local code index and was used for a separate comparison. initd implements its own index in Rust and ships no CodeGraph code or binaries.
