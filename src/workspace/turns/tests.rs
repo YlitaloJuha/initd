@@ -476,7 +476,7 @@ fn an_undo_does_not_remove_what_was_in_a_file_for_keys() -> Result<()> {
     fs::create_dir(&other)?;
     fixture_git(&other, &["init", "-q"])?;
     let folders = [other.clone(), p.root.clone()];
-    p.sh("echo A=made-up-1 > .env; echo B=made-up-22 > .env.b; echo C=made-up-333 > .env.c")?;
+    p.sh("echo A=made-up-1 > .env; echo B=made-up-22 > .env.b; echo C=made-up-333 > .env.c; touch .env.d")?;
     let before = begin(&folders, &p.store).context("No reading")?;
     p.sh(
         "cat .env > new.txt; cat .env.b > settings.txt; cat .env.c > ../other/new.txt; rm .env*
@@ -497,16 +497,103 @@ fn an_undo_does_not_remove_what_was_in_a_file_for_keys() -> Result<()> {
     Ok(())
 }
 
+/// Git can have the content of a file for keys, or get it during the reply.
+#[test]
+fn what_was_in_a_file_for_keys_stays_when_git_has_it_too() -> Result<()> {
+    let tracked = "echo A=made-up > .env";
+    let settings = "echo A=made-up > .env; echo Base > config.txt";
+    let ignored = "echo .env > .gitignore; echo A=made-up > .env";
+    let copy = "cat .env > config.txt; rm .env";
+    let commit = "git -c user.name=A -c user.email=a@example.com commit -qm Agent";
+    for (base, then, reply) in [
+        (tracked, "", copy),
+        (settings, "", copy),
+        (tracked, "", "mv .env config.txt"),
+        (tracked, "", "git mv .env config.txt"),
+        ("", "echo A=made-up > .env; git add .env", copy),
+        ("", tracked, &format!("{copy}; git add config.txt")),
+        (
+            "",
+            tracked,
+            &format!("{copy}; git add config.txt; {commit}"),
+        ),
+        (ignored, "", copy),
+    ] {
+        let p = Project::new(base)?;
+        p.sh(then)?;
+        let id = p.reply(&format!("{reply}; echo Agent > notes.md"))?;
+        assert!(!stored(&p.store)?.contains("made-up"), "{base} {reply}");
+        assert!(!keys_changed(&open(&p.store, &id)?), "{base} {reply}");
+        let left = p.undo(&id, false)?;
+        assert!(left.contains(&format!("config.txt {SAME}")), "{left:?}");
+        let files = p.files();
+        assert_eq!(files["config.txt"], "A=made-up\n", "{base} {reply}");
+        assert!(!files.contains_key("notes.md"));
+    }
+    Ok(())
+}
+
+/// What was changed on the way is not recognised, so the question before an undo warns.
+#[test]
+fn a_reply_tells_whether_the_content_of_a_file_for_keys_went() -> Result<()> {
+    for ignored in ["", ".env*"] {
+        for (reply, went) in [
+            ("sed s/A/B/ .env > config.txt; rm .env", true),
+            ("cat .env .env.b > config.txt; rm .env*", true),
+            ("cut -d= -f2 .env.b > config.yml; echo > .env.b", true),
+            ("echo Agent > notes.md", false),
+            ("cat .env > config.txt", false),
+            ("echo C=made-up-3 > .env.c; echo Agent > notes.md", false),
+        ] {
+            let p = Project::new(&format!("echo '{ignored}' > .gitignore"))?;
+            p.sh("echo A=made-up-1 > .env; echo B=made-up-2 > .env.b")?;
+            let id = p.reply(reply)?;
+            let repos = open(&p.store, &id)?;
+            assert_eq!(keys_changed(&repos), went, "{ignored} {reply}");
+        }
+    }
+    Ok(())
+}
+
+/// Keynote's files end like those for private keys.
+#[test]
+fn slides_are_copied() -> Result<()> {
+    let p = Project::new("printf 'PK\\003\\004Base' > Slides.key; echo Base > server.key")?;
+    let id = p.reply("printf 'PK\\003\\004Agent' > Slides.key; echo Agent > server.key")?;
+    assert_eq!(p.undo(&id, false)?, [format!("server.key {KEYS}")]);
+    assert_eq!(p.files()["Slides.key"], "PK\u{3}\u{4}Base");
+    Ok(())
+}
+
 #[test]
 fn names_of_files_for_keys() {
     for name in [
         ".env",
         "api/.env.production",
         ".ENV",
+        ".env~",
+        ".env-prod",
+        ".env.example.local",
+        ".envrc",
+        ".dev.vars",
         "deploy/prod.env",
         "certs/Server.KEY",
+        "certs/example.com.pem",
+        "id_ed25519_sk",
+        "work.ppk",
+        ".npmrc",
+        ".aws/credentials",
         "credentials-prod.json",
+        "credentials.toml",
+        ".streamlit/secrets.toml",
+        "secrets.prod.yaml",
         "service-account.json",
+        "serviceAccountKey.json",
+        "service_account.json",
+        "client_secret_1.apps.json",
+        "shop-firebase-adminsdk-1.json",
+        "prod.tfvars",
+        "terraform.tfstate.backup",
         "app.keystore",
     ] {
         assert!(holds_keys(name), "{name}");
@@ -514,11 +601,24 @@ fn names_of_files_for_keys() {
     for name in [
         ".env.example",
         ".env.local.sample",
-        ".envrc",
+        ".env.dist",
+        ".env.defaults",
+        ".env.schema",
+        "example.env",
+        "sample.env",
+        "example.tfvars",
+        "terraform.tfvars.example",
+        ".dev.vars.example",
         ".env/lib/site.py",
+        ".environment",
         "environment.ts",
         "keys.ts",
         "credentials.ts",
+        "credentials.schema.json",
+        "locales/en/credentials.json",
+        "src/i18n/secrets.yaml",
+        "secretsmanager.json",
+        "docs/credentials",
         "id_rsa.pub",
         "package.json",
     ] {

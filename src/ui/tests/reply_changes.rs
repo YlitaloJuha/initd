@@ -565,6 +565,26 @@ fn an_undo_and_its_undo_bring_back_exactly_what_was_there() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_question_warns_when_a_file_for_keys_went() -> Result<()> {
+    let (_f, _dir, shop, mut app, ctx) = shop()?;
+    fs::write(shop.join(".env"), "KEY=made-up\n")?;
+    let warning = "What it held may now be only in a file listed here";
+    for (script, warns) in [
+        ("echo Agent > notes.md", false),
+        ("sed s/KEY/NAME/ .env > config.txt; rm .env", true),
+    ] {
+        run(&mut app, &ctx, Provider::Claude, script)?;
+        let id = last(&app).unwrap().id;
+        app.show_reply(&ctx, &id);
+        let out = ask(&mut app, &ctx);
+        assert_eq!(mentions(&out, warning), warns, "{script}");
+        press(&mut app, &ctx, SIZE, "Cancel");
+        app.dialog = Dialog::None;
+    }
+    Ok(())
+}
+
 /// Every way in which a file can stop being what the reply left behind. The undo names it and
 /// leaves it alone.
 #[test]

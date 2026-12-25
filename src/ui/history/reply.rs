@@ -14,6 +14,8 @@ enum Panel {
     Left(Reply<Vec<(usize, String)>>),
 }
 
+const KEYS: &str = "A file for keys or passwords was changed or deleted during this reply, and initd cannot bring it back. What it held may now be only in a file listed here, so look there before you undo.";
+
 enum Ask {
     Open(PathBuf),
     Plan,
@@ -154,8 +156,12 @@ impl Past {
                         .on_hover_text(&text);
                 });
             });
-            if turns::moved(repos) && matches!(self.panel, Some(Panel::Ask(_))) {
+            let asks = matches!(self.panel, Some(Panel::Ask(_)));
+            if asks && turns::moved(repos) {
                 ui.label(label("Commits and branches stay as this reply left them."));
+            }
+            if asks && turns::keys_changed(repos) {
+                ui.label(label(KEYS).color(colors().warn));
             }
             ui.separator();
             let rest = egui::UiBuilder::new()
