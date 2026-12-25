@@ -251,6 +251,18 @@ fn another_chat_in_the_same_folder_is_named() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_view_names_the_prompt_and_not_a_later_correction() -> Result<()> {
+    let (_f, _dir, _shop, mut app, ctx) = shop()?;
+    run(&mut app, &ctx, Provider::Claude, "echo x > a.txt")?;
+    let mut steer = Entry::output("You · Steered Claude", "Yes, go on");
+    steer.input = true;
+    app.desk.session_mut().history.insert(1, steer);
+    let out = press(&mut app, &ctx, SIZE, "1 file changed");
+    assert!(mentions(&out, "   ·   “sh echo x > a.txt”"));
+    Ok(())
+}
+
 /// What a repository can hold beside plain text files. The diff has to be what happened on
 /// disk, and nothing that the repository configures may run.
 #[test]
@@ -523,7 +535,7 @@ fn an_undo_and_its_undo_bring_back_exactly_what_was_there() -> Result<()> {
     wait_for(
         &mut app,
         &ctx,
-        "12 files are back as they were before this reply.",
+        "12 files were put back as they were before this reply.",
     );
 
     app = restart(app)?;
@@ -643,7 +655,7 @@ fn an_undo_never_touches_what_is_no_longer_the_work_of_the_reply() -> Result<()>
     wait_for(
         &mut app,
         &ctx,
-        "2 files are back as they were before this reply.",
+        "2 files were put back as they were before this reply.",
     );
     go(&mut app, &ctx, "Put them back");
     let out = wait_for(&mut app, &ctx, "Left alone   1");

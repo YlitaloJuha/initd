@@ -37,7 +37,9 @@ impl Past {
         let changes = entry.changes.clone()?;
         let mut heading = vec![entry.author.clone()];
         heading.extend(entry.sent.map(date));
-        if let Some(prompt) = s.history[..n].iter().rfind(|e| e.input) {
+        // A correction on the way is not what the reply is about.
+        let asked = |e: &&Entry| e.input && !e.author.contains("Steered");
+        if let Some(prompt) = s.history[..n].iter().rfind(asked) {
             let line = prompt.body.trim().lines().next().unwrap_or_default();
             heading.push(format!("“{}”", model::short(line, 200)));
         }
@@ -81,8 +83,7 @@ impl Past {
         });
         let note = match self.changes.beside.join(" and ") {
             who if who.is_empty() => {
-                "Everything that changed in these folders during the reply is here, whoever did it."
-                    .into()
+                "What you or another program changed in these folders meanwhile is here too.".into()
             }
             who => {
                 format!("{who} worked in the same folder meanwhile. Those changes are here too.")
@@ -106,8 +107,8 @@ impl Past {
                         "This was cut short, so only some of the files were put back.".into()
                     }
                     0 => String::new(),
-                    1 => "1 file is back as it was before this reply.".into(),
-                    n => format!("{n} files are back as they were before this reply."),
+                    1 => "1 file was put back as it was before this reply.".into(),
+                    n => format!("{n} files were put back as they were before this reply."),
                 };
                 match &self.panel {
                     Some(Panel::Ask(plan)) => {
