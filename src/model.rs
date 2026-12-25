@@ -791,6 +791,21 @@ pub fn agent_active(status: &str) -> bool {
     )
 }
 
+/// How an MCP server or plugin of a chat is doing, as its provider last said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Link {
+    SignIn,
+    Failed,
+    Starting,
+    Connected,
+    /// A plugin without a server of its own.
+    Loaded,
+    Off,
+    /// A state that initd does not know.
+    Unclear,
+}
+pub type Connector = (String, Link);
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -814,6 +829,9 @@ pub struct Session {
     // MCP servers this chat already mentioned, by provider and state.
     #[serde(skip)]
     pub(crate) servers: HashSet<(Provider, &'static str, String)>,
+    // The MCP servers and plugins of this chat, once a provider listed them.
+    #[serde(skip)]
+    pub(crate) connectors: [Option<Vec<Connector>>; 2],
     // When the limit that paused the queue resets, and whether the user wants
     // the waiting prompts to continue then. A restart forgets both.
     #[serde(skip)]
@@ -890,6 +908,7 @@ impl Session {
             unread: None,
             told: 0,
             servers: HashSet::new(),
+            connectors: [None, None],
             reset: None,
             armed: false,
             order: Order::new(route),

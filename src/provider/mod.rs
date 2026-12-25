@@ -13,7 +13,7 @@ mod todos;
 mod transcript;
 use crate::{
     locations::{self, Location},
-    model::{Draft, Model, Profile, Provider, Usage},
+    model::{Connector, Draft, Link, Model, Profile, Provider, Usage},
     process::{self, Pipe},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -320,6 +320,8 @@ pub(crate) fn brief(text: &str) -> String {
     crate::model::short(&line, 72)
 }
 
+/// More MCP servers or plugins than this are not listed.
+const CONNECTORS: usize = 200;
 const SIGNED_OUT: &str = "MCP sign-in needed";
 const NOT_STARTED: &str = "MCP did not start";
 
@@ -372,6 +374,8 @@ pub enum Signal {
         names: Vec<String>,
         advice: String,
     },
+    // Always the whole list of MCP servers and plugins, with initd's own.
+    Connectors(Vec<crate::model::Connector>),
     Detached(Option<String>),
     /// A follow-up is about to go to the provider that is still running.
     Submitting,

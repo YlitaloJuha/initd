@@ -723,6 +723,10 @@ impl Job {
                                 s.note(format!("{state} · {}{advice}", names.join(", ")), false);
                             }
                         }
+                        Signal::Connectors(mut list) => {
+                            list.retain(|(name, _)| !name.starts_with("initd_"));
+                            s.connectors[i] = Some(list);
+                        }
                         Signal::Delta(text) => {
                             live.activity = "Responding".into();
                             live.answer.push_str(&text);
