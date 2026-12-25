@@ -538,22 +538,20 @@ pub(crate) fn shell_env(
     names: &[&'static str],
 ) -> Vec<(&'static str, std::ffi::OsString)> {
     use std::os::unix::ffi::OsStringExt;
-    let mut print = String::new();
-    for name in names {
-        print += &format!("printf '\\ninitd-env:{name}=%s\\n' \"${name}\"; ");
-    }
-    let text = output(detached(shell).args(["-ilc", &print]), 10, 1024 * 1024);
+    // No $NAME here. With `set -u` in a startup file one that is not set ends the shell, and PATH
+    // would be lost with it. After `exec` nothing else in those files can fail either.
+    let print = "printf '\\0initd-env\\0'; exec /usr/bin/env -0";
+    let text = output(detached(shell).args(["-ilc", print]), 10, 4 * 1024 * 1024);
     let text = text.unwrap_or_default();
-    let mut found = vec![];
-    for name in names {
-        let start = format!("initd-env:{name}=");
-        let mut lines = text.split(|b| *b == b'\n').rev();
-        let value = lines.find_map(|line| line.strip_prefix(start.as_bytes()));
-        if let Some(value) = value.filter(|value| !value.is_empty()) {
-            found.push((*name, std::ffi::OsString::from_vec(value.into())));
-        }
-    }
-    found
+    let all = text.split(|b| *b == 0).skip_while(|e| *e != b"initd-env");
+    let all: Vec<_> = all.skip(1).collect();
+    let value = |name: &str| {
+        let mut values = all.iter().filter_map(|e| e.strip_prefix(name.as_bytes()));
+        let value = values.find_map(|e| e.strip_prefix(b"="))?;
+        (!value.is_empty()).then(|| std::ffi::OsString::from_vec(value.into()))
+    };
+    let found = names.iter().filter_map(|name| Some((*name, value(name)?)));
+    found.collect()
 }
 
 pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
@@ -853,7 +851,9 @@ mod tests {
 
         let temp = tempfile::tempdir()?;
         let shell = temp.path().join("shell");
-        let script = "#!/bin/sh\necho Welcome back\nPATH=/tools:$PATH\nINITD_AGENT='/tmp/two words'\neval \"$2\"\necho Bye\n";
+        // A strict startup file, and one that fails at the end.
+        let script = "#!/bin/sh\nset -eu\ntrap 'exit 3' EXIT\necho Welcome back\n\
+            PATH=/tools:$PATH\nexport INITD_AGENT='/tmp/two words'\neval \"$2\"\n";
         fs::write(&shell, script)?;
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o755))?;
         let found = shell_env(&shell, &["PATH", "INITD_NOT_SET", "INITD_AGENT"]);
