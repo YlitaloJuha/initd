@@ -42,6 +42,7 @@ mod theme;
 mod transcript;
 #[cfg(any(windows, target_os = "macos"))]
 mod webview;
+pub(crate) use notices::Notices;
 #[cfg(target_os = "macos")]
 pub(crate) use webview::deliver_control_tab;
 
@@ -325,7 +326,8 @@ pub struct App {
     save_at: Option<Instant>,
     tick: i64,
     awake: awake::Awake,
-    notices: notices::Notices,
+    /// Made before the window, so that a click cannot come too early.
+    pub(crate) notices: Notices,
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
@@ -1721,6 +1723,7 @@ impl App {
                 ex.code = code::View::default();
             }
         }
+        self.follow_click(ctx);
         let before = self.activity();
         self.dispatch(ctx);
         self.alert(ctx, &before);

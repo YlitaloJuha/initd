@@ -54,6 +54,7 @@ pub fn run() -> eframe::Result {
         let files = workspace::scan_ahead(folders.to_vec());
         Ok::<_, anyhow::Error>((store, desk, chosen, files))
     });
+    let notices = ui::Notices::default();
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         renderer: windows_renderer::select(),
@@ -80,7 +81,7 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         "initd",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             ui::configure(&cc.egui_ctx);
             #[cfg(target_os = "macos")]
             ui::deliver_control_tab();
@@ -113,6 +114,8 @@ pub fn run() -> eframe::Result {
             }
             let mut app = ui::App::new(store, desk);
             app.files = Some(files);
+            notices.start(&cc.egui_ctx);
+            app.notices = notices;
             Ok(Box::new(app))
         }),
     )

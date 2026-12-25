@@ -305,3 +305,60 @@ fn chats_that_finish_together_ring_once() {
     b.prefs.notify_sound = false;
     assert!(!rang(&mut b, "a"));
 }
+
+fn commands(out: &egui::FullOutput) -> &[egui::ViewportCommand] {
+    &out.viewport_output[&egui::ViewportId::ROOT].commands
+}
+
+fn frame_away(app: &mut App, ctx: &Context) -> egui::FullOutput {
+    let input = egui::RawInput {
+        focused: false,
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| app.render(ctx))
+}
+
+#[test]
+fn a_click_brings_the_window_back_and_opens_its_chat() -> Result<()> {
+    use egui::ViewportCommand::{Focus, Minimized};
+    let (_dir, mut app, ctx) = app()?;
+    let key = Target::Chat(app.desk.sessions[0].id.clone()).key();
+    // The system may be faster than the window.
+    app.notices.clicks.send(key.clone());
+    for _ in 0..2 {
+        app.new_chat(&ctx, false);
+    }
+    app.close_tab(&ctx, 0);
+    let out = frame_away(&mut app, &ctx);
+    assert_eq!(app.desk.active, 0);
+    assert!(app.desk.open_tabs.contains(&0));
+    assert!(commands(&out).contains(&Minimized(false)));
+    assert!(commands(&out).contains(&Focus));
+    // It keeps asking until the window is there, but not for long.
+    assert!(commands(&frame_away(&mut app, &ctx)).contains(&Focus));
+    settled(&mut app, &ctx, [790, 570], 1.);
+    assert!(!commands(&frame_away(&mut app, &ctx)).contains(&Focus));
+    app.notices.clicks.send(key.clone());
+    frame_away(&mut app, &ctx);
+    thread::sleep(Duration::from_millis(1100));
+    frame_away(&mut app, &ctx);
+    assert!(!commands(&frame_away(&mut app, &ctx)).contains(&Focus));
+
+    // A dialog stays, and the chat opens after it.
+    app.activate(&ctx, 1);
+    app.dialog = Dialog::Help;
+    app.notices.clicks.send(key);
+    let out = frame_away(&mut app, &ctx);
+    assert!(commands(&out).contains(&Focus));
+    assert_eq!((app.desk.active, app.dialog == Dialog::Help), (1, true));
+    app.dialog = Dialog::None;
+    frame_away(&mut app, &ctx);
+    assert_eq!(app.desk.active, 0);
+
+    for unknown in ["chat-gone", "something else", ""] {
+        app.notices.clicks.send(unknown.into());
+        assert!(commands(&frame_away(&mut app, &ctx)).contains(&Focus));
+        assert_eq!(app.desk.active, 0);
+    }
+    Ok(())
+}

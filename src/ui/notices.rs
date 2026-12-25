@@ -2,10 +2,14 @@
 //! a locked screen: no prompt, reply, command, path or name of a secret.
 use super::*;
 use crate::store::{Appearance, Notify};
+use std::sync::{Arc, OnceLock};
 
 // The system shows as many notifications as it likes. It only rings once for
 // chats that finish together.
 const QUIET: Duration = Duration::from_secs(5);
+
+// A minimized window needs a moment before it can come to the front.
+const RAISE: Duration = Duration::from_secs(1);
 
 /// What a notification is about, and what a click on it opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -19,6 +23,10 @@ impl Target {
         match self {
             Self::Chat(id) => format!("chat-{id}"),
         }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Some(Self::Chat(key.strip_prefix("chat-")?.into()))
     }
 }
 
@@ -53,6 +61,26 @@ pub(super) struct Notice {
     pub sound: bool,
 }
 
+/// Takes a click from the system, on any of its threads. It is there before the
+/// window, so a click that starts initd is not lost.
+#[derive(Clone)]
+pub(super) struct Clicks {
+    #[allow(dead_code)]
+    tx: Sender<String>,
+    window: Arc<OnceLock<Context>>,
+}
+
+// Only the system's side calls it.
+#[allow(dead_code)]
+impl Clicks {
+    pub fn send(&self, key: String) {
+        let _ = self.tx.send(key);
+        if let Some(ctx) = self.window.get() {
+            ctx.request_repaint();
+        }
+    }
+}
+
 pub(super) trait System {
     fn show(&self, notice: Notice);
     fn clear(&self, key: String);
@@ -76,20 +104,48 @@ struct Unseen {
     shown: bool,
 }
 
-#[derive(Default)]
-pub(super) struct Notices {
-    pub system: Option<Box<dyn System>>,
+pub(crate) struct Notices {
+    pub(super) system: Option<Box<dyn System>>,
+    pub(super) clicks: Clicks,
+    clicked: Receiver<String>,
+    /// Until when the window is asked to come to the front.
+    raising: Option<Instant>,
+    /// What a click wants to open once no dialog is in the way.
+    wanted: Option<Target>,
     unseen: HashMap<Target, Unseen>,
     rang: Option<Instant>,
 }
 
+impl Default for Notices {
+    fn default() -> Self {
+        let (tx, clicked) = mpsc::channel();
+        Self {
+            system: None,
+            clicks: Clicks {
+                tx,
+                window: Default::default(),
+            },
+            clicked,
+            raising: None,
+            wanted: None,
+            unseen: HashMap::new(),
+            rang: None,
+        }
+    }
+}
+
 impl Notices {
-    pub fn none(&self) -> bool {
+    /// The window is there and this initd owns the profile.
+    pub(crate) fn start(&self, ctx: &Context) {
+        let _ = self.clicks.window.set(ctx.clone());
+    }
+
+    pub(super) fn none(&self) -> bool {
         self.unseen.is_empty()
     }
 
     /// Take in one piece of news. `flush` shows what became of it.
-    pub fn add(&mut self, news: News, told: bool) {
+    pub(super) fn add(&mut self, news: News, told: bool) {
         let unseen = self.unseen.entry(news.target).or_default();
         unseen.changed = true;
         let new = Told {
@@ -118,7 +174,11 @@ impl Notices {
 
     /// Whether what the notification asks is still open. `asks` finds the
     /// request of a provider that waits now.
-    pub fn waits(&mut self, target: &Target, asks: impl Fn(Provider) -> Option<(Provider, Kind)>) {
+    pub(super) fn waits(
+        &mut self,
+        target: &Target,
+        asks: impl Fn(Provider) -> Option<(Provider, Kind)>,
+    ) {
         let Some(unseen) = self.unseen.get_mut(target) else {
             return;
         };
@@ -135,7 +195,7 @@ impl Notices {
     }
 
     /// The user looks at it, so nothing about it is news any more.
-    pub fn seen(&mut self, target: &Target) {
+    pub(super) fn seen(&mut self, target: &Target) {
         if let Some(unseen) = self.unseen.remove(target)
             && unseen.shown
             && let Some(system) = &self.system
@@ -145,7 +205,7 @@ impl Notices {
     }
 
     /// Show what changed. `name` finds the name of a target.
-    pub fn flush(&mut self, prefs: &Appearance, name: impl Fn(&Target) -> Option<String>) {
+    pub(super) fn flush(&mut self, prefs: &Appearance, name: impl Fn(&Target) -> Option<String>) {
         for (target, unseen) in &mut self.unseen {
             if !std::mem::take(&mut unseen.changed) {
                 continue;
@@ -183,6 +243,34 @@ impl Notices {
                 banner,
                 sound: ring,
             });
+        }
+    }
+}
+
+impl App {
+    /// Open what the user clicked in a notification. The window comes to the
+    /// front at once. A dialog keeps its place, and the chat opens after it.
+    pub(super) fn follow_click(&mut self, ctx: &Context) {
+        if let Some(key) = self.notices.clicked.try_iter().last() {
+            self.notices.wanted = Target::from_key(&key);
+            self.notices.raising = Some(Instant::now() + RAISE);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        if let Some(end) = self.notices.raising {
+            if self.in_front(ctx) || Instant::now() > end {
+                self.notices.raising = None;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        if self.covered() {
+            return;
+        }
+        if let Some(Target::Chat(id)) = self.notices.wanted.take()
+            && let Some(i) = self.desk.sessions.iter().position(|s| s.id == id)
+        {
+            self.activate(ctx, i);
         }
     }
 }
