@@ -259,7 +259,6 @@ impl Job {
     }
 
     pub(super) fn restore_unsent(&mut self, s: &mut Session, reason: &str) {
-        self.held = None;
         if let Phase::Resuming(pending) = std::mem::replace(&mut self.phase, Phase::Background) {
             s.queue.push_front(*pending);
             s.finish(false);

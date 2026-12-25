@@ -74,13 +74,15 @@ fn a_prompt_that_cannot_be_recorded_goes_back_to_the_queue_unsent() -> Result<()
         let blocked = block(&app)?;
         send(&mut app, &ctx, Provider::Claude, text)?;
         assert_eq!(app.background_jobs.len(), text.contains('@') as usize);
+        let next = Pending::plain(app.desk.session().order.clone(), "Then the tests");
+        app.desk.session_mut().push(next)?;
         until(&mut app, &ctx, |a| a.jobs.is_empty());
         assert!(app.notice.contains("Could not save session"));
         assert!(app.background_jobs.is_empty());
         let s = app.desk.session_mut();
         assert!(s.history.is_empty() && s.paused && !s.interrupted);
-        assert_eq!(s.queue.len(), 1);
-        assert_eq!(s.queue[0].draft.text, text);
+        let waiting: Vec<_> = s.queue.iter().map(|p| p.draft.text.as_str()).collect();
+        assert_eq!(waiting, [text, "Then the tests"]);
         s.queue.clear();
         s.release();
         std::fs::remove_dir(blocked)?;
@@ -157,5 +159,21 @@ fn the_end_of_a_turn_is_saved_without_holding_up_the_window() -> Result<()> {
     saved_soon(&mut app, &ctx);
     assert_eq!(rows(&app)?, app.desk.session().history.len() as u64);
     assert_eq!(rows(&app)?, 4);
+    Ok(())
+}
+
+#[test]
+fn a_warning_about_unsaved_settings_goes_with_the_next_save_that_works() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    assert!(app.save_now());
+    app.learning.unsaved_disable = true;
+    let blocked = block(&app)?;
+    app.save_soon(&ctx);
+    saved_soon(&mut app, &ctx);
+    assert!(app.learning.unsaved_disable);
+    std::fs::remove_dir(blocked)?;
+    app.save_soon(&ctx);
+    saved_soon(&mut app, &ctx);
+    assert!(!app.learning.unsaved_disable);
     Ok(())
 }

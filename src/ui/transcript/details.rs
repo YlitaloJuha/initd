@@ -192,3 +192,27 @@ fn pages_never_split_or_drop_unicode() {
         .collect::<String>();
     assert_eq!(pages, text);
 }
+
+#[test]
+fn a_large_result_shows_from_memory_until_its_file_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let shown = |detail: &model::StepDetail| {
+        let mut shown = None;
+        let _ = Context::default().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                with_output(ui, detail, dir.path(), |_, text| {
+                    shown = Some(text.to_owned())
+                });
+            });
+        });
+        shown
+    };
+    let mut detail = model::StepDetail {
+        output: "tests passed".into(),
+        output_file: Some(uuid::Uuid::new_v4().to_string()),
+        ..Default::default()
+    };
+    assert_eq!(shown(&detail).as_deref(), Some("tests passed"));
+    detail.output.clear();
+    assert_eq!(shown(&detail), None, "the file is missing");
+}
