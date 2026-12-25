@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result, ensure};
 use objc2::{DefinedClass, class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSEvent, NSEventType, NSView};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRange, NSRect, NSSize, NSString};
+use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
@@ -87,6 +88,15 @@ fn serve() -> Result<u16> {
                     "/around" => format!(
                         "<!doctype html><title>around</title><iframe src='http://localhost:{port}/hides'></iframe>"
                     ),
+                    "/grabs" => {
+                        "<!doctype html><title>grabs</title><input id=a><script>a.focus();setInterval(() => a.focus(), 50)</script>".to_owned()
+                    }
+                    "/frames" => format!(
+                        "<!doctype html><title>frames</title><iframe src='/redirect?http://localhost:{port}/framed'></iframe>"
+                    ),
+                    "/sandbox" => format!(
+                        "<!doctype html><title>sandbox</title><iframe sandbox src='http://localhost:{port}/framed'></iframe>"
+                    ),
                     "/none" => {
                         return write!(
                             socket,
@@ -135,6 +145,8 @@ struct Lab {
     opened: String,
     /// What the watch script said since the last page opened.
     said: Vec<bool>,
+    /// Where its frames were.
+    framed: Vec<String>,
 }
 
 impl Lab {
@@ -151,9 +163,11 @@ impl Lab {
                 match event {
                     Event::Opened(ref address) => {
                         self.said.clear();
+                        self.framed.clear();
                         self.opened.clone_from(address);
                     }
                     Event::Watch { password } => self.said.push(password),
+                    Event::Framed(ref address) => self.framed.push(address.clone()),
                     _ => {}
                 }
                 if let Some(found) = done(&event) {
@@ -168,6 +182,13 @@ impl Lab {
                 let main: Retained<AnyObject> = msg_send![class!(NSRunLoop), mainRunLoop];
                 let _: () = msg_send![&main, runUntilDate: &*turn];
             }
+        }
+    }
+    /// Runs the main loop until something is so, or for a long time.
+    fn until(&mut self, mut so: impl FnMut(&Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !so(self) && Instant::now() < end {
+            self.rest(Duration::from_millis(50));
         }
     }
     fn rest(&mut self, time: Duration) {
@@ -196,12 +217,25 @@ impl Lab {
         self.serial += 1;
         let id = self.serial;
         self.view
-            .execute(id, &format!("(() => {{ {script} }})() ?? null"));
+            .execute_as_page(id, &format!("(() => {{ {script} }})() ?? null"));
         self.wait(script, Duration::from_secs(20), |e| match e {
             Event::Script(n, answer) if *n == id => Some(answer.clone()),
             _ => None,
         })?
         .map_err(|e| anyhow::anyhow!("{script}: {e}"))
+    }
+    /// Runs `page.js`, as the Browser does.
+    fn action(&mut self, request: &Value) -> Result<Value> {
+        self.serial += 1;
+        let id = self.serial;
+        let source = include_str!("../dock/page.js");
+        let script = format!("({source})({},{request})", json!(self.opened));
+        self.view.execute(id, &script);
+        let answer = self.wait("an action", Duration::from_secs(20), |e| match e {
+            Event::Script(n, answer) if *n == id => Some(answer.clone()),
+            _ => None,
+        })?;
+        Ok(serde_json::from_str(&answer.map_err(anyhow::Error::msg)?)?)
     }
     fn check(&mut self, limit: Duration) -> Result<Seen> {
         self.serial += 1;
@@ -328,7 +362,8 @@ fn moves(lab: &mut Lab) -> Result<()> {
         lab.view
             .lead()
             .take(agent("manual"), Arc::downgrade(&process), None);
-        lab.view.execute(0, &format!("(() => {{ {script} }})()"));
+        lab.view
+            .execute_as_page(0, &format!("(() => {{ {script} }})()"));
         let to = lab.wait(case, Duration::from_secs(20), |e| match e {
             Event::Stopped(to) => Some(to.clone()),
             Event::Error(e) => Some(format!("error: {e}")),
@@ -344,7 +379,7 @@ fn moves(lab: &mut Lab) -> Result<()> {
     }
     // The same page goes on inside its own site, and where the mode allows it.
     lab.view
-        .execute(0, "(() => { location.href = '/redirect?/second?own' })()");
+        .execute_as_page(0, "(() => { location.href = '/redirect?/second?own' })()");
     lab.loaded()?;
     ensure!(lab.opened.ends_with("/second?own"), "{}", lab.opened);
     for (mode, user) in [("manual", true), ("bypassPermissions", false)] {
@@ -359,7 +394,8 @@ fn moves(lab: &mut Lab) -> Result<()> {
         if user {
             lab.press_mouse()?;
         }
-        lab.view.execute(0, &format!("(() => {{ {form} }})()"));
+        lab.view
+            .execute_as_page(0, &format!("(() => {{ {form} }})()"));
         lab.loaded()?;
         ensure!(reached(), "{mode}: the page could not leave");
         lab.view.lead().end();
@@ -375,7 +411,7 @@ fn probe(lab: &mut Lab) -> Result<()> {
         lab.serial += 1;
         let id = lab.serial;
         let source = include_str!("../dock/probe.js");
-        lab.view.probe(id, &format!("({source})(\"{link}\")"));
+        lab.view.execute(id, &format!("({source})(\"{link}\")"));
         lab.wait("a probe", Duration::from_secs(20), |e| match e {
             Event::Script(n, answer) if *n == id => Some(answer.clone()),
             _ => None,
@@ -397,6 +433,132 @@ fn probe(lab: &mut Lab) -> Result<()> {
     Ok(())
 }
 
+/// A screenshot shows every frame, so initd has to know where each one was.
+fn frames(lab: &mut Lab) -> Result<()> {
+    let other = format!("http://localhost:{}", lab.port);
+    for path in ["frames", "sandbox"] {
+        lab.open(path)?;
+        ensure!(
+            lab.framed.iter().any(|at| at.starts_with(&other)),
+            "{path}: {:?}",
+            lab.framed
+        );
+        ensure!(lab.check(Duration::from_secs(20))?.foreign, "{path}");
+        // Back shows the page again, and its frames may not load again.
+        let page = lab.opened.clone();
+        lab.open("second")?;
+        lab.view.back();
+        lab.loaded()?;
+        ensure!(lab.opened == page, "{path}: {}", lab.opened);
+        lab.until(|lab| lab.framed.iter().any(|at| at.starts_with(&other)));
+        ensure!(
+            lab.framed.iter().any(|at| at.starts_with(&other)),
+            "{path} after Back: {:?}",
+            lab.framed
+        );
+        // One that has already gone was in a picture taken before.
+        lab.page("document.querySelector('iframe').remove()")?;
+        lab.framed.clear();
+        lab.page(&format!(
+            "const f = document.createElement('iframe'); f.src = '{other}/late'; document.body.append(f); setTimeout(() => f.remove(), 100)"
+        ))?;
+        lab.until(|lab| lab.framed.iter().any(|at| at.starts_with(&other)));
+        ensure!(
+            lab.framed.iter().any(|at| at.starts_with(&other)),
+            "{path}: a frame that did not stay"
+        );
+    }
+    lab.open("second")?;
+    ensure!(lab.framed.is_empty(), "the frames of the page before");
+    Ok(())
+}
+
+/// The control that the user was asked about, and no other one.
+fn controls(lab: &mut Lab) -> Result<()> {
+    lab.open("second")?;
+    lab.page(
+        "document.body.insertAdjacentHTML('beforeend', '<button id=pay onclick=\"document.title += 1\"><svg><title>Eye</title></svg> Show\\n   password</button><label>Your name <input id=name></label><input type=submit id=send value=Send aria-label=Search>'); \
+         document.querySelectorAll = () => [document.body]; HTMLElement.prototype.click = () => {}",
+    )?;
+    let look =
+        |lab: &mut Lab, selector: &str| lab.action(&json!({"action":"look", "selector":selector}));
+    for (selector, seen) in [
+        (
+            "#pay",
+            json!({"kind":"button", "label":"Show password · Eye"}),
+        ),
+        ("#name", json!({"kind":"text field", "label":"Your name"})),
+        ("#send", json!({"kind":"button", "label":"Send · Search"})),
+    ] {
+        let found = look(lab, selector)?;
+        ensure!(found == seen, "{selector}: {found}");
+    }
+    ensure!(look(lab, "#none")?["error"].is_string());
+    let click = |look: &Value| json!({"action":"click", "selector":"#pay", "look":look});
+    for change in [
+        "pay.outerHTML = pay.outerHTML",
+        "pay.innerText = 'Delete everything'",
+        "pay.setAttribute('aria-label', 'Search')",
+    ] {
+        let seen = look(lab, "#pay")?;
+        let before = lab.page("return document.title")?;
+        lab.page(change)?;
+        let answer = lab.action(&click(&seen))?;
+        let error = answer["error"].as_str().unwrap_or_default();
+        ensure!(error.contains("changed after"), "{change}: {answer}");
+        ensure!(
+            lab.page("return document.title")? == before,
+            "{change}: clicked"
+        );
+    }
+    let seen = look(lab, "#pay")?;
+    let before = lab.page("return document.title")?;
+    ensure!(lab.action(&click(&seen))?["clicked"] == true);
+    ensure!(lab.page("return document.title")? != before, "no click");
+    // One yes is one click.
+    ensure!(lab.action(&click(&seen))?["error"].is_string());
+    Ok(())
+}
+
+/// A page that an agent opens asks for the keyboard as soon as it is there.
+fn opened_page(lab: &mut Lab) -> Result<()> {
+    let process = Arc::new(());
+    let agent = Agent {
+        session: "opened".into(),
+        provider: Provider::Claude,
+        rights: Rights::of(Provider::Claude, "manual"),
+        local: false,
+    };
+    lab.open("second")?;
+    // The user has used the page before and is back in the chat.
+    lab.press_mouse()?;
+    let parent = lab.view.parent.clone();
+    // SAFETY: as in `keyboard`.
+    unsafe {
+        let _: bool = msg_send![&lab.window, makeFirstResponder: &*parent];
+    }
+    let address = format!("http://127.0.0.1:{}/grabs", lab.port);
+    lab.view.open_for(agent, Arc::downgrade(&process), &address);
+    lab.loaded()?;
+    // SAFETY: as in `keyboard`.
+    let chat = |lab: &Lab| unsafe {
+        let first: Option<Retained<AnyObject>> = msg_send![&lab.window, firstResponder];
+        first.is_some_and(|first| ptr::addr_eq(&*first, &*parent))
+    };
+    lab.until(|lab| !chat(lab));
+    ensure!(!chat(lab), "the page never had the keyboard");
+    ensure!(!lab.key()? && chat(lab), "a key went to the opened page");
+    // The user goes on in the page. A real click also gives it the keyboard.
+    lab.press_mouse()?;
+    // SAFETY: as in `keyboard`.
+    unsafe {
+        let _: bool = msg_send![&lab.window, makeFirstResponder: &*lab.view.view];
+    }
+    ensure!(!lab.key()? && !chat(lab), "the user's own page lost a key");
+    lab.view.lead().end();
+    Ok(())
+}
+
 /// Whatever an agent does, the keys that the user presses reach the chat.
 fn keyboard(lab: &mut Lab) -> Result<()> {
     lab.open("login")?;
@@ -406,19 +568,12 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
         let first: Option<Retained<AnyObject>> = msg_send![&lab.window, firstResponder];
         first.is_some_and(|first| ptr::addr_eq(&*first, &*parent))
     };
-    let act = |lab: &mut Lab, request: serde_json::Value| -> Result<()> {
-        lab.serial += 1;
-        let id = lab.serial;
-        let address = serde_json::json!(lab.opened);
+    let act = |lab: &mut Lab, mut request: Value| -> Result<()> {
+        let selector = &request["selector"];
+        request["look"] = lab.action(&json!({"action":"look", "selector":selector}))?;
         lab.view.borrow_keyboard();
-        let script = format!("({})({address},{request})", include_str!("../dock/page.js"));
-        lab.view.execute(id, &script);
-        let answer = lab.wait("an action", Duration::from_secs(20), |e| match e {
-            Event::Script(n, answer) if *n == id => Some(answer.clone()),
-            _ => None,
-        })?;
-        let answer = answer.map_err(anyhow::Error::msg)?;
-        ensure!(!answer.contains("error"), "{request}: {answer}");
+        let answer = lab.action(&request)?;
+        ensure!(answer["error"].is_null(), "{request}: {answer}");
         Ok(())
     };
     // SAFETY: as above. The parent takes the keyboard like the chat does.
@@ -428,8 +583,8 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     lab.page("user.addEventListener('focus', () => setTimeout(() => note.focus(), 150))")?;
     lab.page("note.addEventListener('click', () => note.focus())")?;
     for request in [
-        serde_json::json!({"action":"type","selector":"#user","text":"hello"}),
-        serde_json::json!({"action":"click","selector":"#note"}),
+        json!({"action":"type","selector":"#user","text":"hello"}),
+        json!({"action":"click","selector":"#note"}),
     ] {
         to_chat(lab);
         act(lab, request.clone())?;
@@ -499,12 +654,16 @@ pub(crate) fn run() -> Result<()> {
         serial: 0,
         opened: String::new(),
         said: vec![],
+        framed: vec![],
     };
     let long = Duration::from_secs(20);
 
     moves(&mut lab)?;
     keyboard(&mut lab)?;
+    opened_page(&mut lab)?;
     probe(&mut lab)?;
+    frames(&mut lab)?;
+    controls(&mut lab)?;
 
     lab.open("login")?;
     lab.quiet("an untouched login page")?;
@@ -530,7 +689,8 @@ pub(crate) fn run() -> Result<()> {
         lab.open("second")?;
         lab.quiet("the next page")?;
         // The page itself goes back, as an agent's approved click could make it.
-        lab.view.execute(0, "setTimeout(() => history.back(), 50)");
+        lab.view
+            .execute_as_page(0, "setTimeout(() => history.back(), 50)");
         lab.loaded()?;
         let shown = lab.page("return pass.type + ' ' + pass.value")?;
         ensure!(shown == "\"text made-up-word\"", "Back shows {shown}");
@@ -717,7 +877,7 @@ pub(crate) fn run() -> Result<()> {
     ensure!(!lab.check(long)?.password, "a frame that is gone");
 
     lab.open("login")?;
-    lab.view.execute(
+    lab.view.execute_as_page(
         0,
         "setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end); }, 50)",
     );

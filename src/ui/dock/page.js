@@ -1,5 +1,5 @@
-// Called through ExecuteScript with JSON arguments. The MCP interface never
-// accepts arbitrary JavaScript. initd cuts the text again, after it has hidden
+// Called through WebView::execute with JSON arguments, on macOS beside the
+// page's own code. The MCP interface never accepts arbitrary JavaScript. initd cuts the text again, after it has hidden
 // what an agent should not see. webview/watch.js closes the page to agents
 // once a password is entered, before any of this runs.
 (expected, request) => {
@@ -15,6 +15,24 @@
             !["search", "text", "email", "tel", "url"].includes(el.type) ||
             /password|one-time|credit|cc-|cvv|secret|security.code|passcode|otp|card.number/i.test(
                 [el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute("aria-label")].join(" "));
+        // What the user is asked about: the kind of control, and what the page
+        // shows or says for it. A page chooses these words.
+        const words = text => {
+            const line = (text || "").replace(/\s+/g, " ").trim();
+            return line.length > 80 ? line.slice(0, 80) + "…" : line;
+        };
+        const describe = el => {
+            const pressed = "input[type=button],input[type=submit],input[type=reset],input[type=image]";
+            const kind = el.matches("a[href]") ? "link" :
+                el.matches("button,summary,[role=button]," + pressed) ? "button" :
+                el.matches("input[type=checkbox],input[type=radio],select,option") ? "choice" :
+                el.matches("input,textarea") ? "text field" : "";
+            const said = [el.matches("input,textarea,select") ? "" : el.innerText, el.matches(pressed) ? el.value : "",
+                el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.title, el.alt,
+                ...[...el.labels || []].map(label => label.innerText),
+                ...[...el.querySelectorAll("img[alt],svg title")].map(inner => inner.alt || inner.textContent)];
+            return {kind, label: [...new Set(said.map(words).filter(Boolean))].slice(0, 4).join(" · ")};
+        };
         const locator = el => {
             const parts = [];
             for (let node = el; node && parts.length < 24; node = node.parentElement) {
@@ -61,6 +79,7 @@
             case "scroll":
                 window.scrollBy({left:request.x,top:request.y,behavior:"instant"});
                 return {x:scrollX, y:scrollY};
+            case "look":
             case "click":
             case "type": {
                 const nodes = document.querySelectorAll(request.selector);
@@ -68,6 +87,16 @@
                 const el = nodes[0];
                 if (!visible(el) || el.matches(":disabled,[aria-disabled=true],input[type=file],input[type=password]"))
                     return {error:"Unavailable or protected control."};
+                const now = describe(el);
+                if (request.action === "look") {
+                    // Only one question is open at a time in a tab.
+                    window.initdTarget = el;
+                    return now;
+                }
+                // The page can put something else here while the user reads.
+                if (window.initdTarget !== el || now.kind !== request.look?.kind || now.label !== request.look?.label)
+                    return {error:"The control changed after the user was asked about it. Inspect the page again."};
+                window.initdTarget = null;
                 if (request.action === "click") {
                     if (el.closest("label")?.control?.matches("input[type=file],input[type=password]"))
                         return {error:"Protected control."};

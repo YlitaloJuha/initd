@@ -420,6 +420,7 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     let shown = |app: &mut App, button: &str| {
         let deadline = Instant::now() + Duration::from_secs(25);
         loop {
+            app.dock.browser_answers(&ctx);
             let out = render(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
             if shows(&out, button) {
                 return settled(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
@@ -438,6 +439,7 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     let deadline = Instant::now() + Duration::from_secs(25);
     socket.set_nonblocking(true)?;
     while socket.peek(&mut [0]).is_err() {
+        app.dock.browser_answers(&ctx);
         render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
@@ -449,7 +451,10 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     let socket = ask(pay())?;
     let out = shown(&mut app, "Waiting for your answer");
     label_pos(&out, "Claude requests permission");
-    label_pos(&out, "Click #pay\nhttps://example.org/");
+    label_pos(
+        &out,
+        "Click on https://example.org\nButton, in the page's words: \"Pay now\"\nSelector: #pay\nPage: https://example.org/",
+    );
     label_pos(&out, "Allow once");
     assert!(!shows(&out, "Allow for this session"));
     app.hide_chat = true;

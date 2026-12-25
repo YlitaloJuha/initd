@@ -1,4 +1,4 @@
-// Called through WebView::probe with JSON arguments, beside the page's own
+// Called through WebView::execute with JSON arguments, beside the page's own
 // code on macOS. It decides whether session access is enough for one action.
 link => {
     const card = /one-time|credit|cc-|cvv|cvc|security.?code|passcode|(^|[^a-z])otp|otp([^a-z]|$)|card.?number/i;

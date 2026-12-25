@@ -39,7 +39,7 @@ impl Place {
 
     /// Whether a yes for this place also counts there. A page may go on from
     /// `http` to `https`, but never back.
-    fn covers(&self, other: &Self) -> bool {
+    pub(crate) fn covers(&self, other: &Self) -> bool {
         self == other
             || matches!((self, other), (Self::Web(a), Self::Web(b))
             if a.strip_prefix("http://").is_some_and(|host| {

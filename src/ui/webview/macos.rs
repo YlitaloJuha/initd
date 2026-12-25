@@ -45,17 +45,61 @@ struct State {
     page: RefCell<String>,
     lead: Lead,
     stopped: Cell<bool>,
-    /// An agent acted while the keyboard was elsewhere, so the page may not
-    /// keep it until the user clicks there.
-    borrowed: Cell<bool>,
     /// The frames that hold the watch script, by the name each gave itself.
-    frames: RefCell<Vec<(String, Retained<WKFrameInfo>)>>,
+    frames: RefCell<Vec<Frame>>,
+    /// Every address that a frame of this page was at.
+    framed: RefCell<Vec<String>>,
+    /// Pages that Back may show again, by the name of their watch script. A
+    /// sandboxed frame says nothing when it returns.
+    left: RefCell<VecDeque<Left>>,
+}
+
+type Frame = (String, Retained<WKFrameInfo>);
+struct Left {
+    id: String,
+    frames: Vec<Frame>,
+    framed: Vec<String>,
 }
 
 impl State {
     fn send(&self, event: Event) {
         self.events.borrow_mut().push_back(event);
         self.ctx.request_repaint();
+    }
+
+    fn framed(&self, address: String) {
+        let mut framed = self.framed.borrow_mut();
+        if !framed.contains(&address) {
+            framed.push(address.clone());
+            self.send(Event::Framed(address));
+        }
+    }
+
+    fn leaves_or_returns(&self, word: &str, id: &str) {
+        const PAGES: usize = 16;
+        let mut left = self.left.borrow_mut();
+        let known = left.iter().position(|page| page.id == id);
+        let known = known.and_then(|n| left.remove(n));
+        if word == "gone" {
+            left.push_back(Left {
+                id: id.to_owned(),
+                frames: self.frames.borrow().clone(),
+                framed: self.framed.borrow().clone(),
+            });
+            if left.len() > PAGES {
+                left.pop_front();
+            }
+        } else if let Some(Left { frames, framed, .. }) = known {
+            let mut now = self.frames.borrow_mut();
+            for frame in frames {
+                if !now.iter().any(|(id, _)| *id == frame.0) {
+                    now.push(frame);
+                }
+            }
+            for address in framed {
+                self.framed(address);
+            }
+        }
     }
 
     fn failure(&self, error: &NSError) {
@@ -137,6 +181,9 @@ define_class!(
                 state.send(Event::Stopped(address));
                 return;
             }
+            if allowed && embedded {
+                state.framed(address.clone());
+            }
             if allowed && frame.is_some() {
                 decide.call((WKNavigationActionPolicy::Allow,));
             } else {
@@ -152,6 +199,7 @@ define_class!(
             let state = self.ivars();
             state.committed.set(true);
             state.frames.borrow_mut().clear();
+            state.framed.borrow_mut().clear();
             // While another request waits, the view already gives that address.
             let page = unsafe { view.backForwardList().currentItem().map(|item| item.URL()).or_else(|| view.URL()) }
                 .and_then(|u| u.absoluteString())
@@ -190,11 +238,14 @@ define_class!(
                 return;
             };
             let main = unsafe { frame.isMainFrame() };
-            if !main {
+            if main {
+                state.leaves_or_returns(word, id);
+            } else {
                 let mut frames = state.frames.borrow_mut();
                 frames.retain(|(known, _)| known != id);
                 if word != "gone" {
                     frames.push((id.to_owned(), frame.clone()));
+                    state.framed(origin(&frame));
                 }
             }
             if word == "password" {
@@ -208,14 +259,24 @@ define_class!(
 );
 
 fn origin(frame: &WKFrameInfo) -> String {
-    let (scheme, host) = unsafe {
+    let (scheme, host, port) = unsafe {
         let origin = frame.securityOrigin();
-        (origin.protocol().to_string(), origin.host().to_string())
+        (
+            origin.protocol().to_string(),
+            origin.host().to_string(),
+            origin.port(),
+        )
     };
-    if host.contains(':') && !host.starts_with('[') {
-        format!("{scheme}://[{host}]")
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
     } else {
+        host
+    };
+    // Zero stands for the normal port of the scheme.
+    if port == 0 {
         format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
     }
 }
 
@@ -362,7 +423,6 @@ fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
     if event.r#type() != NSEventType::KeyDown {
         let at = view.convertPoint_fromView(event.locationInWindow(), None);
         if view.mouse_inRect(at, view.bounds()) {
-            state.borrowed.set(false);
             state.lead.end();
         }
         return false;
@@ -370,7 +430,7 @@ fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
     if !holds_keys(view) {
         return false;
     }
-    if state.borrowed.get() {
+    if state.lead.borrowed.get() {
         // AppKit asks who has the keyboard only after this.
         give_back(view);
         return false;
@@ -487,8 +547,9 @@ impl WebView {
             page: RefCell::default(),
             lead: Lead::default(),
             stopped: Cell::new(false),
-            borrowed: Cell::new(false),
             frames: RefCell::default(),
+            framed: RefCell::default(),
+            left: RefCell::default(),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
@@ -585,13 +646,13 @@ impl WebView {
     /// Before an agent acts on the page. A script can move the keyboard there.
     pub(in crate::ui) fn borrow_keyboard(&self) {
         if !holds_keys(&self.view) {
-            self.delegate.ivars().borrowed.set(true);
+            self.lead().borrowed.set(true);
         }
     }
 
     /// Afterwards the keyboard goes back to where the user left it.
     pub(in crate::ui) fn return_keyboard(&self) {
-        if self.delegate.ivars().borrowed.get() && holds_keys(&self.view) {
+        if self.lead().borrowed.get() && holds_keys(&self.view) {
             give_back(&self.view);
         }
     }
@@ -644,9 +705,9 @@ impl WebView {
         unsafe { (self.view.canGoBack(), self.view.canGoForward()) }
     }
 
-    pub(in crate::ui) fn execute(&self, id: u64, script: &str) {
-        // WebView2 returns encoded JSON. WebKit normally returns a bridged
-        // Objective-C object, so serialize the expression in the page first.
+    /// Runs in the page's own world, as the page's code does.
+    #[cfg(debug_assertions)]
+    fn execute_as_page(&self, id: u64, script: &str) {
         let js = NSString::from_str(&format!("JSON.stringify((\n{script}\n))"));
         let completed = self.script(id);
         unsafe {
@@ -656,7 +717,9 @@ impl WebView {
     }
 
     /// Runs beside the page's own code, which cannot fake the answer.
-    pub(in crate::ui) fn probe(&self, id: u64, script: &str) {
+    pub(in crate::ui) fn execute(&self, id: u64, script: &str) {
+        // WebView2 returns encoded JSON. WebKit normally returns a bridged
+        // Objective-C object, so serialize the expression in the page first.
         let js = NSString::from_str(&format!("JSON.stringify((\n{script}\n))"));
         let completed = self.script(id);
         unsafe {

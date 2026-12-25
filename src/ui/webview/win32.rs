@@ -91,8 +91,6 @@ struct State {
     session_only: bool,
     page: RefCell<String>,
     lead: Lead,
-    /// An agent acted while the keyboard was elsewhere.
-    borrowed: Cell<bool>,
 }
 
 /// A script that initd runs may count as a user's gesture for a few seconds.
@@ -126,7 +124,6 @@ impl WebView {
             session_only,
             page: RefCell::default(),
             lead: Lead::default(),
-            borrowed: Cell::new(false),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
         let weak = Rc::downgrade(&state);
@@ -191,12 +188,12 @@ impl WebView {
     /// Before an agent acts on the page. A script can move the keyboard there.
     pub(in crate::ui) fn borrow_keyboard(&self) {
         let inside = unsafe { IsChild(self.state.parent, GetFocus()).as_bool() };
-        self.state.borrowed.set(!inside);
+        self.state.lead.borrowed.set(!inside);
     }
 
     /// Afterwards the keyboard goes back to where the user left it.
     pub(in crate::ui) fn return_keyboard(&self) {
-        if self.state.borrowed.take() {
+        if self.state.lead.borrowed.take() {
             self.focus_parent();
         }
     }
@@ -248,10 +245,6 @@ impl WebView {
     }
 
     /// It shares the page's own world here, so a page can fake the answer.
-    pub(in crate::ui) fn probe(&self, id: u64, script: &str) {
-        self.execute(id, script);
-    }
-
     pub(in crate::ui) fn execute(&self, id: u64, script: &str) {
         let weak = Rc::downgrade(&self.state);
         let completed = ExecuteScriptCompletedHandler::create(Box::new(move |status, json| {
@@ -591,6 +584,19 @@ impl State {
                                 state.send(Event::Loading(true));
                             }
                         }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let weak = Rc::downgrade(self);
+            view.add_FrameNavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    if let (Some(state), Some(args)) = (weak.upgrade(), args) {
+                        let mut uri = PWSTR::null();
+                        args.Uri(&mut uri)?;
+                        state.send(Event::Framed(take_pwstr(uri)));
                     }
                     Ok(())
                 })),

@@ -31,6 +31,13 @@ fn page_script(url: &str, action: Value) -> String {
     )
 }
 
+/// An action on one control, after the look that a question needs.
+fn used(url: &str, mut action: Value, kind: &str, label: &str) -> String {
+    let look = page_script(url, json!({"action":"look","selector":action["selector"]}));
+    action["look"] = json!({"kind":kind,"label":label});
+    format!("[{look},{}][1]", page_script(url, action))
+}
+
 fn check_page(results: Value) {
     assert_eq!(results[0]["title"], "initd test");
     assert_eq!(results[0]["controls"][0]["selector"], "#name");
@@ -176,11 +183,18 @@ fn check_tab(
                     let calls = [
                         page_script(url, json!({"action":"inspect"})),
                         page_script(url, json!({"action":"pick", "x":0.2, "y":0.1})),
-                        page_script(
+                        used(
                             url,
                             json!({"action":"type", "selector":"#name","text":"tested"}),
+                            "text field",
+                            "Your name",
                         ),
-                        page_script(url, json!({"action":"click","selector":"#go"})),
+                        used(
+                            url,
+                            json!({"action":"click","selector":"#go"}),
+                            "button",
+                            "Display",
+                        ),
                         page_script(url, json!({"action":"inspect"})),
                         page_script(
                             url,

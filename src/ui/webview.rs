@@ -5,7 +5,7 @@ use crate::shared::{
 };
 use eframe::egui::{Context, Rect};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::Weak,
     time::{Duration, Instant},
 };
@@ -44,6 +44,8 @@ pub(super) enum Event {
     Shortcut(char),
     /// The page wanted to take an agent to this address, where it may not go.
     Stopped(String),
+    /// A frame in the page is at this address, or on its way there.
+    Framed(String),
 }
 
 /// How long an agent leads a page after its last action. Until then the page
@@ -53,7 +55,12 @@ const LEAD: Duration = Duration::from_secs(60);
 /// The agent whose action the page is following. The web view asks it before
 /// anything of another address is loaded.
 #[derive(Default)]
-pub(super) struct Lead(RefCell<Option<Leader>>);
+pub(super) struct Lead {
+    leader: RefCell<Option<Leader>>,
+    /// An agent acted while the keyboard was elsewhere, so the page may not
+    /// keep it until the user takes over.
+    borrowed: Cell<bool>,
+}
 struct Leader {
     agent: Agent,
     process: Weak<()>,
@@ -63,7 +70,7 @@ struct Leader {
 }
 impl Lead {
     pub(super) fn take(&self, agent: Agent, process: Weak<()>, once: Option<&str>) {
-        self.0.replace(Some(Leader {
+        self.leader.replace(Some(Leader {
             agent,
             process,
             once: once.and_then(Place::of),
@@ -72,19 +79,21 @@ impl Lead {
     }
     /// The user acts on the page or the toolbar.
     pub(super) fn end(&self) {
-        self.0.take();
+        self.leader.take();
+        self.borrowed.set(false);
     }
     /// A stricter mode or another setting counts at once.
     pub(super) fn update(&self, now: impl FnOnce(&Agent) -> Agent) {
-        if let Some(leader) = &mut *self.0.borrow_mut() {
+        if let Some(leader) = &mut *self.leader.borrow_mut() {
             leader.agent = now(&leader.agent);
         }
     }
     fn stops(&self, from: &str, to: &str) -> bool {
-        let mut leader = self.0.borrow_mut();
+        let mut leader = self.leader.borrow_mut();
         leader.take_if(|l| l.since.elapsed() > LEAD || l.process.strong_count() == 0);
         leader.as_ref().is_some_and(|l| {
-            let once = l.once.is_some() && l.once == Place::of(to);
+            let once = l.once.as_ref();
+            let once = once.is_some_and(|o| Place::of(to).is_some_and(|to| o.covers(&to)));
             // A closed site stays closed, also to a page the user allowed once.
             !(l.agent.may_follow(from, to) || once && l.agent.may_follow(to, to))
         })
@@ -92,7 +101,17 @@ impl Lead {
     /// How long ago the agent did something, while it leads the page.
     #[cfg(windows)]
     fn since(&self) -> Option<Duration> {
-        self.0.borrow().as_ref().map(|l| l.since.elapsed())
+        self.leader.borrow().as_ref().map(|l| l.since.elapsed())
+    }
+}
+
+impl WebView {
+    /// Opens an address for an agent. The new page may not take the keyboard
+    /// from the chat, and may only go on to where the agent may go.
+    pub(super) fn open_for(&self, agent: Agent, process: Weak<()>, address: &str) {
+        self.lead().take(agent, process, Some(address));
+        self.borrow_keyboard();
+        self.navigate(address);
     }
 }
 
@@ -103,7 +122,7 @@ pub(super) struct Seen {
     /// The page has or had a password field, also an empty one.
     field: bool,
     /// A visible frame of another site, which the script cannot search.
-    foreign: bool,
+    pub foreign: bool,
     /// The page itself filled in a password. The user did not enter it here.
     pub filled: bool,
 }
@@ -188,6 +207,13 @@ fn a_page_follows_an_agent_only_where_it_may_go() {
     assert!(lead.stops(here, there) && !lead.stops(here, "https://lead-here.test/next"));
     lead.take(agent("manual"), Arc::downgrade(&process), Some(there));
     assert!(!lead.stops(here, there) && lead.stops(here, "https://www.lead-there.test/"));
+    // One yes also covers the move to the secure address of the same host.
+    let (plain, secure) = ("http://lead-once.test/", "https://lead-once.test/");
+    lead.take(agent("manual"), Arc::downgrade(&process), Some(plain));
+    assert!(!lead.stops(here, secure) && lead.stops(here, "https://lead-once.test:8443/"));
+    lead.take(agent("manual"), Arc::downgrade(&process), Some(secure));
+    assert!(lead.stops(here, plain));
+    lead.take(agent("manual"), Arc::downgrade(&process), Some(there));
     shared::lock(Site::of(there).unwrap(), false);
     assert!(lead.stops(here, there));
     shared::let_in_again(&Site::of(there).unwrap());
