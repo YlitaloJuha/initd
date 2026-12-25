@@ -63,3 +63,7 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 opt-level = 2
+
+# Only Windows has this. It translates the shaders once, when the window opens.
+[profile.release.package.naga]
+opt-level = "z"
