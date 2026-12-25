@@ -40,10 +40,22 @@ pub(crate) fn restore(
         .map(|r| Copies::open(&dir.join(&r.git), &r.root));
     let copies = copies.collect::<Result<Vec<_>>>()?;
     if chosen.is_some() {
-        // If this is cut short, the way back is there for every file.
-        let files = repos.iter_mut().flat_map(|r| &mut r.files).enumerate();
-        for (_, file) in files.filter(|(n, _)| picked.contains(n)) {
-            file.undone = !redo;
+        // Should initd end in the middle, there is a way back for every file.
+        let mut n = 0..;
+        for repo in &mut repos {
+            repo.busy = true;
+            for file in &mut repo.files {
+                if !n.next().is_some_and(|n| picked.contains(&n)) {
+                    continue;
+                }
+                file.undone = !redo;
+                if file.sides(redo).1.is_some() {
+                    let is_dir = |m: Metadata| m.is_dir();
+                    let new = above(Path::new(&file.path))
+                        .filter(|f| !repo.root.join(f).symlink_metadata().is_ok_and(is_dir));
+                    repo.made.extend(new.map(Path::to_owned));
+                }
+            }
         }
         save(&dir, &repos)?;
     }
@@ -94,6 +106,7 @@ pub(crate) fn restore(
         first += count;
     }
     if chosen.is_some() {
+        repos.iter_mut().for_each(|repo| repo.busy = false);
         save(&dir, &repos)?;
     }
     Ok(outcome)
@@ -193,9 +206,7 @@ impl Place<'_> {
             return Ok(());
         };
         for name in above(name) {
-            if fs::create_dir(self.root.join(name)).is_ok() {
-                self.made.insert(name.into());
-            }
+            let _ = fs::create_dir(self.root.join(name));
         }
         let new = tempfile::Builder::new();
         let new = match saved.kind() {

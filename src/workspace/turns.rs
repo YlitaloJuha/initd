@@ -120,6 +120,8 @@ pub(crate) struct Repo {
     made: BTreeSet<PathBuf>,
     /// Whether another commit was checked out afterwards.
     moved: bool,
+    /// Whether files are being put back. It stays when initd ends before that is done.
+    busy: bool,
 }
 
 fn run(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>> {
@@ -608,6 +610,7 @@ fn compare(before: &Shot, after: &Shot, dir: &Path) -> Result<Option<(Repo, usiz
         root: work.clone(),
         made,
         moved: before.head != after.head,
+        busy: false,
         git: dir.file_name().unwrap().to_string_lossy().into(),
         trees,
         files,
@@ -674,6 +677,10 @@ pub(crate) fn open_ends(repos: &[Repo], redo: bool) -> BTreeSet<usize> {
 }
 pub(crate) fn moved(repos: &[Repo]) -> bool {
     repos.iter().any(|r| r.moved)
+}
+/// Whether an undo was cut short, or is still at work.
+pub(crate) fn busy(repos: &[Repo]) -> bool {
+    repos.iter().any(|r| r.busy)
 }
 pub(crate) fn roots(repos: &[Repo]) -> Vec<PathBuf> {
     repos.iter().map(|r| r.root.clone()).collect()

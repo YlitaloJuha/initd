@@ -102,6 +102,9 @@ impl Past {
                 let repeated = repeated(ui);
                 let undone = turns::open_ends(repos, true);
                 let mut text = match undone.len() {
+                    _ if turns::busy(repos) => {
+                        "This was cut short, so only some of the files were put back.".into()
+                    }
                     0 => String::new(),
                     1 => "1 file is back as it was before this reply.".into(),
                     n => format!("{n} files are back as they were before this reply."),

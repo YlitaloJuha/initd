@@ -687,13 +687,15 @@ fn an_undo_waits_for_agents_and_can_be_tried_again() -> Result<()> {
     assert_eq!(fs::read_to_string(shop.join("docs.md"))?, "after\n");
     fs::set_permissions(&copies, fs::Permissions::from_mode(0o700))?;
     // As if initd was cut off just after it began.
-    let record = fs::read_to_string(copies.join("changes.json"))?;
-    fs::write(
-        copies.join("changes.json"),
-        record.replace("\"undone\":false", "\"undone\":true"),
-    )?;
+    let mut record = fs::read_to_string(copies.join("changes.json"))?;
+    for name in ["undone", "busy"] {
+        record = record.replace(&format!("\"{name}\":false"), &format!("\"{name}\":true"));
+    }
+    fs::write(copies.join("changes.json"), record)?;
     press(&mut app, &ctx, SIZE, "Close");
     press(&mut app, &ctx, SIZE, "2 files changed");
+    let some = "This was cut short, so only some of the files were put back.";
+    wait_for(&mut app, &ctx, some);
     wait_for(&mut app, &ctx, "Put them back");
     go(&mut app, &ctx, "Put them back");
     assert_eq!(fs::read_to_string(shop.join("docs.md"))?, "after\n");

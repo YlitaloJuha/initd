@@ -187,3 +187,40 @@ fn unsaved_edits_are_found_under_every_spelling() -> Result<()> {
     }
     Ok(())
 }
+
+/// initd can end at any moment. The test runs itself again and ends that process.
+#[test]
+fn an_undo_that_is_cut_short_can_be_taken_back_and_repeated() -> Result<()> {
+    const JOB: &str = "INITD_TEST_UNDO";
+    if let Ok(job) = std::env::var(JOB) {
+        let (id, store) = job.split_once(' ').unwrap();
+        let plan = restore(Path::new(store), id, false, &[], None)?.done;
+        let chosen = plan.into_iter().collect();
+        restore(Path::new(store), id, false, &[], Some(&chosen))?;
+        return Ok(());
+    }
+    let p = Project::new("for n in $(seq 60); do echo Base > $n; done; mkdir 0; echo 1 > 0/one")?;
+    let before = p.files();
+    let id = p.reply("for n in $(seq 60); do echo Agent > $n; done; rm -r 0; echo 2 > 0")?;
+    let after = p.files();
+    let mut again = Command::new(std::env::current_exe()?);
+    again.args([thread::current().name().unwrap(), "--exact"]);
+    again.env(JOB, format!("{id} {}", p.store.display()));
+    let mut again = again.stdout(std::process::Stdio::null()).spawn()?;
+    while !p.root.join("0/one").exists() {
+        ensure!(again.try_wait()?.is_none(), "It ended by itself");
+        thread::sleep(Duration::from_millis(1));
+    }
+    again.kill()?;
+    again.wait()?;
+    // What was about to take the place of a file can be left.
+    p.sh("rm -f .tmp*")?;
+    assert!(busy(&open(&p.store, &id)?));
+    assert!(p.files() != before && p.files() != after);
+    for (redo, wanted) in [(true, after), (false, before)] {
+        assert!(p.undo(&id, redo)?.is_empty());
+        assert_eq!(p.files(), wanted);
+        assert!(!busy(&open(&p.store, &id)?));
+    }
+    Ok(())
+}
