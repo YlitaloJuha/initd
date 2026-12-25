@@ -470,13 +470,25 @@ mod tests {
         fixture_git(&root, &["add", "new"])?;
         let before = (fs::read(&index)?, fs::metadata(&index)?.modified()?);
         let files = order(&root, &["folder", "folder/file"]);
-        // Tools that set changes aside while they check have to put them back.
-        let tidy =
-            "trap 'kill $!; sleep 0.3; echo > tidied; exit 1' INT; sleep 30 & echo > started; wait";
+        // Tools that set changes aside while they check have to put them back. This is no shell
+        // script, because the shell of macOS misses a signal once in a few thousand times.
+        let tidy = r#"exec python3 -c '
+import signal, sys, time
+def tidy(*_):
+    time.sleep(0.3)
+    open("tidied", "w").close()
+    sys.exit(1)
+signal.signal(signal.SIGINT, tidy)
+open("started", "w").close()
+for _ in range(600):
+    time.sleep(0.05)
+'"#;
         hook(&root, tidy)?;
         let start = Instant::now();
         assert_eq!(stopped(&files), "Stopped.");
-        assert!(root.join("tidied").exists() && start.elapsed() < Duration::from_secs(25));
+        let took = start.elapsed();
+        assert!(root.join("tidied").exists(), "gone after {took:?}");
+        assert!(took < Duration::from_secs(25), "{took:?}");
         assert_eq!(
             (fs::read(&index)?, fs::metadata(&index)?.modified()?),
             before
