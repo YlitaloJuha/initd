@@ -448,8 +448,9 @@ fn tools(ui: &mut Ui, editor: &mut Editor) {
                         }
                     }
                     ui.add_space(4.);
-                    ui.spacing_mut().slider_width = 64.;
-                    ui.add(egui::Slider::new(&mut editor.width, 2.0..=32.).show_value(false))
+                    motion::slider::Slider::new("Width", 2.0..=32., 0.)
+                        .width(72.)
+                        .live(ui, &mut editor.width)
                         .on_hover_text("Width");
                     divider(ui);
                 });

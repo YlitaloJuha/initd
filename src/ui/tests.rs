@@ -50,6 +50,7 @@ mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
 mod skillopt;
+mod slider;
 mod turns;
 use crate::provider::{Signal, StepUpdate};
 use egui::{
@@ -2264,7 +2265,8 @@ fn previews() -> Result<()> {
         let scale = if matches!(
             name,
             "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
-        ) {
+        ) || name.starts_with("slider")
+        {
             2.
         } else {
             1.
@@ -2692,6 +2694,9 @@ export function total(cart: Cart) {
             }
         }
         return Ok(());
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("slider-")) {
+        return slider::shots(&ctx, &mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("jump-")) {
         return jump::shots(&mut draw);

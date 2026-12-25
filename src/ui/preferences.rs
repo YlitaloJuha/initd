@@ -266,15 +266,10 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
             widgets.inactive.expansion = -2.;
             widgets.hovered.expansion = -1.;
             widgets.active.expansion = -1.5;
-            let rail = ui
-                .add(
-                    egui::Slider::new(value, range.clone())
-                        .step_by(step)
-                        .show_value(false)
-                        .handle_shape(egui::style::HandleShape::Circle)
-                        .trailing_fill(true),
-                )
-                .labelled_by(label.id);
+            let rail = motion::slider::Slider::new(name, range.clone(), step)
+                .width(width)
+                .text(|value| format!("{value:.0}{suffix}"))
+                .live(ui, value);
             let start = range.start().to_f64();
             let end = range.end().to_f64();
             let mut number = value.to_f64();
