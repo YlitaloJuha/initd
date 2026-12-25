@@ -235,7 +235,7 @@ fn folders_open_and_paths_and_branches_are_copied() -> Result<()> {
         assert_eq!(copied(&out), Some(text));
     }
     // It stays open after copying.
-    let folder = middle("Show ");
+    let folder = middle(&format!("Show {path}"));
     assert!(is_open(&now(&mut app, &ctx, SIZE)));
     click(&mut app, &ctx, SIZE, folder);
     assert!(app.sidebar && app.tab == Tab::Files);
