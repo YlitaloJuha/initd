@@ -1,7 +1,6 @@
 //! The Edit menu. Pages need it for copy and paste, and macOS adds AutoFill to
 //! it, whose Passwords item opens a list that belongs to macOS. initd asks only
 //! for the menu to be shown and learns nothing about the logins in the list.
-use block2::RcBlock;
 use objc2::{
     MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -9,7 +8,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSView, NSWorkspace};
-use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRunLoop, NSString, ns_string};
+use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSString, ns_string};
 use std::cell::RefCell;
 
 thread_local! {
@@ -120,13 +119,11 @@ pub(super) fn open(
     ready: impl Fn() -> bool + 'static,
     closed: impl Fn(bool) + 'static,
 ) {
-    let block = RcBlock::new(move || {
+    super::soon(move || {
         let chosen = ready()
             && edit().is_some_and(|m| {
                 m.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view))
             });
         closed(chosen);
     });
-    // SAFETY: the main thread makes the block and runs it.
-    unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }

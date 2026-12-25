@@ -67,10 +67,10 @@
                 const el = nodes[0];
                 if (!visible(el) || el.matches(":disabled,[aria-disabled=true],input[type=file],input[type=password]"))
                     return {error:"Unavailable or protected control."};
+                // One may have come up since watch.js looked.
+                if ([...document.querySelectorAll("input[type=password]")].some(el => el.getClientRects().length))
+                    return {error:"Agents cannot click or type beside a password field."};
                 if (request.action === "click") {
-                    // One may have come up since watch.js looked.
-                    if ([...document.querySelectorAll("input[type=password]")].some(el => el.getClientRects().length))
-                        return {error:"Agents cannot click beside a password field."};
                     if (el.closest("label")?.control?.matches("input[type=file],input[type=password]"))
                         return {error:"Protected control."};
                     el.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});

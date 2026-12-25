@@ -263,6 +263,25 @@ fn an_agent_cannot_press_show_password_before_anything_is_typed() {
     assert_eq!(asked.waiting(), !cfg!(windows));
 }
 
+#[test]
+fn an_action_that_moves_the_keyboard_or_the_page_takes_it_from_the_page_first() {
+    for action in every_action() {
+        let mut tab = Tab::on("https://takes-keyboard.test/");
+        let quiet = matches!(
+            action,
+            Task::Inspect | Task::Screenshot | Task::Scroll { .. }
+        );
+        let leaves = matches!(action, Task::Navigate { .. });
+        let _asked = tab.allow(action.clone());
+        if !leaves {
+            // Not for an action that the check may still refuse.
+            assert_eq!(tab.0.taken, 0, "{action:?}");
+            tab.check("0");
+        }
+        assert_eq!(tab.0.taken, usize::from(!quiet), "{action:?}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn agents_do_nothing_while_the_user_chooses_a_login() {

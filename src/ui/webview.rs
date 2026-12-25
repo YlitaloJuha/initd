@@ -91,6 +91,8 @@ impl Seen {
     /// An agent that presses Show password on an empty field could get a plain
     /// one, and nothing would tell what is typed there. No list of such buttons
     /// is complete, so agents click nothing once a password field is on show.
+    /// They type nothing either: that moves the keyboard, and the password that
+    /// the user is about to enter would land in the agent's field.
     ///
     /// On Windows the script shares the page's own world and sees no field that
     /// a frame of another site holds. Until it has a better place, agents do
@@ -102,9 +104,9 @@ impl Seen {
             Some(
                 "This page shows a frame of another site, so agents get no screenshot of it on Windows. Use inspect.",
             )
-        } else if self.shown && matches!(action, Action::Click { .. }) {
+        } else if self.shown && matches!(action, Action::Click { .. } | Action::Type { .. }) {
             Some(
-                "This page shows or showed a password field, so agents cannot click on it. Do not retry. Ask the user to click, or open another page.",
+                "This page shows or showed a password field, so agents cannot click or type on it. Do not retry. Ask the user to do it, or open another page.",
             )
         } else {
             None
@@ -124,6 +126,16 @@ fn password_entered(page: &str, frame: &str, session_only: bool) {
             shared::lock(site, !session_only);
         }
     }
+}
+
+/// The chat field keeps the focus of egui while a page has the keyboard. Taking
+/// the keyboard from the page must not send the rest of a password there.
+fn forget_focus(ctx: &Context) {
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
 }
 
 /// Whether the key button may stand beside a page. A local page or one without
@@ -161,17 +173,24 @@ fn browser_shortcut(key: char, shift: bool) -> bool {
 }
 
 #[test]
-fn agents_click_nothing_beside_a_password_field_and_do_nothing_there_on_windows() {
+fn agents_click_and_type_nothing_beside_a_password_field_and_do_nothing_there_on_windows() {
     let click = Action::Click {
         selector: "#show".into(),
     };
+    let fill = Action::Type {
+        selector: "#note".into(),
+        text: "hello".into(),
+    };
     let [clean, hidden, foreign, shown] = ["0", "\"2\"", "4", "18"].map(|s| Seen::read(s).unwrap());
-    for action in [&Action::Screenshot, &Action::Inspect, &click] {
+    for action in [&Action::Screenshot, &Action::Inspect, &click, &fill] {
         let refused = |seen: Seen, strict| seen.refusal(action, strict).is_some();
         for strict in [false, true] {
             assert!(!refused(clean, strict));
             assert_eq!(refused(hidden, strict), strict);
-            assert_eq!(refused(shown, strict), strict || *action == click);
+            assert_eq!(
+                refused(shown, strict),
+                strict || [&click, &fill].contains(&action)
+            );
         }
         assert!(!refused(foreign, false));
         assert_eq!(refused(foreign, true), *action == Action::Screenshot);
@@ -181,6 +200,16 @@ fn agents_click_nothing_beside_a_password_field_and_do_nothing_there_on_windows(
     for answer in ["", "null", "32", "-1", "{}"] {
         assert_eq!(Seen::read(answer), None, "{answer}");
     }
+}
+
+#[test]
+fn a_taken_keyboard_does_not_go_on_in_the_chat_field() {
+    let ctx = Context::default();
+    let chat = eframe::egui::Id::new("chat field");
+    ctx.memory_mut(|m| m.request_focus(chat));
+    assert_eq!(ctx.memory(|m| m.focused()), Some(chat));
+    forget_focus(&ctx);
+    assert_eq!(ctx.memory(|m| m.focused()), None);
 }
 
 #[cfg(target_os = "macos")]

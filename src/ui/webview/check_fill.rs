@@ -1,7 +1,7 @@
 //! The Edit menu and the way from a login field to the list of macOS. No menu
 //! ever opens here: both ways to show one are replaced before anything else,
 //! and only note what would have been there. The list itself needs your hands.
-use super::super::{deliver_control_tab, menu};
+use super::super::{deliver_control_tab, holds_keyboard, menu};
 use super::*;
 use objc2::{
     DefinedClass, MainThreadOnly,
@@ -12,7 +12,10 @@ use objc2_app_kit::{NSApplication, NSEvent, NSMenu, NSMenuItem};
 use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
 use objc2_foundation::{NSNotificationCenter, NSURL};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+};
 
 const PAGE: &str = r#"<!doctype html><title>made up</title>
 <input id=user autocomplete=username><input id=pass type=password><input id=mail name=email>
@@ -110,22 +113,27 @@ fn command(key: &str, code: u16, window: isize) -> Result<Retained<NSEvent>> {
     event.context("No event")
 }
 
-/// What a right click on a point of the page would show.
-fn right_click(lab: &mut Lab, view: &WKWebView, x: f64, y: f64) -> Result<Vec<String>> {
+/// A press on a point of the page.
+fn press(view: &WKWebView, kind: usize, x: f64, y: f64) -> Result<Retained<NSEvent>> {
     let window = view.window().context("No window")?;
     let height = view.bounds().size.height;
     let y = if view.isFlipped() { y } else { height - y };
     let at = view.convertPoint_toView(NSPoint::new(x, y), None);
-    SHOWN.take();
-    const RIGHT_DOWN: usize = 3;
     // SAFETY: the types are those of the method, and it needs no context.
     let event: Option<Retained<NSEvent>> = unsafe {
-        msg_send![class!(NSEvent), mouseEventWithType: RIGHT_DOWN, location: at,
+        msg_send![class!(NSEvent), mouseEventWithType: kind, location: at,
             modifierFlags: 0_usize, timestamp: 0_f64, windowNumber: window.windowNumber(),
             context: std::ptr::null::<AnyObject>(), eventNumber: 1_isize, clickCount: 1_isize,
             pressure: 1_f32]
     };
-    let event = event.context("No event")?;
+    event.context("No event")
+}
+
+/// What a right click on a point of the page would show.
+fn right_click(lab: &mut Lab, view: &WKWebView, x: f64, y: f64) -> Result<Vec<String>> {
+    const RIGHT_DOWN: usize = 3;
+    SHOWN.take();
+    let event = press(view, RIGHT_DOWN, x, y)?;
     view.rightMouseDown(&event);
     let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
@@ -175,7 +183,7 @@ impl Lab {
     }
 }
 
-pub(super) fn run(lab: &mut Lab, view: WebView) -> Result<()> {
+pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     keep_menus_closed()?;
     let mtm = MainThreadMarker::new().context("Not the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
@@ -335,6 +343,80 @@ pub(super) fn run(lab: &mut Lab, view: WebView) -> Result<()> {
     ensure!(!lab.choosing() && !lab.offered(), "another page");
     ensure!(!focused_in(lab), "the new page has the keyboard");
 
+    // An agent acts while the user types, and the page wants the keyboard.
+    let greedy = "<!doctype html><input id=z autofocus><script>z.focus()</script>";
+    let chat = eframe::egui::Id::new("chat field");
+    let ctx = lab.view.delegate.ivars().ctx.clone();
+    // A window that is not on show passes no press on, so its part is played here.
+    let click = |lab: &mut Lab| -> Result<()> {
+        const LEFT_DOWN: usize = 1;
+        let event = press(&lab.view.view, LEFT_DOWN, 300., 300.)?;
+        app.sendEvent(&event);
+        window.makeFirstResponder(Some(&lab.view.view));
+        lab.rest(Duration::from_millis(50));
+        ensure!(focused_in(lab), "a click gives the page no keyboard");
+        Ok(())
+    };
+    for again in [false, true] {
+        load(&lab.view.view, page, PAGE);
+        lab.loaded()?;
+        lab.view.view.setHidden(false);
+        click(lab)?;
+        lab.page("pass.focus()")?;
+        ctx.memory_mut(|m| m.request_focus(chat));
+        lab.view.before_agent();
+        ensure!(!focused_in(lab), "the page keeps the keyboard");
+        ensure!(
+            ctx.memory(|m| m.focused()).is_none(),
+            "the password goes on in the chat field"
+        );
+        lab.page("note.focus()")?;
+        lab.rest(Duration::from_millis(250));
+        ensure!(!focused_in(lab), "the page took the keyboard back");
+        ensure!(
+            window
+                .firstResponder()
+                .is_some_and(|r| *r == **lab.view.parent),
+            "initd lost the keyboard"
+        );
+        if again {
+            // The user returns to the page before the next one is there.
+            click(lab)?;
+        }
+        load(&lab.view.view, page, greedy);
+        lab.loaded()?;
+        ensure!(
+            !focused_in(lab),
+            "the page that an agent opened has the keyboard"
+        );
+    }
+    // The user types in the other pane, and the agent works in this one.
+    let other = WebView::new(
+        &raw const *lab.view.parent as isize,
+        dir,
+        Default::default(),
+        true,
+    )?;
+    window.makeFirstResponder(Some(&other.view));
+    ensure!(holds_keyboard(&other.view), "the other pane");
+    load(&lab.view.view, page, PAGE);
+    lab.loaded()?;
+    lab.view.before_agent();
+    lab.page("note.focus()")?;
+    lab.rest(Duration::from_millis(250));
+    ensure!(
+        holds_keyboard(&other.view),
+        "the other pane lost the keyboard"
+    );
+    drop(other);
+    // Only the first page after an agent acted counts as its own.
+    load(&lab.view.view, page, PAGE);
+    lab.loaded()?;
+    click(lab)?;
+    load(&lab.view.view, page, greedy);
+    lab.loaded()?;
+    ensure!(focused_in(lab), "the user's page lost the keyboard");
+
     // The same page without https, or on this machine.
     for address in ["http://login.shop.example/", "https://localhost:8443/"] {
         load(&lab.view.view, address, PAGE);
@@ -378,9 +460,5 @@ pub(super) fn run(lab: &mut Lab, view: WebView) -> Result<()> {
 }
 
 fn focused_in(lab: &Lab) -> bool {
-    let view = &lab.view.view;
-    view.window()
-        .and_then(|w| w.firstResponder())
-        .and_then(|r| r.downcast::<NSView>().ok())
-        .is_some_and(|r| r.isDescendantOf(view))
+    holds_keyboard(&lab.view.view)
 }

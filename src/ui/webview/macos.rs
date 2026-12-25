@@ -13,7 +13,7 @@ use anyhow::{Context as _, ensure};
 use block2::{DynBlock, RcBlock};
 use eframe::egui;
 use objc2::{
-    AnyThread, DefinedClass, MainThreadOnly, available, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadOnly, Message, available, define_class, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject, ProtocolObject},
 };
@@ -25,7 +25,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     MainThreadMarker, NSDictionary, NSError, NSKeyValueObservingOptions, NSNotification,
     NSNotificationCenter, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
-    NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID, ns_string,
+    NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL, NSURLRequest, NSUUID, ns_string,
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction,
@@ -44,7 +44,8 @@ use std::{
 };
 
 use super::{
-    Event, LIST_WAIT, Seen, Shield, browser_shortcut, may_fill, password_entered, watch, web_url,
+    Event, LIST_WAIT, Seen, Shield, browser_shortcut, forget_focus, may_fill, password_entered,
+    watch, web_url,
 };
 use crate::{blocklist::Cover, store::Blocking};
 use rules::Rules;
@@ -70,6 +71,11 @@ struct State {
     /// From the key button, or any menu on a login field, until the user goes
     /// on in the page.
     choosing: Cell<bool>,
+    /// An agent has acted, and the next page may be its doing.
+    agent: Cell<bool>,
+    /// The page gets no keyboard until the user clicks in it. Without this, a
+    /// page takes it back by selecting one of its fields.
+    held: Cell<bool>,
 }
 
 impl State {
@@ -107,6 +113,17 @@ impl State {
         }
     }
 
+    /// What the user types next must not land where an agent wants it.
+    fn take_keyboard(&self, view: &WKWebView) {
+        self.held.set(true);
+        if holds_keyboard(view)
+            && let Some(window) = view.window()
+        {
+            window.makeFirstResponder(unsafe { view.superview() }.as_deref().map(|v| &**v));
+            forget_focus(&self.ctx);
+        }
+    }
+
     fn choosing(&self, on: bool) {
         if self.choosing.replace(on) != on {
             self.send(Event::Choosing(on));
@@ -124,6 +141,59 @@ impl State {
             self.send(Event::Error(error.localizedDescription().to_string()));
         }
     }
+}
+
+define_class!(
+    // WebKit allows subclasses of WKWebView. This one only decides
+    // whether the page may have the keyboard.
+    #[unsafe(super = WKWebView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "InitdWebView"]
+    #[ivars = Rc<State>]
+    struct PageView;
+
+    impl PageView {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            if !self.ivars().held.get() {
+                return unsafe { msg_send![super(self), becomeFirstResponder] };
+            }
+            // Then the window has the keyboard itself. Give it back to the one
+            // before, which may be a page in the other pane.
+            let back = LEFT.take().or_else(|| unsafe { self.superview() });
+            if let (Some(window), Some(back)) = (self.window(), back) {
+                soon(move || {
+                    if window.firstResponder().is_some_and(|r| r.downcast_ref::<NSView>().is_none()) {
+                        window.makeFirstResponder(Some(&back));
+                    }
+                });
+            }
+            false
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            let done: bool = unsafe { msg_send![super(self), resignFirstResponder] };
+            if done {
+                // AppKit asks the next one within the same turn.
+                LEFT.set(Some(self.retain().into_super().into_super()));
+                soon(|| drop(LEFT.take()));
+            }
+            done
+        }
+    }
+);
+
+thread_local! {
+    /// The page that gives up the keyboard right now.
+    static LEFT: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
+}
+
+/// Runs it in the next turn of the main loop.
+fn soon(then: impl Fn() + 'static) {
+    let block = RcBlock::new(then);
+    // SAFETY: the main thread makes the block and runs it.
+    unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }
 
 define_class!(
@@ -184,9 +254,10 @@ define_class!(
             let address = request.URL().and_then(|u| u.absoluteString())
                 .map(|s| s.to_string()).unwrap_or_default();
             let embedded = frame.as_ref().is_some_and(|f| unsafe { !f.isMainFrame() });
-            // Let embedded frames use their empty document. A missing target
+            // Let embedded frames use their empty document, or the one that
+            // the page around them wrote. A missing target
             // means window.open or target=_blank. Reuse this tab for web links.
-            let allowed = web_url(&address) || (embedded && address == "about:blank");
+            let allowed = web_url(&address) || (embedded && matches!(&*address, "about:blank" | "about:srcdoc"));
             if allowed && frame.is_some() {
                 if !embedded {
                     self.ivars().protect(view, &address);
@@ -213,11 +284,9 @@ define_class!(
             state.page.replace(page.clone());
             // A page that crashed never says that it is gone.
             state.login(None);
-            // What the user is choosing was meant for the page before.
-            if state.choosing.get()
-                && let Some(window) = view.window()
-            {
-                window.makeFirstResponder(unsafe { view.superview() }.as_deref().map(|v| &**v));
+            // What the user is choosing or typing was meant for the page before.
+            if state.agent.take() || state.choosing.get() {
+                state.take_keyboard(view);
             }
             state.choosing(false);
             // Another address may have been asked for since this one was.
@@ -356,8 +425,11 @@ pub(crate) fn clear_website_data(profile: &Path, done: impl Fn() + 'static) -> a
 }
 
 fn focused(view: &WKWebView) -> bool {
+    view.window().is_some_and(|window| window.isKeyWindow()) && holds_keyboard(view)
+}
+
+fn holds_keyboard(view: &WKWebView) -> bool {
     view.window()
-        .filter(|window| window.isKeyWindow())
         .and_then(|window| window.firstResponder())
         .and_then(|r| r.downcast::<NSView>().ok())
         .is_some_and(|r| r.isDescendantOf(view))
@@ -416,6 +488,19 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
     let handler = RcBlock::new(move |ptr: NonNull<NSEvent>| {
         // The local AppKit monitor receives a live NSEvent on the main thread.
         let event = unsafe { ptr.as_ref() };
+        let kind = event.r#type();
+        if matches!(
+            kind,
+            NSEventType::LeftMouseDown | NSEventType::RightMouseDown
+        ) && let Some(state) = weak.upgrade()
+            && !view.isHidden()
+            && event.windowNumber() == view.window().map_or(0, |w| w.windowNumber())
+        {
+            let at = view.convertPoint_fromView(event.locationInWindow(), None);
+            if view.mouse_inRect(at, view.bounds()) {
+                state.held.set(false);
+            }
+        }
         let Some(state) = weak
             .upgrade()
             .filter(|_| !view.isHidden() && focused(&view))
@@ -426,7 +511,7 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
         if event.windowNumber() == view.window().map_or(0, |w| w.windowNumber()) {
             state.choosing(false);
         }
-        if event.r#type() == NSEventType::KeyDown
+        if kind == NSEventType::KeyDown
             && let Some(key) = shortcut(event)
         {
             if !event.isARepeat() {
@@ -436,7 +521,7 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
         }
         ptr.as_ptr()
     });
-    let mask = NSEventMask::KeyDown | NSEventMask::LeftMouseDown;
+    let mask = NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
     unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) }
 }
 
@@ -570,6 +655,8 @@ impl WebView {
             login: RefCell::default(),
             menu: Cell::new(false),
             choosing: Cell::new(false),
+            agent: Cell::new(false),
+            held: Cell::new(false),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
@@ -592,11 +679,10 @@ impl WebView {
                 &world,
                 ns_string!("initd"),
             );
-            let view = WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(mtm),
-                NSRect::default(),
-                &config,
-            );
+            let view = PageView::alloc(mtm).set_ivars(state.clone());
+            let view: Retained<PageView> = msg_send![
+                super(view), initWithFrame: NSRect::default(), configuration: &*config];
+            let view = view.into_super();
             view.setHidden(true);
             view.setAllowsBackForwardNavigationGestures(true);
             view.setAllowsMagnification(true);
@@ -691,6 +777,14 @@ impl WebView {
         self.delegate.ivars().choosing(false);
     }
 
+    /// Before an agent acts here: neither its action nor a page that comes of
+    /// it gets what the user is typing.
+    pub(in crate::ui) fn before_agent(&self) {
+        let state = self.delegate.ivars();
+        state.take_keyboard(&self.view);
+        state.agent.set(true);
+    }
+
     /// Whether macOS has a list of logins to choose from.
     pub(in crate::ui) fn offers_logins(&self) -> bool {
         menu::offers_logins()
@@ -704,6 +798,7 @@ impl WebView {
             return;
         };
         state.choosing(true);
+        state.held.set(false);
         let flipped = self.parent.isFlipped();
         let area = appkit_frame(
             button,

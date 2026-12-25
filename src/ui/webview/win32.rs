@@ -41,7 +41,9 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR},
 };
 
-use super::{Event, Seen, Shield, browser_shortcut, password_entered, watch, web_url};
+use super::{
+    Event, Seen, Shield, browser_shortcut, forget_focus, password_entered, watch, web_url,
+};
 use crate::{
     blocklist::{Cover, List},
     store::Blocking,
@@ -99,6 +101,8 @@ struct State {
     shield: Cell<Shield>,
     /// Whether WebView2 asks about each request, and about those of all frames.
     asked: Cell<Option<bool>>,
+    /// An agent has acted, and the next page may be its doing.
+    agent: Cell<bool>,
 }
 
 impl WebView {
@@ -132,6 +136,7 @@ impl WebView {
             blocking: RefCell::new(Blocking::none()),
             shield: Cell::new(Shield::Set(Cover::Off)),
             asked: Cell::new(None),
+            agent: Cell::new(false),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
         let weak = Rc::downgrade(&state);
@@ -195,12 +200,14 @@ impl WebView {
     }
 
     pub(in crate::ui) fn focus_parent(&self) {
-        let parent = self.state.parent;
-        unsafe {
-            if GetForegroundWindow() == parent && IsChild(parent, GetFocus()).as_bool() {
-                let _ = SetFocus(Some(parent));
-            }
-        }
+        self.state.focus_parent();
+    }
+
+    /// Before an agent acts here: neither its action nor a page that comes of
+    /// it gets what the user is typing.
+    pub(in crate::ui) fn before_agent(&self) {
+        self.state.take_keyboard();
+        self.state.agent.set(true);
     }
 
     pub(in crate::ui) fn navigate(&self, url: &str) {
@@ -469,7 +476,27 @@ impl State {
             && List::shared().blocks(request, &page)
     }
 
+    /// Whether the page had the keyboard.
+    fn focus_parent(&self) -> bool {
+        unsafe {
+            GetForegroundWindow() == self.parent
+                && IsChild(self.parent, GetFocus()).as_bool()
+                && SetFocus(Some(self.parent)).is_ok()
+        }
+    }
+
+    /// What the user types next must not land where an agent wants it.
+    fn take_keyboard(&self) {
+        if self.focus_parent() {
+            forget_focus(&self.ctx);
+        }
+    }
+
     fn opened(&self, page: String) {
+        // What the user is typing was meant for the page before.
+        if self.agent.take() {
+            self.take_keyboard();
+        }
         let cover = self.blocking.borrow().cover(&page);
         self.shield.set(match (cover, self.asked.get()) {
             (Cover::Blocked, Some(false) | None) => Shield::Failed,

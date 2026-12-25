@@ -253,6 +253,9 @@ pub(super) struct Browser {
     area: Option<Rect>,
     #[cfg(target_os = "macos")]
     fill: Fill,
+    /// How often an agent's action took the keyboard from the page.
+    #[cfg(test)]
+    taken: usize,
     capture: Option<u64>,
     annotation: Option<Annotation>,
     picking: Option<u64>,
@@ -281,6 +284,8 @@ impl Browser {
             area: None,
             #[cfg(target_os = "macos")]
             fill: Fill::default(),
+            #[cfg(test)]
+            taken: 0,
             capture: None,
             annotation: None,
             picking: None,
@@ -486,7 +491,27 @@ impl Browser {
         }
         None
     }
+    /// The user may be typing in the page, also a password. An action that can
+    /// move the keyboard or change the page must not catch that.
+    fn before_agent(&mut self) {
+        #[cfg(test)]
+        {
+            self.taken += 1;
+        }
+        if let Some(view) = &self.view {
+            view.before_agent();
+        }
+    }
     fn start(&mut self, request: Request, step: Step) {
+        if matches!(step, Step::Act)
+            && !matches!(
+                request.action,
+                // These only look, or move what is on show.
+                Task::Inspect | Task::Screenshot | Task::Scroll { .. }
+            )
+        {
+            self.before_agent();
+        }
         self.serial += 1;
         let seq = self.serial;
         if let Some(view) = &self.view {
@@ -585,6 +610,7 @@ impl Browser {
                         req.reply(Err(reason.to_string()));
                         return;
                     }
+                    self.before_agent();
                     self.navigate(Ok(dest));
                     req.reply(Ok(
                         "Navigation started. Inspect the page after it loads.".into()

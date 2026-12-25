@@ -334,6 +334,13 @@ pub(crate) fn run() -> Result<()> {
              window.field = f.contentDocument.querySelector('input')",
             "field",
         ),
+        (
+            "a frame that the page wrote",
+            "const f = document.createElement('iframe'); f.srcdoc = '<input type=password>'; \
+             f.onload = () => window.field = f.contentDocument.querySelector('input'); \
+             document.body.append(f)",
+            "field",
+        ),
     ] {
         lab.open("login")?;
         lab.page(before)?;
@@ -513,5 +520,5 @@ pub(crate) fn run() -> Result<()> {
 
     let view = WebView::new(parent, dir.path(), Default::default(), true)?;
     view.view.setFrame(frame);
-    fill::run(&mut lab, view).context("Choosing a login")
+    fill::run(&mut lab, dir.path(), view).context("Choosing a login")
 }
