@@ -401,6 +401,12 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
     );
     let out = click(&mut app, &ctx, size, pill);
     assert!(copied(&out).is_none());
+    assert!(app.desk.session().draft.text.is_empty(), "asks first");
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    assert!(shows(&out, "Add an optional comment…") && !shows(&out, "Quote"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Add"));
+    assert!(copied(&out).is_none());
     assert_eq!(app.desk.session().draft.text, format!("> {codex}\n\n"));
     let t = ctx.input(|i| i.time);
     let out = frame(&mut app, &ctx, size, t + 0.1, typed("Agreed"));
@@ -427,7 +433,9 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
     let shortcut = key_with(Key::R, true, command() | egui::Modifiers::SHIFT);
     let out = frame(&mut app, &ctx, size, t + 0.1, vec![shortcut]);
     assert!(copied(&out).is_none());
-    render(&mut app, &ctx, size, t + 0.2);
+    render(&mut app, &ctx, size, t + 0.15);
+    frame(&mut app, &ctx, size, t + 0.2, vec![key(Key::Enter)]);
+    render(&mut app, &ctx, size, t + 0.25);
     let draft = app.desk.session().draft.text.clone();
     let claude = draft
         .strip_prefix(&codex_quote)
@@ -452,8 +460,76 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
         rect.right_bottom() - egui::vec2(0.5, 4.),
     );
     click(&mut app, &ctx, size, label_pos(&out, "Quote"));
-    assert_eq!(app.desk.session().draft.text, format!("> {prompt}\n\n"));
+    let t = ctx.input(|i| i.time);
+    render(&mut app, &ctx, size, t + 0.1);
+    frame(&mut app, &ctx, size, t + 0.2, typed("Only in Europe?"));
+    assert!(app.desk.session().draft.text.is_empty());
+    frame(&mut app, &ctx, size, t + 0.3, vec![key(Key::Enter)]);
+    let out = render(&mut app, &ctx, size, t + 0.4);
+    assert_eq!(
+        app.desk.session().draft.text,
+        format!("> {prompt}\n\nOnly in Europe?\n\n")
+    );
+    assert!(!shows(&out, "Add an optional comment…"));
     assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_comment_on_a_quote_is_kept_until_it_is_added_or_cancelled() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    example(&mut app, dir.path());
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    let hint = "Add an optional comment…";
+    let quote = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        let out = settled(app, &ctx, size, t + 0.1);
+        let (rect, _) = text_rect(&out, "Every order pays");
+        let from = rect.left_top() + egui::vec2(0.5, 4.);
+        let to = rect.right_bottom() - egui::vec2(0.5, 4.);
+        let out = select(app, &ctx, size, from, to);
+        click(app, &ctx, size, label_pos(&out, "Quote"));
+        let t = ctx.input(|i| i.time);
+        (settled(app, &ctx, size, t + 0.1), rect)
+    };
+    // The quoted text stays marked, and the box leaves it readable.
+    let (out, rect) = quote(&mut app);
+    let marked = |out: &egui::FullOutput| {
+        let fill = ctx.style().visuals.selection.bg_fill;
+        out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Vec(v) if matches!(&v[..],
+                [egui::Shape::Rect(r), egui::Shape::Text(_)]
+                    if r.fill == fill && rect.expand(1.).contains_rect(r.rect)))
+        })
+    };
+    assert!(marked(&out));
+    assert!(label_pos(&out, hint).y > rect.bottom());
+
+    // Escape and a click elsewhere close an empty box.
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Escape)]);
+    let out = render(&mut app, &ctx, size, t + 0.2);
+    assert!(!shows(&out, hint) && !marked(&out));
+    quote(&mut app);
+    let away = rect.left_top() - egui::vec2(12., 30.);
+    click(&mut app, &ctx, size, away);
+    let t = ctx.input(|i| i.time);
+    assert!(!shows(&render(&mut app, &ctx, size, t + 0.1), hint));
+
+    // A written comment stays through a click elsewhere, until Cancel.
+    quote(&mut app);
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, typed("Why flat?"));
+    click(&mut app, &ctx, size, away);
+    let t = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, size, t + 0.1);
+    assert!(shows(&out, "Why flat?") && marked(&out));
+    click(&mut app, &ctx, size, label_pos(&out, "Cancel"));
+    let t = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, size, t + 0.1);
+    assert!(!shows(&out, "Why flat?") && !marked(&out));
+    assert!(app.desk.session().draft.text.is_empty());
     Ok(())
 }
 
@@ -1590,4 +1666,86 @@ fn skipping_messages_out_of_view_changes_nothing_to_see_or_reach() -> Result<()>
             .is_some()
     );
     Ok(())
+}
+
+#[test]
+fn a_quote_holds_its_place_in_a_growing_reply_and_stays_clear_of_the_jump_button() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    app.sidebar = false;
+    app.desk.appearance.reduce_motion = true;
+    let p = Provider::Claude;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.order.route = Route::Single(p);
+    s.history.push(prompt("Check the cart", p));
+    let text = "Orders pay a flat fee until the cart reaches the limit, ".repeat(8);
+    let said = |more: &str| {
+        let mut signals = working();
+        let before = "An earlier line.\n\n".repeat(30);
+        signals.push(Signal::Delta(format!("{before}Start here. {text}{more}")));
+        signals
+    };
+    running(&mut app, &ctx, p, said(""), 9);
+    let out = settled(&mut app, &ctx, size, 0.);
+    let (rect, _) = text_rect(&out, "Start here.");
+    let from = rect.left_top() + egui::vec2(0.5, 4.);
+    let out = select(&mut app, &ctx, size, from, from + egui::vec2(400., 26.));
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    let marks = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        let out = settled(app, &ctx, size, t + 0.1);
+        let marks = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Vec(v) if matches!(v.last(), Some(egui::Shape::Text(_))) => Some(
+                v.iter()
+                    .map(|s| s.visual_bounding_rect())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        });
+        let mut marks = marks.expect("the quoted text is marked");
+        marks.pop();
+        marks
+    };
+    let before = marks(&mut app);
+    assert_eq!(before.len(), 2, "one for each row");
+    // The paragraph itself goes on, and more follows it.
+    let more = "and more words. ".repeat(20) + &"\n\nA later line.".repeat(40);
+    running(&mut app, &ctx, p, said(&more), 12);
+    assert_eq!(marks(&mut app), before);
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Enter)]);
+    assert!(
+        app.desk
+            .session()
+            .draft
+            .text
+            .starts_with("> Start here. Orders")
+    );
+
+    // Away from the end, the control stays above the button at the bottom.
+    let t = ctx.input(|i| i.time);
+    let down = scroll(egui::pos2(560., 400.), egui::vec2(0., -400.));
+    frame(&mut app, &ctx, size, t + 0.1, down);
+    for n in 0..20 {
+        render(&mut app, &ctx, size, t + 0.2 + 0.05 * f64::from(n));
+    }
+    let out = settled(&mut app, &ctx, size, t + 2.);
+    let jump = label_pos_any(&out, &["Jump to latest", "New reply"]);
+    let low = texts(&out)
+        .filter(|t| t.galley.text() == "A later line.")
+        .map(|t| t.pos)
+        .filter(|at| at.y < jump.y - 30.)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("a line above the button");
+    let to = egui::pos2(low.x + 60., low.y + 8.);
+    let out = select(&mut app, &ctx, size, low + egui::vec2(0.5, 4.), to);
+    let pill = label_pos(&out, "Quote");
+    assert!(pill.y + 15. <= jump.y - 15., "{pill:?} {jump:?}");
+    Ok(())
+}
+
+fn label_pos_any(out: &egui::FullOutput, names: &[&str]) -> egui::Pos2 {
+    let name = names.iter().find(|name| shows(out, name));
+    label_pos(out, name.expect("a button to the end"))
 }
