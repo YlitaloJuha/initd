@@ -62,15 +62,12 @@ impl App {
         self.desk.sessions.iter().enumerate().map(chat).collect()
     }
 
-    /// Whether the user has initd in front of them.
-    pub(super) fn in_front(&self, ctx: &Context) -> bool {
-        ctx.input(|i| i.focused)
-    }
-
     pub(super) fn alert(&mut self, ctx: &Context, before: &[Activity]) {
         let in_front = self.in_front(ctx);
         let mut alert = false;
+        let mut working = false;
         for (i, (was, now)) in before.iter().zip(self.activity()).enumerate() {
+            working |= now.working;
             let front = i == self.desk.active;
             let prefs = self.desk.appearance;
             let s = &mut self.desk.sessions[i];
@@ -117,6 +114,11 @@ impl App {
                 self.notices.add(news, told);
             }
             self.notices.waits(&target, |p| now.asks(p));
+        }
+        // The system asks for its permission when there is a reason to give it,
+        // and someone to do so.
+        if working && in_front && notices::on(&self.desk.appearance) {
+            self.notices.ask();
         }
         let sessions = &self.desk.sessions;
         self.notices.flush(&self.desk.appearance, |target| {

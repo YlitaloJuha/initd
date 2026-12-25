@@ -11,12 +11,23 @@ use std::{cell::RefCell, rc::Rc};
 enum Call {
     Show(Notice),
     Clear(String),
+    Ask,
+    Quit,
 }
 
 #[derive(Clone, Default)]
 struct Fake(Rc<RefCell<Vec<Call>>>);
 
 impl System for Fake {
+    fn start(&self) {
+        unreachable!("only the real window starts it")
+    }
+    fn ask(&self) {
+        self.0.borrow_mut().push(Call::Ask);
+    }
+    fn quit(&self, _wait: Duration) {
+        self.0.borrow_mut().push(Call::Quit);
+    }
     fn show(&self, notice: Notice) {
         self.0.borrow_mut().push(Call::Show(notice));
     }
@@ -35,7 +46,10 @@ impl Fake {
         fake
     }
     fn take(&self) -> Vec<Call> {
-        self.0.borrow_mut().split_off(0)
+        let mut calls = self.0.borrow_mut().split_off(0);
+        // It asks as often as it likes. The system's side does it once.
+        calls.retain(|call| *call != Call::Ask);
+        calls
     }
     // Titles, with a mark for those that come without a banner.
     fn said(&self) -> Vec<String> {
@@ -43,6 +57,8 @@ impl Fake {
             Call::Show(n) if n.banner => n.title,
             Call::Show(n) => format!("({})", n.title),
             Call::Clear(_) => "cleared".into(),
+            Call::Ask => unreachable!(),
+            Call::Quit => "quit".into(),
         });
         said.collect()
     }
@@ -360,5 +376,34 @@ fn a_click_brings_the_window_back_and_opens_its_chat() -> Result<()> {
         assert!(commands(&frame_away(&mut app, &ctx)).contains(&Focus));
         assert_eq!(app.desk.active, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn permission_is_asked_during_work_in_view_and_quitting_clears_the_list() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    let fake = Fake::attach(&mut app);
+    let asked = |fake: &Fake| fake.0.borrow().contains(&Call::Ask);
+    watch(&mut app, &ctx, true, |_| true);
+    send(&mut app, &ctx, Provider::Claude, "Away")?;
+    away(&mut app, &ctx, idle);
+    assert!(!asked(&fake));
+    fake.take();
+    for choice in [Notify::Never, Notify::Away] {
+        app.desk.appearance.notify_done = Some(choice);
+        app.desk.appearance.notify_asks = Some(choice);
+        send(&mut app, &ctx, Provider::Claude, "In view")?;
+        watch(&mut app, &ctx, true, idle);
+        assert_eq!(asked(&fake), choice == Notify::Away);
+    }
+    fake.take();
+    drop(app);
+    assert_eq!(fake.take(), [Call::Quit]);
+
+    // Without anything shown there is nothing to wait for.
+    let (_dir, mut app, _) = super::app()?;
+    let fake = Fake::attach(&mut app);
+    drop(app);
+    assert_eq!(fake.take(), []);
     Ok(())
 }

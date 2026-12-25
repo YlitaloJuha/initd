@@ -1756,6 +1756,7 @@ impl App {
             // The final snapshot is durable. Freeze edits through Drop so
             // another save cannot rotate the recovery copy away.
             self.ready_to_close = true;
+            self.notices.quit();
             return;
         }
         let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
@@ -1881,6 +1882,7 @@ impl eframe::App for App {
 impl Drop for App {
     fn drop(&mut self) {
         self.learning.stop();
+        self.notices.quit();
         if self.ready_to_close {
             return;
         }

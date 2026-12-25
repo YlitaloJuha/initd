@@ -54,7 +54,7 @@ pub fn run() -> eframe::Result {
         let files = workspace::scan_ahead(folders.to_vec());
         Ok::<_, anyhow::Error>((store, desk, chosen, files))
     });
-    let notices = ui::Notices::default();
+    let notices = ui::Notices::listen();
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         renderer: windows_renderer::select(),

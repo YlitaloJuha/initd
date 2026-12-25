@@ -15,7 +15,7 @@ FALLBACKS = {
     "tree-sitter": "tree-sitter",
     "tree-sitter-typescript": "tree-sitter-typescript",
     "accesskit-MIT accesskit-Apache chromium": "accesskit accesskit_consumer accesskit_macos accesskit_windows accesskit_winit",
-    "objc2-MIT objc2-info": "objc2 block2 objc-sys objc2-encode objc2-foundation objc2-app-kit objc2-web-kit objc2-core-graphics objc2-core-foundation dispatch2",
+    "objc2-MIT objc2-info": "objc2 block2 objc-sys objc2-encode objc2-foundation objc2-app-kit objc2-web-kit objc2-user-notifications objc2-core-graphics objc2-core-foundation dispatch2",
     "objc2-MIT": "dispatch",  # same MIT author, Steven Sheldon
     "egui": "egui egui-wgpu egui-winit egui_glow ecolor emath eframe epaint epaint_default_fonts",
     "gl-rs": "gl_generator khronos_api",

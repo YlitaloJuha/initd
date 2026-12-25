@@ -4,12 +4,19 @@ use super::*;
 use crate::store::{Appearance, Notify};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(target_os = "macos")]
+#[path = "notices/macos.rs"]
+mod native;
+
 // The system shows as many notifications as it likes. It only rings once for
 // chats that finish together.
 const QUIET: Duration = Duration::from_secs(5);
 
 // A minimized window needs a moment before it can come to the front.
 const RAISE: Duration = Duration::from_secs(1);
+
+// How long the end of initd may wait for the system to clear its list.
+const QUIT: Duration = Duration::from_millis(500);
 
 /// What a notification is about, and what a click on it opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -65,13 +72,12 @@ pub(super) struct Notice {
 /// window, so a click that starts initd is not lost.
 #[derive(Clone)]
 pub(super) struct Clicks {
-    #[allow(dead_code)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     tx: Sender<String>,
     window: Arc<OnceLock<Context>>,
 }
 
-// Only the system's side calls it.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl Clicks {
     pub fn send(&self, key: String) {
         let _ = self.tx.send(key);
@@ -81,9 +87,16 @@ impl Clicks {
     }
 }
 
+/// The system's side. No call waits for the system, except the last one.
 pub(super) trait System {
+    /// This initd owns the profile. Clear what a crash left behind.
+    fn start(&self);
+    /// Ask for permission, once.
+    fn ask(&self);
     fn show(&self, notice: Notice);
     fn clear(&self, key: String);
+    /// Clear all and wait until that is done, but not longer than this.
+    fn quit(&self, wait: Duration);
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +127,8 @@ pub(crate) struct Notices {
     wanted: Option<Target>,
     unseen: HashMap<Target, Unseen>,
     rang: Option<Instant>,
+    /// Whether the system may still have something of this run in its list.
+    showed: bool,
 }
 
 impl Default for Notices {
@@ -130,14 +145,44 @@ impl Default for Notices {
             wanted: None,
             unseen: HashMap::new(),
             rang: None,
+            showed: false,
         }
     }
 }
 
 impl Notices {
-    /// The window is there and this initd owns the profile.
+    /// Take clicks from now on. Nothing is shown or cleared yet.
+    pub(crate) fn listen() -> Self {
+        #[allow(unused_mut)]
+        let mut notices = Self::default();
+        #[cfg(target_os = "macos")]
+        {
+            notices.system = native::system(notices.clicks.clone());
+        }
+        notices
+    }
+
+    /// The window is there and this initd owns the profile. Another one that
+    /// finds the profile in use never gets here.
     pub(crate) fn start(&self, ctx: &Context) {
         let _ = self.clicks.window.set(ctx.clone());
+        if let Some(system) = &self.system {
+            system.start();
+        }
+    }
+
+    pub(super) fn ask(&self) {
+        if let Some(system) = &self.system {
+            system.ask();
+        }
+    }
+
+    pub(super) fn quit(&mut self) {
+        if let Some(system) = &self.system
+            && std::mem::take(&mut self.showed)
+        {
+            system.quit(QUIT);
+        }
     }
 
     pub(super) fn none(&self) -> bool {
@@ -226,6 +271,7 @@ impl Notices {
                 self.rang = Some(Instant::now());
             }
             unseen.shown = true;
+            self.showed = true;
             let who = current.provider.name();
             system.show(Notice {
                 key: target.key(),
@@ -248,15 +294,30 @@ impl Notices {
 }
 
 impl App {
+    /// Whether the user has initd in front of them. The window alone does not
+    /// know. On Windows a page in the Browser takes the focus from it, and on
+    /// macOS so does any other window of initd.
+    pub(super) fn in_front(&self, ctx: &Context) -> bool {
+        #[cfg(target_os = "macos")]
+        if native::in_front(self.dock.native_parent) {
+            return true;
+        }
+        ctx.input(|i| i.focused)
+    }
+
     /// Open what the user clicked in a notification. The window comes to the
     /// front at once. A dialog keeps its place, and the chat opens after it.
     pub(super) fn follow_click(&mut self, ctx: &Context) {
         if let Some(key) = self.notices.clicked.try_iter().last() {
             self.notices.wanted = Target::from_key(&key);
             self.notices.raising = Some(Instant::now() + RAISE);
+            #[cfg(target_os = "macos")]
+            native::unhide();
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        }
-        if let Some(end) = self.notices.raising {
+            // Also when initd is active, as its window may be on another desktop.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        } else if let Some(end) = self.notices.raising {
             if self.in_front(ctx) || Instant::now() > end {
                 self.notices.raising = None;
             } else {
@@ -273,6 +334,13 @@ impl App {
             self.activate(ctx, i);
         }
     }
+}
+
+/// Whether the settings let the user hear of anything.
+pub(super) fn on(prefs: &Appearance) -> bool {
+    [prefs.notify_done, prefs.notify_asks]
+        .iter()
+        .any(|choice| choice.unwrap_or_default() != Notify::Never)
 }
 
 /// Whether the settings let the user hear of news outside the chat in view.
