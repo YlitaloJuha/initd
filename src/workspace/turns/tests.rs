@@ -204,9 +204,11 @@ fn an_undo_that_is_cut_short_can_be_taken_back_and_repeated() -> Result<()> {
         restore(Path::new(store), id, false, &[], Some(&chosen))?;
         return Ok(());
     }
-    let p = Project::new("for n in $(seq 60); do echo Base > $n; done; mkdir 0; echo 1 > 0/one")?;
+    let p = Project::new(
+        "for n in $(seq 60); do echo Base > $n; done; mkdir 0 z; echo 1 | tee 0/one z/one",
+    )?;
     let before = p.files();
-    let id = p.reply("for n in $(seq 60); do echo Agent > $n; done; rm -r 0")?;
+    let id = p.reply("for n in $(seq 60); do echo Agent > $n; done; rm -r 0 z; echo 2 > z")?;
     let after = p.files();
     let mut again = Command::new(std::env::current_exe()?);
     again.args([thread::current().name().unwrap(), "--exact"]);

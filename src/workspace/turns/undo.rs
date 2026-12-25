@@ -273,7 +273,8 @@ impl Place<'_> {
                 break;
             };
             if !meta.is_dir() {
-                ensure!(freed(name), "Its folder was replaced since.");
+                let fine = to.is_none() || freed(name);
+                ensure!(fine, "Its folder was replaced since.");
                 // Where a link leads is not the file.
                 found = Ok(None);
                 break;
