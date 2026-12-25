@@ -86,6 +86,18 @@ pub(super) fn system(reports: Reports) -> Option<Box<dyn System>> {
     }))
 }
 
+/// Takes the answer of the user, or a refusal by macOS without a question.
+fn answer(reports: Reports) -> RcBlock<dyn Fn(Bool, *mut NSError)> {
+    RcBlock::new(move |granted: Bool, _: *mut NSError| reports.off(!granted.as_bool()))
+}
+
+/// Whether macOS keeps notifications away. Before the user has decided it does
+/// not know, and a refusal it gave without asking still counts.
+fn off(status: UNAuthorizationStatus) -> Option<bool> {
+    (status != UNAuthorizationStatus::NotDetermined)
+        .then_some(status == UNAuthorizationStatus::Denied)
+}
+
 impl System for Center {
     fn start(&self) {
         // What the banner says where previews are hidden.
@@ -106,11 +118,11 @@ impl System for Center {
         if self.asked.replace(true) {
             return;
         }
-        // Only the first time ever shows a question. A refusal is no error.
+        // Only the first time ever shows a question.
         self.center
             .requestAuthorizationWithOptions_completionHandler(
                 UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
-                &RcBlock::new(|_: Bool, _: *mut NSError| {}),
+                &answer(self.reports.clone()),
             );
     }
 
@@ -146,7 +158,9 @@ impl System for Center {
         let done = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
             // SAFETY: the system passes its settings for the time of the call.
             let status = unsafe { settings.as_ref() }.authorizationStatus();
-            reports.off(status == UNAuthorizationStatus::Denied);
+            if let Some(off) = off(status) {
+                reports.off(off);
+            }
         });
         self.center
             .getNotificationSettingsWithCompletionHandler(&done);
@@ -199,6 +213,24 @@ pub(super) fn unhide() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn a_refusal_is_known_until_macos_says_otherwise() {
+        use UNAuthorizationStatus as Status;
+        let reports = crate::ui::Notices::default().reports;
+        let blocked = || reports.off.load(Relaxed);
+        let answer = answer(reports.clone());
+        answer.call((Bool::YES, std::ptr::null_mut()));
+        assert!(!blocked());
+        answer.call((Bool::NO, std::ptr::null_mut()));
+        assert!(blocked());
+        // macOS may refuse and still say that nobody was asked.
+        assert_eq!(off(Status::NotDetermined), None);
+        assert_eq!(off(Status::Denied), Some(true));
+        assert_eq!(off(Status::Authorized), Some(false));
+        assert_eq!(off(Status::Provisional), Some(false));
+    }
 
     // This very program has no bundle. A call to the center would end it.
     #[test]
@@ -235,16 +267,12 @@ mod tests {
             });
         }
         system.clear("chat-test".into());
-        // Not asked yet is not the same as turned off.
-        reports.off(true);
         system.check();
-        while reports.off.load(std::sync::atomic::Ordering::Relaxed) {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(5));
-        }
         let start = std::time::Instant::now();
         system.quit(Duration::from_secs(5));
         println!("quit after {:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_secs(5));
+        // Not asked yet is not the same as turned off.
+        assert!(!reports.off.load(Relaxed));
     }
 }

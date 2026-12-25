@@ -226,9 +226,104 @@ fn nothing_private_is_in_a_notification() -> Result<()> {
         let folder = f.root.file_name().unwrap().to_str().unwrap();
         assert!(!format!("{notice:?}").contains(folder));
     }
+
+    // A request about a secret, and an error, with a marker in all they hold.
+    let marker = "PRIVATE-MARKER";
+    for names in [false, true] {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        let fake = Fake::attach(&mut app);
+        app.desk.appearance.notify_names = names;
+        app.new_chat(&ctx, true);
+        app.activate(&ctx, 0);
+        frame_away(&mut app, &ctx);
+        let before = app.activity();
+        send(&mut app, &ctx, Provider::Claude, "permission")?;
+        app.activate(&ctx, 1);
+        until(&mut app, &ctx, asked);
+        let request = app.jobs.get_mut(&0).unwrap().sides[0].requests.back_mut();
+        let request = request.unwrap();
+        request.detail = marker.into();
+        request.plan = Some(marker.into());
+        request.reason = Some(marker.into());
+        request.covers = Some(marker.into());
+        let chat = &mut app.desk.sessions[0];
+        chat.title = "Fix the cart".into();
+        chat.draft.text = marker.into();
+        chat.folders.push(marker.into());
+        chat.history[0].body = marker.into();
+        app.alert(&ctx, &before);
+
+        let before = app.activity();
+        app.jobs[&0].stop();
+        until(&mut app, &ctx, idle);
+        let end = app.desk.sessions[0].history.last_mut().unwrap();
+        (end.failed, end.body) = (true, marker.into());
+        app.alert(&ctx, &before);
+        let calls = fake.take();
+        let text = format!("{calls:?}");
+        for title in ["Claude needs your approval", "Claude stopped with an error"] {
+            assert!(text.contains(title), "{text}");
+        }
+        assert_eq!(text.contains("Fix the cart"), names);
+        assert!(!text.contains(marker), "{text}");
+    }
     assert_eq!(short(" \n "), None);
     let long = short(&"ä".repeat(80)).unwrap();
     assert_eq!(long, "ä".repeat(60) + "…");
+    Ok(())
+}
+
+#[test]
+fn the_settings_also_count_for_what_is_already_shown() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    let fake = Fake::attach(&mut app);
+    app.desk.appearance.notify_names = true;
+    send(&mut app, &ctx, Provider::Claude, "First")?;
+    app.desk.sessions[0].title = "Fix the cart".into();
+    app.new_chat(&ctx, true);
+    away(&mut app, &ctx, idle);
+    let shown = |fake: &Fake| match &fake.take()[..] {
+        [Call::Show(n)] => n.clone(),
+        calls => panic!("{calls:?}"),
+    };
+    let named = shown(&fake);
+    assert_eq!(named.body, "Fix the cart");
+
+    // The name goes at once and in silence, and only once.
+    app.desk.appearance.notify_names = false;
+    let frame = |app: &mut App| {
+        watch(app, &ctx, true, |_| true);
+    };
+    frame(&mut app);
+    let neutral = Notice {
+        body: "Click to open the chat.".into(),
+        banner: false,
+        sound: false,
+        ..named.clone()
+    };
+    assert_eq!(shown(&fake), neutral);
+    app.desk.appearance.notify_names = true;
+    frame(&mut app);
+    assert_eq!(fake.take(), []);
+
+    // Never for the other kind of news changes nothing here.
+    app.desk.appearance.notify_asks = Some(Notify::Never);
+    frame(&mut app);
+    assert_eq!(fake.take(), []);
+    app.desk.appearance.notify_done = Some(Notify::Never);
+    frame(&mut app);
+    assert_eq!(fake.take(), [Call::Clear(named.key)]);
+    app.desk.appearance.notify_done = Some(Notify::Away);
+    frame(&mut app);
+    assert_eq!(fake.take(), []);
+
+    // A request goes, and what the chat ended with before comes back.
+    let mut b = Bench::new();
+    b.news("a", Kind::Finished, true);
+    b.news("a", Kind::Question, true);
+    b.prefs.notify_asks = Some(Notify::Never);
+    assert_eq!(b.flush(), ["(Claude finished)"]);
+    assert_eq!(b.flush(), [""; 0]);
     Ok(())
 }
 
@@ -469,7 +564,7 @@ fn settings_change_the_choices_and_say_when_the_system_is_in_the_way() -> Result
     let fake = Fake::attach(&mut app);
     let mut out = settled(&mut app, &ctx, size, 1.);
     assert!(!shows(&out, "Only in the installed app."));
-    assert!(!mentions(&out, "Turned off in"));
+    assert!(!mentions(&out, "Blocked by"));
     // Not in every frame.
     assert_eq!(fake.take(), [Call::Check]);
     for (name, choice) in [
@@ -494,12 +589,9 @@ fn settings_change_the_choices_and_say_when_the_system_is_in_the_way() -> Result
     assert!(prefs.notify_names && !prefs.notify_sound && prefs.alerts);
 
     app.notices.reports.off(true);
-    let place = if cfg!(target_os = "macos") {
-        "Open System Settings"
-    } else {
-        "Open Windows Settings"
-    };
+    let place = "Open system settings";
     let out = settled(&mut app, &ctx, size, 20.);
+    assert!(mentions(&out, "Blocked by"));
     fake.take();
     click(&mut app, &ctx, size, label_pos(&out, place));
     assert!(fake.take().contains(&Call::Settings));

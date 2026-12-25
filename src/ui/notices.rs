@@ -140,6 +140,8 @@ struct Unseen {
     banner: bool,
     changed: bool,
     shown: bool,
+    // Whether what is shown holds the name of the chat.
+    named: bool,
 }
 
 pub(crate) struct Notices {
@@ -226,14 +228,14 @@ impl Notices {
         if !self.reports.off.load(Ordering::Relaxed) {
             return;
         }
-        let place = if cfg!(target_os = "macos") {
-            "System Settings"
+        let system_name = if cfg!(target_os = "macos") {
+            "macOS"
         } else {
-            "Windows Settings"
+            "Windows"
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(label(format!("Turned off in {place}.")));
-            if ui.button(format!("Open {place}")).clicked() {
+            ui.label(label(format!("Blocked by {system_name}.")));
+            if ui.button("Open system settings").clicked() {
                 system.settings();
             }
         });
@@ -306,6 +308,19 @@ impl Notices {
     /// Show what changed. `name` finds the name of a target.
     pub(super) fn flush(&mut self, prefs: &Appearance, name: impl Fn(&Target) -> Option<String>) {
         for (target, unseen) in &mut self.unseen {
+            // The settings also count for what is already there.
+            for (news, choice) in [
+                (&mut unseen.ended, prefs.notify_done),
+                (&mut unseen.waiting, prefs.notify_asks),
+            ] {
+                if let Some(news) = news.as_mut().filter(|n| n.told)
+                    && choice.unwrap_or_default() == Notify::Never
+                {
+                    news.told = false;
+                    unseen.changed = true;
+                }
+            }
+            unseen.changed |= unseen.shown && unseen.named && !prefs.notify_names;
             if !std::mem::take(&mut unseen.changed) {
                 continue;
             }
@@ -327,6 +342,8 @@ impl Notices {
             unseen.shown = true;
             self.showed = true;
             let who = current.provider.name();
+            let name = prefs.notify_names.then(|| name(target)).flatten();
+            unseen.named = name.is_some();
             system.show(Notice {
                 key: target.key(),
                 title: match current.kind {
@@ -335,11 +352,7 @@ impl Notices {
                     Kind::Approval => format!("{who} needs your approval"),
                     Kind::Question => format!("{who} has a question"),
                 },
-                body: prefs
-                    .notify_names
-                    .then(|| name(target))
-                    .flatten()
-                    .unwrap_or_else(|| "Click to open the chat.".into()),
+                body: name.unwrap_or_else(|| "Click to open the chat.".into()),
                 banner,
                 sound: ring,
             });
