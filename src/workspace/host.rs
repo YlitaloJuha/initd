@@ -294,6 +294,22 @@ impl Address {
     }
 }
 
+/// Read an address, with what the person said about its host. A server can be in a folder there,
+/// and that is no part of the repository.
+fn placed<'a>(address: &str, saved: &'a [Saved]) -> Option<(Address, Option<&'a Saved>)> {
+    let mut at = Address::read(address)?;
+    let saved = saved.iter().find(|saved| saved.name == at.host);
+    let start = saved.and_then(|saved| Url::parse(&saved.web).ok());
+    if let Some(start) = start.filter(|_| at.web.is_some()) {
+        let folder = start.path().trim_matches('/');
+        let rest = at.path.strip_prefix(folder);
+        if let Some(rest) = rest.and_then(|rest| rest.strip_prefix('/')) {
+            at.path = rest.into();
+        }
+    }
+    Some((at, saved))
+}
+
 /// Everything but plain letters, digits and `keep` as `%…`.
 fn encoded(text: &str, keep: &str) -> String {
     let mut out = String::new();
@@ -675,11 +691,10 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         text: String::new(),
         api: None,
     };
-    let Some(at) = Address::read(plan.address()) else {
+    let Some((at, saved)) = placed(plan.address(), &look.saved) else {
         return Ok(page);
     };
     page.host = at.host.clone();
-    let saved = look.saved.iter().find(|saved| saved.name == at.host);
     let said = saved.and_then(|s| KINDS.into_iter().find(|kind| kind.id() == s.kind));
     let known = known(&at);
     // Such as github.com-work in the settings of SSH.
@@ -778,7 +793,8 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if page.api.is_none() && kind.takes_fork() {
         // Nobody can be asked about the original, but a second remote often is it.
         for (name, address) in plan.others(env.clone(), stop)? {
-            let other = Address::read(&address).filter(|o| o.host == at.host && o.path != at.path);
+            let other = placed(&address, &look.saved).map(|(other, _)| other);
+            let other = other.filter(|o| o.host == at.host && o.path != at.path);
             let web = other.as_ref().and_then(|other| {
                 let start = page.repo.web.strip_suffix(at.path.as_str())?;
                 other.page(kind, start.trim_end_matches('/'))

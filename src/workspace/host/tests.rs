@@ -501,6 +501,27 @@ fn an_own_server_is_asked_about_only_when_nothing_tells_what_it_is() -> Result<(
     let start = "https://code.example.com/bb/projects/shop/repos/cart/pull-requests?create&sourceBranch=fix&targetBranch=main";
     assert_eq!(formed(&order(shop.plan()?, page)).0, start);
 
+    // The same server in a folder, once by SSH and once by HTTPS.
+    let start = "https://git.example.com/git";
+    save(
+        &mut ask.saved,
+        "git.example.com",
+        Some(Kind::Gitea),
+        Some(start),
+    );
+    for address in [
+        "git@git.example.com:mira/shop.git",
+        "https://git.example.com/git/mira/shop.git",
+    ] {
+        let (at, _) = placed(address, &ask.saved).unwrap();
+        assert_eq!(at.path, "mira/shop");
+    }
+    let theirs = "https://git.example.com/git/acme/shop";
+    shop.git(&["remote", "add", "upstream", theirs])?;
+    let page = look(&ask, &NO)?;
+    assert_eq!(page.into[0].web, theirs);
+    shop.git(&["remote", "remove", "upstream"])?;
+
     // The same name for SSH that people give a second account.
     shop.git(&[
         "remote",
