@@ -59,6 +59,10 @@ impl Push {
     pub(in crate::ui) fn running(&self) -> bool {
         self.stop.is_some()
     }
+    #[cfg(all(test, unix))]
+    pub(in crate::ui) fn look_again(&mut self, ctx: &Context, root: &Path) {
+        self.ask(ctx, root);
+    }
     /// Whether a pull request is being created. That cannot be stopped halfway.
     pub(in crate::ui) fn asking_host(&self) -> bool {
         self.request.making()

@@ -5,7 +5,7 @@ use crate::{
     secrets::{Fine, Id},
     workspace::{
         host::{self, Done, Found, KINDS, Kind, Look, Order, Page, Ready, State},
-        push::{self, Plan},
+        push::{self, Plan, Spot},
     },
 };
 use std::sync::{
@@ -29,7 +29,8 @@ pub(super) enum Ask {
 #[derive(Default)]
 struct Form {
     branch: String,
-    into: usize,
+    /// The name of the repository that the person chose.
+    into: String,
     base: String,
     title: String,
     text: String,
@@ -43,12 +44,9 @@ impl Form {
         if self.branch != branch {
             *self = Self {
                 branch: branch.into(),
-                // As on the page of the host.
-                edits: true,
                 ..Self::default()
             };
         }
-        self.into = self.into.min(page.into.len().saturating_sub(1));
         let now = [&page.base, &page.title, &page.text].map(Clone::clone);
         let fields = [&mut self.base, &mut self.title, &mut self.text];
         for ((field, old), new) in fields.into_iter().zip(&self.filled).zip(&now) {
@@ -65,7 +63,7 @@ pub(super) struct Section {
     page: Option<Reply<Page>>,
     asking: Option<(Task<Page>, Arc<AtomicBool>)>,
     /// The branch and commit that the page is about.
-    about: (String, String),
+    about: Option<Spot>,
     form: Form,
     /// The start of the pages, as the person types it.
     start: String,
@@ -75,7 +73,7 @@ pub(super) struct Section {
     /// What went wrong, and why.
     said: Option<(String, String)>,
     /// The branch and commit that `said` and `held` are about.
-    told: (String, String),
+    told: Option<Spot>,
 }
 
 impl Section {
@@ -83,7 +81,7 @@ impl Section {
         if let Some((_, stop)) = self.asking.take() {
             stop.store(true, Ordering::Release);
             // Nobody saw an answer, so ask again next time.
-            self.about = Default::default();
+            self.about = None;
         }
     }
     /// The next look asks the host again. What went wrong stays, because the person may not have
@@ -91,7 +89,7 @@ impl Section {
     pub fn again(&mut self) {
         if !self.making {
             self.leave();
-            self.about = Default::default();
+            self.about = None;
         }
     }
     /// Whether the host is told to create one now.
@@ -108,7 +106,7 @@ impl Section {
     }
     pub fn ask(&mut self, ctx: &Context, look: Look) {
         self.leave();
-        self.about = (look.plan.name.clone(), look.plan.head.clone());
+        self.about = Some(look.plan.spot());
         if self.told != self.about {
             self.held = None;
             self.said = None;
@@ -129,7 +127,7 @@ impl Section {
             }
             self.page = Some(page);
         }
-        if self.about != (plan.name.clone(), plan.head.clone()) {
+        if self.about != Some(plan.spot()) {
             self.page = None;
             return Some(Ask::Look);
         }
@@ -160,7 +158,10 @@ impl Section {
             let kind = page.kind.map(|kind| match (kind, page.guess) {
                 (kind, _) if !kind.has_form() => page.host.clone(),
                 (kind, true) => format!("{} looks like {}", page.host, kind.name()),
-                (kind, false) => format!("{} on {}", kind.name(), page.host),
+                (kind, false) if page.account.is_empty() => {
+                    format!("{} on {}", kind.name(), page.host)
+                }
+                (kind, false) => format!("{} on {} as {}", kind.name(), page.host, page.account),
             });
             ui.with_layout(side, |ui| {
                 if page.kind.is_some() && !self.making {
@@ -199,9 +200,7 @@ impl Section {
         }
         let kind = page.kind?;
         if page.start.is_some() {
-            ui.label(label(
-                "The address of the remote does not say where the web pages are.",
-            ));
+            ui.label(label("Where are its web pages?"));
             ui.horizontal(|ui| {
                 ui.with_layout(side, |ui| {
                     let start = host::web_start(&self.start);
@@ -275,19 +274,14 @@ impl Section {
         if !kind.has_form() {
             // Only the server can know such a page, and its link is above.
             if page.repo.web.is_empty() {
-                ui.label(label(
-                    "If the server prints a link after a push, it is shown here.",
-                ));
+                ui.label(label("initd knows no page for this server."));
             } else if ui.button(format!("Open {}", page.host)).clicked() {
                 ask = Some(Ask::Browse(page.repo.web.clone()));
             }
             return ask;
         }
         if !pushed {
-            ui.label(label(format!(
-                "Push first. Then you can open a {} here.",
-                kind.noun()
-            )));
+            ui.label(label(format!("Push first to open a {}.", kind.noun())));
             return ask;
         }
         self.fields(ui, plan, kind).or(ask)
@@ -302,12 +296,19 @@ impl Section {
         let tool = page.ready == Ready::Yes && page.trouble.is_none();
         let idle = !self.making && self.asking.is_none();
         let form = &mut self.form;
+        let chosen = |name: &str| page.into.iter().find(|repo| repo.name == name);
+        let first = page.into.first().unwrap_or(&page.repo);
+        let mut into = chosen(&form.into).unwrap_or(first).clone();
         ui.add_enabled_ui(idle, |ui| {
             if page.into.len() > 1 {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(label("Into"));
-                    for (i, repo) in page.into.iter().enumerate() {
-                        ui.selectable_value(&mut form.into, i, &repo.name);
+                    for repo in &page.into {
+                        let on = *repo == into;
+                        if ui.selectable_label(on, &repo.name).clicked() {
+                            form.into.clone_from(&repo.name);
+                            into = repo.clone();
+                        }
                     }
                 });
             }
@@ -342,10 +343,13 @@ impl Section {
                     });
             }
         });
-        let into = page.into.get(form.into).unwrap_or(&page.repo).clone();
         if tool && kind.shares_branch() && into != page.repo {
-            let text = format!("People who maintain {} may push to this branch", into.name);
+            let text = format!("Let maintainers of {} push to this branch", into.name);
             ui.add_enabled(idle, egui::Checkbox::new(&mut form.edits, text));
+            if form.edits {
+                let text = "Through workflows they may also reach the fork's secrets.";
+                ui.colored_label(colors().warn, text);
+            }
         }
         let held = self
             .held
@@ -358,11 +362,14 @@ impl Section {
                 ask = Some(Ask::Fine(id));
             }
         }
+        let orders = kind.orders(&form.text);
+        if (tool || kind.takes_text()) && !orders.is_empty() {
+            let text = format!("{} will run {}", kind.name(), orders.join("  "));
+            ui.add(egui::Label::new(RichText::new(&text).color(colors().warn)).truncate())
+                .on_hover_text(orders.join("\n"));
+        }
         if !host::CHECKED && (tool || kind.takes_text()) {
-            ui.colored_label(
-                colors().warn,
-                "Title and description are not checked for keys",
-            );
+            ui.colored_label(colors().warn, "Not checked for keys");
         }
         let order = || {
             Box::new(Order {
@@ -416,10 +423,8 @@ impl Section {
                 let text = if self.making {
                     Flick::busy(ui);
                     "Asking the host…"
-                } else if tool {
-                    ""
                 } else {
-                    "Your browser opens. You create it there."
+                    ""
                 };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(label(text)).truncate());
@@ -431,15 +436,12 @@ impl Section {
         };
         let (text, command, why) = match &page.ready {
             Ready::Missing => (
-                format!(
-                    "With {} initd can create it here. initd does not install it.",
-                    tool.name
-                ),
+                format!("Install {} to create it here.", tool.name),
                 tool.install.to_owned(),
                 "",
             ),
             Ready::Off(why) => (
-                format!("{} is not signed in there or cannot reach it.", tool.name),
+                format!("Sign in with {} to create it here.", tool.name),
                 format!("{} auth login --hostname {}", tool.name, page.sign_in),
                 why.as_str(),
             ),
@@ -493,7 +495,7 @@ impl App {
                 let section = &mut push.request;
                 match host::form(&order) {
                     Ok(Done::Form(address, cut)) => {
-                        let long = "The description is too long for an address. Copy it and paste it there.";
+                        let long = "Too long for the address. Copy the description.";
                         section.said = cut.then(|| (long.into(), String::new()));
                         ctx.open_url(egui::OpenUrl::new_tab(address));
                     }
@@ -519,12 +521,9 @@ impl App {
     pub(in crate::ui) fn requested(&mut self, root: PathBuf, order: &Order, result: Reply<Done>) {
         let shown = self.dialog == Dialog::Push && self.pushing.as_ref() == Some(&root);
         let push = self.pushes.entry(root.clone()).or_default();
-        let about = (order.plan.name.clone(), order.plan.head.clone());
+        let about = Some(order.plan.spot());
         // Open, but it may be about to find another branch there.
-        let shown = shown
-            && push
-                .plan()
-                .is_some_and(|plan| (&plan.name, &plan.head) == (&about.0, &about.1));
+        let shown = shown && push.plan().map(Plan::spot) == about;
         let section = &mut push.request;
         section.making = false;
         let kind = order.page.kind.unwrap_or(Kind::Other);
@@ -534,12 +533,17 @@ impl App {
                 let title = format!("{} is open.", kind.number(request.number));
                 (title, String::new())
             }
+            Ok(Done::Strange(request)) => {
+                let number = kind.number(request.number);
+                let title = format!("{number} is not from this branch and commit. Check it.");
+                (title, String::new())
+            }
             Ok(Done::Unsure(why)) => {
                 let title = format!("initd does not know whether the {noun} was created.");
                 (title, why.clone())
             }
             Ok(Done::Held(_)) => {
-                let title = format!("No {noun} was created. The text looks like it has a key.");
+                let title = format!("No {noun} was created. The text may have a key.");
                 (title, String::new())
             }
             Ok(Done::Form(..)) => return,
@@ -564,6 +568,11 @@ impl App {
                     page.found = Some(request);
                 }
                 return;
+            }
+            Ok(Done::Strange(request)) => {
+                if let Some(Ok(page)) = &mut section.page {
+                    page.found = Some(request);
+                }
             }
             // Look whether it is there before the next try.
             Ok(Done::Unsure(_)) => section.again(),

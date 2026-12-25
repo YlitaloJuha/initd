@@ -184,9 +184,10 @@ When a branch is on the server, the view **Push** asks the Git host whether ther
 | Forgejo, Codeberg, Azure DevOps, Bitbucket | The same with the branches only |
 | Any other server | Opens the page of the repository when initd knows it. A link that the server prints after a push is shown too. |
 
-- initd uses the sign-in of `gh` or `glab` and never sees it. It installs neither, and shows the commands to do it yourself. A token that is only set in your shell's startup files does not count as signed in.
+- initd uses the sign-in of `gh` or `glab` and never sees it. It installs neither, and shows the commands to do it yourself. A token that is only set as a variable in a terminal may not count as signed in.
 - For your own server initd asks **What runs on git.example.com?** once, unless a signed-in tool knows it. With an SSH address it may also ask where the web pages are. **Change** corrects both.
-- From a fork you choose the original or the fork as the target. On GitHub a tick lets the maintainers of the original push to your branch, as on its page. Without `gh`, add the original as a remote named `upstream`. On GitLab, Azure DevOps and Bitbucket you choose the original in the browser.
+- From a fork you choose the original or the fork as the target. On GitHub a tick lets the maintainers of the original push to your branch. Through the workflows of the fork they may then also reach its secrets. Without `gh`, add the original as a remote named `upstream`. On GitLab, Azure DevOps and Bitbucket you choose the original in the browser.
+- GitLab runs description lines that start with a command such as `/label`. The view names them.
 - The title and description are [checked for keys and passwords](#keys-and-passwords) before they go to the host or into the address for your browser. A find stops that, with **Create anyway** or **Open anyway**. What you paste with **Copy description** is not checked.
 - Checks, comments, merging and closing are on the page of the host.
 

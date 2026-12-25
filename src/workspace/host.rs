@@ -16,10 +16,18 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    path::PathBuf,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant},
 };
+use tempfile::NamedTempFile;
 use url::Url;
 
 /// Looks for keys and passwords in a title and description that are about to leave this computer.
@@ -140,6 +148,21 @@ impl Kind {
     fn takes_fork(self) -> bool {
         matches!(self, Self::GitHub | Self::Gitea | Self::Forgejo)
     }
+    /// The lines that this host carries out instead of showing them, such as `/target_branch`.
+    pub fn orders(self, text: &str) -> Vec<&str> {
+        let lines = text.lines().filter(|line| self.carries_out(line));
+        lines.map(str::trim).collect()
+    }
+    fn carries_out(self, line: &str) -> bool {
+        // GitLab takes the carriage returns out first.
+        let line = line.trim_start().strip_prefix('/').unwrap_or_default();
+        let name = line.split_whitespace().next().unwrap_or_default();
+        self == Self::GitLab
+            && line.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+    }
     /// Where a project keeps the text that every description starts with, best first.
     fn templates(self) -> &'static [&'static str] {
         match self {
@@ -198,13 +221,24 @@ pub(crate) fn save(saved: &mut Vec<Saved>, name: &str, kind: Option<Kind>, web: 
 pub(crate) fn web_start(text: &str) -> Option<String> {
     let text = text.trim().trim_end_matches('/');
     let url = Url::parse(text).ok()?;
-    let plain = matches!(url.scheme(), "http" | "https")
+    let fine = matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none();
-    (plain && url.host_str().is_some_and(|host| !host.is_empty()))
-        .then(|| url.as_str().trim_end_matches('/').into())
+    (fine && url.host_str().is_some_and(plain)).then(|| url.as_str().trim_end_matches('/').into())
+}
+
+/// A name goes into an address and into a command to copy, so it has nothing that a browser or
+/// a shell could read as something else.
+fn plain(host: &str) -> bool {
+    let six = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    let inside = if six.is_some() { ":" } else { "-._" };
+    let host = six.unwrap_or(host);
+    let fine = |c: char| c.is_ascii_alphanumeric() || inside.contains(c);
+    !host.is_empty() && !host.starts_with(['-', '.']) && host.chars().all(fine)
 }
 
 /// The parts of a push address.
@@ -243,7 +277,7 @@ impl Address {
         };
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
-        (!host.is_empty() && !path.is_empty()).then(|| Self {
+        (plain(&host) && !path.is_empty()).then(|| Self {
             path: path.trim_matches('/').into(),
             host,
             user,
@@ -284,6 +318,22 @@ impl Address {
     }
 }
 
+/// Read an address, with what the person said about its host. A server can be in a folder there,
+/// and that is no part of the repository.
+fn placed<'a>(address: &str, saved: &'a [Saved]) -> Option<(Address, Option<&'a Saved>)> {
+    let mut at = Address::read(address)?;
+    let saved = saved.iter().find(|saved| saved.name == at.host);
+    let start = saved.and_then(|saved| Url::parse(&saved.web).ok());
+    if let Some(start) = start.filter(|_| at.web.is_some()) {
+        let folder = start.path().trim_matches('/');
+        let rest = at.path.strip_prefix(folder);
+        if let Some(rest) = rest.and_then(|rest| rest.strip_prefix('/')) {
+            at.path = rest.into();
+        }
+    }
+    Some((at, saved))
+}
+
 /// Everything but plain letters, digits and `keep` as `%…`.
 fn encoded(text: &str, keep: &str) -> String {
     let mut out = String::new();
@@ -313,6 +363,9 @@ fn known(at: &Address) -> Option<(Kind, String)> {
         // The organization is the user of the older address.
         "vs-ssh.visualstudio.com" => {
             let org = at.user.to_lowercase();
+            if !plain(&org) {
+                return None;
+            }
             return Some((Kind::Azure, format!("https://{org}.visualstudio.com")));
         }
         _ if host.ends_with(".visualstudio.com") => (Kind::Azure, host),
@@ -382,6 +435,32 @@ impl Tools {
     }
 }
 
+/// A tool that runs. When too many hang, no new one starts.
+struct Running(PathBuf);
+static RUNNING: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+impl Running {
+    const MOST: usize = 5;
+    fn start(tool: &Path) -> Result<Self> {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = all.entry(tool.into()).or_default();
+        let name = tool.file_stem().unwrap_or_default().to_string_lossy();
+        ensure!(
+            *now < Self::MOST,
+            "{name} still works on earlier questions. Try again later."
+        );
+        *now += 1;
+        Ok(Self(tool.into()))
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(now) = all.get_mut(&self.0) {
+            *now -= 1;
+        }
+    }
+}
+
 /// One host, asked through its tool.
 #[derive(Clone, Debug)]
 struct Api {
@@ -391,18 +470,37 @@ struct Api {
     env: own_git::Env,
 }
 impl Api {
+    /// The tool can be renewing the sign-in, and one that is killed then loses it. So nobody
+    /// waits longer than this, but the tool goes on, with `input` until it ends.
     fn run(
         &self,
         args: &[&str],
+        input: Option<NamedTempFile>,
         seconds: u64,
         stop: &AtomicBool,
     ) -> Result<(ExitStatus, Vec<u8>, String)> {
+        const HANGS: u64 = 600;
+        ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+        let running = Running::start(&self.tool)?;
         // An empty folder, so that the tool takes nothing from the one it runs in.
         let empty = tempfile::tempdir()?;
         let mut cmd = process::command(&self.tool);
         cmd.current_dir(empty.path()).args(args);
         cmd.envs(self.env.iter().map(|(name, value)| (name, value)));
+        // Another server, or a token that goes to any server. `gh` sends GH_TOKEN to GitHub only.
         for name in [
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "GLAB_IS_OAUTH2",
+            "GLAB_ENABLE_CI_AUTOLOGIN",
+            "GITLAB_API_HOST",
+            "GITLAB_SUBFOLDER",
+            "GLAB_API_PROTOCOL",
+            "API_PROTOCOL",
+            "GITLAB_URI",
             "GH_HOST",
             "GH_REPO",
             "GH_DEBUG",
@@ -412,6 +510,7 @@ impl Api {
             "GL_HOST",
             "GITLAB_REPO",
             "GITLAB_GROUP",
+            "GLAB_DEBUG",
             "GLAB_DEBUG_HTTP",
             "DEBUG",
         ] {
@@ -429,14 +528,46 @@ impl Api {
         }
         cmd.env("GLAB_CHECK_UPDATE", "false");
         let most = 8 * 1024 * 1024;
-        let (status, out, err) = process::answer(&mut cmd, seconds, most, Stdio::null(), stop)?;
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let answer = process::answer(&mut cmd, HANGS, most, Stdio::null(), &false.into());
+            drop((running, empty, input));
+            let _ = tx.send(answer);
+        });
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let answer = loop {
+            match rx.recv_timeout(Duration::from_millis(30)) {
+                Err(RecvTimeoutError::Timeout) => {
+                    ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+                    ensure!(Instant::now() < end, "Timed out");
+                }
+                answer => break answer?,
+            }
+        };
+        let (status, out, err) = answer?;
         Ok((status, out, String::from_utf8_lossy(&err).into_owned()))
     }
 
-    fn signed_in(&self, stop: &AtomicBool) -> bool {
-        let args = ["auth", "status", "--hostname", &self.host];
-        let answer = self.run(&args, 40, stop);
-        answer.is_ok_and(|(status, ..)| status.success())
+    /// Nothing else is asked before this, because a host can be a guess.
+    fn signed_in(&self, stop: &AtomicBool) -> Result<()> {
+        let ask = |more: &[&str]| {
+            let args = [&["auth", "status", "--hostname", &self.host], more].concat();
+            self.run(&args, None, 40, stop)
+        };
+        let (status, out, err) = if self.kind == Kind::GitHub {
+            // Another account there can have a problem that does not matter here.
+            match ask(&["--active"])? {
+                (_, _, err) if err.contains("unknown flag") => ask(&[])?,
+                answer => answer,
+            }
+        } else {
+            ask(&[])?
+        };
+        if !status.success() {
+            let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
+            bail!(visible(own_git::readable(&text).trim(), &['\n']));
+        }
+        Ok(())
     }
 
     /// Both tools take the same options. A body goes through a file, so no letter in it means
@@ -448,24 +579,35 @@ impl Api {
         body: Option<&Value>,
         stop: &AtomicBool,
     ) -> Result<Value> {
-        let file = tempfile::NamedTempFile::new()?;
-        let input = file
-            .path()
-            .to_str()
-            .context("A temporary file has an odd name")?;
-        let mut args = vec!["api", "--hostname", &self.host, "--method", method, path];
+        let file = NamedTempFile::new()?;
+        let input = file.path().to_str();
+        let input = input
+            .context("A temporary file has an odd name")?
+            .to_owned();
+        let mut args = vec![
+            "api",
+            "--hostname",
+            &self.host,
+            "--include",
+            "--method",
+            method,
+            path,
+        ];
         if let Some(body) = body {
             serde_json::to_writer(&file, body)?;
             args.extend([
                 "--header",
                 "Content-Type: application/json",
                 "--input",
-                input,
+                &input,
             ]);
         }
-        let (status, out, err) = self.run(&args, 60, stop)?;
-        let answer = serde_json::from_slice::<Value>(&out);
+        let (status, out, err) = self.run(&args, Some(file), 60, stop)?;
+        let (code, out) = parts(&out);
+        let answer = serde_json::from_slice::<Value>(out);
         if !status.success() {
+            // 408 is a timeout.
+            let refused = code.is_some_and(|code| code.starts_with('4') && code != "408");
             let mut said = vec![];
             if let Ok(answer) = &answer {
                 for key in ["message", "error", "error_description", "errors"] {
@@ -483,10 +625,42 @@ impl Api {
                 "{} gave no reason ({status}).",
                 self.tool.display()
             );
+            if refused {
+                return Err(Refused(text).into());
+            }
             bail!(text);
         }
         answer.context("The host gave an answer that initd cannot read")
     }
+}
+
+/// The host said no, so nothing has changed there. After any other failure it may have.
+#[derive(Debug)]
+struct Refused(String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
+/// The code of an answer such as `HTTP/2.0 422 …`, and what follows its headers. Without a
+/// connection there is no code.
+fn parts(out: &[u8]) -> (Option<&str>, &[u8]) {
+    if !out.starts_with(b"HTTP/") {
+        return (None, out);
+    }
+    let mut rest = out;
+    while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+        let line = &rest[..end];
+        rest = &rest[end + 1..];
+        if line.is_empty() || line == b"\r" {
+            break;
+        }
+    }
+    let first = out.split(|byte| *byte == b'\n').next();
+    let first = first.and_then(|line| std::str::from_utf8(line).ok());
+    (first.and_then(|line| line.split_whitespace().nth(1)), rest)
 }
 
 /// Every text in an error, whichever way the host nests it.
@@ -516,6 +690,8 @@ pub(crate) struct Repo {
     /// Its page. Empty when the host is not known well enough.
     pub web: String,
     pub default: String,
+    /// It is a fork inside one organization, so owner and branch do not name its branches.
+    twin: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,6 +737,8 @@ pub(crate) enum Ready {
 /// What is known about pull requests for a branch that is on its server.
 #[derive(Clone, Debug)]
 pub(crate) struct Page {
+    /// What it is about.
+    spot: push::Spot,
     /// The name of the host. Empty for a server that is a folder.
     pub host: String,
     /// None when the person has to say it.
@@ -569,6 +747,8 @@ pub(crate) struct Page {
     pub guess: bool,
     /// Where the pages of this host probably start. The person has to say if that is right.
     pub start: Option<String>,
+    /// Who the tool is signed in as.
+    pub account: String,
     /// The host name to sign in to.
     pub sign_in: String,
     pub ready: Ready,
@@ -601,10 +781,12 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     ensure!(offered(), "This build has no pull requests yet.");
     let plan = &look.plan;
     let mut page = Page {
+        spot: plan.spot(),
         host: String::new(),
         kind: None,
         guess: false,
         start: None,
+        account: String::new(),
         sign_in: String::new(),
         ready: Ready::None,
         trouble: None,
@@ -616,11 +798,10 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         text: String::new(),
         api: None,
     };
-    let Some(at) = Address::read(plan.address()) else {
+    let Some((at, saved)) = placed(plan.address(), &look.saved) else {
         return Ok(page);
     };
     page.host = at.host.clone();
-    let saved = look.saved.iter().find(|saved| saved.name == at.host);
     let said = saved.and_then(|s| KINDS.into_iter().find(|kind| kind.id() == s.kind));
     let known = known(&at);
     // Such as github.com-work in the settings of SSH.
@@ -659,7 +840,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if page.kind.is_none() {
         let mut there = [Kind::GitHub, Kind::GitLab]
             .into_iter()
-            .filter(|kind| api(*kind).is_some_and(|api| api.signed_in(stop)));
+            .filter(|kind| api(*kind).is_some_and(|api| api.signed_in(stop).is_ok()));
         // Two that know it say nothing.
         page.kind = there.next().filter(|_| there.next().is_none());
         signed = page.kind.is_some();
@@ -678,14 +859,15 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if kind.tool().is_some() {
         page.ready = Ready::Missing;
         if let Some(api) = api(kind) {
-            match repo(&api, &at.path, stop) {
-                Ok((own, original)) => {
+            let ready = if signed { Ok(()) } else { api.signed_in(stop) };
+            match ready.map(|()| repo(&api, &at.path, stop)) {
+                Ok(Ok((own, original))) => {
                     page.ready = Ready::Yes;
                     page.repo = own;
                     parent = original;
                     page.api = Some(api);
                 }
-                Err(e) if signed || api.signed_in(stop) => {
+                Ok(Err(e)) => {
                     page.ready = Ready::Yes;
                     page.trouble = Some(e.to_string());
                 }
@@ -703,6 +885,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         page.repo = Repo {
             name: at.path.clone(),
             id: 0,
+            twin: false,
             web: start
                 .and_then(|start| at.page(kind, &start))
                 .unwrap_or_default(),
@@ -717,7 +900,8 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if page.api.is_none() && kind.takes_fork() {
         // Nobody can be asked about the original, but a second remote often is it.
         for (name, address) in plan.others(env.clone(), stop)? {
-            let other = Address::read(&address).filter(|o| o.host == at.host && o.path != at.path);
+            let other = placed(&address, &look.saved).map(|(other, _)| other);
+            let other = other.filter(|o| o.host == at.host && o.path != at.path);
             let web = other.as_ref().and_then(|other| {
                 let start = page.repo.web.strip_suffix(at.path.as_str())?;
                 other.page(kind, start.trim_end_matches('/'))
@@ -739,6 +923,15 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         }
     }
     if let Some(api) = &page.api {
+        // Some tokens may not ask this. Then nobody is named.
+        let who = api.call("GET", "user", None, stop).unwrap_or_default();
+        page.account = text(
+            &who[if kind == Kind::GitHub {
+                "login"
+            } else {
+                "username"
+            }],
+        );
         match find(api, &page.into, &page.repo, &plan.name, stop) {
             Ok(found) => page.found = found,
             Err(e) => page.trouble = Some(e.to_string()),
@@ -770,10 +963,14 @@ fn known_name(host: String) -> Option<(Kind, String)> {
 fn words_for(plan: &Plan, kind: Kind, base: &str, stop: &AtomicBool) -> Result<(String, String)> {
     const LISTED: usize = 50;
     let commits = plan.brings(base, stop)?;
-    let title = commits
-        .first()
-        .map_or(&plan.name, |(subject, _)| subject)
-        .clone();
+    // Hosts take about 250 letters.
+    const TITLE: usize = 200;
+    let title = commits.first().map_or(&plan.name, |(subject, _)| subject);
+    let mut title = visible(title, &[]);
+    if let Some((end, _)) = title.char_indices().nth(TITLE) {
+        title.truncate(end);
+        title.push('…');
+    }
     // Where the names are looked up in capitals or not, both are common.
     let folders: Vec<_> = kind
         .templates()
@@ -794,7 +991,15 @@ fn words_for(plan: &Plan, kind: Kind, base: &str, stop: &AtomicBool) -> Result<(
     let text = match (template, &commits[..]) {
         (Some(text), _) => text.replace("\r\n", "\n"),
         (None, []) => String::new(),
-        (None, [(_, text)]) => text.trim().into(),
+        (None, [(_, text)]) => {
+            // Nobody wrote a commit as an order to the host. A backslash there is not shown.
+            let lines = text.trim().lines().map(|line| {
+                let start = line.len() - line.trim_start().len();
+                let slash = if kind.carries_out(line) { "\\" } else { "" };
+                format!("{}{slash}{}", &line[..start], &line[start..])
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        }
         (None, many) => {
             let mut lines: Vec<_> = many
                 .iter()
@@ -807,7 +1012,8 @@ fn words_for(plan: &Plan, kind: Kind, base: &str, stop: &AtomicBool) -> Result<(
             lines.join("\n")
         }
     };
-    Ok((title, text))
+    // A hidden character could make it read as something else.
+    Ok((title, visible(&text, &['\n', '\t'])))
 }
 
 fn repo(api: &Api, path: &str, stop: &AtomicBool) -> Result<(Repo, Option<Repo>)> {
@@ -843,6 +1049,9 @@ fn find(
     Ok(old)
 }
 
+fn list(value: &Value) -> Result<&Vec<Value>> {
+    value.as_array().context("The host gave no list")
+}
 /// Only an address for a browser is opened.
 fn link(value: &Value) -> Result<String> {
     let text = value.as_str().unwrap_or_default();
@@ -903,7 +1112,9 @@ pub(crate) struct Order {
 #[derive(Clone, Debug)]
 pub(crate) enum Done {
     Made(Request),
-    /// It failed for this reason, but it may be there. The host does not answer that.
+    /// The host made it, but not from the branch and commit that the person saw.
+    Strange(Request),
+    /// It failed for this reason, but it may be there or still come.
     Unsure(String),
     /// The check found something. Nothing was sent.
     Held(Found),
@@ -933,6 +1144,7 @@ fn form_with(order: &Order, check: Option<Check>) -> Result<Done> {
         order.page.start.is_none(),
         "Say first where the pages of this host are."
     );
+    ensure!(order.page.spot == order.plan.spot(), ELSEWHERE);
     // An address stays in the history of the browser, so its text is checked too.
     if kind.takes_text()
         && let Some(found) = held(order, check)
@@ -947,6 +1159,8 @@ fn form_with(order: &Order, check: Option<Check>) -> Result<Done> {
     Ok(Done::Form(address, cut))
 }
 
+const ELSEWHERE: &str = "The remote or branch has changed. Look again first.";
+
 /// Browsers and servers cut a longer one.
 const LONGEST: usize = 6000;
 
@@ -960,11 +1174,16 @@ fn address(kind: Kind, order: &Order) -> (String, bool) {
     let (from, base) = (value(branch), value(&order.base));
     let fork = order.into.name != order.page.repo.name;
     // A server in a subfolder has more in front of it.
-    let owner = order.page.repo.name.rsplit('/').nth(1).unwrap_or_default();
-    let head = if fork {
-        format!("{}:{}", path(owner), path(branch))
-    } else {
+    let owner = |repo: &Repo| repo.name.rsplit('/').nth(1).unwrap_or_default().to_owned();
+    let mine = owner(&order.page.repo);
+    let head = if !fork {
         path(branch)
+    } else if kind == Kind::GitHub && mine.eq_ignore_ascii_case(&owner(&order.into)) {
+        // The owner alone would name the original.
+        let name = order.page.repo.name.rsplit('/').next().unwrap_or_default();
+        format!("{}:{}:{}", path(&mine), path(name), path(branch))
+    } else {
+        format!("{}:{}", path(&mine), path(branch))
     };
     let compare = format!("{web}/compare/{}...{head}", path(&order.base));
     let (start, title, text) = match kind {
@@ -1000,12 +1219,13 @@ fn address(kind: Kind, order: &Order) -> (String, bool) {
     if title.is_empty() {
         return (start, false);
     }
-    let start = format!("{start}&{title}={}", value(&order.title));
-    let whole = format!("{start}&{text}={}", value(&order.text));
-    if whole.len() > LONGEST {
-        (start, true)
-    } else {
-        (whole, false)
+    let titled = format!("{start}&{title}={}", value(&order.title));
+    let whole = format!("{titled}&{text}={}", value(&order.text));
+    let short = |address: &String| address.len() <= LONGEST;
+    match () {
+        () if short(&whole) => (whole, false),
+        () if short(&titled) => (titled, true),
+        () => (start, true),
     }
 }
 
@@ -1021,6 +1241,7 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
         .as_ref()
         .context("The tool of this host is not ready.")?;
     let noun = api.kind.noun();
+    ensure!(page.spot == plan.spot(), ELSEWHERE);
     ensure!(!order.title.trim().is_empty(), "Write a title first.");
     ensure!(
         !order.base.trim().is_empty(),
@@ -1047,15 +1268,16 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
         _ => gitlab::create(api, order, stop),
     };
     let why = match made {
-        Ok(request) => return Ok(Done::Made(request)),
+        Ok((request, true)) => return Ok(Done::Made(request)),
+        Ok((request, false)) => return Ok(Done::Strange(request)),
         Err(e) => e,
     };
     // It may be there all the same, for example after a broken connection.
     let into = std::slice::from_ref(&order.into);
     match find(api, into, &page.repo, &plan.name, stop) {
         Ok(Some(request)) if request.open() => Ok(Done::Made(request)),
-        Ok(_) => Err(why),
-        Err(_) => Ok(Done::Unsure(why.to_string())),
+        _ if why.is::<Refused>() => Err(why),
+        _ => Ok(Done::Unsure(why.to_string())),
     }
 }
 

@@ -88,23 +88,19 @@ fn fill(app: &mut App, ctx: &Context, field: &str, text: &str) {
 #[test]
 fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
-    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", "1"))];
+    let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", &head))];
     let gh = gh(&mut app, dir.path(), answers)?;
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
-    label_pos(&out, "GitHub on github.com");
-    assert!(!shows(
-        &out,
-        "Title and description are not checked for keys"
-    ));
+    label_pos(&out, "GitHub on github.com as mira");
+    assert!(!shows(&out, "Not checked for keys"));
     fill(&mut app, &ctx, "Title", ", tested");
     press(&mut app, &ctx, SIZE, "Draft");
-    press(
-        &mut app,
-        &ctx,
-        SIZE,
-        "People who maintain acme/shop may push to this branch",
-    );
+    let secrets = "Through workflows they may also reach the fork's secrets.";
+    let tick = "Let maintainers of acme/shop push to this branch";
+    assert!(!shows(&now(&mut app, &ctx, SIZE), secrets));
+    label_pos(&press(&mut app, &ctx, SIZE, tick), secrets);
     assert!(sent(&gh).is_empty());
     press(&mut app, &ctx, SIZE, "Create pull request");
     wait_for(&mut app, &ctx, "Open #42");
@@ -119,7 +115,7 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
         (&body["draft"], &body["base"]),
         (&json!(true), &json!("main"))
     );
-    assert_eq!(body["maintainer_can_modify"], false);
+    assert_eq!(body["maintainer_can_modify"], true);
     // The form is gone, and the page is one click away.
     assert!(!shows(&now(&mut app, &ctx, SIZE), "Create pull request"));
     let link = opens(&mut app, &ctx, "Open #42");
@@ -136,11 +132,26 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
     Ok(())
 }
 
+/// They could change the workflows of the fork, and those can read its secrets.
+#[test]
+fn the_tick_for_maintainers_is_off_at_first() -> Result<()> {
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", &head))];
+    let gh = gh(&mut app, dir.path(), answers)?;
+    app.open_push(&ctx, shop);
+    wait_for(&mut app, &ctx, "Create pull request");
+    press(&mut app, &ctx, SIZE, "Create pull request");
+    wait_for(&mut app, &ctx, "Open #42");
+    assert_eq!(sent(&gh)[0].1["maintainer_can_modify"], false);
+    Ok(())
+}
+
 #[test]
 fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
     let refused = json!({ "message": "No commits between main and totals" });
-    let answers = vec![(THERE, 0, json!([])), (MAKE, 1, refused)];
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 422, refused)];
     let gh = gh(&mut app, dir.path(), answers)?;
     app.open_push(&ctx, shop.clone());
     wait_for(&mut app, &ctx, "Create pull request");
@@ -198,6 +209,81 @@ fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> R
 }
 
 #[test]
+fn the_chosen_target_stays_when_others_appear() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let add = |name: &str| {
+        let address = format!("git@github.com:{name}/shop.git");
+        fixture_git(&shop, &["remote", "add", name, &address])
+    };
+    add("team")?;
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "Open on GitHub");
+    press(&mut app, &ctx, SIZE, "team/shop");
+    add("upstream")?;
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "upstream/shop");
+    let link = opens(&mut app, &ctx, "Open on GitHub").unwrap();
+    assert!(link.starts_with("https://github.com/team/shop/"), "{link}");
+    Ok(())
+}
+
+#[test]
+fn a_line_that_gitlab_would_run_is_named() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = pushed("git@gitlab.com:mira/shop.git")?;
+    app.open_push(&ctx, shop);
+    let out = wait_for(&mut app, &ctx, "Open on GitLab");
+    assert!(!mentions(&out, "will run"));
+    fill(&mut app, &ctx, "Description", "\n/target_branch production");
+    let out = now(&mut app, &ctx, SIZE);
+    label_pos(&out, "GitLab will run /target_branch production");
+    Ok(())
+}
+
+#[test]
+fn another_remote_with_the_same_commit_gets_its_own_look() -> Result<()> {
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    gh(&mut app, dir.path(), vec![(THERE, 0, json!([]))])?;
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "Create pull request");
+    let other = "git@github.com:acme/other.git";
+    fixture_git(&shop, &["remote", "set-url", "origin", other])?;
+    // As after a push: only the server is asked again.
+    app.pushes.get_mut(&shop).unwrap().look_again(&ctx, &shop);
+    let out = wait_for(&mut app, &ctx, "Open on GitHub");
+    label_pos(&out, "github.com:acme/other");
+    assert!(!shows(&out, "Create pull request") && !mentions(&out, "acme/shop"));
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_from_another_branch_is_not_taken_for_this_one() -> Result<()> {
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+    let mut other = pull("open", &head);
+    other["head"]["repo"]["full_name"] = "acme/shop".into();
+    gh(
+        &mut app,
+        dir.path(),
+        vec![(THERE, 0, json!([])), (MAKE, 0, other)],
+    )?;
+    app.open_push(&ctx, shop);
+    wait_for(&mut app, &ctx, "Create pull request");
+    press(&mut app, &ctx, SIZE, "Create pull request");
+    wait_for(
+        &mut app,
+        &ctx,
+        "#42 is not from this branch and commit. Check it.",
+    );
+    let link = opens(&mut app, &ctx, "Open #42");
+    assert_eq!(
+        link.as_deref(),
+        Some("https://github.com/acme/shop/pull/42")
+    );
+    assert!(!shows(&now(&mut app, &ctx, SIZE), "Create pull request"));
+    Ok(())
+}
+
+#[test]
 fn a_lost_answer_is_looked_up_before_the_next_try() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
     let answers = vec![
@@ -234,11 +320,7 @@ fn a_merged_one_is_over_once_the_branch_has_more() -> Result<()> {
     assert!(!shows(&out, "Create pull request"));
     fixture_git(&shop, &["commit", "-q", "--allow-empty", "-m", "More"])?;
     app.open_push(&ctx, shop.clone());
-    wait_for(
-        &mut app,
-        &ctx,
-        "Push first. Then you can open a pull request here.",
-    );
+    wait_for(&mut app, &ctx, "Push first to open a pull request.");
     fixture_git(&shop, &["push", "-q", "../server", "totals"])?;
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
@@ -295,7 +377,7 @@ fn a_missing_or_signed_out_tool_is_explained_and_the_browser_stays() -> Result<(
     app.tools = Some(Tools::default());
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Open on GitHub");
-    assert!(mentions(&out, "initd does not install it."));
+    assert!(mentions(&out, "Install gh to create it here."));
     let link = opens(&mut app, &ctx, "Open on GitHub").unwrap();
     assert!(
         link.starts_with("https://github.com/mira/shop/compare/main...totals?"),
@@ -384,17 +466,21 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             };
             let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
             app.desk.appearance.scheme = scheme;
+            let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
             let refused = json!({ "message": "Validation Failed",
                 "errors": [{ "message": "No commits between main and totals" }] });
             let answers = vec![
                 (THERE, 0, json!([])),
-                (MAKE, 1, refused),
-                (MAKE, 0, pull("open", "1")),
+                (MAKE, 422, refused),
+                (MAKE, 0, pull("open", &head)),
             ];
             gh(&mut app, dir.path(), answers)?;
             app.open_push(&ctx, shop.clone());
             wait_for(&mut app, &ctx, "Create pull request");
             draw(&mut app, "")?;
+            fill(&mut app, &ctx, "Title", " and only once");
+            let tick = "Let maintainers of acme/shop push to this branch";
+            press(&mut app, &ctx, SIZE, tick);
             press(&mut app, &ctx, SIZE, "Create pull request");
             wait_for(&mut app, &ctx, "No pull request was created.");
             draw(&mut app, "refused-")?;

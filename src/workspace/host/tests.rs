@@ -176,6 +176,19 @@ fn every_address_leads_to_the_page_of_its_repository() {
     ] {
         assert_eq!(Address::read(folder), None, "{folder}");
     }
+    for odd in [
+        "git@git.example.com;touch$ifs:mira/shop",
+        "ssh://git@git.example.com;touch$ifs/mira/shop",
+        "https://git.example.com$(id)/mira/shop",
+        "git@-oProxy:mira/shop",
+        "git@git.example.com`id`:mira/shop",
+    ] {
+        assert_eq!(Address::read(odd), None, "{odd}");
+    }
+    let six = "ssh://git@[2001:db8::1]:2222/mira/shop";
+    assert_eq!(at(six).host, "[2001:db8::1]");
+    let org = at("evil.example?@vs-ssh.visualstudio.com:v3/org/shop/cart");
+    assert_eq!(known(&org), None);
     let web = at("https://a:b@git.example.com:8443/x/y").web;
     assert_eq!(web.as_deref(), Some("https://git.example.com:8443"));
 }
@@ -216,6 +229,7 @@ fn an_answer_about_a_host_is_kept_by_its_name() {
         "https://a:b@git.example.com",
         "file:///x",
         "https://git.example.com/?a=b",
+        "https://git.example.com;id/",
     ] {
         assert_eq!(web_start(no), None, "{no}");
     }
@@ -333,26 +347,35 @@ args = sys.argv[1:]
 assert os.listdir('.') == [], 'it runs in an empty folder'
 assert os.environ['GH_PROMPT_DISABLED'] and 'GH_REPO' not in os.environ
 if args[:3] == ['auth', 'status', '--hostname']:
-    sys.exit(0 if args[3:] == [args[3]] and args[3] in data['hosts'] else 1)
-assert args[:2] == ['api', '--hostname'] and args[3] == '--method', args
+    assert args[4:] == (['--active'] if here.endswith('gh') else []), args
+    sys.exit(0 if args[3] in data['hosts'] else 'run auth login first')
+assert args[:2] == ['api', '--hostname'] and args[3:5] == ['--include', '--method'], args
+args.remove('--include')
 question, rest, body = f'{args[4]} {args[2]} {args[5]}', args[6:], None
 if rest:
     assert rest[:3] == ['--header', 'Content-Type: application/json', '--input'], rest
     body = json.load(open(rest[3]))
 if args[2] not in data['hosts']:
-    sys.exit('run auth login first')
+    sys.exit('no call before the sign-in')
 log = open(here + '.log', 'a+')
 log.seek(0)
 before = sum(json.loads(line)[0] == question for line in log)
 print(json.dumps([question, body]), file=log)
 answers = [a for a in data['answers'] if a[0] == question]
+if question.endswith(' user') and not answers:
+    answers = [[question, 0, {'login': 'mira', 'username': 'mira.chen'}]]
 if not answers:
     sys.exit('nobody expected ' + question)
 _, code, text = answers[min(before, len(answers) - 1)]
 if text is not None:
+    print(f'HTTP/2.0 {code or 200} So', end='\n')
+    print('Content-Type: application/json\r\nX-Text: {}\r\n\r', flush=True)
     print(json.dumps(text))
 else:
     print('error connecting to the host', file=sys.stderr)
+if code >= 400:
+    # `glab` names no code when the reasons are a list.
+    sys.exit('it said no')
 sys.exit(code)
 "#,
     )?;
@@ -464,7 +487,18 @@ fn every_host_gets_its_own_form_in_the_browser() -> Result<()> {
     let start = "https://github.com/acme/shop/compare/main...mira:fix?quick_pull=1&title=";
     assert!(formed(&order).0.starts_with(start), "{}", formed(&order).0);
 
+    // Inside one organization the owner alone would name the original.
+    order.page.repo.name = "Acme/shop-fork".into();
+    let start =
+        "https://github.com/acme/shop/compare/main...Acme:shop-fork:fix?quick_pull=1&title=";
+    assert!(formed(&order).0.starts_with(start), "{}", formed(&order).0);
+    order.page.repo.name = "mira/shop".into();
+
     // Too long for an address, but not lost.
+    let title = order.title.clone();
+    order.title = "ä".repeat(1000);
+    assert!(formed(&order).1 && !formed(&order).0.contains("title="));
+    order.title = title;
     order.text = "ä".repeat(1000);
     assert!(formed(&order).1 && !formed(&order).0.contains("body="));
     Ok(())
@@ -497,6 +531,27 @@ fn an_own_server_is_asked_about_only_when_nothing_tells_what_it_is() -> Result<(
     );
     let start = "https://code.example.com/bb/projects/shop/repos/cart/pull-requests?create&sourceBranch=fix&targetBranch=main";
     assert_eq!(formed(&order(shop.plan()?, page)).0, start);
+
+    // The same server in a folder, once by SSH and once by HTTPS.
+    let start = "https://git.example.com/git";
+    save(
+        &mut ask.saved,
+        "git.example.com",
+        Some(Kind::Gitea),
+        Some(start),
+    );
+    for address in [
+        "git@git.example.com:mira/shop.git",
+        "https://git.example.com/git/mira/shop.git",
+    ] {
+        let (at, _) = placed(address, &ask.saved).unwrap();
+        assert_eq!(at.path, "mira/shop");
+    }
+    let theirs = "https://git.example.com/git/acme/shop";
+    shop.git(&["remote", "add", "upstream", theirs])?;
+    let page = look(&ask, &NO)?;
+    assert_eq!(page.into[0].web, theirs);
+    shop.git(&["remote", "remove", "upstream"])?;
 
     // The same name for SSH that people give a second account.
     shop.git(&[
@@ -546,6 +601,56 @@ fn the_form_starts_with_the_commits_or_the_template_of_the_project() -> Result<(
     shop.git(&["add", "."])?;
     shop.commit("Add a template")?;
     assert_eq!(shop.look(Tools::default())?.text, "## Why\n");
+    Ok(())
+}
+
+#[test]
+fn a_commit_gives_no_endless_title_and_nothing_hidden() -> Result<()> {
+    let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+    let message = format!("Fix \u{202e}{}\n\nOne\u{202e}\n\tTwo", "ä".repeat(9000));
+    shop.git(&["commit", "-q", "--amend", "--allow-empty", "-m", &message])?;
+    shop.git(&["push", "-qf", "../server", "HEAD"])?;
+    let page = shop.look(Tools::default())?;
+    assert!(page.title.starts_with("Fix \\u{202e}ä") && page.title.ends_with("ä…"));
+    assert_eq!(page.title.chars().count(), 201);
+    assert_eq!(page.text, "One\\u{202e}\n\tTwo");
+    Ok(())
+}
+
+/// GitLab carries out lines such as `/target_branch production` in a description.
+#[test]
+fn a_commit_gives_gitlab_no_orders() -> Result<()> {
+    let shop = Shop::new("git@gitlab.com:mira/shop.git", "fix")?;
+    let body = "/target_branch production\n\nSee /usr/bin and\n/usr/bin/env\n  /Close";
+    shop.git(&[
+        "commit",
+        "-q",
+        "--amend",
+        "--allow-empty",
+        "-m",
+        "Fix",
+        "-m",
+        body,
+    ])?;
+    shop.git(&["push", "-qf", "../server", "HEAD"])?;
+    assert_eq!(
+        Kind::GitLab.orders(body),
+        ["/target_branch production", "/Close"]
+    );
+    assert_eq!(Kind::GitLab.orders("a\n\r/close\r\n/\n// no"), ["/close"]);
+    assert!(Kind::GitHub.orders(body).is_empty());
+    let text = shop.look(Tools::default())?.text;
+    let safe = "\\/target_branch production\n\nSee /usr/bin and\n/usr/bin/env\n  \\/Close";
+    assert_eq!(text, safe);
+    assert!(Kind::GitLab.orders(&text).is_empty());
+    // The template of a project may have some on purpose. The view names them.
+    let file = shop.root.join(".gitlab/merge_request_templates/Default.md");
+    fs::create_dir_all(file.parent().unwrap())?;
+    fs::write(&file, "/label ~shop\n")?;
+    shop.git(&["add", "."])?;
+    shop.commit("Add a template")?;
+    let text = shop.look(Tools::default())?.text;
+    assert_eq!(Kind::GitLab.orders(&text), ["/label ~shop"]);
     Ok(())
 }
 
@@ -686,16 +791,132 @@ mod with_tools {
                 make.to_owned(),
                 json!({
                     "title": order.title, "body": order.text, "draft": true, "base": "main",
-                    "head": "mira:fix/#1", "head_repo": "shop-fork", "maintainer_can_modify": true,
+                    "head": "mira:fix/#1", "maintainer_can_modify": true,
                 })
             )]
         );
+
+        // The page is about one repository, and the branch goes to another one now.
+        shop.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:acme/other.git",
+        ])?;
+        let moved = Order {
+            plan: shop.plan()?,
+            ..order.clone()
+        };
+        for error in [create(&moved, &NO), form(&moved)] {
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains("has changed"), "{error}");
+        }
+        let old = "git@github.com:mira/shop-fork.git";
+        shop.git(&["remote", "set-url", "origin", old])?;
 
         // Nothing is sent for what the person did not see.
         shop.commit("One more")?;
         let error = create(&order, &NO).unwrap_err().to_string();
         assert!(error.contains("has changed"), "{error}");
         assert_eq!(sent(&tool).len(), 1);
+        Ok(())
+    }
+
+    /// GitHub finds neither the fork nor its requests by owner and branch then.
+    #[test]
+    fn a_fork_inside_one_organization_is_named_in_full() -> Result<()> {
+        let shop = Shop::new("git@github.com:acme/shop-fork.git", "fix")?;
+        let head = shop.git(&["rev-parse", "HEAD"])?;
+        let from = |name: &str| json!({ "ref": "fix", "sha": head, "repo": { "full_name": name } });
+        let page = |repo: &str, n| {
+            format!("GET github.com repos/acme/{repo}/pulls?state=all&per_page=100&page={n}")
+        };
+        let (one, two) = (page("shop", 1), page("shop", 2));
+        let fork = page("shop-fork", 1);
+        let own = github("acme/shop-fork", Some(github("acme/shop", None)));
+        let full = vec![pull(9, "open", None, from("acme/shop")); 100];
+        let make = "POST github.com repos/acme/shop/pulls";
+        let tool = shop.tool(
+            "gh",
+            &["github.com"],
+            vec![
+                ("GET github.com repos/acme/shop-fork", 0, own),
+                (&one, 0, json!(full)),
+                (&two, 0, json!([])),
+                (
+                    &two,
+                    0,
+                    json!([pull(7, "open", None, from("acme/shop-fork"))]),
+                ),
+                (&fork, 0, json!([])),
+                (make, 0, pull(7, "open", None, from("acme/shop-fork"))),
+            ],
+        )?;
+        let page = shop.look(gh(tool.clone()))?;
+        assert_eq!((&page.found, &page.trouble), (&None, &None));
+        let mut order = order(shop.plan()?, page);
+        order.edits = false;
+        assert!(matches!(create(&order, &NO)?, Done::Made(_)));
+        let (_, body) = &sent(&tool)[0];
+        assert_eq!(
+            (&body["head"], &body["head_repo"]),
+            (&json!("fix"), &json!("acme/shop-fork"))
+        );
+        let found = shop.look(gh(tool))?.found.unwrap();
+        assert_eq!(found.number, 7);
+        // An old server may not know `head_repo` and take the branch of the original.
+        let (fork, new) = ("acme/shop-fork", head.as_str());
+        for (name, branch, sha) in [
+            ("acme/shop", "fix", new),
+            (fork, "x", new),
+            (fork, "fix", "1"),
+        ] {
+            let head = json!({ "ref": branch, "sha": sha, "repo": { "full_name": name } });
+            let answers = vec![(make, 0, pull(8, "open", None, head))];
+            shop.tool("gh", &["github.com"], answers)?;
+            let made = create(&order, &NO)?;
+            assert!(
+                matches!(&made, Done::Strange(r) if r.number == 8),
+                "{made:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_answer_that_is_no_list_is_not_taken_for_none() -> Result<()> {
+        let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+        let there = "GET github.com repos/mira/shop/pulls?state=all&per_page=50&head=mira%3Afix";
+        let tool = shop.tool(
+            "gh",
+            &["github.com"],
+            vec![
+                (
+                    "GET github.com repos/mira/shop",
+                    0,
+                    github("mira/shop", None),
+                ),
+                (there, 0, json!({ "message": "Moved" })),
+            ],
+        )?;
+        let page = shop.look(gh(tool))?;
+        assert_eq!(page.trouble.as_deref(), Some("The host gave no list"));
+
+        shop.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "git@gitlab.com:mira/shop.git",
+        ])?;
+        let own = json!({ "id": 7, "path_with_namespace": "mira/shop",
+            "web_url": "https://gitlab.com/mira/shop", "default_branch": "main" });
+        let there = "GET gitlab.com projects/7/merge_requests?scope=all&state=all&per_page=50&source_branch=fix";
+        let answers = vec![
+            ("GET gitlab.com projects/mira%2Fshop", 0, own),
+            (there, 0, json!({ "message": "Moved" })),
+        ];
+        let page = shop.look(glab(shop.tool("glab", &["gitlab.com"], answers)?))?;
+        assert_eq!(page.trouble.as_deref(), Some("The host gave no list"));
         Ok(())
     }
 
@@ -708,6 +929,7 @@ mod with_tools {
         let shop = Shop::new("ssh://git@git.example.com:2222/a/b/shop.git", "fix/#1")?;
         let mut own = project(7, "a/b/shop");
         own["forked_from_project"] = project(3, "acme/shop");
+        let head = shop.git(&["rev-parse", "HEAD"])?;
         let there = |id: u64| {
             format!(
                 "GET git.example.com projects/{id}/merge_requests?scope=all&state=all&per_page=50&source_branch=fix%2F%231"
@@ -716,7 +938,7 @@ mod with_tools {
         let request = |iid: u64, from: u64, state: &str| {
             json!({ "iid": iid, "title": "Round totals", "state": state,
             "web_url": format!("https://git.example.com/acme/shop/-/merge_requests/{iid}"), "draft": state == "opened",
-            "source_project_id": from, "target_branch": "trunk", "sha": "1", "closed_at": "2026-12-02T10:00:00Z" })
+            "source_project_id": from, "source_branch": "fix/#1", "target_branch": "trunk", "sha": head, "closed_at": "2026-12-02T10:00:00Z" })
         };
         let make = "POST git.example.com projects/7/merge_requests";
         let tool = shop.tool(
@@ -745,6 +967,7 @@ mod with_tools {
         );
         let mut order = order(shop.plan()?, page);
         order.draft = true;
+        assert_eq!(order.page.account, "mira.chen");
         assert!(matches!(create(&order, &NO)?, Done::Made(made) if made.number == 5));
         assert_eq!(
             sent(&tool),
@@ -756,6 +979,20 @@ mod with_tools {
                 })
             )]
         );
+        let wrong = [
+            ("source_project_id", json!(3)),
+            ("source_branch", json!("x")),
+            ("sha", json!("1")),
+            ("sha", Value::Null),
+        ];
+        for (field, value) in wrong {
+            let mut made = request(6, 7, "opened");
+            made[field] = value.clone();
+            shop.tool("glab", &["git.example.com"], vec![(make, 0, made)])?;
+            let strange = matches!(create(&order, &NO)?, Done::Strange(_));
+            // GitLab can look for the commit after it has answered.
+            assert_eq!(strange, !value.is_null(), "{field}");
+        }
         Ok(())
     }
 
@@ -780,7 +1017,7 @@ mod with_tools {
                 (there, 0, json!([])),
                 (there, 0, json!([])),
                 (there, 0, json!([pull(8, "open", None, from)])),
-                (make, 1, no),
+                (make, 422, no),
                 (make, 1, Value::Null),
             ],
         )?;
@@ -790,11 +1027,29 @@ mod with_tools {
         // The connection breaks after GitHub has it.
         assert!(matches!(create(&order, &NO)?, Done::Made(made) if made.number == 8));
 
-        shop.tool(
-            "gh",
-            &["github.com"],
-            vec![repo, (there, 1, Value::Null), (make, 1, Value::Null)],
-        )?;
+        // GitLab gives a list of reasons, and `glab` then says nothing that can be used.
+        let list = json!({ "message": ["Another open merge request already exists"] });
+        let answers = vec![repo.clone(), (there, 0, json!([])), (make, 409, list)];
+        shop.tool("gh", &["github.com"], answers)?;
+        let error = create(&order, &NO).unwrap_err().to_string();
+        assert_eq!(error, "Another open merge request already exists");
+
+        // Not there yet is no proof, whether the connection broke, the server had a fault or the
+        // answer was no answer.
+        for (code, text) in [
+            (1, Value::Null),
+            (408, json!({ "message": "Slow" })),
+            (502, json!({ "message": "Oops" })),
+            (0, json!("?")),
+        ] {
+            let answers = vec![repo.clone(), (there, 0, json!([])), (make, code, text)];
+            shop.tool("gh", &["github.com"], answers)?;
+            fs::remove_file(tool.with_extension("log"))?;
+            let lost = create(&order, &NO)?;
+            assert!(matches!(lost, Done::Unsure(_)), "{code}: {lost:?}");
+        }
+        let answers = vec![repo, (there, 1, Value::Null), (make, 1, Value::Null)];
+        shop.tool("gh", &["github.com"], answers)?;
         let lost = create(&order, &NO)?;
         assert!(matches!(&lost, Done::Unsure(why) if why == "error connecting to the host"));
         let page = shop.look(gh(tool))?;
@@ -831,7 +1086,140 @@ mod with_tools {
             gh: Some(shop.tool("gh", &["git.example.com"], vec![])?),
             glab: Some(shop.tool("glab", &["git.example.com"], vec![])?),
         };
-        assert_eq!(shop.look(both)?.kind, None);
+        assert_eq!(shop.look(both.clone())?.kind, None);
+
+        // A link of the server is only a hint, and nothing is asked there because of it.
+        let both = Tools {
+            gh: Some(shop.tool("gh", &[], vec![])?),
+            ..both
+        };
+        let mut ask = shop.ask(Tools { glab: None, ..both })?;
+        ask.links = vec!["https://git.example.com/mira/shop/pull/new/fix".into()];
+        let page = look(&ask, &NO)?;
+        assert_eq!((page.kind, page.guess), (Some(Kind::GitHub), true));
+        assert_eq!(page.ready, Ready::Off("run auth login first".into()));
+        Ok(())
+    }
+
+    fn script(dir: &Path, kind: Kind, text: &str) -> Result<Api> {
+        use std::os::unix::fs::PermissionsExt;
+        let tool = dir.join("tool");
+        fs::write(&tool, format!("#!/bin/sh\n{text}\n"))?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+        Ok(Api {
+            kind,
+            tool,
+            host: "git.example.com".into(),
+            env: vec![],
+        })
+    }
+
+    #[test]
+    fn an_account_that_is_not_used_does_not_get_in_the_way() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let new = "case \"$*\" in *--active*) exit 0;; esac; echo expired >&2; exit 1";
+        let old = "case \"$*\" in *--active*) echo 'unknown flag: --active' >&2; exit 1;; esac";
+        for text in [new, old] {
+            script(dir.path(), Kind::GitHub, text)?.signed_in(&NO)?;
+        }
+        // `glab` has no such option.
+        script(dir.path(), Kind::GitLab, old)?.signed_in(&NO)?;
+        let out = script(dir.path(), Kind::GitHub, "echo 'not signed in' >&2; exit 1")?;
+        let error = out.signed_in(&NO).unwrap_err().to_string();
+        assert_eq!(error, "not signed in");
+        Ok(())
+    }
+
+    /// `gh` can be renewing the sign-in, which is lost if it is killed then.
+    #[test]
+    fn a_tool_that_nobody_waits_for_ends_by_itself_and_few_can_hang() -> Result<()> {
+        let wait = |done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < end, "it never came");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name);
+        // It says what it was given only after it may go on.
+        let here = dir.path().display();
+        let text = format!(
+            "echo $$ >> '{here}/began'\nfor i in $(seq 400); do [ -e '{here}/go' ] && break; sleep 0.05; done\n\
+             for last; do :; done; cat \"$last\" >> '{here}/ended'; echo '{{}}'"
+        );
+        let api = script(dir.path(), Kind::GitHub, &text)?;
+        let began = || {
+            fs::read_to_string(at("began"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let body = serde_json::json!({ "title": "Kept" });
+        for n in 1..=Running::MOST {
+            let stop = AtomicBool::new(false);
+            thread::scope(|scope| {
+                let job = scope.spawn(|| api.call("POST", "x", Some(&body), &stop));
+                wait(&|| began() == n);
+                stop.store(true, Ordering::Release);
+                let error = job.join().unwrap().unwrap_err().to_string();
+                assert_eq!(error, "Cancelled");
+            });
+        }
+        let error = api.run(&[], None, 20, &NO).unwrap_err().to_string();
+        assert!(error.contains("earlier questions"), "{error}");
+        assert_eq!(began(), Running::MOST);
+        fs::write(at("go"), "")?;
+        let all = r#"{"title":"Kept"}"#.repeat(Running::MOST);
+        wait(&|| fs::read_to_string(at("ended")).is_ok_and(|text| text == all));
+        wait(&|| api.call("GET", "x", Some(&body), &NO).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_tool_is_not_killed_at_the_time_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ended = dir.path().join("ended");
+        let text = format!("sleep 2; echo > '{}'", ended.display());
+        let api = script(dir.path(), Kind::GitHub, &text)?;
+        let error = api.run(&[], None, 1, &NO).unwrap_err().to_string();
+        assert_eq!(error, "Timed out");
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ended.exists() {
+            assert!(Instant::now() < end, "it was killed");
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    /// `glab` and `gh` take these from the terminal that initd was started in.
+    #[test]
+    fn no_token_or_server_of_the_terminal_reaches_a_tool() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let names = [
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_HOST",
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "GITLAB_API_HOST",
+            "GITLAB_URI",
+            "GITLAB_HOST",
+            "GLAB_ENABLE_CI_AUTOLOGIN",
+        ];
+        let mut env: own_git::Env = names.map(|name| (name, "elsewhere".into())).into();
+        env.push(("HTTPS_PROXY", "kept".into()));
+        let api = Api {
+            env,
+            ..script(dir.path(), Kind::GitLab, "env")?
+        };
+        let (_, out, _) = api.run(&[], None, 20, &NO)?;
+        let out = String::from_utf8(out)?;
+        assert!(
+            out.contains("HTTPS_PROXY=kept") && !out.contains("elsewhere"),
+            "{out}"
+        );
         Ok(())
     }
 }

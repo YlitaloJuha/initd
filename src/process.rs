@@ -466,13 +466,7 @@ pub(crate) fn stream<T: Send + 'static>(
     read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
     take: impl FnMut(T) -> bool,
 ) -> Result<Option<i32>> {
-    follow(
-        Group::start(cmd.stdin(input))?,
-        until,
-        cancel,
-        read,
-        take,
-    )
+    follow(Group::start(cmd.stdin(input))?, until, cancel, read, take)
 }
 
 /// As `stream`, for a server that answers a few short questions on its input. It would leave
