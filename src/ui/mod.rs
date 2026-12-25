@@ -468,9 +468,13 @@ impl App {
         ctx.request_repaint();
     }
     /// Start a save that is due. Edits during a save wait for it and then go
-    /// together, so there is never more than one copy on its way.
+    /// together, so there is never more than one copy on its way. A slider
+    /// saves once, when it is let go.
     fn save_due(&mut self, ctx: &Context) {
-        if self.save_at.is_some_and(|t| Instant::now() >= t) && !self.store.saving() {
+        if self.save_at.is_some_and(|t| Instant::now() >= t)
+            && !self.store.saving()
+            && !motion::slider::held(ctx)
+        {
             self.start_save(ctx);
         }
     }

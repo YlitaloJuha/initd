@@ -92,20 +92,22 @@ fn model_picker_stays_anchored_when_effort_changes() -> Result<()> {
         });
         app.desk.session_mut().order.profiles[0].model = "opus".into();
         let id = "composer models";
+        ctx.enable_accesskit();
         egui::Popup::open_id(&ctx, egui::Id::new(id));
         render(&mut app, &ctx, size, 0.);
         let mut out = render(&mut app, &ctx, size, 0.2);
         let before = popup(&ctx, id);
         let first = label_pos(&out, "Reasoning");
-        for (text, level) in [("Extra high", "xhigh"), ("Low", "low"), ("Default", "")] {
-            let at = label_pos(&out, text);
+        let default = label_pos(&out, "Default");
+        for (step, level) in [(Some(3), "xhigh"), (Some(0), "low"), (None, "")] {
+            let at = step.map_or(default, |n| slider::step(&out, "Reasoning", n, 5));
             out = click(&mut app, &ctx, size, at);
             assert_eq!(app.desk.session().order.profiles[0].effort, level);
             let after = popup(&ctx, id);
             steady(before.min, after.min);
             steady(before.max, after.max);
             steady(first, label_pos(&out, "Reasoning"));
-            steady(at, label_pos(&out, text));
+            steady(default, label_pos(&out, "Default"));
         }
     }
     Ok(())

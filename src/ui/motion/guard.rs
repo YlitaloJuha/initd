@@ -41,9 +41,9 @@ const RULES: &[Rule] = &[
     },
     Rule {
         find: &["egui::Slider"],
-        instead: "the slider that snaps",
+        instead: "motion::slider::Slider",
         fine: &[],
-        left: &[("paint.rs", 1), ("preferences.rs", 1)],
+        left: &[],
     },
     Rule {
         find: &["egui::Modal::new"],
