@@ -247,6 +247,12 @@ fn agent_row(ui: &mut Ui, agent: &Agent, n: usize, size: f32, pick: &mut Option<
         );
         text.max.x = at.left() - 10.;
     }
+    if let Some(sign) = agent.sign.filter(|_| text.width() >= size * 4.) {
+        text.max.x -= dots::SMALL;
+        let at = text.right_center() + vec2(dots::SMALL * 0.5 + 4., 0.);
+        dots::paint(p, at, dots::SMALL, sign);
+        text.max.x -= 4.;
+    }
     let name_ink = if finished {
         colors().muted
     } else {

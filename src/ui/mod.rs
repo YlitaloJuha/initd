@@ -8,6 +8,7 @@ mod code;
 mod palette;
 mod trees;
 use art::{Flick, Icon};
+use motion::dots::{self, Sign};
 mod automation;
 mod awake;
 mod dialogs;

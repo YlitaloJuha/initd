@@ -52,6 +52,8 @@ pub(super) struct Agent {
     waiting: bool,
     age: Option<Duration>,
     stoppable: bool,
+    /// What it does, unless it waits, stops or is done.
+    sign: Option<Sign>,
 }
 impl Agent {
     fn finished(&self) -> bool {
@@ -214,6 +216,7 @@ impl App {
                 waiting,
                 age: Some(job.elapsed()),
                 stoppable: can_stop,
+                sign: Sign::of(job),
             });
             for (id, (name, status)) in &live.agents {
                 let active = model::agent_active(status);
@@ -227,6 +230,8 @@ impl App {
                     waiting: false,
                     age: live.since.get(id).filter(|_| active).map(Instant::elapsed),
                     stoppable: can_stop && active && live.targets.contains_key(id),
+                    sign: (can_stop && active && !status.eq_ignore_ascii_case("stopping"))
+                        .then_some(Sign::Think),
                 });
             }
         }
@@ -261,6 +266,7 @@ impl App {
                     waiting: false,
                     age: None,
                     stoppable: false,
+                    sign: None,
                 });
             }
         }
@@ -285,6 +291,7 @@ impl App {
                     waiting: false,
                     age: None,
                     stoppable: false,
+                    sign: None,
                 });
             }
         }

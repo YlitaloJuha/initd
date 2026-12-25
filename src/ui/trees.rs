@@ -446,8 +446,7 @@ impl App {
     }
     pub(super) fn tree_dialog(&mut self, ui: &mut Ui, ctx: &Context) {
         if self.trees.busy {
-            ui.spinner();
-            ui.label("Waiting for Git…");
+            dots::line(ui, Sign::Work, "Waiting for Git…");
             return;
         }
         if !self.trees.message.is_empty() {

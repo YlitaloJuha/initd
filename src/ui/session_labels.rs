@@ -486,8 +486,7 @@ impl App {
             return;
         }
         if self.trees.busy {
-            ui.spinner();
-            ui.label("Creating worktrees…");
+            dots::line(ui, Sign::Work, "Creating worktrees…");
             return;
         }
         let mut selected = self.session_editor.selected;

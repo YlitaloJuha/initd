@@ -201,7 +201,7 @@ impl App {
             if let Some(attempt) = &mut connection.active {
                 attempt.show(ui, ctx, p);
             } else if self.setup.checking[i] || self.setup.updating[i] {
-                ui.label("Checking the CLI…");
+                dots::line(ui, Sign::Load, "Checking the CLI…");
             } else if ready {
                 ui.colored_label(colors().good, format!("Ready · {} available", model::count(info.models.len(), "model")));
                 ui.label(label(if self.desk.session().folders.is_empty() {
@@ -336,20 +336,23 @@ fn code_field(p: Provider) -> egui::Id {
 impl Attempt {
     fn show(&mut self, ui: &mut Ui, ctx: &Context, p: Provider) {
         let stopping = self.stop.load(Ordering::Acquire);
-        let status = if stopping {
-            "Cancelling setup…"
+        let (sign, status) = if stopping {
+            (Some(Sign::Work), "Cancelling setup…")
         } else {
             match self.step {
-                Step::Checking => "Checking the CLI and your account…",
-                Step::Downloading => "Downloading the installer…",
-                Step::Installing => "Installing the CLI…",
-                Step::SignIn(_) => "Continue in your browser",
-                Step::Verifying => "Verifying sign-in…",
-                Step::Models => "Loading models…",
+                Step::Checking => (Some(Sign::Load), "Checking the CLI and your account…"),
+                Step::Downloading => (Some(Sign::Work), "Downloading the installer…"),
+                Step::Installing => (Some(Sign::Work), "Installing the CLI…"),
+                // Waits for the person.
+                Step::SignIn(_) => (None, "Continue in your browser"),
+                Step::Verifying => (Some(Sign::Load), "Verifying sign-in…"),
+                Step::Models => (Some(Sign::Load), "Loading models…"),
             }
         };
         ui.horizontal(|ui| {
-            ui.spinner();
+            if let Some(sign) = sign {
+                dots::show(ui, sign);
+            }
             ui.label(status);
         });
         if stopping {

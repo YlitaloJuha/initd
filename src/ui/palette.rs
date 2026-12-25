@@ -3,6 +3,8 @@ use chrome::Found;
 mod files;
 use rank::{WORD, best, rank, shown, title};
 
+const SEARCHING: &str = "Searching…";
+
 #[derive(Clone)]
 enum Target {
     #[cfg(any(windows, target_os = "macos"))]
@@ -358,13 +360,18 @@ impl App {
             if self.palette.messages.is_empty() {
                 "No matches"
             } else {
-                "Searching…"
+                SEARCHING
             }
         };
         let quiet = |ui: &mut Ui, text: &str| {
             let frame = Frame::new().inner_margin(egui::Margin::symmetric(8, 5));
             if !text.is_empty() {
-                frame.show(ui, |ui| ui.label(label(text)));
+                frame.show(ui, |ui| match text {
+                    SEARCHING => dots::line(ui, Sign::Load, label(text)),
+                    _ => {
+                        ui.label(label(text));
+                    }
+                });
             }
         };
         let folders = &self.desk.session().folders;

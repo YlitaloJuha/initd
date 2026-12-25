@@ -438,7 +438,7 @@ impl Browser {
             self.running = None;
         }
         if self.running.is_some() {
-            ui.label(label("Running approved browser action…"));
+            dots::line(ui, Sign::Work, label("Running approved browser action…"));
             ui.ctx().request_repaint_after(Duration::from_millis(500));
             return;
         }
@@ -955,6 +955,10 @@ impl Browser {
             if self.source.is_empty() {
                 let center = r.center();
                 Icon::Globe.draw(ui.painter(), center - vec2(0., 22.), 28., colors().muted);
+                if self.loading || !self.ready {
+                    let (id, at) = (ui.id().with("page"), center + vec2(0., 38.));
+                    dots::late(ui.painter(), id, at, dots::SIZE, Sign::Load);
+                }
                 ui.painter().text(
                     center + vec2(0., 14.),
                     egui::Align2::CENTER_CENTER,

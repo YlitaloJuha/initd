@@ -826,6 +826,7 @@ impl App {
                 }
                 if saving {
                     ui.label(label("Saving…"));
+                    dots::show(ui, Sign::Work);
                 } else if doc.dirty()
                     && ui
                         .add(primary("Save"))

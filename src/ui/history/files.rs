@@ -34,7 +34,7 @@ impl<T: Send + 'static> Reading<T> {
         self.poll();
         match &self.result {
             None => {
-                ui.label(label(waiting));
+                dots::line(ui, Sign::Load, label(waiting));
             }
             Some(Err(message)) => {
                 ui.colored_label(colors().warn, message);

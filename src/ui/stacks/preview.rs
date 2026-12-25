@@ -45,6 +45,8 @@ impl Preview {
         let area = ui.available_rect_before_wrap();
         match &self.ready {
             None => {
+                let (id, at) = (ui.id().with("picture"), area.center() - vec2(0., 20.));
+                dots::late(ui.painter(), id, at, dots::SIZE, Sign::Load);
                 ui.painter().text(
                     area.center(),
                     Align2::CENTER_CENTER,

@@ -65,6 +65,17 @@ impl Pose {
         } else {
             0
         };
+        self.picture(ui, slot, frame);
+    }
+
+    /// The first picture, beside something that moves.
+    pub(super) fn still(self, ui: &Ui, slot: Rect) {
+        if ui.is_rect_visible(slot) {
+            self.picture(ui, slot, 0);
+        }
+    }
+
+    fn picture(self, ui: &Ui, slot: Rect, frame: usize) {
         let origin = pos2((frame % 10) as f32 / 10., (frame / 10) as f32 / 5.);
         let uv = Rect::from_min_size(origin, vec2(0.1, 0.2));
         // A whole number of physical pixels per texel at fractional display scales.

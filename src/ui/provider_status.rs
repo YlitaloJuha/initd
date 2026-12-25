@@ -28,15 +28,13 @@ pub(super) fn details(ui: &mut Ui, output: &str) {
         });
 }
 
-pub(super) fn indicator(ui: &mut Ui, busy: bool, color: Color32) {
-    if busy && motion::on(ui.ctx()) {
-        ui.add(egui::Spinner::new().size(15.).color(colors().control));
+pub(super) fn indicator(ui: &mut Ui, busy: Option<Sign>, color: Color32) {
+    if let Some(sign) = busy {
+        dots::show(ui, sign);
     } else {
         let (_, r) = ui.allocate_space(egui::vec2(15., 15.));
         if color == colors().good {
             Icon::Check.draw(ui.painter(), r.center(), 15., color);
-        } else if busy {
-            Icon::Refresh.draw(ui.painter(), r.center(), 15., color);
         } else {
             ui.painter().circle_filled(r.center(), 3., color);
         }

@@ -353,11 +353,12 @@ impl View {
                     idx.file_count(),
                     idx.definitions,
                 )));
+                // Behind the text, which stays in its place.
+                if busy {
+                    dots::show(ui, Sign::Load);
+                }
             } else {
-                ui.label("Indexing saved files…");
-            }
-            if busy || snapshot.is_none() {
-                ui.spinner();
+                dots::line(ui, Sign::Load, "Indexing saved files…");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 stop = ui
@@ -456,7 +457,7 @@ impl View {
         if let Some(rx) = &self.diff {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
-                    ui.spinner();
+                    dots::line(ui, Sign::Load, label("Reading changes…"));
                     return false;
                 }
                 lines => {

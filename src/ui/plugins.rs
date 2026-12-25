@@ -490,7 +490,7 @@ impl View {
                 ],
             );
             if self.sides.iter().any(|side| side.loading) {
-                ui.spinner();
+                dots::named(ui, Sign::Load, "Loading the plugins");
             } else if Icon::Refresh
                 .button(ui, 28., false, "Refresh the plugins")
                 .clicked()
@@ -517,6 +517,9 @@ impl View {
             let side = &self.sides[i];
             if setup.info[i].fingerprint.is_none() {
                 ui.horizontal(|ui| {
+                    if setup.checking[i] {
+                        dots::show(ui, Sign::Load);
+                    }
                     ui.colored_label(
                         colors().warn,
                         if setup.checking[i] {
@@ -643,13 +646,18 @@ impl View {
                 .page
                 .as_deref()
                 .and_then(|page| Some(url::Url::parse(page).ok()?.host_str()?.to_owned()));
-            ui.label(match host {
-                Some(host) => format!(
-                    "Finish signing in to {} at {host} in your browser.",
-                    now.server.label()
-                ),
-                None => format!("Asking {} for the sign-in page…", now.provider.name()),
-            });
+            match host {
+                Some(host) => {
+                    ui.label(format!(
+                        "Finish signing in to {} at {host} in your browser.",
+                        now.server.label()
+                    ));
+                }
+                None => {
+                    let text = format!("Asking {} for the sign-in page…", now.provider.name());
+                    dots::line(ui, Sign::Load, text);
+                }
+            }
             ui.horizontal(|ui| {
                 if let Some(page) = &now.page
                     && ui.button("Open the page again").clicked()
@@ -847,7 +855,7 @@ impl View {
             ui.label(title(p.name()));
             match (changing, &plugin.state) {
                 (Some(change), _) => {
-                    ui.spinner();
+                    dots::show(ui, Sign::Work);
                     ui.label(match change {
                         Change::Install => "Installing…",
                         Change::Remove => "Removing…",
@@ -904,7 +912,7 @@ impl View {
             None => {}
             Some(Look::Loading) => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    dots::show(ui, Sign::Load);
                     let source = plugin.source.repository();
                     ui.label(label(match source {
                         Some(source) if p == Provider::Claude && plugin.state.is_none() => {
