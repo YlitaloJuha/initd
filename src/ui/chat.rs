@@ -716,6 +716,7 @@ fn draft_field(
         .min_scrolled_height(line_height * 2.)
         .max_height(line_height * lines as f32 + 4.)
         .show(ui, |ui| {
+            caret::whole_characters(ui, id, text);
             let response = ui.add(
                 TextEdit::multiline(text)
                     .id(id)

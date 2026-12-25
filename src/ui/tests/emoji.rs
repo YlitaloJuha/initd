@@ -1,5 +1,5 @@
 //! Emoji and what belongs to them, wherever text shows.
-use super::chat_transcript::{select, text_rect};
+use super::chat_transcript::{select, set_caret, text_rect};
 use super::*;
 use egui::{FontFamily, FontId};
 
@@ -151,6 +151,45 @@ fn selected_emoji_are_copied_and_quoted_as_they_were_written() -> Result<()> {
     let t = ctx.input(|i| i.time);
     let out = frame(&mut app, &ctx, SIZE, t + 0.1, vec![egui::Event::Copy]);
     assert_eq!(copied(&out), Some(" ⚠️ 1️⃣"));
+    Ok(())
+}
+
+#[test]
+fn keys_and_clicks_in_the_message_box_treat_a_sequence_as_one_character() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let mut time = 0.;
+    let mut press = |app: &mut App, events| {
+        time += 0.1;
+        frame(app, &ctx, SIZE, time, events);
+    };
+    let draft = |app: &App| app.desk.session().draft.text.clone();
+    let shift = |key| vec![key_with(key, true, egui::Modifiers::SHIFT)];
+    app.desk.session_mut().draft.text = JOINED.into();
+    app.focus_prompt = true;
+    press(&mut app, vec![]);
+    set_caret(&ctx, JOINED.chars().count() - " now".len());
+    // Over the English flag, a space, the Finnish flag, a space and the coder.
+    for _ in 0..5 {
+        press(&mut app, vec![key(Key::ArrowLeft)]);
+    }
+    press(&mut app, typed("|"));
+    assert_eq!(draft(&app), "Ship 👍🏽 ⚠️ 1️⃣ |👩🏽‍💻 🇫🇮 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now");
+    press(&mut app, vec![key(Key::Backspace)]);
+    press(&mut app, vec![key(Key::Delete)]);
+    press(&mut app, vec![key(Key::Backspace)]);
+    press(&mut app, vec![key(Key::Backspace)]);
+    assert_eq!(draft(&app), "Ship 👍🏽 ⚠️  🇫🇮 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now");
+    // A selection grows by whole characters, and one key deletes all of it.
+    press(&mut app, shift(Key::ArrowLeft));
+    press(&mut app, shift(Key::ArrowLeft));
+    press(&mut app, shift(Key::ArrowLeft));
+    press(&mut app, vec![key(Key::Backspace)]);
+    assert_eq!(draft(&app), "Ship 👍🏽 🇫🇮 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now");
+    // A click can put the caret between a hand and its skin tone.
+    set_caret(&ctx, "Ship 👍".chars().count());
+    press(&mut app, vec![]);
+    press(&mut app, typed("!"));
+    assert_eq!(draft(&app), "Ship 👍🏽! 🇫🇮 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now");
     Ok(())
 }
 

@@ -1135,6 +1135,7 @@ impl App {
                             ..Default::default()
                         })
                         .show(ui, |ui| {
+                            caret::whole_characters(ui, edit_id, &body);
                             let editor = TextEdit::multiline(&mut body).id(edit_id);
                             let editor = if write {
                                 editor

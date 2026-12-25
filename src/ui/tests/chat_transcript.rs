@@ -362,7 +362,7 @@ pub(super) fn select(
     last.unwrap()
 }
 
-fn set_caret(ctx: &Context, at: usize) {
+pub(super) fn set_caret(ctx: &Context, at: usize) {
     let prompt = egui::Id::new(("prompt", 0usize));
     let mut state = TextEdit::load_state(ctx, prompt).unwrap();
     state

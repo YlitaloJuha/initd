@@ -455,6 +455,7 @@ pub(super) fn notes(ui: &mut Ui, id: u64, text: &mut String, app: &mut App) {
                         job.sections[0].format.line_height = Some(step);
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
+                    caret::whole_characters(ui, edit_id(id), text);
                     let edit = ui.add(
                         TextEdit::multiline(text)
                             .id(edit_id(id))

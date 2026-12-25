@@ -11,6 +11,7 @@ use art::{Flick, Icon};
 use motion::dots::{self, Sign};
 mod automation;
 mod awake;
+mod caret;
 mod dialogs;
 #[cfg(any(windows, target_os = "macos"))]
 mod dock;
