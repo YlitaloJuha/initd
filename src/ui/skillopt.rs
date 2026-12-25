@@ -139,14 +139,17 @@ impl App {
                 open = Some((settings::Page::Rules, rows::from_key(ui, &row)));
             }
             if sleep {
-                let about = if self.learning.running() {
+                let stopping = self.learning.stopping();
+                let about = if stopping {
+                    "Stopping…"
+                } else if self.learning.running() {
                     "Running…"
                 } else {
                     "Once or when idle"
                 };
                 let row = rows::line("Suggestions").about(about);
                 let (row, ()) = row.open(ui, rows::End::Page, |ui| {
-                    if self.learning.running() {
+                    if self.learning.running() && !stopping {
                         dots::show(ui, Sign::Think);
                     }
                 });

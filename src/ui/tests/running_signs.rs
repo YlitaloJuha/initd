@@ -38,6 +38,33 @@ fn with_agents(app: &mut App) {
     }
 }
 
+// The settings while one CLI is checked and the other one updated.
+fn providers_at_work(app: &mut App) {
+    app.dialog = Dialog::Setup;
+    app.setup.checking[0] = true;
+    app.setup.updating[1] = true;
+    for (info, version) in app.setup.info.iter_mut().zip(["2.1.0", "0.180.0"]) {
+        info.version = version.into();
+        info.signed_in = true;
+        info.models = vec![model::Model::default()];
+    }
+}
+
+#[test]
+fn a_check_and_an_update_move_in_the_settings() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    // Without the welcome behind it, which says the same.
+    app.desk.session_mut().history.push(asked("You", "Hello"));
+    providers_at_work(&mut app);
+    for n in 0..8 {
+        render(&mut app, &ctx, SIZE, f64::from(n) * 0.1);
+    }
+    let out = render(&mut app, &ctx, SIZE, 1.);
+    assert!(shows(&out, "Checking for updates…") && shows(&out, "Installing update…"));
+    assert_eq!(grids(&out).len(), 2, "{:?}", grids(&out));
+    Ok(())
+}
+
 // Sleeps as the window would, so it counts the frames that would really be drawn.
 #[test]
 #[ignore = "Count the frames that running signs ask for, in real time"]
@@ -67,9 +94,7 @@ fn frames_a_second() -> Result<()> {
     let (_dir, mut app, ctx) = self::app()?;
     // Without the welcome, where Flick moves.
     app.desk.session_mut().history.push(asked("You", "Hello"));
-    app.dialog = Dialog::Setup;
-    app.setup.info[0].version = "2.1.0".into();
-    app.setup.checking[0] = true;
+    providers_at_work(&mut app);
     println!("Provider check: {}", count(&mut app, &ctx, SIZE));
     Ok(())
 }
@@ -176,6 +201,196 @@ fn agents_are_read_out_with_their_state_and_hidden_ones_cost_nothing() -> Result
     Ok(())
 }
 
+// The provider has said nothing for more than two minutes.
+fn silent(app: &mut App) {
+    let live = &mut app.jobs.get_mut(&0).unwrap().sides[0];
+    let heard = live.heard.as_mut().unwrap();
+    *heard = heard.checked_sub(Duration::from_secs(121)).unwrap();
+}
+
+#[test]
+fn a_stalled_chat_stops_moving_everywhere() -> Result<()> {
+    let (_dir, mut app, ctx) = at_work(false)?;
+    app.sidebar = true;
+    app.tab = Tab::Sessions;
+    // In the tab, in the list of sessions, in the list of agents and above the message box.
+    let moving = grids(&settled(&mut app, &ctx, SIZE, 1.)).len();
+    assert!(moving >= 3, "{moving}");
+    silent(&mut app);
+    let out = settled(&mut app, &ctx, SIZE, 2.);
+    assert!(shows(&out, "No recent activity"));
+    assert_eq!(grids(&out), []);
+    Ok(())
+}
+
+// The left edge of a text above the status bar.
+fn left(out: &egui::FullOutput, size: [u32; 2], caption: &str) -> f32 {
+    let bar = size[1] as f32 - 30.;
+    let mut found = texts(out).filter(|t| t.galley.text() == caption && t.pos.y < bar);
+    let text = found.next();
+    text.unwrap_or_else(|| panic!("{caption} is not there"))
+        .pos
+        .x
+}
+
+#[test]
+fn the_words_of_a_turn_stay_in_place_when_the_sign_goes() -> Result<()> {
+    for size in [SIZE, SMALL] {
+        let (_dir, mut app, ctx) = at_work(true)?;
+        let x = left(
+            &settled(&mut app, &ctx, size, 1.),
+            size,
+            "Running cargo test",
+        );
+        app.jobs[&0].stop();
+        let out = settled(&mut app, &ctx, size, 2.);
+        assert_eq!(left(&out, size, "Stopping…"), x);
+        let (_dir, mut app, ctx) = at_work(false)?;
+        silent(&mut app);
+        let out = settled(&mut app, &ctx, size, 1.);
+        assert_eq!(left(&out, size, "No recent activity"), x);
+        let ask = provider::interaction::Request::questionnaire(vec![]);
+        running(&mut app, &ctx, Provider::Claude, vec![Signal::Ask(ask)], 42);
+        let out = settled(&mut app, &ctx, size, 2.);
+        assert_eq!(left(&out, size, "Waiting for you"), x);
+    }
+    Ok(())
+}
+
+// A turn that goes on while its chat is free for the next message.
+fn in_background(app: &mut App, ctx: &Context, p: Provider) {
+    let s = app.desk.session_mut();
+    let said = vec![(p, Signal::Activity("Thinking".into()))];
+    let job = Job::replay(Route::Single(p), said, Duration::from_secs(5), s, ctx);
+    app.background_jobs.insert((0, p), job);
+}
+
+#[test]
+fn the_words_of_background_work_stay_in_place_when_the_sign_goes() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.desk.session_mut().history.push(asked("You", "Hello"));
+    in_background(&mut app, &ctx, Provider::Codex);
+    app.sidebar = true;
+    app.tab = Tab::Agents;
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    let bar = left(&out, SIZE, "Codex · Background");
+    let moving = grids(&out).len();
+    app.background_jobs[&(0, Provider::Codex)].stop();
+    let out = settled(&mut app, &ctx, SIZE, 2.);
+    assert_eq!(left(&out, SIZE, "Codex · Stopping…"), bar);
+    assert!(moving >= 3, "{moving}");
+    assert_eq!(grids(&out), []);
+    Ok(())
+}
+
+#[test]
+fn only_an_agent_that_works_has_a_moving_sign() -> Result<()> {
+    let (_dir, mut app, ctx) = at_work(false)?;
+    with_agents(&mut app);
+    let live = &mut app.jobs.get_mut(&0).unwrap().sides[0];
+    let states = [("b", "Done", "completed"), ("c", "Ending", "stopping")];
+    for (id, name, state) in states {
+        live.agents.insert(id.into(), (name.into(), state.into()));
+    }
+    // The list beside the chat folds those that are done.
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "1 finished"));
+    let out = settled(&mut app, &ctx, SIZE, ctx.input(|i| i.time + 0.1));
+    let on_line = |out: &egui::FullOutput, caption: &str| {
+        let rows: Vec<_> = texts(out)
+            .filter(|t| t.galley.text() == caption)
+            .map(|t| t.visual_bounding_rect())
+            .collect();
+        let side = |r: &egui::Rect| r.center().x < 340.;
+        let near = |g: &egui::Rect, row: &egui::Rect| {
+            (g.center().y - row.center().y).abs() < 6. && side(g) == side(row)
+        };
+        let grids = grids(out);
+        let signs = rows.iter().map(|row| grids.iter().any(|g| near(g, row)));
+        (rows.len(), signs.filter(|sign| *sign).count())
+    };
+    // In the sidebar and in the list beside the chat.
+    for (name, signs) in [("Read the cart", 2), ("Done", 0), ("Ending", 0)] {
+        assert_eq!(on_line(&out, name), (2, signs), "{name}");
+    }
+    app.jobs[&0].stop();
+    let out = settled(&mut app, &ctx, SIZE, ctx.input(|i| i.time + 0.1));
+    assert_eq!(on_line(&out, "Read the cart"), (2, 0));
+    assert_eq!(grids(&out), []);
+    Ok(())
+}
+
+#[test]
+fn a_session_that_needs_the_person_does_not_move_in_the_lists() -> Result<()> {
+    let (_dir, mut app, ctx) = at_work(false)?;
+    app.sidebar = true;
+    app.tab = Tab::Sessions;
+    in_background(&mut app, &ctx, Provider::Codex);
+    let place = |out: &egui::FullOutput| {
+        let grids = grids(out);
+        let tabs = grids.iter().filter(|g| g.bottom() < 36.).count();
+        let list = grids.iter().filter(|g| g.top() > 36. && g.right() < 260.);
+        (tabs, list.count())
+    };
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    assert_eq!(place(&out), (1, 1), "{:?}", grids(&out));
+    // Its background work goes on, but the request comes first.
+    let ask = provider::interaction::Request::questionnaire(vec![]);
+    running(&mut app, &ctx, Provider::Claude, vec![Signal::Ask(ask)], 42);
+    let out = settled(&mut app, &ctx, SIZE, 2.);
+    assert_eq!(place(&out), (0, 0), "{:?}", grids(&out));
+    assert!(!grids(&out).is_empty(), "the background work");
+    Ok(())
+}
+
+#[test]
+fn a_browser_that_starts_moves_at_the_shared_pace_and_is_read_out() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.desk.session_mut().history.push(asked("You", "Hello"));
+    app.dock.loading_browser("");
+    for n in 0..8 {
+        render(&mut app, &ctx, SIZE, f64::from(n) * 0.1);
+    }
+    // One sign on an empty page.
+    let lines = |out: &egui::FullOutput| {
+        let line = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.width == 2. && stroke.color == colors().accent =>
+            {
+                Some(points[1].x - points[0].x)
+            }
+            _ => None,
+        };
+        out.shapes.iter().filter_map(line).collect::<Vec<_>>()
+    };
+    let out = render(&mut app, &ctx, SIZE, 1.);
+    assert_eq!((grids(&out).len(), lines(&out).len()), (1, 0));
+    let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("Loading page…"))
+    );
+    // And only the line over a page that is there.
+    app.dock.loading_browser("https://example.org/");
+    for n in 0..8 {
+        render(&mut app, &ctx, SIZE, 2. + f64::from(n) * 0.1);
+    }
+    let out = render(&mut app, &ctx, SIZE, 3.05);
+    assert_eq!((grids(&out).len(), lines(&out).len()), (0, 1));
+    assert!(wake(&out) > Duration::from_millis(20), "{:?}", wake(&out));
+    let part = lines(&out)[0];
+    app.desk.appearance.reduce_motion = true;
+    for n in 0..3 {
+        render(&mut app, &ctx, SIZE, 4. + f64::from(n));
+    }
+    let out = render(&mut app, &ctx, SIZE, 8.);
+    assert!(lines(&out)[0] > part * 2., "the whole line");
+    assert!(wake(&out) > Duration::from_millis(300), "{:?}", wake(&out));
+    Ok(())
+}
+
 type Draw<'a> = dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()> + 'a;
 
 // Rendered by `previews` with INITD_SHOTS=dots-….
@@ -189,6 +404,37 @@ pub(super) fn previews(draw: &mut Draw) -> Result<()> {
             draw(&mut app, &format!("dots-{name}-{theme}"), SIZE)?;
             draw(&mut app, &format!("dots-{name}-{theme}-small"), [520, 570])?;
         }
+        // What stands in the place of the dots once nothing moves.
+        for state in ["stopping", "stalled", "waiting"] {
+            let (_dir, mut app, ctx) = at_work(false)?;
+            app.desk.appearance.scheme = scheme;
+            in_background(&mut app, &ctx, Provider::Codex);
+            match state {
+                "stopping" => {
+                    app.jobs[&0].stop();
+                    app.background_jobs[&(0, Provider::Codex)].stop();
+                }
+                "stalled" => silent(&mut app),
+                _ => {
+                    let ask = provider::interaction::Request::questionnaire(vec![]);
+                    running(&mut app, &ctx, Provider::Claude, vec![Signal::Ask(ask)], 42);
+                }
+            }
+            app.sidebar = true;
+            app.tab = Tab::Agents;
+            draw(&mut app, &format!("dots-{state}-{theme}"), SIZE)?;
+            draw(&mut app, &format!("dots-{state}-{theme}-small"), SMALL)?;
+        }
+        let (_dir, mut app, _) = self::app()?;
+        app.desk.appearance.scheme = scheme;
+        app.desk.session_mut().history.push(asked("You", "Hello"));
+        app.dock.loading_browser("");
+        draw(&mut app, &format!("dots-browser-{theme}"), SIZE)?;
+        app.dock.loading_browser("https://example.org/");
+        draw(&mut app, &format!("dots-page-{theme}"), SIZE)?;
+        app.dialog = Dialog::GitHub;
+        app.github.busy = true;
+        draw(&mut app, &format!("dots-github-{theme}"), SIZE)?;
         let (_dir, mut app, _) = at_work(true)?;
         app.desk.appearance.scheme = scheme;
         with_agents(&mut app);
@@ -201,10 +447,8 @@ pub(super) fn previews(draw: &mut Draw) -> Result<()> {
         app.desk.session_mut().folders = vec!["shop".into()];
         app.setup.checking[0] = true;
         app.setup.updating[1] = true;
-        app.setup.info[1].version = "0.180.0".into();
         draw(&mut app, &format!("dots-start-{theme}"), SIZE)?;
-        app.dialog = Dialog::Setup;
-        app.setup.info[0].version = "2.1.0".into();
+        providers_at_work(&mut app);
         draw(&mut app, &format!("dots-providers-{theme}"), SIZE)?;
         sheet(scheme, &format!("dots-sheet-{theme}"))?;
     }
