@@ -31,7 +31,7 @@ impl To {
 pub(in crate::ui) enum Go {
     Jump(u64),
     Delete(u64),
-    /// Those on a folder that is not in the chat any more.
+    /// Those on a folder or repository that is not open in the chat any more.
     Clear,
     /// Who gets them from now on.
     To(To),
@@ -230,6 +230,7 @@ impl App {
         };
         let mut button = format!("{verb} {}", model::count(count, "comment"));
         let first = to.first;
+        // Each comment follows a code block of its own, so none hides a name in the next.
         let peer = sendable(s).find_map(|c| crate::coordination::invited(&c.text, first));
         if let Some(peer) = peer.filter(|_| !to.check) {
             button += &format!(" {to_or_for} {} and {}", first.name(), peer.name());
@@ -302,8 +303,9 @@ impl App {
                 self.changed(ctx);
             }
             Go::Clear => {
-                let folders = &s.folders;
-                s.comments.retain(|c| comments::within(folders, c));
+                let keep = s.comments.clone();
+                let keep = keep.into_iter().filter(|c| self.reachable(c)).collect();
+                self.desk.session_mut().comments = keep;
                 self.changed(ctx);
             }
             Go::To(p) => self.outbox.to = Some((s.id.clone(), p)),
@@ -443,6 +445,16 @@ impl App {
         Ok(said)
     }
 
+    /// Whether the open chat can still show the lines of a comment.
+    fn reachable(&self, c: &Comment) -> bool {
+        let known = |ex: &Explorer| {
+            ex.loading || ex.workspace.repos.iter().any(|r| r.root == c.subject.root)
+        };
+        let ex = self.explorer.get(&self.desk.active);
+        comments::within(&self.desk.session().folders, c)
+            && (c.subject.past().is_some() || ex.is_none_or(known))
+    }
+
     /// The line above the message box while comments wait to be sent.
     pub(in crate::ui) fn unsent(&self, ui: &mut Ui) -> Option<Go> {
         let s = self.desk.session();
@@ -453,12 +465,12 @@ impl App {
         {
             text = format!("{text}. {why}");
         }
-        let first = sendable(s).next();
+        let first = comments::written(&s.comments).find(|c| self.reachable(c));
         let line = ui.horizontal(|ui| {
             let button = if first.is_some() {
                 ui.button("Show comments")
             } else {
-                let hint = "Their folder is not in this chat any more.";
+                let hint = "Their folder or repository is not open in this chat any more.";
                 ui.button("Delete comments").on_hover_text(hint)
             };
             ui.add(egui::Label::new(label(&text)).truncate())

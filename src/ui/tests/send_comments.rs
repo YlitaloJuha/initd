@@ -606,3 +606,35 @@ fn comments_on_commits_and_on_work_go_together() -> Result<()> {
     assert!(sent.contains(&place), "{sent}");
     Ok(())
 }
+
+#[test]
+fn comments_on_a_repository_that_is_gone_can_be_deleted() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    t.app.dialog = Dialog::None;
+    t.app.review = None;
+    label_pos(&t.now(), "Show comments");
+    fs::rename(t.shop.join(".git"), t.shop.join("old"))?;
+    t.app.refresh(&t.ctx, 0);
+    // They stay in sight while the folder is read.
+    assert!(t.app.explorer[&0].loading);
+    label_pos(&t.now(), "Show comments");
+    wait_while(&mut t.app, &t.ctx, |app| app.explorer[&0].loading);
+    t.press("Delete comments");
+    assert!(comments(&t.app).is_empty());
+    assert!(!mentions(&t.now(), "not sent"));
+    Ok(())
+}
+
+#[test]
+fn a_lone_backtick_hides_no_name_in_the_next_comment() -> Result<()> {
+    let mut t = commented("A lone ` here")?;
+    let mut second = comments(&t.app)[0].clone();
+    second.id += 1;
+    second.text = "What does @Codex think?".into();
+    t.session().comments.push(second);
+    t.app.trees.busy = true;
+    t.send("Send 2 comments to Claude and Codex");
+    let peer = t.session().queue[0].draft.peer.as_ref();
+    assert!(peer.is_some_and(|(p, _)| *p == Provider::Codex));
+    Ok(())
+}
