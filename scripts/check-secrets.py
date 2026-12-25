@@ -31,8 +31,18 @@ KINDS = {
     "DigitalOcean token": r"\bdo[opr]_v1_[a-f0-9]{64}",
     "Shopify token": r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}",
     "signed token (JWT)": r"\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}",
+    "Groq key": r"\bgsk_[A-Za-z0-9]{40,}",
+    "xAI key": r"\bxai-[A-Za-z0-9]{60,}",
+    "Docker token": r"\bdckr_[op]at_[\w-]{20,}",
+    "Vault token": r"\bhv[bsr]\.[\w-]{20,}",
+    "Atlassian token": r"\bAT(?:AT|CT)T3[\w=-]{40,}",
+    "Databricks token": r"\bdapi[a-f0-9]{32}",
+    "Linear key": r"\blin_(?:api|oauth)_[A-Za-z0-9]{32,}",
+    "age key": r"\bAGE-SECRET-KEY-1[A-Z0-9]{58}",
+    "token in a header": r"(?i)\b(?:authorization[\"']?\s*[:=,]\s*[\"'`]?(?:bearer|basic|token)\s+"
+    r"|x-api-key[\"']?\s*[:,]\s*[\"'`]?)(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}",
     # The first line alone is not a key. Text that looks for keys has it too.
-    "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr]|[\"'+,])*(?:[A-Z][\w-]*: .*\s+)*[A-Za-z0-9+/=]{40,}",
+    "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\+[nr]|[\"'+,;#*>]|//)*(?:[A-Z][\w-]*: .*\s+)*[A-Za-z0-9+/=]{40,}",
 }
 KINDS = {kind: re.compile(pattern) for kind, pattern in KINDS.items()}
 LOGIN = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/:@\"'<>]*:([^\s/@\"'<>]{3,})@([^\s/:\"'<>?#)]+)")
@@ -57,8 +67,10 @@ def random(text):
 
 
 def secrets(text):
+    # In code the letter of a \\n would pass for the first one of the key behind it.
+    spaced = re.sub(r"\\[nrt](?=\w)", "  ", text)
     for kind, pattern in KINDS.items():
-        for m in pattern.finditer(text):
+        for m in pattern.finditer(spaced):
             yield kind, m.start(), m[0]
     for m in LOGIN.finditer(text):
         if not NOWHERE.search(m[2].lower()) and not PLACEHOLDER.fullmatch(m[1]):

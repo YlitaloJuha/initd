@@ -140,19 +140,22 @@ Your Git hooks and signing run as they do in a terminal, except that nothing can
 Before a commit, a push or a pull request, initd looks for keys and passwords in what is about to go out. If it finds something, nothing is committed, pushed or created yet. You see the file, the line and the kind, such as **GitHub token**. For a push you also see the commit, and for a pull request whether it is in the title or the description.
 
 - Take the value out of the file and commit again. For a push, change the commit that added it, because a later commit that removes it does not take it out of the history.
-- **Not a secret** is for a value that is only an example. initd does not ask about that value again, in any project.
-- **Commit anyway**, **Push anyway** or **Create anyway** goes on with what is on the list. If something new turns up, it asks again.
+- **Not a secret** is for a value that is only an example. initd does not ask about that value again, in any project. For a file that counts by its name, it means the file with that path and content.
+- **Commit anyway**, **Push anyway** or **Create anyway** goes on with what is on the list. If something new turns up, it asks again. The list ends after 1,000 finds. Then **Commit anyway** counts only while the files stay as they are.
 
-A Git hook can add something while the commit is made. Then the commit exists, and a warning stays in the view so that you can take it out before you push.
+A Git hook can add something while the commit is made, or make more commits. Then the commit exists, and a warning stays in the view so that you can take it out before you push.
 
 If a key was pushed before, replace it where it was made. Taking it out of the files is not enough.
 
 This is a help and not a guarantee:
 
-- initd knows the usual formats of 21 kinds of keys, passwords in web addresses, and values that look random beside a word such as `password` or `token`. In a file such as `.env` any value beside such a word counts, except placeholders. A new file such as `.env`, `.netrc`, `id_rsa` or `*.p12` counts by its name.
-- Only added lines and the commit message are read. A merge counts only for what is in none of the branches it joins.
+- initd knows the usual formats of 29 kinds of keys, passwords in web addresses, and tokens in an `Authorization` header.
+- It also finds values that look random beside a word such as `password` or `token`. In code they need quotes and 16 characters. In scripts and settings, such as `.sh`, `.yml`, `.ini` or a `Dockerfile`, 12 characters without quotes are enough. In a file such as `.env` any value beside such a word counts, except placeholders.
+- It does not find a password made of words, a value without a digit or without a letter, or a key of an unknown kind that stands alone. A few random values also look like words, about 6 in 100 of those with 16 characters.
+- A file such as `.env`, `.netrc`, `id_rsa` or `*.p12` counts by its name when it is new or gets that name. All but `.env` files also count when they change.
+- Only added lines, the names of new files and the commit message are read, not the names of authors. A merge counts only for what is in none of the branches it joins.
 - Files in Git LFS and in submodules are not read, and neither are archives.
-- **Not checked for keys and passwords** means that Git could not show initd a commit, for example because a partial clone does not have one of its files. initd does not download it. Run `git show` with the ID of the commit in a terminal, then press **Ask the server again** and push. You can also push anyway.
+- **Not checked for keys and passwords** means that Git could not show initd everything. Nothing is committed or pushed until you agree to that. Git does not show a picture or another binary file that a merge changed. A partial clone may not have a file, and initd does not download it. In that case run `git show` with the ID of the commit in a terminal, then press **Ask the server again** and push. You can also push anyway.
 - What an agent commits is checked when you push it with initd. What an agent or a terminal pushes is not checked.
 
 ### Push

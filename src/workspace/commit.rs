@@ -6,7 +6,7 @@ use super::{
     own_git::{self, Env, OwnGit},
     process, trees,
 };
-use crate::secrets::Fine;
+use crate::{provider::interaction::visible, secrets::Fine};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
     collections::HashSet,
@@ -108,13 +108,18 @@ fn commit_with(order: &Order, env: Env, stop: &AtomicBool) -> Result<Done> {
         Ok(format!("--pathspec-from-file={}", file.display()))
     };
     let seen = order.anyway.clone().unwrap_or_default();
-    let files = list(&mut chosen.iter().map(|c| &*c.raw))?;
-    let planned = leaks::planned(root, &env, &files, text, &order.fine, stop);
-    ensure!(!stop.load(Ordering::Acquire), "Stopped.");
-    // Without an answer the finished commit is still looked at.
-    if let Ok(report) = planned {
+    // A file that was only staged and is gone from the disk adds nothing.
+    let mut there = chosen.iter().filter(|c| c.state != "AD").peekable();
+    if there.peek().is_some() {
+        let planned = list(&mut there.map(|c| &*c.raw))
+            .and_then(|files| leaks::planned(root, &env, &files, text, &order.fine, stop));
+        ensure!(!stop.load(Ordering::Acquire), "Stopped.");
+        let report = planned.unwrap_or_else(|e| Report {
+            unread: vec![visible(&format!("{e:#}"), &[])],
+            ..Report::default()
+        });
         let new = report.clone().except(&seen);
-        if !new.leaks.is_empty() || new.more {
+        if !new.clear() || new.more {
             return Ok(Done::Held(report));
         }
     }
@@ -177,8 +182,19 @@ fn commit_with(order: &Order, env: Env, stop: &AtomicBool) -> Result<Done> {
         });
         // A hook can also add lines, and nothing is undone when this fails.
         let never = AtomicBool::new(false);
-        let report = history::head(root)
-            .and_then(|head| leaks::commits(root, &[head], &order.fine, &never))
+        // Or make more commits.
+        let mut news = vec!["rev-list".to_owned(), "HEAD".into()];
+        news.extend((!head.is_empty()).then(|| format!("^{head}")));
+        let news: Vec<_> = news.iter().map(|arg| &**arg).collect();
+        let report = git(&news)
+            .and_then(|ids| {
+                let ids = String::from_utf8(ids)?;
+                let ids: Vec<_> = ids.lines().map(str::to_owned).collect();
+                let tree = git(&["rev-parse", "HEAD^{tree}"])?;
+                let tree = String::from_utf8(tree)?.trim().to_owned();
+                let report = leaks::commits(root, &ids, &order.fine, &never)?;
+                Ok(Report { tree, ..report })
+            })
             .map_or_else(
                 |e| Report {
                     unread: vec![format!("{e:#}")],
@@ -650,6 +666,93 @@ for _ in range(600):
             panic!("the person agreed to all of it");
         };
         assert!(report.clear() && history::head(&root)? != before.2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_is_gone_again_does_not_hide_a_key() -> Result<()> {
+        let (_temp, root) = repo()?;
+        fs::write(root.join("base"), "1\n")?;
+        save(&root, "base")?;
+        fs::write(root.join("ghost"), "1\n")?;
+        fixture_git(&root, &["add", "ghost"])?;
+        fs::remove_file(root.join("ghost"))?;
+        fs::write(root.join("a"), key("11"))?;
+        let Done::Held(report) = commit(&order(&root, &["a", "ghost"]), &false.into())? else {
+            panic!("nothing held it");
+        };
+        assert_eq!(report.leaks[0].place(), "a:1");
+        assert!(report.unread.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_that_could_not_be_checked_waits_for_the_person() -> Result<()> {
+        let (_temp, root) = repo()?;
+        // It fails only in the place where the check makes its own commit.
+        let clean = "test -z \"$GIT_OBJECT_DIRECTORY\" && cat";
+        fixture_git(&root, &["config", "filter.odd.clean", clean])?;
+        fixture_git(&root, &["config", "filter.odd.required", "true"])?;
+        fs::write(root.join(".gitattributes"), "*.odd filter=odd\n")?;
+        save(&root, "base")?;
+        fs::write(root.join("a.odd"), key("12"))?;
+        let head = history::head(&root)?;
+        let mut order = order(&root, &["a.odd"]);
+        let Done::Held(report) = commit(&order, &false.into())? else {
+            panic!("it went on without a check");
+        };
+        assert!(report.leaks.is_empty() && report.unread.len() == 1);
+        assert_eq!(history::head(&root)?, head);
+        order.anyway = Some(report);
+        let Done::Committed(report) = commit(&order, &false.into())? else {
+            panic!("the person agreed");
+        };
+        assert_eq!(report.leaks[0].place(), "a.odd:1");
+        Ok(())
+    }
+
+    #[test]
+    fn agreeing_to_a_list_with_more_counts_for_the_same_files_only() -> Result<()> {
+        let (_temp, root) = repo()?;
+        let all: String = (0..1100).map(|n| key(&format!("{n:04}\n"))).collect();
+        fs::write(root.join("a"), &all)?;
+        let mut order = order(&root, &["a"]);
+        let held = |order: &Order| match commit(order, &false.into())? {
+            Done::Held(report) => anyhow::Ok(Some(report)),
+            Done::Committed(report) => {
+                assert!(report.leaks.is_empty() && !report.more);
+                Ok(None)
+            }
+            other => bail!("{other:?}"),
+        };
+        order.anyway = held(&order)?;
+        assert!(order.anyway.as_ref().unwrap().more);
+        fs::write(root.join("a"), format!("{all}{}\n", key("LAST")))?;
+        order.anyway = held(&order)?;
+        assert!(order.anyway.is_some(), "a key that no list had went along");
+        assert!(held(&order)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_commit_that_a_hook_makes_is_looked_at() -> Result<()> {
+        let (_temp, root) = repo()?;
+        fs::write(root.join("a"), "1\n")?;
+        let script = format!(
+            "[ -e .git/once ] && exit 0; : > .git/once\necho {} > b; git add b; git commit -qm two\n\
+             echo 1 > c; git add c; git commit -qm three",
+            key("13")
+        );
+        hook(&root, &script)?;
+        let hooks = root.join(".git/hooks");
+        fs::rename(hooks.join("pre-commit"), hooks.join("post-commit"))?;
+        let Done::Committed(report) = commit(&order(&root, &["a"]), &false.into())? else {
+            panic!("the hook ran only afterwards");
+        };
+        assert_eq!(fixture_git(&root, &["rev-list", "--count", "HEAD"])?, "3");
+        assert_eq!(report.leaks[0].place(), "b:1");
         Ok(())
     }
 

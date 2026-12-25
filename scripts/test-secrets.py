@@ -59,6 +59,7 @@ def main():
         for name, data in {
             "picture.png": b"\x89PNG\0\0" + key.encode() + b"\0\1",
             "windows.txt": key.encode("utf-16"),
+            "text.json": f'"one\\n{key}"'.encode(),
         }.items():
             write(name, data)
             git("commit", "-qm", "Add", stopped=f"{name}:1: GitHub token")

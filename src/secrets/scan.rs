@@ -17,7 +17,7 @@ pub(crate) struct Find {
 pub(crate) const MOST: usize = 1000;
 
 /// The value is the group, or all of it.
-const KINDS: [(&str, &str); 23] = [
+const KINDS: [(&str, &str); 32] = [
     (
         "AWS access key ID",
         r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b",
@@ -58,7 +58,7 @@ const KINDS: [(&str, &str); 23] = [
     ),
     (
         "npm token",
-        r"\bnpm_[A-Za-z0-9]{36}|_authToken\s*=\s*([^\s$]{16,})",
+        r#"\bnpm_[A-Za-z0-9]{36}|_authToken\s*=\s*([^\s$]{16,})|:_(?:password|auth)\s*=\s*["']?([^\s"'$<]{8,})"#,
     ),
     ("PyPI token", r"\bpypi-[\w-]{50,}"),
     ("crates.io token", r"\bcio[A-Za-z0-9]{32}\b"),
@@ -71,10 +71,23 @@ const KINDS: [(&str, &str); 23] = [
         "signed token (JWT)",
         r"\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}",
     ),
-    // The first line alone is not a key. Text that looks for keys has it too.
+    ("Groq key", r"\bgsk_[A-Za-z0-9]{40,}"),
+    ("xAI key", r"\bxai-[A-Za-z0-9]{60,}"),
+    ("Docker token", r"\bdckr_[op]at_[\w-]{20,}"),
+    ("Vault token", r"\bhv[bsr]\.[\w-]{20,}"),
+    ("Atlassian token", r"\bAT(?:AT|CT)T3[\w=-]{40,}"),
+    ("Databricks token", r"\bdapi[a-f0-9]{32}"),
+    ("Linear key", r"\blin_(?:api|oauth)_[A-Za-z0-9]{32,}"),
+    ("age key", r"\bAGE-SECRET-KEY-1[A-Z0-9]{58}"),
+    // The first line alone is not a key. Text that looks for keys has it too. The second form
+    // is a whole key file in Base64, as Kubernetes has it.
     (
         "private key",
-        r#"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr]|["'+,])*(?:[A-Z][\w-]*: .*\s+)*([A-Za-z0-9+/=]{40,})"#,
+        r#"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\+[nr]|["'+,;#*>]|//)*(?:[A-Z][\w-]*: .*\s+)*([A-Za-z0-9+/=]{40,})|\b(LS0tLS1CRUdJTi(?:BQUklWQVRFIEtF|BSU0EgUFJJVkFURSBL|BFQyBQUklWQVRFIEtF|BEU0EgUFJJVkFURSBL|BPUEVOU1NIIFBSSVZBVEUgS0|BFTkNSWVBURUQgUFJJVkFURSBL)[A-Za-z0-9+/=]{20,})"#,
+    ),
+    (
+        HEADER,
+        r#"(?i)\b(?:authorization["']?\s*[:=,]\s*["'`]?(?:bearer|basic|token)\s+|x-api-key["']?\s*[:,]\s*["'`]?)([\w.~+/=-]{16,})"#,
     ),
     (
         LOGIN,
@@ -87,8 +100,12 @@ const KINDS: [(&str, &str); 23] = [
 ];
 const LOGIN: &str = "password in an address";
 const VALUE: &str = "password or token";
+const HEADER: &str = "token in a header";
 /// `NAME=value` in a file for settings, where no quotes tell the value from code.
 const SETTING: &str = r#"(?im)^[ \t]*(?:export[ \t]+)?(\w*(?:passw(?:or)?d|pass|pwd|secret|token|key|credentials?)(?:_base)?\d*)[ \t]*=[ \t]*["']?([^\s"'#]{6,})"#;
+/// `name: value` or `name=value` alone on a line of a script or another file for settings. What
+/// has brackets or a dollar sign is made by the script. A very long one is encrypted.
+const LINE: &str = r#"(?im)^[ \t]*(?:-[ \t]+)?(?:(?:export|env|arg|set)[ \t]+)?["']?([\w.-]*(?:passw(?:or)?d|pwd|secret|token|(?:api|access|private|secret)[_-]?key(?:_base)?|credentials?)\d*)["']?[ \t]*[:=][ \t]*["']?([^\s"'`#,;(){}\[\]<>$]{12,200})["']?[ \t]*(?:[ \t]#.*)?\r?$"#;
 
 fn regex(pattern: &str) -> Regex {
     let regex = RegexBuilder::new(pattern).unicode(false).build();
@@ -104,6 +121,9 @@ static ANY: LazyLock<RegexSet> = LazyLock::new(|| {
 static EACH: LazyLock<Vec<Regex>> =
     LazyLock::new(|| KINDS.map(|(_, pattern)| regex(pattern)).into());
 static SETTINGS: LazyLock<Regex> = LazyLock::new(|| regex(SETTING));
+static LINES: LazyLock<Regex> = LazyLock::new(|| regex(LINE));
+/// A line break or tab as code writes it, right before something else.
+static ESCAPE: LazyLock<Regex> = LazyLock::new(|| regex(r"\\[nrt]\w"));
 /// What stands for a value in an example.
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
     regex(
@@ -120,7 +140,20 @@ fn settings(path: &str) -> bool {
         "example", "sample", "template", "dist", "defaults", "schema",
     ];
     let template = name.split('.').any(|part| template.contains(&part));
-    (name == ".env" || name.starts_with(".env.") || name.ends_with(".env")) && !template
+    (matches!(&*name, ".env" | ".envrc") || name.starts_with(".env.") || name.ends_with(".env"))
+        && !template
+}
+
+/// Scripts and settings, where a value often stands without quotes.
+fn plain(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let end = name.rsplit('.').next().unwrap_or_default();
+    #[rustfmt::skip]
+    let ends = [
+        "yml", "yaml", "ini", "cfg", "cnf", "conf", "config", "properties", "tfvars", "service",
+        "sh", "bash", "zsh", "fish", "bashrc", "zshrc", "zshenv", "profile", "npmrc",
+    ];
+    ends.contains(&end) || name.starts_with("dockerfile") || end == "dockerfile"
 }
 
 /// Lists of checksums. Only formats that are a key everywhere count there.
@@ -134,32 +167,85 @@ fn locks(path: &str) -> bool {
         )
 }
 
-/// Whether a file that is new with this name should stay out, whatever it holds.
-pub(crate) fn name(path: &str) -> Option<Find> {
+const NAMED: &str = "a file that usually holds a key or password";
+
+/// Whether a file with this name should stay out, whatever it holds. Of a `.env` that is not new
+/// only the lines count.
+fn named(path: &str, new: bool) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let ends = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
-    let keys = match &*name {
-        ".env" | ".netrc" | ".pgpass" | ".git-credentials" | ".pypirc" => true,
+    match &*name {
+        ".env" => new,
+        ".netrc" | ".pgpass" | ".git-credentials" | ".pypirc" => true,
         "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" => true,
         // Others, such as `.env.production`, are often shared and only their lines count.
-        _ if name.starts_with(".env.") => ends(&[".local"]),
+        _ if name.starts_with(".env.") => new && ends(&[".local"]),
         _ => ends(&[".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk"]),
-    };
-    keys.then(|| Find {
-        line: 1,
-        kind: "a file that usually holds a key or password",
-        id: Id::of(&[b"file\0", path.as_bytes()].concat()),
-    })
+    }
 }
 
-/// Whether the text looks made by a machine, unlike a name or a path.
+/// What the name of a changed file says. The text is part of it, so that another file with this
+/// name is another find.
+pub(crate) fn name(path: &str, new: bool, text: &[u8]) -> Vec<Find> {
+    let mut finds = vec![];
+    if new {
+        finds = self::text(path.as_bytes());
+        finds.iter_mut().for_each(|find| find.line = 1);
+    }
+    if named(path, new) {
+        let text = Id::of(text);
+        finds.push(Find {
+            line: 1,
+            kind: NAMED,
+            id: Id::of(&[b"file\0", path.as_bytes(), b"\0", &text.0].concat()),
+        });
+    }
+    finds
+}
+
+/// Whether a file that only got a new name is to be read as a new one.
+pub(crate) fn renamed(from: &str, to: &str) -> bool {
+    let reads = |path| [named(path, true), settings(path), plain(path)];
+    let new = reads(from).into_iter().zip(reads(to));
+    new.into_iter().any(|(old, new)| new && !old) || !text(to.as_bytes()).is_empty()
+}
+
+/// The first or last line of a private key, when nothing else is on that line.
+pub(crate) fn edge(line: &[u8]) -> Option<(bool, &[u8])> {
+    static EDGE: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r#"(-----(?:(BEGIN)|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)(?:\s|\\+[nr]|["'+,;)])*$"#,
+        )
+    });
+    let all = EDGE.captures(line)?;
+    Some((all.get(2).is_some(), all.get(1)?.as_bytes()))
+}
+
+static DATE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\d{4}-\d\d-\d\dT"));
+
+/// Whether the text looks made by a machine, unlike a name, a path or a time.
 fn random(text: &[u8]) -> bool {
     let mut counts = [0u32; 256];
     text.iter().for_each(|b| counts[usize::from(*b)] += 1);
     let share = counts.iter().filter(|n| **n > 0);
     let share = share.map(|n| f64::from(*n) / text.len() as f64);
     let bits: f64 = share.map(|p| -p * p.log2()).sum();
-    text.iter().any(u8::is_ascii_digit) && text.iter().any(u8::is_ascii_alphabetic) && bits > 3.5
+    // Few characters can take part in a hexadecimal number, and in a short text.
+    let least = match () {
+        () if DATE.is_match(text) => return false,
+        () if text.iter().all(u8::is_ascii_hexdigit) => 2.5,
+        () if !words(text) => 3.,
+        () => 3.5,
+    };
+    text.iter().any(u8::is_ascii_digit) && text.iter().any(u8::is_ascii_alphabetic) && bits > least
+}
+
+/// Whether it is words and numbers only, such as `my-app-tls-2024` or `sha256`.
+fn words(text: &[u8]) -> bool {
+    text.split(|b| !b.is_ascii_alphanumeric()).all(|part| {
+        let letters = part.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        part[letters..].iter().all(u8::is_ascii_digit)
+    })
 }
 
 /// Whether so few characters take part that it only shows the form, such as `ghp_xxxx`.
@@ -170,15 +256,22 @@ fn filler(text: &[u8]) -> bool {
 }
 
 pub(crate) fn text(text: &[u8]) -> Vec<Find> {
-    find(text, false, false)
+    find(text, None, false)
 }
 
 /// The same for the content of a file, whose name tells more about it.
 pub(crate) fn file(path: &str, text: &[u8]) -> Vec<Find> {
-    find(text, settings(path), locks(path))
+    let locks = locks(path);
+    let lines = match () {
+        () if settings(path) => Some(&*SETTINGS),
+        () if plain(path) && !locks => Some(&*LINES),
+        () => None,
+    };
+    find(text, lines, locks)
 }
 
-fn find(text: &[u8], settings: bool, locks: bool) -> Vec<Find> {
+/// `lines` has a name and a value where no quotes are needed.
+fn find(text: &[u8], lines: Option<&Regex>, locks: bool) -> Vec<Find> {
     let mut found: Vec<(Range<usize>, usize, &str)> = vec![];
     let mut add = |range: Range<usize>, start, kind| {
         // One value is one find, by the first kind that knows it.
@@ -191,35 +284,53 @@ fn find(text: &[u8], settings: bool, locks: bool) -> Vec<Find> {
             found.push((range, start, kind));
         }
     };
-    for n in ANY.matches(text) {
-        let kind = KINDS[n].0;
-        for all in EACH[n].captures_iter(text) {
-            let value = all.get(1).or(all.get(0)).unwrap();
-            let bytes = value.as_bytes();
-            let real = match kind {
-                LOGIN => !NOWHERE.is_match(&all[2]) && !PLACEHOLDER.is_match(bytes),
-                VALUE => !locks && random(bytes) && !bytes.iter().any(|b| b"{}$".contains(b)),
-                "AWS access key ID" => !bytes.ends_with(b"EXAMPLE") && !filler(bytes),
-                // Names of styles and branches can begin like one.
-                "OpenAI key" => random(bytes) && bytes.iter().any(u8::is_ascii_uppercase),
-                _ => !filler(bytes),
-            };
-            if real {
-                add(value.range(), all.get(0).unwrap().start(), kind);
+    let mut known = |text: &[u8], again: bool| {
+        for n in ANY.matches(text) {
+            let kind = KINDS[n].0;
+            if again && [LOGIN, VALUE].contains(&kind) {
+                continue;
+            }
+            for all in EACH[n].captures_iter(text) {
+                let value = all.iter().skip(1).flatten().next().or(all.get(0)).unwrap();
+                let bytes = value.as_bytes();
+                let real = match kind {
+                    LOGIN => !NOWHERE.is_match(&all[2]) && !PLACEHOLDER.is_match(bytes),
+                    VALUE => !locks && random(bytes) && !bytes.iter().any(|b| b"{}$".contains(b)),
+                    HEADER => random(bytes) && !PLACEHOLDER.is_match(bytes),
+                    "AWS access key ID" => !bytes.ends_with(b"EXAMPLE") && !filler(bytes),
+                    // Names of styles and branches can begin like one.
+                    "OpenAI key" => random(bytes) && bytes.iter().any(u8::is_ascii_uppercase),
+                    _ => !filler(bytes),
+                };
+                if real {
+                    add(value.range(), all.get(0).unwrap().start(), kind);
+                }
             }
         }
+    };
+    known(text, false);
+    // In code the letter of a `\n` would pass for the first one of the key behind it.
+    let mut at = 0;
+    let mut spaced = vec![];
+    while let Some(escape) = ESCAPE.find_at(text, at) {
+        if spaced.is_empty() {
+            spaced = text.to_vec();
+        }
+        at = escape.start() + 2;
+        spaced[escape.start()..at].fill(b' ');
     }
-    if settings {
-        for all in SETTINGS.captures_iter(text) {
-            let name = all[1].to_ascii_uppercase();
-            let public = name.windows(6).any(|part| part == b"PUBLIC");
-            if !public && !PLACEHOLDER.is_match(&all[2]) {
-                add(
-                    all.get(2).unwrap().range(),
-                    all.get(1).unwrap().start(),
-                    VALUE,
-                );
-            }
+    if !spaced.is_empty() {
+        known(&spaced, true);
+    }
+    for all in lines.iter().flat_map(|lines| lines.captures_iter(text)) {
+        let (name, value) = (all.get(1).unwrap(), all.get(2).unwrap());
+        let bytes = value.as_bytes();
+        let public = name.as_bytes().to_ascii_uppercase();
+        let public = public.windows(6).any(|part| part == b"PUBLIC");
+        let set = lines.is_some_and(|lines| std::ptr::eq(lines, &*SETTINGS));
+        let real = set || !words(bytes) && random(bytes) && !bytes.windows(3).any(|b| b == b"://");
+        if real && !public && !PLACEHOLDER.is_match(bytes) {
+            add(value.range(), name.start(), VALUE);
         }
     }
     found.sort_by_key(|(_, start, _)| *start);
@@ -301,7 +412,7 @@ pub(crate) mod tests {
             "a/id_ed25519",
             "sign.P12",
         ] {
-            assert!(name(path).is_some(), "{path}");
+            assert_eq!(name(path, true, b"x").len(), 1, "{path}");
         }
         for path in [
             ".env.example",
@@ -310,7 +421,115 @@ pub(crate) mod tests {
             "deck.key",
             "env.ts",
         ] {
-            assert!(name(path).is_none(), "{path}");
+            assert_eq!(name(path, true, b"x").len(), 0, "{path}");
         }
+    }
+
+    const MADE_UP: &str = "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0Ya";
+
+    #[test]
+    fn scripts_and_settings_need_no_quotes_around_a_value() {
+        let value = format!("1 {VALUE}");
+        for (path, line) in [
+            ("a.yml", "password: "),
+            ("docker-compose.yaml", "  - API_TOKEN="),
+            ("run.sh", "export API_TOKEN="),
+            ("app.ini", "db_password = "),
+            ("app.properties", "db.password="),
+            ("Dockerfile", "ENV SECRET_KEY="),
+            ("ci.yml", "\"client-secret\": "),
+        ] {
+            let line = format!("{line}{MADE_UP}\r\nport: 1\n");
+            assert_eq!(shown(file(path, line.as_bytes())), [&*value], "{path}");
+            assert_eq!(shown(file("src/a.rs", line.as_bytes())), [""; 0], "{path}");
+        }
+        let short = b"  POSTGRES_PASSWORD: hunter2xyzABC99 # made up";
+        assert_eq!(shown(file("compose.yml", short)), [&*value]);
+        assert_eq!(shown(file(".envrc", b"export API_TOKEN=made-up1")), [value]);
+        for line in [
+            "secretName: my-app-tls-2024-prod",
+            "secret: my-app-tls-2024-prod",
+            "token: ${{ secrets.DEPLOY_KEY_2 }}",
+            "TOKEN=$(cat /run/token1/abc2/def3)",
+            "password: your-Pa55word-Here-9x8y7z",
+            "token: https://auth.company.com/v2/t0k3n9",
+            "PUBLIC_TOKEN=Zq7Rk2Wm9Xc4Vb8Nj3",
+            "# password: Zq7Rk2Wm9Xc4Vb8Nj3",
+        ] {
+            assert_eq!(shown(file("a.yml", line.as_bytes())), [""; 0], "{line}");
+        }
+        let npm = format!("//r.company.com/:_password={MADE_UP}");
+        assert_eq!(shown(file(".npmrc", npm.as_bytes())), ["1 npm token"]);
+    }
+
+    #[test]
+    fn a_key_is_found_in_the_forms_that_code_and_tools_give_it() {
+        let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        let body = MADE_UP.repeat(2);
+        let kube = ["LS0tLS1CRUdJTiBSU0EgU", "FJJVkFURSBLRVktLS0tLQpN", &body].concat();
+        let token = ["ghp_", MADE_UP, "Ab12"].concat();
+        for (text, kind) in [
+            (format!("# {begin}\n# {body}\n"), "private key"),
+            (format!("// {begin}\n// {body}\n"), "private key"),
+            (format!("\"{begin}\\n{body}\\n\""), "private key"),
+            (format!("\"{begin}\\\\n{body}\\\\n\""), "private key"),
+            (format!("client-key-data: {kube}"), "private key"),
+            (format!("\"one\\n{token}\\ntwo\""), "GitHub token"),
+            (format!("x-api-key: {MADE_UP}"), HEADER),
+        ] {
+            let finds = shown(super::text(text.as_bytes()));
+            assert_eq!(finds, [format!("1 {kind}")], "{text}");
+        }
+        let cert = ["LS0tLS1CRUdJTiBD", "RVJUSUZJQ0FURS0tLS0tCk1J", &body].concat();
+        assert!(super::text(format!("client-certificate-data: {cert}").as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn hardly_a_random_value_passes_for_words() {
+        let hex = b"0123456789abcdef";
+        let all = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let mut seed = 88172645463325252u64;
+        // One without a digit or without a letter looks like a word or a number.
+        for (set, len, most) in [
+            (&hex[..], 16, 30),
+            (hex, 32, 5),
+            (all, 16, 800),
+            (all, 32, 60),
+        ] {
+            let mut missed = 0;
+            for _ in 0..10_000 {
+                let value = (0..len).map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    set[(seed >> 20) as usize % set.len()]
+                });
+                missed += usize::from(!random(&value.collect::<Vec<_>>()));
+            }
+            println!("{len} of {}: {missed} of 10000 missed", set.len());
+            assert!(missed <= most, "{missed} of {len} characters");
+        }
+        for text in [
+            "2026-01-31T10:17:38.155Z",
+            "token-name-v2",
+            "get_user_token_v2",
+            "correct-horse-42",
+        ] {
+            assert!(!random(text.as_bytes()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_name_and_what_it_holds() {
+        let id = |path, text: &str| name(path, true, text.as_bytes())[0].id;
+        assert_eq!(id("a.p12", "one"), id("a.p12", "one"));
+        assert_ne!(id("a.p12", "one"), id("a.p12", "two"));
+        // One that was there before is another key now. The lines of a `.env` speak for themselves.
+        assert_eq!(name("a.p12", false, b"two").len(), 1);
+        assert_eq!(name(".env", false, b"two").len(), 0);
+        let key = ["ghp_", MADE_UP, "Ab12"].concat();
+        assert_eq!(shown(name(&key, true, b"x")), ["1 GitHub token"]);
+        assert!(renamed("a", ".env") && renamed("a", &key) && renamed("a.txt", "a.yml"));
+        assert!(!renamed(".env", "web/.env") && !renamed("a.rs", "b.rs"));
     }
 }

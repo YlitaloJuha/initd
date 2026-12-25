@@ -61,6 +61,30 @@ fn a_commit_with_a_key_waits_for_a_second_button() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn a_commit_without_a_check_says_so_and_waits() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = chosen()?;
+    // It fails only in the place where the check makes its own commit.
+    let clean = "test -z \"$GIT_OBJECT_DIRECTORY\" && cat";
+    for (key, value) in [("clean", clean), ("required", "true")] {
+        fixture_git(&shop, &["config", &format!("filter.odd.{key}"), value])?;
+    }
+    fs::create_dir_all(shop.join(".git/info"))?;
+    fs::write(shop.join(".git/info/attributes"), "*.txt filter=odd\n")?;
+    press(&mut app, &ctx, SIZE, "Commit 1 file");
+    let title = "Nothing was committed, because it could not be checked";
+    let out = wait_for(&mut app, &ctx, title);
+    label_pos(&out, "Not checked for keys and passwords");
+    assert!(!shows(&out, HELD) && !shows(&out, "Not a secret"));
+    ctx.input_mut(|i| i.time += 1.);
+    press(&mut app, &ctx, SIZE, "Commit anyway");
+    // The finished commit can be read, and that has both keys.
+    let out = wait_for(&mut app, &ctx, "price list.txt:2   GitHub token");
+    assert!(shows(&out, "Committed 1 file to main.") && !shows(&out, title));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn a_key_from_a_hook_is_told_and_then_holds_the_push() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let (_dir, shop, mut app, ctx) = shop()?;

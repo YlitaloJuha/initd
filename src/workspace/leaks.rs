@@ -62,17 +62,25 @@ pub(crate) struct Report {
     pub more: bool,
     /// What could not be checked, and why.
     pub unread: Vec<String>,
+    /// The files of a commit that is about to be made, as one ID.
+    pub tree: String,
 }
 impl Report {
     pub fn clear(&self) -> bool {
         self.leaks.is_empty() && self.unread.is_empty()
     }
-    /// Leave out what the person has seen in another report.
+    /// Leave out what the person has seen in another report. Nobody has seen what a list does not
+    /// name, so without the rest of it only the same files count as seen.
     pub fn except(mut self, seen: &Self) -> Self {
         let place = |leak: &Leak| (leak.id, leak.text.clone());
         let known: HashSet<_> = seen.leaks.iter().map(place).collect();
         self.leaks.retain(|leak| !known.contains(&place(leak)));
-        self.more &= !seen.more;
+        if self.tree == seen.tree {
+            self.more &= !seen.more;
+            if !seen.unread.is_empty() {
+                self.unread.clear();
+            }
+        }
         self
     }
     /// The person says that this value is no secret.
@@ -187,6 +195,10 @@ fn log(root: &Path, env: &Env, ids: &[String]) -> Result<(Command, Stdio)> {
 /// Something that the reader came across.
 enum Part {
     Found(Leak),
+    /// A commit and what of it Git does not show.
+    Hidden(String),
+    /// A commit and the new name of a file. Git shows nothing of a file that only moved.
+    Moved(String, String),
     Failed(anyhow::Error),
 }
 
@@ -199,42 +211,65 @@ fn read(
     stop: &AtomicBool,
     report: &mut Report,
 ) -> Result<()> {
-    let (mut git, input) = log(root, env, ids)?;
-    // Without a line around each change, Git 2.54 can count wrong at the end of a merged file.
-    git.args(["--format=%x00%H%x00%B%x00", "-p", "--unified=1", "--text"])
-        .args([
-            "--inter-hunk-context=0",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-        ]);
-    let mut reader = Reader {
-        fine: fine.clone(),
-        ..Reader::default()
-    };
     let mut seen = HashSet::new();
-    let mut failed = None;
-    let next = move |out: &mut dyn BufRead| match reader.next(out) {
-        Ok(leak) => leak.map(Part::Found),
-        Err(e) => Some(Part::Failed(e)),
+    let mut some = |ids: &[String], files: &[String], report: &mut Report| {
+        let mut moved = vec![];
+        let (mut git, input) = log(root, env, ids)?;
+        // Without a line around each change, Git 2.54 can count wrong at the end of a merged
+        // file. Three show where a private key begins whose other lines changed.
+        git.args(["--format=%x00%H%x00%B%x00", "-p", "--unified=3", "--text"])
+            .args([
+                "--inter-hunk-context=0",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+            ]);
+        if !files.is_empty() {
+            let files = files.iter().map(|file| format!(":(top,literal){file}"));
+            git.arg("--").args(files);
+        }
+        let mut reader = Reader {
+            fine: fine.clone(),
+            ..Reader::default()
+        };
+        let mut failed = None;
+        let next = move |out: &mut dyn BufRead| match reader.next(out) {
+            Ok(part) => part,
+            Err(e) => Some(Part::Failed(e)),
+        };
+        let code = process::stream(&mut git, input, until, stop, next, |part| {
+            match part {
+                // The same value again in a file is one thing to look at.
+                Part::Found(leak) if !seen.insert((leak.id, leak.text.clone())) => {}
+                Part::Found(_) if report.leaks.len() == scan::MOST => report.more = true,
+                Part::Found(leak) => report.leaks.push(leak),
+                Part::Hidden(what) => report.unread.push(what),
+                Part::Moved(commit, file) => moved.push((commit, file)),
+                Part::Failed(e) => failed = Some(e),
+            }
+            !report.more && failed.is_none()
+        })?;
+        match failed {
+            Some(e) => Err(e),
+            // Without a code there was more than enough.
+            None => {
+                ensure!(matches!(code, None | Some(0)), "Git stopped.");
+                Ok(moved)
+            }
+        }
     };
-    let code = process::stream(&mut git, input, until, stop, next, |part| {
-        match part {
-            // The same value again in a file is one thing to look at.
-            Part::Found(leak) if !seen.insert((leak.id, leak.text.clone())) => {}
-            Part::Found(_) if report.leaks.len() == scan::MOST => report.more = true,
-            Part::Found(leak) => report.leaks.push(leak),
-            Part::Failed(e) => failed = Some(e),
+    let moved = some(ids, &[], report)?;
+    // Asked for by its new name alone, such a file is new to Git.
+    for part in moved.chunks(100) {
+        if report.more {
+            break;
         }
-        !report.more && failed.is_none()
-    })?;
-    match failed {
-        Some(e) => Err(e),
-        // Without a code there was more than enough.
-        None => {
-            ensure!(matches!(code, None | Some(0)), "Git stopped.");
-            Ok(())
-        }
+        let (mut ids, mut files): (Vec<_>, Vec<_>) = part.iter().cloned().unzip();
+        ids.dedup();
+        files.sort();
+        files.dedup();
+        some(&ids, &files, report)?;
     }
+    Ok(())
 }
 
 /// The commits that need a file which is not here, each with one of those files.
@@ -291,7 +326,11 @@ struct Reader {
     /// The lines that the commit adds to this file, and where each is.
     text: Vec<u8>,
     lines: Vec<usize>,
-    found: VecDeque<Leak>,
+    /// The first line of a private key that was there before, right above an added line.
+    edge: Option<(Vec<u8>, usize)>,
+    /// The earlier name of a file that only moved.
+    from: String,
+    found: VecDeque<Part>,
     line: Vec<u8>,
 }
 
@@ -299,10 +338,10 @@ struct Reader {
 const PIECE: usize = 32 * 1024 * 1024;
 
 impl Reader {
-    fn next(&mut self, out: &mut dyn BufRead) -> Result<Option<Leak>> {
+    fn next(&mut self, out: &mut dyn BufRead) -> Result<Option<Part>> {
         loop {
-            if let Some(leak) = self.found.pop_front() {
-                return Ok(Some(leak));
+            if let Some(part) = self.found.pop_front() {
+                return Ok(Some(part));
             }
             match out.fill_buf()?.first() {
                 None if self.text.is_empty() => return Ok(None),
@@ -322,8 +361,7 @@ impl Reader {
         for find in &mut finds {
             find.line = self.lines[find.line - 1];
         }
-        // Another file with this name was new before.
-        finds.extend(scan::name(&self.file).filter(|_| self.new));
+        finds.extend(scan::name(&self.file, self.new, &self.text));
         let file = Text::File(self.file.clone());
         self.found(finds, file);
         self.new = false;
@@ -340,7 +378,7 @@ impl Reader {
             kind: find.kind,
             id: find.id,
         });
-        self.found.extend(leaks);
+        self.found.extend(leaks.map(Part::Found));
     }
 
     fn message(&mut self, out: &mut dyn BufRead) -> Result<()> {
@@ -363,19 +401,37 @@ impl Reader {
 
     fn header(&mut self, out: &mut dyn BufRead) -> Result<()> {
         self.line(out)?;
+        let named = |name| String::from_utf8_lossy(&unquoted(name)).into_owned();
         if self.line.starts_with(b"diff --") {
             self.scan();
+            // Only a merge has the name here alone.
+            let name = self.line.strip_prefix(b"diff --cc ");
+            let name = name.or(self.line.strip_prefix(b"diff --combined "));
+            self.file = name.map(named).unwrap_or_default();
+        } else if let Some(name) = self.line.strip_prefix(b"rename from ") {
+            self.from = named(name);
+        } else if let Some(name) = self.line.strip_prefix(b"rename to ") {
+            let file = named(name);
+            if scan::renamed(&self.from, &file) {
+                let part = Part::Moved(self.commit.clone(), file);
+                self.found.push_back(part);
+            }
         } else if self.line == b"--- /dev/null" {
             self.new = true;
         } else if let Some(name) = self.line.strip_prefix(b"+++ ") {
             // Git ends a name with a space in it by a tab.
             let name = name.strip_suffix(b"\t").unwrap_or(name);
-            let name = String::from_utf8_lossy(&unquoted(name)).into_owned();
+            let name = named(name);
             self.file = name.strip_prefix("b/").unwrap_or(&name).into();
         } else if self.line.starts_with(b"@@") {
             self.lines(out)?;
         } else if self.line.starts_with(b"Binary files ") {
-            anyhow::bail!("A merge has a file that Git does not show.");
+            // The other commits are still read.
+            let file = visible(&self.file, &[]);
+            let commit = &self.commit[..7];
+            self.found.push_back(Part::Hidden(format!(
+                "Commit {commit}: Git does not show what this merge changes in {file}."
+            )));
         }
         Ok(())
     }
@@ -421,21 +477,43 @@ impl Reader {
             }
             left = left.checked_sub(1).context("Invalid Git patch")?;
             if marks.iter().all(|mark| *mark == b'+') {
-                // Without its zero bytes, text of Windows programs reads like any other.
-                let from = self.text.len();
-                self.text.extend(text);
-                if text.contains(&0) {
-                    let kept = self.text[from..].iter().copied().filter(|b| *b != 0);
-                    let kept: Vec<_> = kept.collect();
-                    self.text.truncate(from);
-                    self.text.extend(kept);
+                if let Some((edge, at)) = self.edge.take() {
+                    self.text.extend(edge);
+                    self.text.push(b'\n');
+                    self.lines.push(at);
                 }
+                narrow(text, &mut self.text);
                 self.text.push(b'\n');
                 self.lines.push(at);
+            } else if let Some((begins, edge)) = scan::edge(text) {
+                self.edge = begins.then(|| (edge.into(), at));
             }
             at += 1;
         }
+        self.edge = None;
         Ok(())
+    }
+}
+
+/// Adds a line without its zero bytes. Those inside the characters of a Windows text go, and
+/// others stand between two texts of a program.
+fn narrow(line: &[u8], out: &mut Vec<u8>) {
+    if !line.contains(&0) {
+        out.extend(line);
+        return;
+    }
+    let mut rest = line.strip_prefix(b"\xff\xfe").unwrap_or(line);
+    let mut last = 0;
+    while !rest.is_empty() {
+        let zeros = rest.iter().take_while(|b| **b == 0).count();
+        rest = &rest[zeros..];
+        let next = rest.iter().take_while(|b| **b != 0).count();
+        if last > 0 && next > 0 && !(last == 1 && next == 1 && matches!(zeros, 1 | 3)) {
+            out.push(b' ');
+        }
+        out.extend(&rest[..next]);
+        rest = &rest[next..];
+        last = next;
     }
 }
 
@@ -528,13 +606,14 @@ pub(super) fn planned(
     let tree = run(&["write-tree"])?;
     let args = [&["commit-tree", &tree, "-F", message][..], &parent].concat();
     let id = run(&args)?;
-    check(root, &place, &[id], fine, stop)
+    let report = check(root, &place, &[id], fine, stop)?;
+    Ok(Report { tree, ..report })
 }
 
 /// One find, for tests of what happens then.
 #[cfg(test)]
 pub(crate) fn made_up() -> Report {
-    let mut finds = scan::name(".env").into_iter();
+    let mut finds = scan::name(".env", true, b"").into_iter();
     let find = finds.next().unwrap();
     let leak = Leak {
         commit: "1a2b3c4".repeat(6)[..40].into(),
@@ -727,6 +806,135 @@ mod tests {
     }
 
     #[test]
+    fn a_new_private_key_between_the_same_two_lines_is_found() -> Result<()> {
+        let shop = Shop::new()?;
+        let begin = ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"].concat();
+        let end = begin.replace("BEGIN", "END");
+        let body = |start: &str| format!("{start}Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaZq7Rk2Wm9Xc4Vb8N\n");
+        // The first and last line of such a file are the same in every key.
+        let file = |key: &str| {
+            let (same, last) = (body("b3BlbnNzaC1r"), "BAgMEBQ==");
+            format!("{begin}\n{same}{key}{last}\n{end}\nafter\n")
+        };
+        shop.write("deploy.key", file(&body("One")))?;
+        shop.commit("Key")?;
+        shop.write("deploy.key", file(&(body("Two") + &body("More"))))?;
+        shop.commit("New key")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, ["deploy.key:1 private key"]);
+        // A change beside a key is none in it.
+        let checksum = body("Sum");
+        let text = file(&(body("Two") + &body("More"))).replace("after\n", &checksum);
+        shop.write("deploy.key", format!("before\n{text}"))?;
+        shop.commit("Around it")?;
+        let line = format!("key = \"{begin}\\n{}\"\n", body("One").trim());
+        shop.write("a.toml", format!("{line}port = 1\n"))?;
+        shop.commit("In one line")?;
+        shop.write("a.toml", format!("{line}port = 2\n{checksum}"))?;
+        shop.commit("Port")?;
+        assert_eq!(shop.found("HEAD~3..HEAD~2")?, [""; 0]);
+        assert_eq!(shop.found("HEAD~2..HEAD~1")?, ["a.toml:1 private key"]);
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn keys_in_programs_and_in_wide_text_are_found() -> Result<()> {
+        let shop = Shop::new()?;
+        let aws = ["ASIA", "QWERTYUIOPASDFGH"].concat();
+        let (token, aws) = (key("31"), aws.as_bytes());
+        let program = [b"\x7fELF\0\0name\0", token.as_bytes(), b"\0next\n\0"].concat();
+        shop.write("program", [&program, aws, b"\0n\0"].concat())?;
+        let wide = |big: bool, size: usize| -> Vec<u8> {
+            let text = format!("\u{feff}{}\r\nx {}", key("32"), key("33"));
+            let one = |c: char| {
+                let mut one = (c as u32).to_le_bytes()[..size].to_vec();
+                if big {
+                    one.reverse();
+                }
+                one
+            };
+            text.chars().flat_map(one).collect()
+        };
+        for (name, big, size) in [
+            ("a16", false, 2),
+            ("b16", true, 2),
+            ("c32", false, 4),
+            ("d32", true, 4),
+        ] {
+            shop.write(name, wide(big, size))?;
+        }
+        shop.commit("Binary")?;
+        let two = |name| [1, 2].map(|line| format!("{name}:{line} GitHub token"));
+        let mut found = ["a16", "b16", "c32", "d32"].map(two).concat();
+        found.push("program:1 GitHub token".into());
+        found.push("program:2 AWS access key ID".into());
+        assert_eq!(shop.found("HEAD")?, found);
+        Ok(())
+    }
+
+    #[test]
+    fn a_merged_picture_is_named_and_hides_no_later_commit() -> Result<()> {
+        let shop = Shop::new()?;
+        let picture = |n: &str| [b"\x89PNG\0\0", n.as_bytes(), &[0; 50]].concat();
+        shop.write("a b.png", picture("1"))?;
+        shop.commit("Start")?;
+        shop.git(&["switch", "-qc", "side"])?;
+        shop.write("a b.png", picture("2"))?;
+        shop.commit("Side")?;
+        shop.git(&["switch", "-q", "main"])?;
+        shop.write("a b.png", picture("3"))?;
+        shop.commit("Main")?;
+        let _ = shop.git(&["merge", "-q", "side"]);
+        shop.write("a b.png", picture("4"))?;
+        shop.write("also", key("34"))?;
+        let merge = shop.commit("Merge")?;
+        shop.write("later", key("35"))?;
+        shop.commit("Later")?;
+        let report = shop.check("HEAD~2..HEAD")?;
+        assert_eq!(
+            rows(&report),
+            ["also:1 GitHub token", "later:1 GitHub token"]
+        );
+        let commit = &merge[..7];
+        let what =
+            format!("Commit {commit}: Git does not show what this merge changes in a b.png.");
+        assert_eq!(report.unread, [what]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_with_a_new_name_or_a_new_key_counts_like_a_new_file() -> Result<()> {
+        const FILE: &str = "a file that usually holds a key or password";
+        let shop = Shop::new()?;
+        shop.write("conf ä", "PORT=1\nDB_PASSWORD=made-up1\n")?;
+        shop.write("plain", "x\ny\n")?;
+        shop.write("a.p12", [1, 0, 2, 3])?;
+        shop.commit("Start")?;
+        shop.git(&["mv", "conf ä", ".env"])?;
+        shop.git(&["mv", "plain", "id_rsa"])?;
+        shop.commit("Move")?;
+        let moved = [
+            ".env:2 password or token".to_owned(),
+            format!(".env:1 {FILE}"),
+            format!("id_rsa:1 {FILE}"),
+        ];
+        assert_eq!(shop.found("HEAD~1..HEAD")?, moved);
+        // From one folder to another it is the same file.
+        shop.write("web/x", "1\n")?;
+        shop.git(&["mv", ".env", "web/.env"])?;
+        shop.commit("Folder")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
+        let first = shop.check("HEAD~2")?.leaks.remove(0).id;
+        shop.write("a.p12", [1, 0, 9, 9])?;
+        shop.commit("New key")?;
+        let report = shop.check("HEAD~1..HEAD")?;
+        assert_eq!(rows(&report), [format!("a.p12:1 {FILE}")]);
+        // What was no secret about the old one says nothing about this one.
+        assert_ne!(report.leaks[0].id, first);
+        Ok(())
+    }
+
+    #[test]
     fn a_long_list_ends_and_what_is_no_secret_is_left_out() -> Result<()> {
         let shop = Shop::new()?;
         let all: String = (0..1200).map(|n| key(&format!("{n}\n"))).collect();
@@ -736,6 +944,11 @@ mod tests {
         shop.commit("More")?;
         let report = shop.check("HEAD")?;
         assert!(report.leaks.len() == scan::MOST && report.more);
+        // Nobody has seen the rest, so it counts as seen for the same files only.
+        assert!(!report.clone().except(&report).more);
+        let mut other = report.clone();
+        other.tree = "another".into();
+        assert!(other.except(&report).more);
         shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
         shop.write("c", key("11"))?;
         let head = [shop.commit("One")?];

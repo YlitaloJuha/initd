@@ -205,6 +205,9 @@ impl Draft {
         let held = self.held.is_some();
         if let Some(report) = self.held.as_ref().or(self.leaked.as_ref()) {
             let title = match () {
+                () if held && report.leaks.is_empty() => {
+                    "Nothing was committed, because it could not be checked"
+                }
                 () if held => "Nothing was committed. This looks like a key or password",
                 () if report.leaks.is_empty() => "The commit was made",
                 () => "This is in the commit and looks like a key. Take it out before you push",
