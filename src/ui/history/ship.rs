@@ -63,6 +63,11 @@ impl Push {
     pub(in crate::ui) fn look_again(&mut self, ctx: &Context, root: &Path) {
         self.ask(ctx, root);
     }
+    /// Whether the look for a pull request has ended.
+    #[cfg(all(test, unix))]
+    pub(in crate::ui) fn answered(&self) -> bool {
+        self.request.answered()
+    }
     /// Whether a pull request is being created. That cannot be stopped halfway.
     pub(in crate::ui) fn asking_host(&self) -> bool {
         self.request.making()
@@ -318,18 +323,29 @@ impl Push {
                 report(ui, ("push said", root), &said.report, most);
             }
         }
+        let state = self.plan().map(|plan| plan.state);
+        if self.running() || matches!(state, Some(State::New | State::Ahead)) {
+            ask = self.button(ui, root, off).or(ask);
+        }
+        // Its answer comes later, and nothing above it may move then.
+        if let Some(Ok(Look::Ready(plan))) = &self.look
+            && !self.running()
+            && request::fits(plan)
+            && self.asking.is_none()
+        {
+            let next = self.request.show(ui, plan, state == Some(State::Same));
+            ask = ask.or(next.map(Ask::Request));
+        }
+        ask
+    }
+
+    fn button(&mut self, ui: &mut Ui, root: &Path, off: Option<&str>) -> Option<Ask> {
         let Some(Ok(Look::Ready(plan))) = &self.look else {
-            return ask;
+            return None;
         };
-        if !self.running() && request::fits(plan) && self.asking.is_none() {
-            let pushed = plan.state == State::Same;
-            if let Some(next) = self.request.show(ui, plan, pushed) {
-                ask = Some(Ask::Request(next));
-            }
-        }
-        if !self.running() && !matches!(plan.state, State::New | State::Ahead) {
-            return ask;
-        }
+        let held = self.held.as_ref().filter(|found| found.is_for(plan));
+        let side = egui::Layout::right_to_left(egui::Align::Center);
+        let mut ask = None;
         ui.separator();
         if !push::CHECKED {
             ui.colored_label(colors().warn, "Not checked for keys and passwords");

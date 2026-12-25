@@ -64,6 +64,11 @@ impl App {
         if matches!(dialog, Dialog::Schedule | Dialog::Remove(_)) {
             area = area.anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(46., -36.));
         }
+        // Answers arrive below the button of this one. It must not move while someone clicks.
+        let top = (ctx.content_rect().height() * 0.1).min(80.);
+        if dialog == Dialog::Push {
+            area = area.anchor(egui::Align2::CENTER_TOP, egui::vec2(0., top));
+        }
         let settings = dialog.settings();
         // The native macOS window controls sit over the tab strip and don't
         // scale with the app. Keep the whole settings frame below them.
@@ -128,7 +133,8 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             if matches!(dialog, Dialog::Worktrees | Dialog::Push) {
-                                ui.set_max_height((ctx.content_rect().height()-136.).max(140.));
+                                let around = if dialog == Dialog::Push { 96. + top } else { 136. };
+                                ui.set_max_height((ctx.content_rect().height()-around).max(140.));
                                 ScrollArea::vertical().id_salt(name)
                                     .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
                             } else {
