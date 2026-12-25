@@ -280,6 +280,8 @@ pub struct StepUpdate {
     pub doing: String,
     pub done: String,
     pub detail: String,
+    // Whether it only reads, lists, searches or fetches something.
+    pub reads: bool,
     // Whether it failed, and what it printed.
     pub result: Option<(bool, String)>,
 }

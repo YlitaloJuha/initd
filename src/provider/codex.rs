@@ -1020,11 +1020,20 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
             output,
         )
     });
+    // Codex says what each part of a command does.
+    let mut parts = list(&item["commandActions"]).peekable();
+    let reads = text("type") == "webSearch"
+        || parts.peek().is_some()
+            && parts.all(|part| {
+                let kind = part["type"].as_str();
+                matches!(kind, Some("read" | "listFiles" | "search"))
+            });
     Some(StepUpdate {
         id: id.into(),
         doing: format!("{doing} {what}").trim().into(),
         done: format!("{done} {what}").trim().into(),
         detail,
+        reads,
         result,
     })
 }
@@ -1915,6 +1924,26 @@ mod tests {
         ] {
             let result = step("id", &item, true).unwrap().result.unwrap();
             assert_eq!((result.0, result.1.as_str()), (failed, said), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_step_says_whether_it_only_reads() {
+        let command = |actions: &[&str]| {
+            let actions: Vec<_> = actions.iter().map(|a| json!({"type": a})).collect();
+            json!({"type":"commandExecution","command":"cat a | wc","commandActions":actions})
+        };
+        for (item, reads) in [
+            (command(&["read"]), true),
+            (command(&["search", "listFiles"]), true),
+            (command(&["read", "unknown"]), false),
+            (command(&[]), false),
+            (json!({"type":"commandExecution","command":"cat a"}), false),
+            (json!({"type":"webSearch","query":"tax"}), true),
+            (json!({"type":"fileChange","changes":[]}), false),
+            (json!({"type":"mcpToolCall","tool":"read"}), false),
+        ] {
+            assert_eq!(step("1", &item, false).unwrap().reads, reads, "{item}");
         }
     }
 

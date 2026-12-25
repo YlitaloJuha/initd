@@ -20,7 +20,7 @@ fn at_work(command: bool) -> Result<(tempfile::TempDir, App, Context)> {
             doing: "Running cargo test".into(),
             done: "Ran cargo test".into(),
             detail: "cargo test --locked".into(),
-            result: None,
+            ..Default::default()
         }));
     }
     running(&mut app, &ctx, Provider::Claude, said, 42);
@@ -110,7 +110,7 @@ fn a_turn_says_what_it_does() -> Result<()> {
     let (_dir, mut app, ctx) = at_work(true)?;
     // Until a step has gone on for a moment, so that quick ones do not flicker.
     assert_eq!(sign(&app), Some(Sign::Think));
-    thread::sleep(Duration::from_millis(320));
+    thread::sleep(Duration::from_millis(1010));
     assert_eq!(sign(&app), Some(Sign::Work));
     app.jobs[&0].stop();
     assert_eq!(sign(&app), None);

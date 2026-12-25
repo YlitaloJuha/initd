@@ -1613,7 +1613,7 @@ fn working() -> Vec<Signal> {
             doing: doing.into(),
             done: done.into(),
             detail: detail.into(),
-            result: None,
+            ..Default::default()
         };
         let result = StepUpdate {
             id: id.into(),
@@ -2944,7 +2944,7 @@ export function total(cart: Cart) {
             doing: "Running cart tests".into(),
             done: "Ran cart tests".into(),
             detail: "cargo test cart".into(),
-            result: None,
+            ..Default::default()
         });
         running(&mut app, &ctx, p, vec![step], 12);
         draw(&mut app, "polish", [1130, 890])?;

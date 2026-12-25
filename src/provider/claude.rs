@@ -383,6 +383,7 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
         doing: format!("{doing} {what}").trim().into(),
         done: format!("{done} {what}").trim().into(),
         detail: detail.into(),
+        reads: matches!(name, "Read" | "Grep" | "Glob" | "WebSearch" | "WebFetch"),
         result: None,
     }
 }
@@ -1351,6 +1352,24 @@ mod tests {
         let expected = expected.map(|(name, link)| (name.to_owned(), link));
         assert_eq!(connectors(&init), expected);
         assert_eq!(connectors(&json!({})), []);
+    }
+
+    #[test]
+    fn a_tool_says_whether_it_only_reads() {
+        let input = json!({"file_path":"/shop/reading list.md","command":"ls","pattern":"x"});
+        for name in ["Read", "Grep", "Glob", "WebSearch", "WebFetch"] {
+            assert!(step("1", name, &input).reads, "{name}");
+        }
+        for name in [
+            "Edit",
+            "Write",
+            "Bash",
+            "Task",
+            "TodoWrite",
+            "mcp__db__read",
+        ] {
+            assert!(!step("1", name, &input).reads, "{name}");
+        }
     }
 
     #[test]

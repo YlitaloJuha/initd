@@ -596,6 +596,7 @@ fn saved_chat_details_expand_page_and_copy_without_changing_the_answer() -> Resu
             done: "Ran tests".into(),
             detail: "cargo test".into(),
             result: Some((true, full.clone())),
+            ..Default::default()
         }),
         Signal::Delta("One test failed.".into()),
     ];
