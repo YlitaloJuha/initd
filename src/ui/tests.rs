@@ -34,6 +34,7 @@ mod prompt_preview;
 mod provider_messages;
 #[cfg(unix)]
 mod reply_changes;
+mod running_signs;
 #[cfg(unix)]
 mod saving;
 mod search;
@@ -2468,6 +2469,9 @@ fn previews() -> Result<()> {
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("turns")) {
         return turns::previews(&mut draw);
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dots")) {
+        return running_signs::previews(&mut draw);
+    }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;
         return draw(&mut app, "learning", [790, 570]);
@@ -3510,7 +3514,8 @@ fn paint(
             }
             for y in area.min.y as u32..(area.max.y.ceil() as u32).min(size[1]) {
                 for x in area.min.x as u32..(area.max.x.ceil() as u32).min(size[0]) {
-                    let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    // Beside the center, so that two triangles rarely share a pixel.
+                    let p = egui::pos2(x as f32 + 0.501, y as f32 + 0.5);
                     let u = cross(b - p, c - p) / total;
                     let w = cross(c - p, a - p) / total;
                     let t = 1. - u - w;
