@@ -15,6 +15,7 @@ mod commit_files;
 mod commits;
 mod compose;
 mod diff_comments;
+mod emoji;
 mod find;
 mod find_text;
 #[cfg(unix)]
@@ -2269,6 +2270,7 @@ fn previews() -> Result<()> {
         );
         let scale = if name.starts_with("plugins")
             || name.starts_with("slider")
+            || name.starts_with("emoji")
             || matches!(
                 name,
                 "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
@@ -2733,6 +2735,9 @@ export function total(cart: Cart) {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("slider-")) {
         return slider::shots(&ctx, &mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("emoji-")) {
+        return emoji::shots(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("jump-")) {
         return jump::shots(&mut draw);

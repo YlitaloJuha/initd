@@ -325,7 +325,7 @@ fn a_suggested_answer_never_replaces_a_started_draft() -> Result<()> {
     Ok(())
 }
 
-fn text_rect(out: &egui::FullOutput, part: &str) -> (egui::Rect, String) {
+pub(super) fn text_rect(out: &egui::FullOutput, part: &str) -> (egui::Rect, String) {
     let t = texts(out)
         .rfind(|t| t.galley.text().contains(part))
         .unwrap_or_else(|| panic!("Missing text {part}"));
@@ -334,7 +334,7 @@ fn text_rect(out: &egui::FullOutput, part: &str) -> (egui::Rect, String) {
 }
 
 // Drag from one point to another like a mouse selecting text.
-fn select(
+pub(super) fn select(
     app: &mut App,
     ctx: &Context,
     size: [u32; 2],

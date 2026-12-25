@@ -12,7 +12,6 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 base64 = "0.22"
 jiff = "1"
 directories = "6"
-epaint_default_fonts = "0.33"
 fs2 = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ignore = "0.4"
