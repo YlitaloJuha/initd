@@ -1,6 +1,8 @@
 //! What the watch script notices in a real, hidden WebKit view. The pages and
 //! passwords are made up and come from a server in this process. WebKit needs
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
+#[path = "check_ads.rs"]
+mod ads;
 use super::{Event, Seen, WebView, plain_world};
 use crate::shared::{self, Page, Refusal, Site};
 use anyhow::{Context as _, Result, ensure};
@@ -496,5 +498,8 @@ pub(crate) fn run() -> Result<()> {
         !lab.locked("127.0.0.1"),
         "The name from a session-only tab was saved"
     );
-    Ok(())
+
+    let view = WebView::new(parent, dir.path(), Default::default(), true)?;
+    view.view.setFrame(frame);
+    ads::run(&mut lab, dir.path(), view).context("Ads and trackers")
 }

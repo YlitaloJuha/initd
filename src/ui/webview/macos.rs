@@ -3,6 +3,8 @@
 #[cfg(debug_assertions)]
 #[path = "check.rs"]
 pub(crate) mod check;
+#[path = "rules.rs"]
+mod rules;
 
 use anyhow::{Context as _, ensure};
 use block2::{DynBlock, RcBlock};
@@ -22,9 +24,10 @@ use objc2_foundation::{
     NSURL, NSURLRequest, NSUUID, ns_string,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentRuleList, WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -33,9 +36,12 @@ use std::{
     path::Path,
     ptr::{self, NonNull},
     rc::Rc,
+    time::Instant,
 };
 
-use super::{Event, Seen, browser_shortcut, password_entered, watch, web_url};
+use super::{Event, LIST_WAIT, Seen, Shield, browser_shortcut, password_entered, watch, web_url};
+use crate::{blocklist::Cover, store::Blocking};
+use rules::Rules;
 
 struct State {
     ctx: egui::Context,
@@ -45,9 +51,38 @@ struct State {
     page: RefCell<String>,
     /// The frames that hold the watch script, by the name each gave itself.
     frames: RefCell<Vec<(String, Retained<WKFrameInfo>)>>,
+    blocking: RefCell<Blocking>,
+    /// The rules this view uses now.
+    applied: RefCell<Option<Retained<WKContentRuleList>>>,
+    shield: Cell<Shield>,
+    /// An address that waits for the rules, and since when.
+    waiting: RefCell<Option<(String, Instant)>>,
 }
 
 impl State {
+    /// Puts the rules on or takes them off for a page. WebKit has them for the
+    /// whole view, so this comes before each page.
+    fn protect(&self, view: &WKWebView, page: &str) {
+        let cover = self.blocking.borrow().cover(page);
+        let (list, shield) = match (cover, rules::get()) {
+            (Cover::Blocked, Rules::Ready(list)) => (Some(list), Shield::Set(cover)),
+            (Cover::Blocked, Rules::Failed) => (None, Shield::Failed),
+            (Cover::Blocked, _) => (None, Shield::Late),
+            _ => (None, Shield::Set(cover)),
+        };
+        self.shield.set(shield);
+        let mut applied = self.applied.borrow_mut();
+        if applied.is_some() != list.is_some() {
+            let content = unsafe { view.configuration().userContentController() };
+            match (&*applied, &list) {
+                (Some(old), None) => unsafe { content.removeContentRuleList(old) },
+                (None, Some(new)) => unsafe { content.addContentRuleList(new) },
+                _ => {}
+            }
+            *applied = list;
+        }
+    }
+
     fn send(&self, event: Event) {
         self.events.borrow_mut().push_back(event);
         self.ctx.request_repaint();
@@ -123,6 +158,9 @@ define_class!(
             // means window.open or target=_blank. Reuse this tab for web links.
             let allowed = web_url(&address) || (embedded && address == "about:blank");
             if allowed && frame.is_some() {
+                if !embedded {
+                    self.ivars().protect(view, &address);
+                }
                 decide.call((WKNavigationActionPolicy::Allow,));
             } else {
                 decide.call((WKNavigationActionPolicy::Cancel,));
@@ -143,12 +181,19 @@ define_class!(
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             state.page.replace(page.clone());
+            // Another address may have been asked for since this one was.
+            state.protect(view, &page);
             state.send(Event::Opened(page));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn failed_provisional(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
-            self.ivars().failure(error);
+        fn failed_provisional(&self, view: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
+            // The page before it stays, unless yet another one is on its way.
+            let state = self.ivars();
+            if !unsafe { view.isLoading() } {
+                state.protect(view, &state.page.borrow());
+            }
+            state.failure(error);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -427,6 +472,10 @@ impl WebView {
             session_only,
             page: RefCell::default(),
             frames: RefCell::default(),
+            blocking: RefCell::new(Blocking::none()),
+            applied: RefCell::default(),
+            shield: Cell::new(Shield::Set(Cover::Off)),
+            waiting: RefCell::default(),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
@@ -481,7 +530,33 @@ impl WebView {
         })
     }
 
+    /// The settings for ads and trackers. A page that is there already keeps
+    /// what it loaded.
+    pub(in crate::ui) fn blocking(&self, blocking: &Blocking, profile: &Path) {
+        let state = self.delegate.ivars();
+        if *state.blocking.borrow() != *blocking {
+            state.blocking.replace(blocking.clone());
+        }
+        if blocking.on
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            rules::load(profile, &state.ctx, mtm);
+        }
+    }
+
+    /// What happened to ads and trackers on the page on show.
+    pub(in crate::ui) fn shield(&self) -> Shield {
+        self.delegate.ivars().shield.get()
+    }
+
     pub(in crate::ui) fn poll(&mut self) -> Option<Event> {
+        let state = self.delegate.ivars();
+        let ready = state.waiting.borrow().as_ref().is_some_and(|(_, since)| {
+            !matches!(rules::get(), Rules::Loading) || since.elapsed() >= LIST_WAIT
+        });
+        if ready && let Some((url, _)) = state.waiting.take() {
+            self.open(&url);
+        }
         self.delegate.ivars().events.borrow_mut().pop_front()
     }
 
@@ -519,6 +594,22 @@ impl WebView {
     }
 
     pub(in crate::ui) fn navigate(&self, url: &str) {
+        let state = self.delegate.ivars();
+        state.waiting.take();
+        if state.blocking.borrow().cover(url) == Cover::Blocked
+            && matches!(rules::get(), Rules::Loading)
+        {
+            state
+                .waiting
+                .replace(Some((url.to_owned(), Instant::now())));
+            state.send(Event::Loading(true));
+            state.ctx.request_repaint_after(LIST_WAIT);
+        } else {
+            self.open(url);
+        }
+    }
+
+    fn open(&self, url: &str) {
         if web_url(url)
             && let Some(address) = NSURL::URLWithString(&NSString::from_str(url))
         {
@@ -556,6 +647,10 @@ impl WebView {
     }
 
     pub(in crate::ui) fn stop(&self) {
+        let state = self.delegate.ivars();
+        if state.waiting.take().is_some() {
+            state.send(Event::Loading(false));
+        }
         unsafe {
             self.view.stopLoading();
         }

@@ -21,7 +21,7 @@ use webview2_com::{
     FrameWebMessageReceivedEventHandler, LaunchingExternalUriSchemeEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
-    WebMessageReceivedEventHandler, take_pwstr,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::{
@@ -41,7 +41,11 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR},
 };
 
-use super::{Event, Seen, browser_shortcut, password_entered, watch, web_url};
+use super::{Event, Seen, Shield, browser_shortcut, password_entered, watch, web_url};
+use crate::{
+    blocklist::{Cover, List},
+    store::Blocking,
+};
 
 /// The one message that initd takes from a page. The watch script runs beside
 /// the page's own code here, so a page can send it too. That only closes its
@@ -89,6 +93,12 @@ struct State {
     watching: Cell<bool>,
     session_only: bool,
     page: RefCell<String>,
+    /// The page on its way. Its own request is never blocked.
+    next: RefCell<String>,
+    blocking: RefCell<Blocking>,
+    shield: Cell<Shield>,
+    /// Whether WebView2 asks about each request, and about those of all frames.
+    asked: Cell<Option<bool>>,
 }
 
 impl WebView {
@@ -118,6 +128,10 @@ impl WebView {
             watching: Cell::new(false),
             session_only,
             page: RefCell::default(),
+            next: RefCell::default(),
+            blocking: RefCell::new(Blocking::none()),
+            shield: Cell::new(Shield::Set(Cover::Off)),
+            asked: Cell::new(None),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
         let weak = Rc::downgrade(&state);
@@ -146,6 +160,20 @@ impl WebView {
             state,
             _apartment: apartment,
         })
+    }
+
+    /// The settings for ads and trackers. A page that is there already keeps
+    /// what it loaded. The list needs no folder here.
+    pub(in crate::ui) fn blocking(&self, blocking: &Blocking, _profile: &Path) {
+        if *self.state.blocking.borrow() != *blocking {
+            self.state.blocking.replace(blocking.clone());
+        }
+        self.state.ask();
+    }
+
+    /// What happened to ads and trackers on the page on show.
+    pub(in crate::ui) fn shield(&self) -> Shield {
+        self.state.shield.get()
     }
 
     pub(in crate::ui) fn poll(&mut self) -> Option<Event> {
@@ -312,6 +340,10 @@ fn listen(frame: &ICoreWebView2Frame, state: Weak<State>) -> windows::core::Resu
     Ok(())
 }
 
+fn without_fragment(address: &str) -> &str {
+    address.split('#').next().unwrap_or_default()
+}
+
 fn message(args: &ICoreWebView2WebMessageReceivedEventArgs) -> windows::core::Result<String> {
     let mut text = PWSTR::null();
     unsafe { args.TryGetWebMessageAsString(&mut text)? };
@@ -396,7 +428,53 @@ impl State {
         });
     }
 
+    /// Has WebView2 ask about each request, but only while blocking is on,
+    /// because every question takes a moment.
+    fn ask(&self) {
+        let Some((_, view)) = self.native.get() else {
+            return;
+        };
+        let on = self.blocking.borrow().on;
+        if on == self.asked.get().is_some() {
+            return;
+        }
+        let all = &HSTRING::from("*");
+        const EVERY: COREWEBVIEW2_WEB_RESOURCE_CONTEXT = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+        const FRAMES: COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS =
+            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL;
+        // An older runtime does not ask for frames of other sites.
+        let newer = view.cast::<ICoreWebView2_22>().ok();
+        let done = unsafe {
+            match (&newer, on) {
+                (Some(view), true) => {
+                    view.AddWebResourceRequestedFilterWithRequestSourceKinds(all, EVERY, FRAMES)
+                }
+                (Some(view), false) => {
+                    view.RemoveWebResourceRequestedFilterWithRequestSourceKinds(all, EVERY, FRAMES)
+                }
+                (None, true) => view.AddWebResourceRequestedFilter(all, EVERY),
+                (None, false) => view.RemoveWebResourceRequestedFilter(all, EVERY),
+            }
+        };
+        if done.is_ok() {
+            self.asked.set(on.then_some(newer.is_some()));
+        }
+    }
+
+    /// Whether the page loses this request.
+    fn blocks(&self, request: &str, document: bool) -> bool {
+        let page = self.page.borrow();
+        let own = document && without_fragment(&self.next.borrow()) == without_fragment(request);
+        !own && self.blocking.borrow().cover(&page) == Cover::Blocked
+            && List::shared().blocks(request, &page)
+    }
+
     fn opened(&self, page: String) {
+        let cover = self.blocking.borrow().cover(&page);
+        self.shield.set(match (cover, self.asked.get()) {
+            (Cover::Blocked, Some(false) | None) => Shield::Failed,
+            _ => Shield::Set(cover),
+        });
         self.page.replace(page.clone());
         self.send(Event::Opened(page));
     }
@@ -529,9 +607,12 @@ impl State {
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let mut uri = PWSTR::null();
-                        if args.Uri(&mut uri).is_err() || !web_url(&take_pwstr(uri)) {
+                        let known = args.Uri(&mut uri).is_ok();
+                        let url = take_pwstr(uri);
+                        if !known || !web_url(&url) {
                             args.SetCancel(true)?;
                         } else if let Some(state) = weak.upgrade() {
+                            state.next.replace(url);
                             let mut id = 0;
                             args.NavigationId(&mut id)?;
                             if state.navigation.replace(Some(id)).is_none() {
@@ -583,6 +664,32 @@ impl State {
                         if web_url(&url) {
                             state.send(Event::Source(url));
                         }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let weak = Rc::downgrade(self);
+            let env = view.cast::<ICoreWebView2_2>()?.Environment()?;
+            view.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    let (Some(state), Some(args)) = (weak.upgrade(), args) else {
+                        return Ok(());
+                    };
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let mut kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                    args.ResourceContext(&mut kind)?;
+                    let document = kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+                    if state.blocks(&take_pwstr(uri), document) {
+                        let empty = env.CreateWebResourceResponse(
+                            None,
+                            403,
+                            &HSTRING::from("Blocked by initd"),
+                            &HSTRING::new(),
+                        )?;
+                        args.SetResponse(&empty)?;
                     }
                     Ok(())
                 })),
@@ -664,6 +771,7 @@ impl State {
                 &mut token,
             )?;
             let _ = self.native.set((controller, view));
+            self.ask();
             // A page that loads before this is done would not have the script.
             let weak = Rc::downgrade(self);
             let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(

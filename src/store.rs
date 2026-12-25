@@ -121,12 +121,31 @@ pub enum SearchEngine {
     Brave,
 }
 
+/// Ads and trackers in the built-in browser.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub struct Blocking {
+    pub on: bool,
+    /// The sites where nothing is blocked.
+    #[serde(default)]
+    pub allowed: std::collections::BTreeSet<String>,
+}
+impl Default for Blocking {
+    fn default() -> Self {
+        Self {
+            on: true,
+            allowed: Default::default(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Desk {
     #[serde(default)]
     pub search_engine: SearchEngine,
     #[serde(default)]
     pub session_cookies: bool,
+    #[serde(default)]
+    pub blocking: Blocking,
     #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
@@ -165,6 +184,7 @@ impl Default for Desk {
             appearance: Appearance::default(),
             search_engine: SearchEngine::default(),
             session_cookies: false,
+            blocking: Blocking::default(),
             themes: vec![],
             default_route: None,
             defaults: Default::default(),

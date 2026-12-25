@@ -500,6 +500,54 @@ fn recent_files_are_bounded_and_move_reopened_files_to_the_top() {
 }
 
 #[test]
+fn ads_are_blocked_until_the_user_says_otherwise_for_a_site_or_for_all() -> Result<()> {
+    use crate::{blocklist::Cover, store::Blocking};
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 720];
+    let page = "https://www.news.co.uk/today";
+    assert_eq!(app.desk.blocking.cover(page), Cover::Blocked);
+    // A local page has no switch of its own.
+    app.dock.loaded_browser("http://localhost:5173/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let settings = button_pos(&out, "Browser settings");
+    let out = click(&mut app, &ctx, size, settings);
+    label_pos(&out, "Block ads and trackers");
+    assert!(!shows(&out, "On this site"));
+
+    app.dock.loaded_browser(page);
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    let here = label_pos(&out, "On this site");
+    let all = label_pos(&out, "Block ads and trackers");
+    click(&mut app, &ctx, size, here);
+    assert_eq!(app.desk.blocking.cover(page), Cover::Allowed);
+    assert_eq!(
+        app.desk.blocking.cover("https://bank.co.uk/"),
+        Cover::Blocked
+    );
+    assert!(app.save_at.is_some());
+    click(&mut app, &ctx, size, here);
+    assert_eq!(app.desk.blocking, Blocking::default());
+    click(&mut app, &ctx, size, here);
+    let out = click(&mut app, &ctx, size, all);
+    assert_eq!(app.desk.blocking.cover(page), Cover::Off);
+    assert!(!shows(&out, "On this site"));
+
+    // Saved, and on for a profile from before the switch.
+    assert!(app.save_now());
+    let dir = app.store.dir.clone();
+    let desk = saved(app)?;
+    assert!(!desk.blocking.on && desk.blocking.allowed.contains("news.co.uk"));
+    let mut old = serde_json::to_value(crate::store::Desk::default())?;
+    old.as_object_mut().unwrap().remove("blocking").unwrap();
+    let old: crate::store::Desk = serde_json::from_value(old)?;
+    assert!(old.blocking.on && dir.is_dir());
+    Ok(())
+}
+
+#[test]
 fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<()> {
     use crate::store::SearchEngine;
     let (_dir, mut app, ctx) = app()?;

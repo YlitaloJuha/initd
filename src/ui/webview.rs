@@ -1,5 +1,8 @@
 //! Both native engines expose the same events, navigation policy and accelerators.
-use crate::shared::{self, Site};
+use crate::{
+    blocklist::Cover,
+    shared::{self, Site},
+};
 use eframe::egui::{Context, Rect};
 #[cfg(target_os = "macos")]
 mod macos;
@@ -16,6 +19,22 @@ pub(super) use win32::WebView;
 
 /// Website data folder, shared by the Browser and previews in chat.
 pub(super) const PROFILE: &str = if cfg!(windows) { "WebView2" } else { "WebKit" };
+
+/// What became of ads and trackers on the page on show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shield {
+    /// As the settings say.
+    Set(Cover),
+    /// The page did not wait any longer for the list.
+    #[cfg_attr(windows, expect(dead_code))]
+    Late,
+    /// This system could not use the list, or not for all of the page.
+    Failed,
+}
+
+/// How long the first page waits for the list.
+#[cfg(target_os = "macos")]
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug)]
 pub(super) enum Event {

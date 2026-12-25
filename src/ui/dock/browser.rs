@@ -3,10 +3,11 @@ mod search;
 mod tests;
 use super::annotation::{Annotation, Edit};
 use super::*;
+use crate::blocklist::Cover;
 use crate::browser_tools::{Action as Task, Request};
 use crate::shared::{self, Page, Refusal, Site};
 use crate::store::SearchEngine;
-use crate::ui::webview::{Event, Seen, WebView};
+use crate::ui::webview::{Event, Seen, Shield, WebView};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use url::Url;
@@ -300,12 +301,15 @@ impl Browser {
             ));
         }
     }
-    fn site(&self) -> Option<Site> {
-        Site::of(if self.opened.is_empty() {
+    fn on_show(&self) -> &str {
+        if self.opened.is_empty() {
             &self.source
         } else {
             &self.opened
-        })
+        }
+    }
+    fn site(&self) -> Option<Site> {
+        Site::of(self.on_show())
     }
     /// Asked before an agent gets to see or touch anything here.
     fn may_touch(&self) -> Result<(), Refusal> {
@@ -869,6 +873,48 @@ impl Browser {
         });
     }
 
+    /// The switches for ads and trackers.
+    fn shield(&mut self, ui: &mut Ui, app: &mut App) {
+        let blocking = &mut app.desk.blocking;
+        let mut changed =
+            preferences::setting_switch(ui, &mut blocking.on, "Block ads and trackers").changed();
+        ui.label(label(
+            "In all tabs, from the next page. Local addresses are never blocked.",
+        ));
+        let cover = blocking.cover(self.on_show());
+        let (true, Some(site), Cover::Blocked | Cover::Allowed) = (self.ready, self.site(), cover)
+        else {
+            if changed {
+                app.changed(ui.ctx());
+            }
+            return;
+        };
+        let mut here = cover == Cover::Blocked;
+        if preferences::setting_switch(ui, &mut here, "On this site").changed() {
+            changed = true;
+            if here {
+                blocking.allowed.remove(&site.to_string());
+            } else {
+                blocking.allowed.insert(site.to_string());
+            }
+            if let Some(view) = &self.view {
+                view.blocking(blocking, &app.store.dir.join(webview::PROFILE));
+                view.reload();
+            }
+        }
+        let note = match self.view.as_ref().map(WebView::shield) {
+            Some(Shield::Late) => "The list was not ready for this page. Reload to block.",
+            Some(Shield::Failed) => "The list could not be used for all of this page.",
+            _ => {
+                "Turn this off if the site does not work. The page reloads and initd remembers the site."
+            }
+        };
+        ui.label(label(format!("{site} · {note}")));
+        if changed {
+            app.changed(ui.ctx());
+        }
+    }
+
     fn settings(&mut self, ui: &mut Ui, app: &mut App, granted: bool) -> bool {
         let mut enabled = granted;
         let mut settings = ScrollArea::vertical()
@@ -935,6 +981,10 @@ impl Browser {
                 ui.add_space(6.);
                 ui.separator();
                 ui.add_space(4.);
+                self.shield(ui, app);
+                ui.add_space(6.);
+                ui.separator();
+                ui.add_space(4.);
                 if preferences::setting_switch(
                     ui,
                     &mut app.desk.session_cookies,
@@ -997,6 +1047,7 @@ impl Browser {
                 self.session_cookies,
             ) {
                 Ok(view) => {
+                    view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
                     self.view = Some(view);
                     if !self.address.is_empty() {
                         self.navigate(url(&self.address));
@@ -1004,6 +1055,9 @@ impl Browser {
                 }
                 Err(e) => self.error = format!("{e:#}"),
             }
+        }
+        if let Some(view) = &self.view {
+            view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
         }
         if let Some(a) = self.events(&ctx, ctx.memory(|m| m.has_focus(edit_id(id)))) {
             return Some(a);
