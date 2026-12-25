@@ -24,6 +24,7 @@ fn shop() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
     for info in &mut app.setup.info {
         info.signed_in = true;
     }
+    app.dispatch(&ctx);
     fixture_git(&shop, &["switch", "-qc", "free-shipping"])?;
     fs::write(shop.join(".env"), "SHOP_KEY=example\n")?;
     fs::create_dir_all(shop.join(".git/info"))?;
@@ -73,6 +74,7 @@ pub(super) fn shots(draw: Draw) -> Result<()> {
     const WIDE: [u32; 2] = [1100, 760];
     for (name, scheme, size) in [
         ("closed", Dark, WIDE),
+        ("waiting", Dark, WIDE),
         ("dark", Dark, WIDE),
         ("light", Light, WIDE),
         ("first", Dark, WIDE),
@@ -92,6 +94,7 @@ pub(super) fn shots(draw: Draw) -> Result<()> {
                 s.history.clear();
                 s.connectors = [None, None];
             }
+            "waiting" => s.connectors[1] = None,
             "signin" => {
                 s.connectors[0] = list(&[
                     ("claude.ai Google Drive", Link::SignIn),
@@ -156,6 +159,12 @@ fn is_open(out: &egui::FullOutput) -> bool {
     shows(out, "Changes") && shows(out, "Manage")
 }
 
+fn focused(out: &egui::FullOutput) -> Option<String> {
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    node.and_then(|(_, n)| n.label().map(str::to_owned))
+}
+
 fn hit(app: &mut App, ctx: &Context, event: egui::Event) -> egui::FullOutput {
     let t = ctx.input(|i| i.time);
     frame(app, ctx, SIZE, t + 0.1, vec![event]);
@@ -179,8 +188,13 @@ fn it_opens_above_the_message_box_and_closes_without_moving_anything() -> Result
     let commit = named(&out).into_iter().find(|(name, _)| name == "Commit…");
     assert!(commit.unwrap().1.y1 < f64::from(top));
 
+    // A screen reader hears the lines as well.
+    assert!(has(&out, "Changes · +6 −8"));
+
     // The button, a click elsewhere and Escape close it.
     assert!(!is_open(&press(&mut app, &ctx, SIZE, OPEN)));
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, SIZE, t + 0.1, typed("Many "));
     assert!(is_open(&open(&mut app, &ctx)));
     let elsewhere = label_pos(&before, answer);
     click(&mut app, &ctx, SIZE, elsewhere);
@@ -190,7 +204,7 @@ fn it_opens_above_the_message_box_and_closes_without_moving_anything() -> Result
     // The message box is ready to write in again.
     let t = ctx.input(|i| i.time);
     frame(&mut app, &ctx, SIZE, t + 0.1, typed("Thanks"));
-    assert_eq!(app.desk.session().draft.text, "Thanks");
+    assert_eq!(app.desk.session().draft.text, "Many Thanks");
     Ok(())
 }
 
@@ -208,11 +222,6 @@ fn it_works_with_the_keyboard_alone() -> Result<()> {
         data: None,
     };
     hit(&mut app, &ctx, egui::Event::AccessKitActionRequest(request));
-    let focused = |out: &egui::FullOutput| {
-        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
-        let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
-        node.and_then(|(_, n)| n.label().map(str::to_owned))
-    };
     assert_eq!(focused(&now(&mut app, &ctx, SIZE)).as_deref(), Some(OPEN));
     hit(&mut app, &ctx, key(Key::Enter));
     let out = wait_for(&mut app, &ctx, "+6");
@@ -269,8 +278,9 @@ fn connectors_show_whose_they_are_and_what_they_need() -> Result<()> {
         ("plugin:notes:search", Link::Off),
         ("claude.ai drive", Link::SignIn),
     ]);
+    // Codex has not answered in this chat yet.
     let out = now(&mut app, &ctx, SIZE);
-    assert!(!mentions(&out, "Shown after"));
+    assert!(has(&out, "Codex · Shown after the first message"));
     let s = app.desk.session_mut();
     s.connectors[1] = list(&[("github", Link::Failed), ("notes", Link::Connected)]);
     let out = now(&mut app, &ctx, SIZE);
@@ -289,12 +299,18 @@ fn connectors_show_whose_they_are_and_what_they_need() -> Result<()> {
         rows(&out),
         [
             "drive · Claude · Sign-in needed. Open Plugins",
-            "github · Codex · Failed to start. Open Plugins",
+            "github · Codex · Failed to start. Run codex in a terminal and use /mcp",
             "github · Claude · Connected",
             "notes · Claude and Codex · Connected",
             "notes · search · Claude · Turned off",
         ]
     );
+    // Plugins only has the sign-in, so what failed does not lead there.
+    let failed = named(&out).into_iter().find(|(name, _)| *name == few[1]);
+    let r = failed.unwrap().1;
+    let at = egui::pos2(r.x0 as f32 + 60., (r.y0 + r.y1) as f32 / 2.);
+    click(&mut app, &ctx, SIZE, at);
+    assert!(app.dialog == Dialog::None && is_open(&now(&mut app, &ctx, SIZE)));
     press(&mut app, &ctx, SIZE, &few[0]);
     assert!(app.dialog == Dialog::Plugins);
     app.dialog = Dialog::None;
@@ -475,5 +491,127 @@ fn a_small_window_scrolls_it_and_names_stay_on_one_line() -> Result<()> {
     let out = now(&mut app, &ctx, small);
     assert!(has(&out, "Commit…"));
     assert!(place(&mut app, &ctx, small, "Commit…").y < top);
+    Ok(())
+}
+
+#[test]
+fn the_command_palette_opens_it_with_the_keyboard_on_the_first_row() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = shop()?;
+    now(&mut app, &ctx, SIZE);
+    app.open_palette();
+    now(&mut app, &ctx, SIZE);
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, SIZE, t + 0.1, typed("Session info"));
+    now(&mut app, &ctx, SIZE);
+    hit(&mut app, &ctx, key(Key::Enter));
+    let out = wait_for(&mut app, &ctx, "+6");
+    let folder = format!("Show {} in Files", shop.display());
+    assert_eq!(focused(&out), Some(folder));
+    Ok(())
+}
+
+#[test]
+fn a_sign_in_or_sign_out_forgets_the_connectors_of_that_provider() -> Result<()> {
+    let (_dir, _shop, mut app, ctx) = shop()?;
+    app.desk.session_mut().threads[0].id = Some("thread".into());
+    let hidden = |app: &App| app.desk.session().connectors.clone().map(|l| l.is_none());
+    let known = app.desk.session().connectors.clone();
+    open(&mut app, &ctx);
+    assert_eq!(hidden(&app), [false, false]);
+    for signed_in in [false, true] {
+        app.desk.session_mut().connectors = known.clone();
+        app.setup.info[0].signed_in = signed_in;
+        now(&mut app, &ctx, SIZE);
+        assert_eq!(hidden(&app), [true, false]);
+        let out = now(&mut app, &ctx, SIZE);
+        assert!(has(&out, "Claude · Shown after the next message"));
+        assert!(!mentions(&out, "Google Drive"));
+    }
+    // The same after signing in to one server, but not when that failed.
+    app.desk.session_mut().connectors = known;
+    for (result, cleared) in [(Err("No answer".to_owned()), false), (Ok(()), true)] {
+        let event = crate::ui::plugins::Event::SignedIn(result);
+        app.tx.send(Message::Plugins(Provider::Codex, event))?;
+        app.messages(&ctx);
+        assert_eq!(hidden(&app), [false, cleared]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_question_stays_in_sight_in_a_low_window() -> Result<()> {
+    let (_dir, _shop, mut app, ctx) = shop()?;
+    for size in [[790, 570], [900, 640]] {
+        app.jobs.clear();
+        questionnaire(&mut app, &ctx, Provider::Codex);
+        now(&mut app, &ctx, size);
+        app.info.show = true;
+        for _ in 0..4 {
+            now(&mut app, &ctx, size);
+        }
+        let out = now(&mut app, &ctx, size);
+        let info = ctx.memory(|m| m.area_rect(egui::Id::new("session info")));
+        let info = info.unwrap();
+        assert!(info.height() > 40. && label_pos(&out, "storefront").y > 0.);
+        let question = texts(&out).find(|t| t.galley.text().starts_with("Which delivery"));
+        assert!(
+            info.bottom() <= question.unwrap().pos.y,
+            "{size:?} {info:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_folder_that_is_gone_has_no_branch_and_nothing_to_commit() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = shop()?;
+    open(&mut app, &ctx);
+    let generation = app.explorer[&0].generation;
+    fs::rename(&shop, shop.with_file_name("moved"))?;
+    app.info.hurry();
+    now(&mut app, &ctx, SIZE);
+    wait_while(&mut app, &ctx, |app| app.info.looking());
+    let out = now(&mut app, &ctx, SIZE);
+    assert!(!has(&out, "Copy branch name free-shipping"));
+    assert!(!shows(&out, "Changes") && !shows(&out, "Review") && shows(&out, "Manage"));
+    // The project is scanned again, once.
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    assert!(app.explorer[&0].workspace.repos.is_empty());
+    for _ in 0..3 {
+        app.info.hurry();
+        now(&mut app, &ctx, SIZE);
+        wait_while(&mut app, &ctx, |app| app.info.looking());
+    }
+    assert_eq!(app.explorer[&0].generation, generation + 1);
+    Ok(())
+}
+
+#[test]
+fn review_and_commit_open_the_repository_they_stand_under() -> Result<()> {
+    const TALL: [u32; 2] = [1100, 1700];
+    let (_dir, shop, mut app, ctx) = shop()?;
+    let lib = shop.with_file_name("lib");
+    fs::create_dir(&lib)?;
+    fixture_git(&lib, &["init", "-q", "-b", "main"])?;
+    fs::write(lib.join("a.txt"), "1\n")?;
+    let tree = shop.with_file_name("tree");
+    let path = tree.to_string_lossy().into_owned();
+    fixture_git(&shop, &["worktree", "add", "-qb", "express", &path])?;
+    fs::write(tree.join("b.txt"), "2\n")?;
+    let folders = model::folders(&[shop.clone(), tree.clone(), lib.clone()])?;
+    app.desk.session_mut().folders = folders.clone();
+    app.explorer.get_mut(&0).unwrap().workspace = workspace::scan(folders);
+    for root in [&shop, &tree, &lib] {
+        for what in ["Review", "Commit"] {
+            press(&mut app, &ctx, TALL, OPEN);
+            wait_while(&mut app, &ctx, |app| !app.info.ready());
+            let name = format!("{what} in {}", file_name(root));
+            press(&mut app, &ctx, TALL, &name);
+            assert!(app.dialog == Dialog::Review, "{name}");
+            assert_eq!(&app.review.as_ref().unwrap().root, root, "{name}");
+            app.dialog = Dialog::None;
+            now(&mut app, &ctx, TALL);
+        }
+    }
     Ok(())
 }

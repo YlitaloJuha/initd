@@ -520,7 +520,8 @@ impl Stream {
                     "starting" => Link::Starting,
                     "ready" => Link::Connected,
                     "failed" if signed_out(p) => Link::SignIn,
-                    "failed" | "cancelled" => Link::Failed,
+                    "failed" => Link::Failed,
+                    // Also "cancelled", which the chat does not call a problem either.
                     _ => Link::Unclear,
                 };
                 let name = crate::text::tidy(name, 72);

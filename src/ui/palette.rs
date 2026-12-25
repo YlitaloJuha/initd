@@ -466,7 +466,7 @@ impl App {
                 Target::Stack(kind) => self.show_stack(ctx, kind),
                 Target::Info => {
                     self.hide_chat = false;
-                    self.info.show = true;
+                    self.info.reveal();
                 }
                 Target::Window(Dialog::Code) => {
                     self.explore_code(Default::default(), String::new())

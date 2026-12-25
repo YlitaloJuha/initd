@@ -36,11 +36,20 @@ pub(super) struct Info {
     height: f32,
     /// Whether an agent waited for an answer.
     asked: bool,
-    /// Open it in the next frame, for the command palette.
+    /// Open it in the next frame.
     pub(super) show: bool,
     /// Opened with the keyboard, which goes to the first row and later back to this button.
     enter: bool,
     back: Option<egui::Id>,
+    /// Whether each provider was signed in when last looked at.
+    signed_in: [Option<bool>; 2],
+}
+
+impl Info {
+    /// Opens it from the command palette, with the keyboard on its first row.
+    pub(super) fn reveal(&mut self) {
+        (self.show, self.enter, self.back) = (true, true, None);
+    }
 }
 
 #[cfg(test)]
@@ -86,8 +95,8 @@ struct Changed {
 struct View<'a> {
     places: Vec<Place>,
     connectors: Vec<(String, Link, [bool; 2])>,
-    /// Said while nothing is known.
-    unknown: Option<&'static str>,
+    /// Said while nothing is known, of one provider or of both.
+    unknown: Vec<(Option<Provider>, &'static str)>,
     files: Vec<(&'a glance::File, String, String)>,
     changes: Vec<Changed>,
 }
@@ -96,8 +105,9 @@ fn id() -> egui::Id {
     egui::Id::new("session info")
 }
 
-/// The small button in the top right corner of the message box.
-pub(super) fn button(ui: &mut Ui, info: &mut Info, corner: Rect) {
+/// The small button in the top right corner of the message box. Returns whether a click on it
+/// closed the info, so that writing can go on.
+pub(super) fn button(ui: &mut Ui, info: &mut Info, corner: Rect) -> bool {
     let ctx = ui.ctx().clone();
     let mut ui = ui.new_child(UiBuilder::new().max_rect(corner));
     let open = Popup::is_id_open(&ctx, id());
@@ -107,6 +117,8 @@ pub(super) fn button(ui: &mut Ui, info: &mut Info, corner: Rect) {
         info.enter = !open && button.has_focus();
         info.back = info.enter.then_some(button.id);
     }
+    // The keyboard stays on the button when it was used there.
+    open && button.clicked() && !button.has_focus()
 }
 
 /// Names that are in the list more than once get their parent folder in front.
@@ -157,6 +169,15 @@ fn state(link: Link) -> (&'static str, &'static str, Color32) {
         Link::Loaded => ("", "Plugin", c.good),
         Link::Off => ("Off", "Turned off", c.faint),
         Link::Unclear => ("", "Status not known", c.faint),
+    }
+}
+
+/// The way out that the chat gives for a server that did not start.
+fn advice(has: [bool; 2]) -> &'static str {
+    match has {
+        [true, true] => "Run claude or codex in a terminal and use /mcp",
+        [true, _] => "Run claude in a terminal and use /mcp",
+        _ => "Run codex in a terminal and use /mcp",
     }
 }
 
@@ -224,23 +245,30 @@ fn paint(
     chrome::fitted(p, text.with_max_x(area.right() - 6.), job, colors().fg);
 }
 
-fn heading(ui: &mut Ui, name: &str, right: impl FnOnce(&mut Ui)) {
+/// `said` is for a screen reader, when there is more on the line than the name.
+fn heading(ui: &mut Ui, name: &str, said: &str, right: impl FnOnce(&mut Ui)) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
     let font = FontId::proportional(12.);
     let text = r.with_min_x(r.left() + 8.);
     chrome::line(ui.painter(), text, name, font, colors().muted);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+    let text = format!("{name}{said}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     let place = r.with_max_x(r.right() - 8.);
     right(&mut ui.new_child(UiBuilder::new().max_rect(place).layout(layout)));
 }
 
-fn quiet(ui: &mut Ui, text: &str) {
+fn quiet(ui: &mut Ui, text: &str, p: Option<Provider>) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
     let font = FontId::proportional(12.);
     let line = r.shrink2(vec2(8., 0.));
     chrome::line(ui.painter(), line, text, font, colors().faint);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    let mut said = text.to_owned();
+    if let Some(p) = p {
+        marks(ui, r, BOTH.map(|other| other == p));
+        said = format!("{} · {text}", p.name());
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &said));
 }
 
 /// The first `few` rows of a section, and one that shows the others.
@@ -321,11 +349,11 @@ impl View<'_> {
                 }
             });
         }
-        if !self.connectors.is_empty() || self.unknown.is_some() {
+        if !self.connectors.is_empty() || !self.unknown.is_empty() {
             next(ui);
             let broken = |(_, link, _): &&(String, Link, _)| needs(*link);
             let broken = self.connectors.iter().filter(broken).count();
-            heading(ui, "Connectors", |ui| {
+            heading(ui, "Connectors", "", |ui| {
                 let manage = ui.link(label("Manage").color(colors().accent));
                 let hint = "Sign in and manage plugins in Settings";
                 if manage.on_hover_text(hint).clicked() {
@@ -345,13 +373,13 @@ impl View<'_> {
                     }
                 },
             );
-            if let Some(text) = self.unknown {
-                quiet(ui, text);
+            for (p, text) in &self.unknown {
+                quiet(ui, text, *p);
             }
         }
         if !self.files.is_empty() {
             next(ui);
-            heading(ui, "Files from this chat", |_| {});
+            heading(ui, "Files from this chat", "", |_| {});
             rows(
                 ui,
                 files,
@@ -381,7 +409,11 @@ impl View<'_> {
         if !self.changes.is_empty() {
             next(ui);
             let one = self.changes.len() == 1;
-            heading(ui, "Changes", |ui| {
+            let sum = match &self.changes[..] {
+                [only] => said(only.lines),
+                _ => String::new(),
+            };
+            heading(ui, "Changes", &sum, |ui| {
                 if let [only] = &self.changes[..] {
                     let right = ui.max_rect().right_center();
                     sums(ui.painter(), right, only.lines);
@@ -439,14 +471,9 @@ fn actions(ui: &mut Ui, repo: Option<&str>) -> Option<bool> {
     chosen
 }
 
-/// One connector, with the marks of the providers that have it in columns of their own.
-/// Returns whether to open Plugins, where it can be put right.
-fn connector(ui: &mut Ui, (name, link, has): &(String, Link, [bool; 2])) -> bool {
-    let (text, hint, ink) = state(*link);
-    let broken = needs(*link);
-    let detail = if broken { ink } else { colors().muted };
-    let resp = row(ui, Mark::Dot(ink), name, (text, detail), 52., broken);
-    let mut at = resp.rect.right_center() - vec2(38., 0.);
+/// Each provider has a column of its own at the right.
+fn marks(ui: &Ui, row: Rect, has: [bool; 2]) {
+    let mut at = row.right_center() - vec2(38., 0.);
     for p in BOTH {
         if has[p as usize] {
             let (icon, ink) = Icon::route(Route::Single(p));
@@ -454,13 +481,26 @@ fn connector(ui: &mut Ui, (name, link, has): &(String, Link, [bool; 2])) -> bool
         }
         at.x += 22.;
     }
+}
+
+/// One connector, with the marks of the providers that have it in columns of their own.
+/// Returns whether to open Plugins, which has the sign-in. It does not know the others.
+fn connector(ui: &mut Ui, (name, link, has): &(String, Link, [bool; 2])) -> bool {
+    let (text, hint, ink) = state(*link);
+    let sign_in = *link == Link::SignIn;
+    let detail = if needs(*link) { ink } else { colors().muted };
+    let resp = row(ui, Mark::Dot(ink), name, (text, detail), 52., sign_in);
+    marks(ui, resp.rect, *has);
     let who = match has {
         [true, true] => "Claude and Codex",
         [true, _] => "Claude",
         _ => "Codex",
     };
-    let text = format!("{name} · {who} · {hint}");
-    if broken {
+    let mut text = format!("{name} · {who} · {hint}");
+    if *link == Link::Failed {
+        text += &format!(". {}", advice(*has));
+    }
+    if sign_in {
         return art::named(resp, &format!("{text}. Open Plugins")).clicked();
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
@@ -585,6 +625,7 @@ impl App {
                 enter: old.enter,
                 back: old.back,
                 height: old.height,
+                signed_in: old.signed_in,
                 ..Default::default()
             };
             if other && old.drawn {
@@ -608,7 +649,9 @@ impl App {
         {
             bottom = bottom.min(notice.top() - 4.);
         }
-        bottom = bottom.max(chat.top() + LEAST).min(chat.bottom());
+        // Only a question stays clear of it at any height. The smallest window has more room.
+        let least = if asked { ROW * 2. } else { LEAST };
+        bottom = bottom.max(chat.top() + least).min(chat.bottom());
         // The message box stands in from the chat by this much.
         let chat = chat.shrink2(vec2(2., 0.));
         let anchor = Rect::from_x_y_ranges(chat.x_range(), bottom..=bottom);
@@ -710,14 +753,22 @@ impl App {
 
     pub(super) fn glanced(
         &mut self,
+        ctx: &Context,
         chat: (String, Vec<PathBuf>),
         glance: Glance,
         pause: Duration,
     ) {
         if self.info.chat == chat {
+            // A folder that was moved or removed. The scan forgets it, so this happens once.
+            let ex = &self.explorer[&self.desk.active];
+            let listed = |root: &PathBuf| ex.workspace.repos.iter().any(|r| r.root == *root);
+            let again = !ex.loading && glance.gone.iter().any(listed);
             self.info.glance = Some(glance);
             self.info.looking = false;
             self.info.next = Some(Instant::now() + pause);
+            if again && self.desk.session().id == self.info.chat.0 {
+                self.refresh(ctx, self.desk.active);
+            }
         }
     }
 
@@ -726,12 +777,14 @@ impl App {
         let s = &self.desk.sessions[i];
         let ws = &self.explorer[&i].workspace;
         let glance = self.info.glance.as_ref();
+        let gone = |root: &PathBuf| glance.is_some_and(|g| g.gone.contains(root));
+        let repos = || ws.repos.iter().filter(|r| !gone(&r.root));
         // Until the first scan ends there are only the folders.
         let mut roots = s.folders.clone();
         roots.extend(ws.tabs().into_iter().filter(|dir| !s.folders.contains(dir)));
         let looked = |root: &Path| glance?.repos.iter().find(|r| r.root == root);
         let places = roots.iter().map(|root| {
-            let known = ws.repos.iter().find(|r| r.root == *root);
+            let known = repos().find(|r| r.root == *root);
             let now = looked(root);
             let branch = now.map(|r| &r.branch).or(known.map(|r| &r.branch));
             let source = self.trees.source(root).map(Path::to_owned);
@@ -743,7 +796,7 @@ impl App {
                 root: root.clone(),
             }
         });
-        let changes = ws.repos.iter().map(|repo| {
+        let changes = repos().map(|repo| {
             let now = looked(&repo.root);
             Changed {
                 root: repo.root.clone(),
@@ -790,15 +843,42 @@ impl App {
         }
     }
 
-    /// Providers list their connectors when a turn starts.
-    fn unknown_connectors(&self) -> Option<&'static str> {
+    /// Whose connectors are not known. Providers list them when a turn starts.
+    fn unknown_connectors(&self) -> Vec<(Option<Provider>, &'static str)> {
         let s = self.desk.session();
-        let mut threads = s.threads.iter().chain(&s.freehand_threads);
-        let unknown = s.connectors.iter().all(Option::is_none);
-        unknown.then(|| match threads.any(|t| t.id.is_some()) {
+        let used = |p: Provider| {
+            let mut threads = [&s.threads, &s.freehand_threads].into_iter();
+            threads.any(|t| t[p as usize].id.is_some())
+        };
+        let text = |used: bool| match used {
             true => "Shown after the next message",
             false => "Shown after the first message",
-        })
+        };
+        if s.connectors.iter().all(Option::is_none) {
+            return vec![(None, text(BOTH.into_iter().any(used)))];
+        }
+        // A provider that the person does not have is no news.
+        let has = |p: &Provider| self.setup.info[*p as usize].signed_in || used(*p);
+        let unknown = |p: &Provider| s.connectors[*p as usize].is_none();
+        let missing = BOTH.into_iter().filter(unknown).filter(has);
+        missing.map(|p| (Some(p), text(used(p)))).collect()
+    }
+
+    /// After a sign-in or sign-out the last list says nothing about the next turn.
+    pub(super) fn forget_connectors(&mut self, p: Provider) {
+        for s in &mut self.desk.sessions {
+            s.connectors[p as usize] = None;
+        }
+    }
+
+    /// Notices when a provider was signed in or out, wherever that happened.
+    pub(super) fn follow_sign_ins(&mut self) {
+        for p in BOTH {
+            let now = self.setup.info[p as usize].signed_in;
+            if self.info.signed_in[p as usize].replace(now) == Some(!now) {
+                self.forget_connectors(p);
+            }
+        }
     }
 
     /// Shows a folder of the chat in the sidebar.

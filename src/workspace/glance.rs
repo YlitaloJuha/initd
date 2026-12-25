@@ -20,6 +20,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub(crate) struct Glance {
     pub repos: Vec<Repo>,
     pub files: Vec<File>,
+    /// Repositories that are no longer where they were.
+    pub gone: Vec<PathBuf>,
 }
 
 pub(crate) struct Repo {
@@ -50,10 +52,14 @@ pub(crate) fn look(
 ) -> Glance {
     let began = Instant::now();
     let on_time = |_: &PathBuf| began.elapsed() < PATIENCE;
+    let (repos, gone): (Vec<_>, _) = repos
+        .into_iter()
+        .partition(|root| root.join(".git").exists());
     let repos = repos.into_iter().take(REPOS).take_while(on_time);
     Glance {
         repos: repos.filter_map(|root| repo(root).ok()).collect(),
         files: files(replies, folders, media, store),
+        gone,
     }
 }
 
@@ -64,9 +70,10 @@ fn repo(root: PathBuf) -> Result<Repo> {
         true => Some((0, 0)),
         false => lines(&root, &changes).ok(),
     };
-    // A submodule has a file here too, which names another folder.
+    // A submodule has a file here too, but no `commondir` where that leads.
     let link = fs::read_to_string(root.join(".git")).unwrap_or_default();
-    let worktree = link.replace('\\', "/").contains("/worktrees/");
+    let link = link.strip_prefix("gitdir:").map(str::trim);
+    let worktree = link.is_some_and(|dir| root.join(dir).join("commondir").exists());
     Ok(Repo {
         root,
         branch,
@@ -204,6 +211,17 @@ mod tests {
         run(&["worktree", "add", "-qb", "fix", tree.to_str().unwrap()])?;
         let tree = repo(tree)?;
         assert_eq!((tree.branch.as_str(), tree.worktree), ("fix", true));
+        // A submodule in it keeps its data below that of the worktree, but is none.
+        let lib = tempfile::tempdir()?;
+        let lib = normalise(lib.path())?;
+        fixture_git(&lib, &["init", "-q", "-b", "main"])?;
+        fs::write(lib.join("b.txt"), "1\n")?;
+        fixture_git(&lib, &["add", "."])?;
+        fixture_git(&lib, &["commit", "-qm", "First"])?;
+        let from = lib.to_str().unwrap();
+        let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+        fixture_git(&tree.root, &[&add[..], &[from, "lib"]].concat())?;
+        assert!(!repo(tree.root.join("lib"))?.worktree);
         Ok(())
     }
 

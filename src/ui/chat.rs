@@ -1331,7 +1331,7 @@ impl App {
                 let width = ui.available_width();
                 let corner = ui.max_rect().right_top();
                 let corner = egui::Rect::from_min_size(corner - vec2(24., 0.), vec2(24., 24.));
-                info::button(ui, &mut self.info, corner);
+                self.focus_prompt |= info::button(ui, &mut self.info, corner);
                 // What starts beside the button leaves room for it.
                 let beside = |ui: &mut Ui| {
                     let free = ui.cursor().top() >= corner.bottom();

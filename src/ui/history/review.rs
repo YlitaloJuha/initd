@@ -9,7 +9,7 @@ use super::*;
 use crate::review::{self, Index, Source, Subject};
 
 pub(in crate::ui) struct Review {
-    pub(super) root: PathBuf,
+    pub(in crate::ui) root: PathBuf,
     opened: u64,
     version: u64,
     pub(super) changes: Vec<(String, String)>,

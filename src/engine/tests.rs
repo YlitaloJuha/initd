@@ -551,7 +551,7 @@ fn a_missing_mcp_server_is_mentioned_once_in_each_chat() -> Result<()> {
         ],
         vec![
             ("codex_apps", Link::Failed),
-            ("old", Link::Failed),
+            ("old", Link::Unclear),
             ("private", Link::Failed),
             ("linear", Link::SignIn),
             ("notion", Link::SignIn),

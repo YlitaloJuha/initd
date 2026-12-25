@@ -739,9 +739,14 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
-                Message::Plugins(p, event) => self.plugin_event(ctx, p, event),
+                Message::Plugins(p, event) => {
+                    if matches!(event, plugins::Event::SignedIn(Ok(()))) {
+                        self.forget_connectors(p);
+                    }
+                    self.plugin_event(ctx, p, event)
+                }
                 Message::Glanced(id, folders, glance, pause) => {
-                    self.glanced((id, folders), *glance, pause)
+                    self.glanced(ctx, (id, folders), *glance, pause)
                 }
                 Message::Committed(order, result) => self.committed(ctx, order, result),
                 Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
@@ -1472,6 +1477,7 @@ impl App {
     }
 
     fn dispatch(&mut self, ctx: &Context) {
+        self.follow_sign_ins();
         self.poll_save(ctx);
         let closing =
             self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested());
