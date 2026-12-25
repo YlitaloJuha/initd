@@ -401,6 +401,12 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
     );
     let out = click(&mut app, &ctx, size, pill);
     assert!(copied(&out).is_none());
+    assert!(app.desk.session().draft.text.is_empty(), "asks first");
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    assert!(shows(&out, "Add an optional comment…") && !shows(&out, "Quote"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Add"));
+    assert!(copied(&out).is_none());
     assert_eq!(app.desk.session().draft.text, format!("> {codex}\n\n"));
     let t = ctx.input(|i| i.time);
     let out = frame(&mut app, &ctx, size, t + 0.1, typed("Agreed"));
@@ -427,7 +433,9 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
     let shortcut = key_with(Key::R, true, command() | egui::Modifiers::SHIFT);
     let out = frame(&mut app, &ctx, size, t + 0.1, vec![shortcut]);
     assert!(copied(&out).is_none());
-    render(&mut app, &ctx, size, t + 0.2);
+    render(&mut app, &ctx, size, t + 0.15);
+    frame(&mut app, &ctx, size, t + 0.2, vec![key(Key::Enter)]);
+    render(&mut app, &ctx, size, t + 0.25);
     let draft = app.desk.session().draft.text.clone();
     let claude = draft
         .strip_prefix(&codex_quote)
@@ -452,8 +460,76 @@ fn selected_text_from_replies_and_prompts_is_quoted_into_the_draft() -> Result<(
         rect.right_bottom() - egui::vec2(0.5, 4.),
     );
     click(&mut app, &ctx, size, label_pos(&out, "Quote"));
-    assert_eq!(app.desk.session().draft.text, format!("> {prompt}\n\n"));
+    let t = ctx.input(|i| i.time);
+    render(&mut app, &ctx, size, t + 0.1);
+    frame(&mut app, &ctx, size, t + 0.2, typed("Only in Europe?"));
+    assert!(app.desk.session().draft.text.is_empty());
+    frame(&mut app, &ctx, size, t + 0.3, vec![key(Key::Enter)]);
+    let out = render(&mut app, &ctx, size, t + 0.4);
+    assert_eq!(
+        app.desk.session().draft.text,
+        format!("> {prompt}\n\nOnly in Europe?\n\n")
+    );
+    assert!(!shows(&out, "Add an optional comment…"));
     assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_comment_on_a_quote_is_kept_until_it_is_added_or_cancelled() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    example(&mut app, dir.path());
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    let hint = "Add an optional comment…";
+    let quote = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        let out = settled(app, &ctx, size, t + 0.1);
+        let (rect, _) = text_rect(&out, "Every order pays");
+        let from = rect.left_top() + egui::vec2(0.5, 4.);
+        let to = rect.right_bottom() - egui::vec2(0.5, 4.);
+        let out = select(app, &ctx, size, from, to);
+        click(app, &ctx, size, label_pos(&out, "Quote"));
+        let t = ctx.input(|i| i.time);
+        (settled(app, &ctx, size, t + 0.1), rect)
+    };
+    // The quoted text stays marked, and the box leaves it readable.
+    let (out, rect) = quote(&mut app);
+    let marked = |out: &egui::FullOutput| {
+        let fill = ctx.style().visuals.selection.bg_fill;
+        out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Vec(v) if matches!(&v[..],
+                [egui::Shape::Rect(r), egui::Shape::Text(_)]
+                    if r.fill == fill && rect.expand(1.).contains_rect(r.rect)))
+        })
+    };
+    assert!(marked(&out));
+    assert!(label_pos(&out, hint).y > rect.bottom());
+
+    // Escape and a click elsewhere close an empty box.
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Escape)]);
+    let out = render(&mut app, &ctx, size, t + 0.2);
+    assert!(!shows(&out, hint) && !marked(&out));
+    quote(&mut app);
+    let away = rect.left_top() - egui::vec2(12., 30.);
+    click(&mut app, &ctx, size, away);
+    let t = ctx.input(|i| i.time);
+    assert!(!shows(&render(&mut app, &ctx, size, t + 0.1), hint));
+
+    // A written comment stays through a click elsewhere, until Cancel.
+    quote(&mut app);
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, typed("Why flat?"));
+    click(&mut app, &ctx, size, away);
+    let t = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, size, t + 0.1);
+    assert!(shows(&out, "Why flat?") && marked(&out));
+    click(&mut app, &ctx, size, label_pos(&out, "Cancel"));
+    let t = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, size, t + 0.1);
+    assert!(!shows(&out, "Why flat?") && !marked(&out));
+    assert!(app.desk.session().draft.text.is_empty());
     Ok(())
 }
 

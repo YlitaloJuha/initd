@@ -30,7 +30,8 @@ pub(super) enum Action {
     Direct(Provider, String),
     StartOver(Provider, usize),
     Quote(String),
-    QuoteSelection(String),
+    /// Quoted text and the comment on it.
+    QuoteSelection(String, String),
 }
 
 impl App {
@@ -146,12 +147,12 @@ impl App {
                 }
                 inner.advance_cursor_after_rect(ui.min_rect());
             });
-        quote::end(&viewport, probed);
+        quote::end(&viewport, probed, output.state.offset.y);
         let clip = viewport.clip_rect();
         let column = egui::Rect::from_x_y_ranges(left..=left + content_width, clip.y_range())
             .intersect(clip);
-        if let Some(text) = quote::control(&viewport, output.state.offset.y, column) {
-            action = Some(Action::QuoteSelection(text));
+        if let Some(quoted) = quote::control(&mut viewport, output.state.offset.y, column) {
+            action = Some(Action::QuoteSelection(quoted.text, quoted.note));
         }
         self.stacks.at_bottom =
             output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
@@ -249,10 +250,10 @@ impl App {
                 chat::focus_end(ctx, index);
                 self.changed(ctx);
             }
-            Some(Action::QuoteSelection(text)) => {
+            Some(Action::QuoteSelection(text, note)) => {
                 let caret = chat::caret(ctx, index);
                 let draft = &mut self.desk.session_mut().draft.text;
-                if let Some(at) = quote::insert(draft, caret, &text) {
+                if let Some(at) = quote::insert(draft, caret, &text, &note) {
                     chat::focus_at(ctx, index, at);
                     self.changed(ctx);
                 }
