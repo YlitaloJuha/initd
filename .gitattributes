@@ -6,3 +6,4 @@
 /assets/fonts/OFL.txt text eol=lf
 /scripts/release-notices.py text eol=lf
 /licenses/** text eol=lf
+/assets/site-endings/*.txt text eol=lf

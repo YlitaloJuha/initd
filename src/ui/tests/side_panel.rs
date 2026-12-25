@@ -428,6 +428,69 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
 }
 
 #[test]
+fn a_password_ends_agent_access_until_the_user_lets_agents_in_again() -> Result<()> {
+    use crate::browser_tools::Grant;
+    use webview::Event;
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    let open = |app: &mut App, path: &str| {
+        let address = format!("https://panel-lock.test/{path}");
+        app.dock.browser_event(&ctx, Event::Opened(address));
+        app.dock
+            .browser_event(&ctx, Event::Watch { password: false });
+    };
+    let again = "Let agents in again";
+    app.dock.loaded_browser("https://login.panel-lock.test/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let settings = button_pos(&out, "Browser settings");
+    let out = click(&mut app, &ctx, size, settings);
+    assert!(!shows(&out, again));
+    let agent = label_pos(&out, "Agent");
+    click(&mut app, &ctx, size, agent);
+    let session = app.desk.session().id.clone();
+    assert!(Grant::for_turn(&session).is_some());
+
+    // The page the user types a password into.
+    app.dock
+        .browser_event(&ctx, Event::Watch { password: true });
+    crate::shared::lock(
+        crate::shared::Site::of("https://panel-lock.test/").unwrap(),
+        true,
+    );
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    assert!(Grant::for_turn(&session).is_none());
+    assert!(mentions(&out, "Agent access to panel-lock.test has ended"));
+    let out = click(&mut app, &ctx, size, settings);
+    assert!(mentions(&out, "This page still holds the password"));
+    click(&mut app, &ctx, size, label_pos(&out, again));
+    click(&mut app, &ctx, size, agent);
+    assert!(Grant::for_turn(&session).is_none());
+
+    // Neither the next page nor another session opens the site.
+    open(&mut app, "home");
+    click(&mut app, &ctx, size, agent);
+    assert!(Grant::for_turn(&session).is_none());
+    app.new_chat(&ctx, false);
+    let other = app.desk.session().id.clone();
+    app.dock.loaded_browser("https://app.panel-lock.test/");
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    click(&mut app, &ctx, size, label_pos(&out, "Agent"));
+    assert!(Grant::for_turn(&other).is_none());
+
+    let out = click(&mut app, &ctx, size, label_pos(&out, again));
+    // Opening the site gives nobody access by itself.
+    assert!(Grant::for_turn(&other).is_none());
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Agent"));
+    assert!(!shows(&out, again));
+    assert!(Grant::for_turn(&other).is_some());
+    Ok(())
+}
+
+#[test]
 fn recent_files_are_bounded_and_move_reopened_files_to_the_top() {
     let mut files = Vec::new();
     for name in ["one", "two", "three", "four", "two"] {

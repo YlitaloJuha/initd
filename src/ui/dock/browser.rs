@@ -1,9 +1,12 @@
 mod search;
+#[cfg(test)]
+mod tests;
 use super::annotation::{Annotation, Edit};
 use super::*;
 use crate::browser_tools::{Action as Task, Request};
+use crate::shared::{self, Page, Refusal, Site};
 use crate::store::SearchEngine;
-use crate::ui::webview::{Event, WebView};
+use crate::ui::webview::{Event, Seen, WebView};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use url::Url;
@@ -200,8 +203,25 @@ fn a_focused_address_follows_the_page_until_it_is_edited() {
     assert_eq!(tab.address, "docs.rs");
 }
 
+/// An approved action. The page is searched for a password before it runs, and
+/// again before anything that was read goes to the agent.
+struct Running {
+    seq: u64,
+    request: Request,
+    step: Step,
+}
+enum Step {
+    Check(Instant),
+    Act,
+    CheckAgain(Instant, Reply<String>),
+}
+const CHECK: Duration = Duration::from_secs(1);
+
 pub(super) struct Browser {
     view: Option<WebView>,
+    /// The address of the page on show. `source` may already name the next one.
+    opened: String,
+    page: Page,
     session_cookies: bool,
     preview: Option<preview::Page>,
     settings_open: bool,
@@ -219,13 +239,15 @@ pub(super) struct Browser {
     annotation: Option<Annotation>,
     picking: Option<u64>,
     pending: Option<Request>,
-    running: Option<(u64, Request)>,
+    running: Option<Running>,
     serial: u64,
 }
 impl Browser {
     pub(super) fn new(address: String) -> Self {
         Self {
             view: None,
+            opened: String::new(),
+            page: Page::Unknown,
             session_cookies: false,
             preview: None,
             settings_open: false,
@@ -272,11 +294,43 @@ impl Browser {
         if let Some(req) = self.pending.take() {
             req.reply(Err("Browser context changed before approval.".into()));
         }
-        if let Some((_, req)) = self.running.take() {
-            req.reply(Err(
+        if let Some(run) = self.running.take() {
+            run.request.reply(Err(
                 "Page changed during the action. Inspect before retrying.".into(),
             ));
         }
+    }
+    fn site(&self) -> Option<Site> {
+        Site::of(if self.opened.is_empty() {
+            &self.source
+        } else {
+            &self.opened
+        })
+    }
+    /// Asked before an agent gets to see or touch anything here.
+    fn may_touch(&self) -> Result<(), Refusal> {
+        shared::may_touch(self.site().as_ref(), self.page)
+    }
+    /// A password was entered here or elsewhere on this site.
+    fn closed(&self) -> Option<Refusal> {
+        self.may_touch()
+            .err()
+            .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
+    }
+    fn refuse(&mut self, reason: Refusal) {
+        let waiting = self.pending.take();
+        for request in waiting
+            .into_iter()
+            .chain(self.running.take().map(|r| r.request))
+        {
+            request.reply(Err(reason.to_string()));
+        }
+    }
+    fn password_entered(&mut self) {
+        self.page = Page::Password;
+        self.capture = None;
+        self.picking = None;
+        self.refuse(Refusal::Password);
     }
     fn reset_page(&mut self) {
         self.copied_until = 0.;
@@ -285,8 +339,21 @@ impl Browser {
         self.annotation = None;
         self.picking = None;
     }
-    pub(super) fn finish(&mut self, ctx: &Context, visible: bool, granted: bool) {
-        if !granted {
+    /// Returns whether an agent that had access to this tab keeps it.
+    pub(super) fn finish(&mut self, ctx: &Context, visible: bool, granted: bool) -> bool {
+        let closed = self.closed();
+        if let Some(reason) = closed {
+            self.refuse(reason);
+            if granted && let Some(site) = self.site() {
+                let why = match reason {
+                    Refusal::Unreadable => "",
+                    _ => ", because a password was entered",
+                };
+                self.error =
+                    format!("Agent access to {site} has ended{why}. See Browser settings.");
+                ctx.request_repaint();
+            }
+        } else if !granted {
             self.cancel();
         }
         let area = self.area.take();
@@ -299,6 +366,7 @@ impl Browser {
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
+        granted && closed.is_none()
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
@@ -309,69 +377,136 @@ impl Browser {
     }
     fn events(&mut self, ctx: &Context, editing_address: bool) -> Option<Action> {
         while let Some(event) = self.view.as_mut().and_then(WebView::poll) {
-            match event {
-                Event::Ready => self.ready = true,
-                Event::Loading(start) => {
-                    self.loading = start;
-                    if start {
-                        self.reset_page();
-                        self.error.clear();
-                    }
-                }
-                Event::Title(s) => self.title = chrome::short(&s, 150),
-                Event::Source(s) if s != self.source && s != "about:blank" => {
-                    self.moved(s, editing_address);
-                }
-                Event::Shortcut('l') => self.focus_address(),
-                Event::Shortcut('w') => return Some(Action::Close),
-                Event::Shortcut('t') => return Some(Action::Add),
-                Event::Shortcut('b') => return Some(Action::Hide),
-                Event::Error(e) => {
-                    self.loading = false;
-                    self.error = e;
-                }
-                Event::Screenshot(seq, result) if self.capture == Some(seq) => {
-                    self.capture = None;
-                    match result
-                        .and_then(|png| Annotation::from_png(ctx, &png).map_err(|e| e.to_string()))
-                    {
-                        Ok(mark) => self.annotation = Some(mark),
-                        Err(e) => self.error = e,
-                    }
-                }
-                Event::Script(seq, result) if self.picking == Some(seq) => {
-                    self.picking = None;
-                    if let Ok(data) = unpack(result)
-                        && let Some(mark) = &mut self.annotation
-                    {
-                        mark.picked(&data);
-                    }
-                }
-                Event::Script(seq, result) => {
-                    self.respond(seq, unpack(result).map(|data| data.to_string()));
-                }
-                Event::Screenshot(seq, result) => {
-                    self.respond(
-                        seq,
-                        result.and_then(|png| {
-                            if png.len() > 8 * 1024 * 1024 {
-                                Err("Screenshot too large. Make the pane smaller.".into())
-                            } else {
-                                Ok(STANDARD.encode(png))
-                            }
-                        }),
-                    );
-                }
-                _ => {}
+            if let Some(action) = self.event(ctx, event, editing_address) {
+                return Some(action);
             }
         }
         None
     }
-    fn respond(&mut self, seq: u64, result: Reply<String>) {
-        if self.running.as_ref().is_some_and(|(id, _)| *id == seq)
-            && let Some((_, req)) = self.running.take()
-        {
-            req.reply(result);
+    fn event(&mut self, ctx: &Context, event: Event, editing_address: bool) -> Option<Action> {
+        match event {
+            Event::Ready => self.ready = true,
+            Event::Opened(address) => {
+                self.reset_page();
+                self.opened = address;
+                self.page = Page::Unknown;
+            }
+            Event::Watch { password: true } => self.password_entered(),
+            // A frame may already have said more than the page itself.
+            Event::Watch { password: false } => {
+                if self.page == Page::Unknown {
+                    self.page = Page::Clean;
+                }
+            }
+            Event::Checked(seq, result) => self.checked(seq, result),
+            Event::Loading(start) => {
+                self.loading = start;
+                if start {
+                    self.reset_page();
+                    self.error.clear();
+                }
+            }
+            Event::Title(s) => self.title = chrome::short(&s, 150),
+            Event::Source(s) if s != self.source && s != "about:blank" => {
+                self.moved(s, editing_address);
+            }
+            Event::Shortcut('l') => self.focus_address(),
+            Event::Shortcut('w') => return Some(Action::Close),
+            Event::Shortcut('t') => return Some(Action::Add),
+            Event::Shortcut('b') => return Some(Action::Hide),
+            Event::Error(e) => {
+                self.loading = false;
+                self.error = e;
+            }
+            Event::Screenshot(seq, result) if self.capture == Some(seq) => {
+                self.capture = None;
+                match result
+                    .and_then(|png| Annotation::from_png(ctx, &png).map_err(|e| e.to_string()))
+                {
+                    Ok(mark) => self.annotation = Some(mark),
+                    Err(e) => self.error = e,
+                }
+            }
+            Event::Script(seq, result) if self.picking == Some(seq) => {
+                self.picking = None;
+                if let Ok(data) = unpack(result)
+                    && let Some(mark) = &mut self.annotation
+                {
+                    mark.picked(&data);
+                }
+            }
+            Event::Script(seq, result) => {
+                self.acted(seq, unpack(result).map(|data| data.to_string()));
+            }
+            Event::Screenshot(seq, result) => {
+                self.acted(
+                    seq,
+                    result.and_then(|png| {
+                        if png.len() > 8 * 1024 * 1024 {
+                            Err("Screenshot too large. Make the pane smaller.".into())
+                        } else {
+                            Ok(STANDARD.encode(png))
+                        }
+                    }),
+                );
+            }
+            _ => {}
+        }
+        None
+    }
+    fn start(&mut self, request: Request, step: Step) {
+        self.serial += 1;
+        let seq = self.serial;
+        if let Some(view) = &self.view {
+            match (&step, &request.action) {
+                (Step::Check(_) | Step::CheckAgain(..), _) => view.check(seq),
+                (Step::Act, Task::Screenshot) => view.screenshot(seq),
+                (Step::Act, action) => view.execute(seq, &script(&self.source, json!(action))),
+            }
+        }
+        self.running = Some(Running { seq, request, step });
+    }
+    fn checked(&mut self, seq: u64, result: Result<Seen, String>) {
+        let Some(run) = self.running.take_if(|r| r.seq == seq) else {
+            return;
+        };
+        let picture = matches!(run.request.action, Task::Screenshot);
+        let refusal = match result {
+            Err(e) => Some(e),
+            Ok(seen) if seen.password => {
+                if let Some(site) = self.site() {
+                    shared::lock(site, !self.session_cookies);
+                }
+                self.password_entered();
+                Some(Refusal::Password.to_string())
+            }
+            Ok(seen) if seen.filled => {
+                self.page = Page::Filled;
+                self.may_touch().err().map(|r| r.to_string())
+            }
+            Ok(seen) => self
+                .may_touch()
+                .err()
+                .map(|r| r.to_string())
+                .or_else(|| seen.refusal(picture, cfg!(windows)).map(str::to_owned)),
+        };
+        match (refusal, run.step) {
+            (Some(reason), _) => run.request.reply(Err(reason)),
+            (None, Step::Check(_)) => self.start(run.request, Step::Act),
+            (None, Step::CheckAgain(_, result)) => run.request.reply(result),
+            (None, Step::Act) => {}
+        }
+    }
+    fn acted(&mut self, seq: u64, result: Reply<String>) {
+        let Some(run) = self.running.take_if(|r| r.seq == seq) else {
+            return;
+        };
+        if let Err(reason) = self.may_touch() {
+            run.request.reply(Err(reason.to_string()));
+        } else if matches!(run.request.action, Task::Inspect | Task::Screenshot) && result.is_ok() {
+            self.start(run.request, Step::CheckAgain(Instant::now(), result));
+        } else {
+            run.request.reply(result);
         }
     }
     fn navigate(&mut self, destination: Reply<String>) {
@@ -391,17 +526,22 @@ impl Browser {
         if req.expired() {
             return;
         }
+        if let Some(reason) = self.closed() {
+            req.reply(Err(reason.to_string()));
+            return;
+        }
         if self.annotation.is_some() || self.capture.is_some() {
             req.reply(Err("The user is annotating this page.".into()));
             return;
         }
-        let Some(view) = &self.view else {
-            req.reply(Err("No browser".into()));
-            return;
-        };
         if let Task::Navigate { url: target } = &req.action {
             match url(target) {
                 Ok(dest) => {
+                    let site = Site::of(&dest);
+                    if let Err(reason) = shared::may_touch(site.as_ref(), Page::Clean) {
+                        req.reply(Err(reason.to_string()));
+                        return;
+                    }
                     self.navigate(Ok(dest));
                     req.reply(Ok(
                         "Navigation started. Inspect the page after it loads.".into()
@@ -415,13 +555,11 @@ impl Browser {
             req.reply(Err("Wait for a live web page to finish loading.".into()));
             return;
         }
-        self.serial += 1;
-        if matches!(req.action, Task::Screenshot) {
-            view.screenshot(self.serial);
-        } else {
-            view.execute(self.serial, &script(&self.source, json!(&req.action)));
+        if let Err(reason) = self.may_touch() {
+            req.reply(Err(reason.to_string()));
+            return;
         }
-        self.running = Some((self.serial, req));
+        self.start(req, Step::Check(Instant::now()));
     }
     fn shared_page(&self) -> String {
         if self.source.is_empty() {
@@ -434,12 +572,17 @@ impl Browser {
         if self.pending.as_ref().is_some_and(Request::expired) {
             self.pending = None;
         }
-        if self.running.as_ref().is_some_and(|(_, r)| r.expired()) {
-            self.running = None;
+        if let Some(run) = self.running.take_if(|r| {
+            r.request.expired()
+                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) if at.elapsed() > CHECK)
+        }) {
+            run.request.reply(Err(
+                "The page did not answer when it was checked for a password. Try again.".into(),
+            ));
         }
         if self.running.is_some() {
             ui.label(label("Running approved browser action…"));
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
             return;
         }
         if self.pending.is_none() {
@@ -687,6 +830,7 @@ impl Browser {
 
     fn annotate(&mut self, ui: &mut Ui, caption: bool) {
         let can_mark = self.live()
+            && self.page != Page::Password
             && self.annotation.is_none()
             && self.capture.is_none()
             && self.pending.is_none()
@@ -748,7 +892,9 @@ impl Browser {
                     });
                 });
                 ui.add_space(4.);
-                ui.add_enabled_ui(self.ready && self.annotation.is_none(), |ui| {
+                let closed = self.closed();
+                let can_share = self.ready && self.annotation.is_none() && closed.is_none();
+                ui.add_enabled_ui(can_share, |ui| {
                     preferences::setting_switch(ui, &mut enabled, "Agent").on_hover_text(
                         "Finish existing background work before changing agent access.",
                     );
@@ -756,6 +902,36 @@ impl Browser {
                 ui.label(label(
                     "Share this tab before sending. Approve each action separately.",
                 ));
+                if closed.is_none() && self.page == Page::Filled {
+                    ui.add_space(4.);
+                    ui.label(label(
+                        "This page has filled in a password by itself. Agents cannot use this page. The rest of the site is open to them.",
+                    ).color(colors().warn));
+                }
+                if let (Some(reason), Some(site)) = (closed, self.site()) {
+                    let gone = reason != Refusal::Password;
+                    ui.add_space(4.);
+                    let why = match reason {
+                        Refusal::Unreadable => format!(
+                            "initd could not read which sites had a password. Agents have no access to {site} until you let them in."
+                        ),
+                        _ => format!(
+                            "A password was entered on {site}. Agents have no access to it in any tab or session."
+                        ),
+                    };
+                    ui.label(label(why).color(colors().warn));
+                    if !gone {
+                        ui.label(label(
+                            "This page still holds the password. Open another page or reload first.",
+                        ));
+                    }
+                    if ui
+                        .add_enabled(gone, egui::Button::new("Let agents in again"))
+                        .clicked()
+                    {
+                        shared::let_in_again(&site);
+                    }
+                }
                 ui.add_space(6.);
                 ui.separator();
                 ui.add_space(4.);
@@ -982,7 +1158,14 @@ impl Dock {
         let mut browser = Browser::new(source.into());
         browser.ready = true;
         browser.source = source.into();
+        browser.page = Page::Clean;
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));
+    }
+    /// What the web view of the tab on show would have sent.
+    pub(in crate::ui) fn browser_event(&mut self, ctx: &Context, event: Event) {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        assert!(browser.event(ctx, event, false).is_none());
     }
 }

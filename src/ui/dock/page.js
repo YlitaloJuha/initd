@@ -1,5 +1,6 @@
-// Called through ExecuteScript with JSON arguments. There is no page-to-host
-// message channel and the MCP interface never accepts arbitrary JavaScript.
+// Called through ExecuteScript with JSON arguments. The MCP interface never
+// accepts arbitrary JavaScript. webview/watch.js closes the page to agents
+// once a password is entered, before any of this runs.
 (expected, request) => {
     try {
         if (location.href !== expected) return {error: "Page changed. Inspect it again."};

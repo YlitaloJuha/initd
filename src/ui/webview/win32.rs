@@ -10,15 +10,18 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     path::Path,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler, ContentLoadingEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CapturePreviewCompletedHandler, ContentLoadingEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
-    LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::*,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, SourceChangedEventHandler, take_pwstr,
+    FrameChildFrameCreatedEventHandler, FrameCreatedEventHandler,
+    FrameWebMessageReceivedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
+    WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::{
@@ -38,7 +41,16 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR},
 };
 
-use super::{Event, browser_shortcut, web_url};
+use super::{Event, Seen, browser_shortcut, password_entered, watch, web_url};
+
+/// The one message that initd takes from a page. The watch script runs beside
+/// the page's own code here, so a page can send it too. That only closes its
+/// own site to agents.
+const PASSWORD: &str = "initd:password";
+const SAY: &str = r#"(() => {
+    const host = window.chrome?.webview, post = host?.postMessage;
+    return word => { if (post && word.startsWith("password ")) post.call(host, "initd:password"); };
+})()"#;
 
 // Match every successful CoInitializeEx, including S_FALSE when winit has
 // already initialized OLE. This field drops after all WebView interfaces.
@@ -73,6 +85,10 @@ struct State {
     navigation: Cell<Option<u64>>,
     rect: Cell<Option<[i32; 4]>>,
     has_content: Cell<bool>,
+    /// The watch script is in place, so a page may load.
+    watching: Cell<bool>,
+    session_only: bool,
+    page: RefCell<String>,
 }
 
 impl WebView {
@@ -99,6 +115,9 @@ impl WebView {
             navigation: Cell::new(None),
             rect: Cell::new(None),
             has_content: Cell::new(false),
+            watching: Cell::new(false),
+            session_only,
+            page: RefCell::default(),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
         let weak = Rc::downgrade(&state);
@@ -223,6 +242,13 @@ impl WebView {
         }
     }
 
+    /// Asks the page whether a password was entered. No answer from the page
+    /// is an error.
+    pub(in crate::ui) fn check(&self, id: u64) {
+        self.state
+            .look(move |state, seen| state.send(Event::Checked(id, seen)));
+    }
+
     pub(in crate::ui) fn screenshot(&self, id: u64) {
         let result = self.state.view().and_then(|view| {
             let stream =
@@ -251,6 +277,45 @@ impl WebView {
             self.state.send(Event::Screenshot(id, Err(e.to_string())));
         }
     }
+}
+
+/// Hears a frame and every frame inside it. An older runtime has no events for
+/// the inner ones.
+fn listen(frame: &ICoreWebView2Frame, state: Weak<State>) -> windows::core::Result<()> {
+    let weak = state.clone();
+    if let Ok(frame) = frame.cast::<ICoreWebView2Frame2>() {
+        unsafe {
+            frame.add_WebMessageReceived(
+                &FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    if let (Some(state), Some(args)) = (weak.upgrade(), args) {
+                        let mut source = PWSTR::null();
+                        args.Source(&mut source)?;
+                        state.heard(message(&args), &take_pwstr(source));
+                    }
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+        }
+    }
+    if let Ok(frame) = frame.cast::<ICoreWebView2Frame7>() {
+        unsafe {
+            frame.add_FrameCreated(
+                &FrameChildFrameCreatedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    listen(&args.Frame()?, state.clone())
+                })),
+                &mut 0,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn message(args: &ICoreWebView2WebMessageReceivedEventArgs) -> windows::core::Result<String> {
+    let mut text = PWSTR::null();
+    unsafe { args.TryGetWebMessageAsString(&mut text)? };
+    Ok(take_pwstr(text))
 }
 
 fn read_png(stream: IStream) -> anyhow::Result<Vec<u8>> {
@@ -303,10 +368,43 @@ impl State {
             self.send(Event::Error(
                 "Enter an HTTP or HTTPS address without embedded credentials.".into(),
             ));
-        } else if self.native.get().is_none() {
+        } else if !self.watching.get() {
             self.pending.replace(Some(url.to_owned()));
         } else {
             self.command(|view| unsafe { view.Navigate(&HSTRING::from(url)) });
+        }
+    }
+
+    fn look(self: &Rc<Self>, done: impl FnOnce(&State, Result<Seen, String>) + 'static) {
+        let weak = Rc::downgrade(self);
+        let completed = ExecuteScriptCompletedHandler::create(Box::new(move |status, json| {
+            if let Some(state) = weak.upgrade() {
+                let seen = status
+                    .ok()
+                    .and_then(|_| Seen::read(&json))
+                    .ok_or_else(|| "The page could not be checked for a password.".to_owned());
+                if seen.as_ref().is_ok_and(|s| s.password) {
+                    password_entered(&state.page.borrow(), "", state.session_only);
+                }
+                done(&state, seen);
+            }
+            Ok(())
+        }));
+        // Without an answer the page stays closed to agents.
+        self.command(|view| unsafe {
+            view.ExecuteScript(&HSTRING::from("window.initdWatch?.() ?? ''"), &completed)
+        });
+    }
+
+    fn opened(&self, page: String) {
+        self.page.replace(page.clone());
+        self.send(Event::Opened(page));
+    }
+
+    fn heard(&self, message: windows::core::Result<String>, frame: &str) {
+        if message.is_ok_and(|m| m == PASSWORD) {
+            password_entered(&self.page.borrow(), frame, self.session_only);
+            self.send(Event::Watch { password: true });
         }
     }
 
@@ -368,9 +466,32 @@ impl State {
             let view = controller.0.CoreWebView2()?;
             self.place(&controller.0)?;
             let settings = view.Settings()?;
-            settings.SetIsWebMessageEnabled(false)?;
+            // Only for the watch script. See PASSWORD.
+            settings.SetIsWebMessageEnabled(true)?;
             settings.SetAreHostObjectsAllowed(false)?;
             let mut token = 0;
+            let weak = Rc::downgrade(self);
+            view.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    if let (Some(state), Some(args)) = (weak.upgrade(), args) {
+                        state.heard(message(&args), "");
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            // The frames of a page report for themselves. An older runtime has
+            // no frame events, and then only frames of the same site are seen.
+            if let Ok(view) = view.cast::<ICoreWebView2_4>() {
+                let weak = Rc::downgrade(self);
+                view.add_FrameCreated(
+                    &FrameCreatedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        listen(&args.Frame()?, weak.clone())
+                    })),
+                    &mut token,
+                )?;
+            }
             // Do not hand non-web schemes to Windows, even from a subframe.
             view.cast::<ICoreWebView2_18>()
                 .context("Update the Microsoft Edge WebView2 Runtime")?
@@ -425,9 +546,17 @@ impl State {
 
             let weak = Rc::downgrade(self);
             view.add_ContentLoading(
-                &ContentLoadingEventHandler::create(Box::new(move |_, _| {
-                    if let Some(state) = weak.upgrade()
-                        && !state.has_content.replace(true)
+                &ContentLoadingEventHandler::create(Box::new(move |view, _| {
+                    let Some(state) = weak.upgrade() else {
+                        return Ok(());
+                    };
+                    // A reload is a new page too, but its address does not change.
+                    if let Some(view) = view {
+                        let mut source = PWSTR::null();
+                        view.Source(&mut source)?;
+                        state.opened(take_pwstr(source));
+                    }
+                    if !state.has_content.replace(true)
                         && let Some((controller, _)) = state.native.get()
                     {
                         state.place(&controller.0)?;
@@ -439,11 +568,18 @@ impl State {
 
             let weak = Rc::downgrade(self);
             view.add_SourceChanged(
-                &SourceChangedEventHandler::create(Box::new(move |view, _| {
+                &SourceChangedEventHandler::create(Box::new(move |view, args| {
                     if let (Some(state), Some(view)) = (weak.upgrade(), view) {
                         let mut source = PWSTR::null();
                         view.Source(&mut source)?;
                         let url = take_pwstr(source);
+                        let mut opened = BOOL::from(true);
+                        if let Some(args) = args {
+                            args.IsNewDocument(&mut opened)?;
+                        }
+                        if opened.as_bool() {
+                            state.opened(url.clone());
+                        }
                         if web_url(&url) {
                             state.send(Event::Source(url));
                         }
@@ -475,6 +611,11 @@ impl State {
                         if state.navigation.get() == Some(id) {
                             state.navigation.set(None);
                             state.send(Event::Loading(false));
+                            state.look(|state, seen| {
+                                if let Ok(Seen { password, .. }) = seen {
+                                    state.send(Event::Watch { password });
+                                }
+                            });
                             let mut success = BOOL::default();
                             args.IsSuccess(&mut success)?;
                             if !success.as_bool() {
@@ -523,10 +664,28 @@ impl State {
                 &mut token,
             )?;
             let _ = self.native.set((controller, view));
-        }
-        self.send(Event::Ready);
-        if let Some(url) = self.pending.take() {
-            self.navigate(&url);
+            // A page that loads before this is done would not have the script.
+            let weak = Rc::downgrade(self);
+            let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |status, _| {
+                    if let Some(state) = weak.upgrade() {
+                        // Without the script a password would close nothing, so no
+                        // page loads then.
+                        if status.is_err() {
+                            state.report(status.map_err(Into::into));
+                            return Ok(());
+                        }
+                        state.watching.set(true);
+                        state.send(Event::Ready);
+                        if let Some(url) = state.pending.take() {
+                            state.navigate(&url);
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            self.view()?
+                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(watch(SAY)), &added)?;
         }
         Ok(())
     }
