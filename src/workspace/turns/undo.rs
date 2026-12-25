@@ -60,70 +60,51 @@ pub(crate) fn restore(
         }
         save(&dir, &repos)?;
     }
-    let mut outcome = Outcome::default();
-    let mut first = 0;
+    let (mut places, mut files) = (vec![], vec![]);
     for (repo, copies) in repos.iter_mut().zip(copies) {
+        files.extend(repo.files.iter_mut().map(|file| (places.len(), file)));
         let made = repo.made.iter().map(|name| lower(name));
-        let gone = chosen.is_none().then(|| made.collect());
-        let mut place = Place {
+        places.push(Place {
+            gone: chosen.is_none().then(|| made.collect()),
             root: &repo.root,
             made: &mut repo.made,
             copies,
             unsaved,
-            gone,
-        };
-        let count = repo.files.len();
-        let files = (first..).zip(&mut repo.files);
-        let mut files: Vec<_> = files.filter(|(n, _)| picked.contains(n)).collect();
-        // A file that the reply moved goes back before it leaves its new place, unless that is in
-        // the way. It can be where a folder was, or have the same name in another case.
-        let blocked = |file: &File| {
-            let at = |name: &Path| place.root.join(name).symlink_metadata();
-            let name = Path::new(&file.path);
-            at(name).is_ok() || above(name).any(|f| at(f).is_ok_and(|m| !m.is_dir()))
-        };
-        files.sort_by_cached_key(|(_, file)| match file.sides(redo) {
-            (_, None) => 1,
-            (None, _) if blocked(file) => 2,
-            _ => 0,
         });
-        let (mut removed, mut stuck) = (vec![], HashMap::new());
-        for (n, file) in files {
-            let (from, to) = file.sides(redo);
-            let moved = from
-                .as_ref()
-                .is_some_and(|from| stuck.contains_key(&from.oid));
-            if to.is_none() && moved {
-                removed.push((n, file));
-                continue;
-            }
-            match place.put(file, redo) {
-                Ok(()) if to.is_none() => removed.push((n, file)),
-                Ok(()) => outcome.done.push(n),
-                Err(e) => {
-                    if let Some(to) = to {
-                        stuck.insert(to.oid.clone(), file.path.clone());
-                    }
-                    file.undone = redo;
-                    outcome.left.push((n, format!("{e:#}")));
+    }
+    let files = (0..).zip(files).filter(|(n, _)| picked.contains(n));
+    let mut files: Vec<_> = files.map(|(n, (place, file))| (n, place, file)).collect();
+    // A file that the reply moved goes back before it leaves its new place, unless that is in
+    // the way. It can be where a folder was, or have the same name in another case.
+    files.sort_by_cached_key(|(_, place, file)| match file.sides(redo) {
+        (_, None) => 1,
+        (None, _) if places[*place].taken(Path::new(&file.path)) => 2,
+        _ => 0,
+    });
+    let mut outcome = Outcome::default();
+    let (mut removed, mut stuck) = (vec![], HashMap::new());
+    for (n, place, file) in files {
+        match places[place].put(file, redo, &stuck) {
+            Ok(true) if file.sides(redo).1.is_none() => removed.push((n, place, file)),
+            Ok(_) => outcome.done.push(n),
+            Err(e) => {
+                if let Some(to) = file.sides(redo).1 {
+                    stuck.insert(to.oid.clone(), file.path.clone());
                 }
-            }
-        }
-        // It stays, or comes back, when its old place cannot be filled.
-        for (n, file) in removed {
-            let from = file.sides(redo).0.as_ref();
-            let old = from.and_then(|from| stuck.get(&from.oid));
-            if let Some(old) = old
-                && (place.gone.is_some() || place.put(file, !redo).is_ok())
-            {
-                let why = format!("It has the content of {old}, which cannot be put back.");
                 file.undone = redo;
-                outcome.left.push((n, why));
-            } else {
-                outcome.done.push(n);
+                outcome.left.push((n, format!("{e:#}")));
             }
         }
-        first += count;
+    }
+    for (n, place, file) in removed {
+        let place = &mut places[place];
+        match file.stays(redo, &stuck) {
+            Err(e) if place.gone.is_some() || place.put(file, !redo, &stuck).is_ok() => {
+                file.undone = redo;
+                outcome.left.push((n, e.to_string()));
+            }
+            _ => outcome.done.push(n),
+        }
     }
     if chosen.is_some() {
         repos.iter_mut().for_each(|repo| repo.busy = false);
@@ -146,6 +127,16 @@ impl File {
             true => (&self.before, &self.after),
         }
     }
+
+    /// Fails if this would go although its content could not be put back where it came from.
+    fn stays(&self, redo: bool, stuck: &HashMap<String, String>) -> Result<()> {
+        if let (Some(from), None) = self.sides(redo)
+            && let Some(old) = stuck.get(&from.oid)
+        {
+            bail!("It has the content of {old}, which cannot be put back.");
+        }
+        Ok(())
+    }
 }
 
 struct Place<'a> {
@@ -160,7 +151,14 @@ struct Place<'a> {
 type Content<'a> = Option<(&'a Saved, Vec<u8>)>;
 
 impl Place<'_> {
-    fn put(&mut self, file: &File, redo: bool) -> Result<()> {
+    /// Whether something is where this file belongs.
+    fn taken(&self, name: &Path) -> bool {
+        let at = |name: &Path| self.root.join(name).symlink_metadata();
+        at(name).is_ok() || above(name).any(|f| at(f).is_ok_and(|m| !m.is_dir()))
+    }
+
+    /// Whether there was anything to do.
+    fn put(&mut self, file: &File, redo: bool, stuck: &HashMap<String, String>) -> Result<bool> {
         if let Some(why) = &file.left {
             bail!("{why}");
         }
@@ -195,13 +193,14 @@ impl Place<'_> {
             "initd cannot put a link back on this system."
         );
         if !self.expected(name, &from, &to)? {
-            return Ok(());
+            return Ok(false);
         }
+        file.stays(redo, stuck)?;
         if let Some(gone) = &mut self.gone {
             if to.is_none() {
                 gone.insert(lower(name));
             }
-            return Ok(());
+            return Ok(true);
         }
         // Someone may write to it in the meantime.
         let same = |at: &Path| {
@@ -223,7 +222,7 @@ impl Place<'_> {
                 self.made.remove(name);
                 folder = name.parent();
             }
-            return Ok(());
+            return Ok(true);
         };
         for name in above(name) {
             let _ = fs::create_dir(self.root.join(name));
@@ -260,7 +259,7 @@ impl Place<'_> {
                 Some(_) => replace::checked(new, &path, same)?,
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Whether the file is there exactly as `from`. It can also be as wanted already.

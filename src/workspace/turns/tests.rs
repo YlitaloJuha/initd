@@ -308,3 +308,40 @@ fn a_folder_comes_back_where_the_reply_put_a_link() -> Result<()> {
     assert_eq!(fs::read_to_string(p.root.join("../other/x"))?, "Other\n");
     Ok(())
 }
+
+/// Between the question and the answer everything can change.
+#[test]
+fn a_moved_file_that_was_touched_since_is_not_called_undone() -> Result<()> {
+    let p = Project::new("mkdir locked; echo Mine > locked/a; echo Mine too > locked/b")?;
+    let id = p.reply("mv locked/a a; mv locked/b b")?;
+    let plan = restore(&p.store, &id, false, &[], None)?.done;
+    assert_eq!(plan.len(), 4);
+    p.sh("chmod 555 locked; echo More >> a; rm b")?;
+    let before = p.files();
+    let outcome = restore(&p.store, &id, false, &[], Some(&plan.into_iter().collect()))?;
+    p.sh("chmod 755 locked")?;
+    assert_eq!(p.files(), before);
+    let a = p.listed(&id)?.iter().position(|row| row == "A a").unwrap();
+    let left = outcome.left.iter().find(|(n, _)| *n == a);
+    assert_eq!(left.map(|(_, why)| &**why), Some("It was changed since."));
+    Ok(())
+}
+
+#[test]
+fn a_file_moved_to_another_repository_stays_too() -> Result<()> {
+    let p = Project::new("echo Mine > plan.md")?;
+    let other = p.root.with_file_name("other");
+    fs::create_dir(&other)?;
+    fixture_git(&other, &["init", "-q"])?;
+    let folders = [p.root.clone(), other.clone()];
+    for folders in [folders.clone(), [folders[1].clone(), folders[0].clone()]] {
+        let before = begin(&folders, &p.store).context("No reading")?;
+        p.sh("cat plan.md > ../other/plan.md; rm plan.md")?;
+        let id = finish(before, &p.store).context("No changes")?.0.id;
+        p.sh("echo Another > plan.md")?;
+        p.undo(&id, false)?;
+        assert_eq!(fs::read_to_string(other.join("plan.md"))?, "Mine\n");
+        p.sh("mv ../other/plan.md .")?;
+    }
+    Ok(())
+}
