@@ -924,23 +924,28 @@ fn draw(
                     fg = fg.gamma_multiply(1.25);
                 }
                 let mut font = font.clone();
+                let mut place = tile.left_center();
                 if !cell.contents().is_ascii() {
-                    // An emoji is as wide as two cells, but many programs count one. It may
-                    // reach into an empty cell after it, and gets smaller before a full one.
-                    let next = c + 1 + u16::from(cell.is_wide());
-                    let full = next == cols
-                        || (screen.cell(r, next)).is_some_and(|c| !c.contents().trim().is_empty());
-                    let room = size.x * f32::from(next - c + u16::from(!full));
                     let text = p.layout_no_wrap(cell.contents().into(), font.clone(), fg);
-                    font.size *= (room / text.size().x).min(1.);
+                    let next = c + 1 + u16::from(cell.is_wide());
+                    let own = size.x * f32::from(next - c);
+                    let drawn = text.mesh_bounds.x_range();
+                    if text.size().x <= own + 0.5 {
+                        // A letter of the terminal's own font.
+                    } else if drawn.span() <= own {
+                        // Only the space around a sign like ⏵ is too wide.
+                        place.x += (own - drawn.span()) * 0.5 - drawn.min;
+                    } else {
+                        // An emoji is as wide as two cells, but many programs count one. It may
+                        // reach into an empty cell after it, and gets smaller before a full one.
+                        let full = next == cols
+                            || (screen.cell(r, next))
+                                .is_some_and(|c| !c.contents().trim().is_empty());
+                        let room = own + if full { 0. } else { size.x };
+                        font.size *= (room / text.size().x).min(1.);
+                    }
                 }
-                p.text(
-                    tile.left_center(),
-                    Align2::LEFT_CENTER,
-                    cell.contents(),
-                    font,
-                    fg,
-                );
+                p.text(place, Align2::LEFT_CENTER, cell.contents(), font, fg);
                 if cell.underline() {
                     p.hline(tile.x_range(), tile.bottom() - 1., Stroke::new(1_f32, fg));
                 }
@@ -1077,6 +1082,51 @@ mod tests {
         }
         let shell = tab.shell.as_ref().unwrap().screen.lock().unwrap();
         assert!(shell.screen().contents().starts_with(&lines.join("\n")));
+    }
+
+    #[test]
+    fn a_sign_keeps_its_size_and_an_emoji_uses_the_room_it_has() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let (mut tab, _typed) = fixture(false);
+        print(&tab, "⏵⏵ on\r\n🛠️x\r\n🛠️ x\r\n1️⃣ x\r\n─│é█");
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(512., 260.))),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| tab.show(ui, &[]));
+        });
+        let find = |text: &str| {
+            let shapes = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some((t.visual_bounding_rect(), s.clip_rect, t.pos.x))
+                }
+                _ => None,
+            });
+            shapes.collect::<Vec<_>>()
+        };
+        let cell = ctx.fonts_mut(|f| f.glyph_width(&FontId::monospace(14.), 'M'));
+        let left = find("─")[0].2;
+        // Both arrows of Claude Code's mode line, each in the middle of its cell.
+        let arrows = find("⏵");
+        assert_eq!(arrows.len(), 2);
+        assert!((arrows[0].0.width() - arrows[1].0.width()).abs() < 0.1);
+        for (n, (rect, ..)) in arrows.iter().enumerate() {
+            let middle = left + (n as f32 + 0.5) * cell;
+            assert!((rect.center().x - middle).abs() < 1., "{rect:?}");
+            assert!(rect.width() <= cell + 1.);
+        }
+        // Tools before a letter are smaller than before an empty cell.
+        let tools = find("🛠️");
+        assert!(tools[0].0.width() < tools[1].0.width() * 0.8, "{tools:?}");
+        // The frame of a key starts before the first cell and still shows.
+        let (rect, clip, _) = find("1️⃣")[0];
+        assert!(rect.left() < left && clip.left() <= rect.left());
+        // What the font of the terminal has stays exactly in its cell.
+        for (n, sign) in ["─", "│", "é", "█"].into_iter().enumerate() {
+            assert!((find(sign)[0].2 - left - n as f32 * cell).abs() < 0.1);
+        }
     }
 
     #[test]
