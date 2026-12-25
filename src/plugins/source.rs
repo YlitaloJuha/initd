@@ -20,19 +20,36 @@ const LIMITS: Limits = Limits {
     files: 50_000,
 };
 
-/// The folder of the plugin inside `dir`, at the exact commit of the marketplace. All that is
-/// fetched to look at one plugin is in `all` and shares one limit.
-pub(super) fn fetch(
-    name: &str,
-    (url, path, commit): (&str, &str, &str),
-    (all, dir): (&Path, &Path),
-    cancel: &AtomicBool,
-) -> Result<PathBuf> {
-    ensure!(
-        page(url).is_some() && !url.contains(['?', '#']),
-        "Its source is not a public web address"
-    );
-    get(&LIMITS, name, (url, path, commit), (all, dir), cancel)
+/// All that is fetched to look at one plugin, with one limit for it and what it brings along. It
+/// is gone when the look is over.
+pub(super) struct Files {
+    all: tempfile::TempDir,
+    limits: Limits,
+}
+impl Files {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            all: tempfile::tempdir()?,
+            limits: LIMITS,
+        })
+    }
+
+    /// The folder of a plugin at the exact commit of the marketplace.
+    pub fn fetch(
+        &self,
+        name: &str,
+        (url, path, commit): (&str, &str, &str),
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf> {
+        ensure!(
+            self.limits.scheme != "https" || page(url).is_some() && !url.contains(['?', '#']),
+            "Its source is not a public web address"
+        );
+        // Each has a folder of its own, as two can have the same name.
+        let dir = tempfile::tempdir_in(self.all.path())?.keep();
+        let all = self.all.path();
+        get(&self.limits, name, (url, path, commit), (all, &dir), cancel)
+    }
 }
 
 fn get(
@@ -299,27 +316,20 @@ mod fetching {
         let url = format!("file://{}", root.display());
         Repo { dir, url, commit }
     }
+    fn local(limits: &Limits) -> Files {
+        let all = tempfile::tempdir().unwrap();
+        let limits = Limits { ..*limits };
+        Files { all, limits }
+    }
     fn take(
         repo: &Repo,
         name: &str,
         path: &str,
         limits: &Limits,
     ) -> Result<(PathBuf, tempfile::TempDir)> {
-        let all = tempfile::tempdir()?;
-        Ok((take_into(all.path(), "0", repo, name, path, limits)?, all))
-    }
-    fn take_into(
-        all: &Path,
-        place: &str,
-        repo: &Repo,
-        name: &str,
-        path: &str,
-        limits: &Limits,
-    ) -> Result<PathBuf> {
-        let dir = all.join(place);
-        fs::create_dir(&dir)?;
+        let files = local(limits);
         let from = (repo.url.as_str(), path, repo.commit.as_str());
-        get(limits, name, from, (all, &dir), &AtomicBool::new(false))
+        Ok((files.fetch(name, from, &NEVER)?, files.all))
     }
 
     #[test]
@@ -407,15 +417,23 @@ mod fetching {
     }
 
     #[test]
-    fn a_plugin_and_what_it_brings_share_one_limit() -> Result<()> {
+    fn a_plugin_and_what_it_brings_share_one_limit() {
         let repo = repo(|root| fs::write(root.join("zeros"), vec![0; 3 * 1024 * 1024]).unwrap());
-        let all = tempfile::tempdir()?;
-        let take = |place| take_into(all.path(), place, &repo, "p", "", &LOCAL);
-        take("0")?;
-        take("1")?;
-        let error = take("2").unwrap_err().to_string();
+        let plugin = Plugin {
+            id: "p@m".into(),
+            source: Source::Git {
+                url: repo.url.clone(),
+                path: String::new(),
+                commit: repo.commit.clone(),
+            },
+            ..Default::default()
+        };
+        // The way in which a plugin and the others are fetched one after the other.
+        let files = local(&LOCAL);
+        let take = || claude::files_of(&plugin, &files, &NEVER);
+        assert_ne!(take().unwrap(), take().unwrap());
+        let error = take().unwrap_err().to_string();
         assert!(error.contains("too large"), "{error}");
-        Ok(())
     }
 
     #[test]

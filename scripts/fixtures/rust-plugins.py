@@ -234,6 +234,8 @@ def codex_answer(method, params):
         (HERE / "held").touch()
     while (HERE / "reading").exists():
         time.sleep(0.01)
+    if (HERE / "other").exists():
+        row["remotePluginId"] = (HERE / "other").read_text()
     return dict(plugin=dict(summary=row, description="", skills=[dict(name=f"{name}:draft")],
                             hooks=[], mcpServers=[name], apps=[]))
 

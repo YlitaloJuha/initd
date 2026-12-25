@@ -1408,7 +1408,7 @@ impl App {
         if moved {
             side.result = Some((now.id.clone(), Err(MOVED.into())));
         }
-        if moved || now.state.is_some() != seen.state.is_some() {
+        if moved || now.state.is_some() != seen.state.is_some() || now.remote != seen.remote {
             self.look_at(p, ctx);
         }
     }

@@ -336,7 +336,11 @@ fn every_way_to_name_another_plugin_shows() -> Result<()> {
         {"name":"entry","description":"","source":"./sly","dependencies":["helper@^1.0.0", 7],
             "optionalDependencies":["notes@directory@^1"]},
         {"name":"own","description":"","source":"./own","optionalDependencies":["helper"]},
-        {"name":"torn","description":"","source":"./torn"}
+        {"name":"torn","description":"","source":"./torn"},
+        {"name":"root","description":"","source":"./root","optionalDependencies":["notes"]},
+        {"name":"both","description":"","source":"./both"},
+        {"name":"split","description":"","source":"./split"},
+        {"name":"above","description":"","source":"./sly","dependencies":["root", "split"]}
     ]));
     let market = f.path().join("market");
     for (name, text) in [
@@ -349,6 +353,12 @@ fn every_way_to_name_another_plugin_shows() -> Result<()> {
         fs::create_dir_all(market.join(name).join(".claude-plugin"))?;
         fs::write(market.join(name).join(".claude-plugin/plugin.json"), text)?;
     }
+    let root = r#"{"dependencies":["helper@^1.0.0"],"optionalDependencies":["tidy"]}"#;
+    for (name, text) in [("root", root), ("both", root), ("split", "{")] {
+        fs::create_dir_all(market.join(name).join(".claude-plugin"))?;
+        fs::write(market.join(name).join("plugin.json"), text)?;
+    }
+    fs::write(market.join("both/.claude-plugin/plugin.json"), "{}")?;
     let plugins = f.catalogue(p)?;
     let look = |plugin: &Plugin| details(p, f.info(p), plugin, &stop);
     let found = look(named(&plugins, "entry"))?;
@@ -364,6 +374,16 @@ fn every_way_to_name_another_plugin_shows() -> Result<()> {
     assert!(found.gaps.len() == 1 && found.gaps[0].ends_with("\"deeper@~2\""));
     let found = look(named(&plugins, "torn"))?;
     assert!(found.gaps[0].contains("cannot read: .claude-plugin/plugin.json"));
+    // Without that file Claude Code takes the needs, and only those, from one in the root.
+    let all = ["helper@directory", "notes@directory", "deeper@directory"];
+    assert_eq!(look(named(&plugins, "root"))?.needs, all);
+    assert!(look(named(&plugins, "both"))?.needs.is_empty());
+    let found = look(named(&plugins, "above"))?;
+    assert!(found.needs.contains(&"helper@directory".into()));
+    assert_eq!(
+        found.gaps,
+        ["split names another plugin in a way that initd cannot read: plugin.json"]
+    );
     // Once it is there, only what it cannot do without comes back with it.
     let installed = Plugin {
         state: Some(State::default()),
@@ -401,12 +421,38 @@ fn codex_is_asked_for_a_plugin_by_its_remote_id() -> Result<()> {
         error.contains("chatgpt.com failed with status 404"),
         "{error}"
     );
-    // The list knows the first of two with this name. What is removed is the one that is there.
+    // The list knows the first of two with this name, and the other one is installed now.
     fs::write(f.path().join("twins"), "2")?;
     let there = installed(p, f.info(p))?;
     assert_eq!(there[0].remote.as_deref(), Some("plugins~Plugin_twin-2"));
+    let before = f.calls(p);
+    for what in [Change::Remove, Change::TurnOff, Change::TurnOn] {
+        let error = change(p, f.info(p), &seen, what, None).unwrap_err();
+        assert!(error.to_string().contains("Another plugin with this name"));
+    }
+    assert_eq!(f.calls(p), before);
+    let seen = review(&there[0], None);
     let (outcome, now) = change(p, f.info(p), &seen, Change::Remove, None)?;
     assert!(matches!(outcome, Outcome::Done { .. }) && now.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_answer_about_another_plugin_of_the_same_name_is_refused() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Codex;
+    let plugins = f.catalogue(p)?;
+    let mail = named(&plugins, "mail");
+    let stop = AtomicBool::new(false);
+    let seen = review(mail, Some(&details(p, f.info(p), mail, &stop)?));
+    fs::write(f.path().join("other"), "plugins~Plugin_else")?;
+    for error in [
+        details(p, f.info(p), mail, &stop).unwrap_err(),
+        change(p, f.info(p), &seen, Change::Install, None).unwrap_err(),
+    ] {
+        assert_eq!(error.to_string(), "Codex answered for another plugin");
+    }
+    assert!(f.calls(p).is_empty());
     Ok(())
 }
 

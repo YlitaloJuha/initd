@@ -260,7 +260,7 @@ pub(super) fn details(
 ) -> Result<Details> {
     let cli = Cli::new(Provider::Claude, info)?;
     let mut cmd = cli.command();
-    let files = tempfile::tempdir()?;
+    let files = source::Files::new()?;
     let mut marks = vec![];
     let folder;
     if plugin.state.is_some() {
@@ -284,7 +284,7 @@ pub(super) fn details(
                 ..Default::default()
             });
         }
-        let dir = files_of(plugin, files.path(), 0, cancel)?;
+        let dir = files_of(plugin, &files, cancel)?;
         let name = manifest(&dir)
             .and_then(|manifest| manifest["name"].as_str().map(str::to_owned))
             .filter(|name| valid_name(name))
@@ -305,15 +305,7 @@ pub(super) fn details(
     details.marks = marks;
     let wanted = named(plugin, folder.as_deref(), &mut details.gaps);
     if !wanted.is_empty() {
-        needed(
-            &cli,
-            info,
-            plugin,
-            wanted,
-            files.path(),
-            cancel,
-            &mut details,
-        )?;
+        needed(&cli, info, plugin, wanted, &files, cancel, &mut details)?;
     }
     Ok(details)
 }
@@ -321,18 +313,27 @@ pub(super) fn details(
 /// What a plugin names itself and what its marketplace names for it.
 fn named(plugin: &Plugin, folder: Option<&Path>, gaps: &mut Vec<String>) -> Vec<String> {
     let mut along = plugin.along.clone();
-    let file = folder.map(|folder| folder.join(MANIFEST));
-    if let Some(file) = file.filter(|file| file.symlink_metadata().is_ok()) {
-        // With a file of its own, only that one counts for what it can do without.
-        along.options.clear();
-        match source::small(&file, 1024 * 1024).and_then(|bytes| read(&bytes).ok()) {
-            Some(manifest) => {
+    // Claude Code looks into the root only if the usual place is empty.
+    let there = |name: &&str| folder.is_some_and(|f| f.join(name).symlink_metadata().is_ok());
+    if let (Some(folder), Some(name)) = (folder, [MANIFEST, IN_ROOT].into_iter().find(there)) {
+        let usual = name == MANIFEST;
+        if usual {
+            // Then only this file counts for what the plugin can do without.
+            along.options.clear();
+        }
+        let file = source::small(&folder.join(name), 1024 * 1024);
+        match file.and_then(|bytes| read(&bytes).ok()) {
+            Some(mut manifest) => {
+                if !usual {
+                    // From the root it takes only what the plugin needs.
+                    manifest = json!({"dependencies": manifest["dependencies"]});
+                }
                 let own = self::along(&manifest, plugin.marketplace());
                 along.needs.extend(own.needs);
                 along.options.extend(own.options);
                 along.unread.extend(own.unread);
             }
-            None => along.unread.push(MANIFEST.into()),
+            None => along.unread.push(name.into()),
         }
     }
     gaps.extend(along.gaps(plugin.name()));
@@ -350,7 +351,7 @@ fn needed(
     info: &Installation,
     plugin: &Plugin,
     wanted: Vec<String>,
-    files: &Path,
+    files: &source::Files,
     cancel: &AtomicBool,
     details: &mut Details,
 ) -> Result<()> {
@@ -381,8 +382,7 @@ fn needed(
             }
             (None, Some(entry)) => {
                 details.marks.push((id.clone(), mark(entry)?));
-                let place = details.needs.len();
-                (files_of(entry, files, place, cancel), entry.clone())
+                (files_of(entry, files, cancel), entry.clone())
             }
             (None, None) => {
                 details.gaps.push(format!(
@@ -402,14 +402,16 @@ fn needed(
     Ok(())
 }
 
-/// The files of a plugin that is not installed. They stay in `all` until the look is over.
-fn files_of(plugin: &Plugin, all: &Path, place: usize, cancel: &AtomicBool) -> Result<PathBuf> {
+/// The files of a plugin that is not installed.
+pub(super) fn files_of(
+    plugin: &Plugin,
+    files: &source::Files,
+    cancel: &AtomicBool,
+) -> Result<PathBuf> {
     match &plugin.source {
         Source::Folder(path) => Ok(path.clone()),
         Source::Git { url, path, commit } => {
-            let dir = all.join(place.to_string());
-            std::fs::create_dir(&dir)?;
-            source::fetch(plugin.name(), (url, path, commit), (all, &dir), cancel)
+            files.fetch(plugin.name(), (url, path, commit), cancel)
         }
         _ => bail!("Its files cannot be read before you install it"),
     }
@@ -443,6 +445,7 @@ pub(super) fn again(
 }
 
 const MANIFEST: &str = ".claude-plugin/plugin.json";
+const IN_ROOT: &str = "plugin.json";
 
 fn manifest(dir: &Path) -> Option<Value> {
     read(&source::small(&dir.join(MANIFEST), 1024 * 1024)?).ok()

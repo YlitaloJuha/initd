@@ -383,6 +383,11 @@ pub(crate) fn change(
     if let Some(fixed) = state.and_then(|other| other.state.as_ref()?.fixed) {
         bail!("{fixed}");
     }
+    // Two plugins of Codex can share a name, and someone can swap them outside initd.
+    ensure!(
+        state.is_none_or(|other| other.remote == plugin.remote),
+        "Another plugin with this name is installed now. Nothing was changed. Look at it again first."
+    );
     if change == Change::Install
         && state.is_none()
         && let Some(now) = moved(p, info, review)?
@@ -391,10 +396,6 @@ pub(crate) fn change(
     }
     let mut outcome = match p {
         Provider::Claude => claude::change(info, plugin, change, accept),
-        // What is installed can be another one of the same name than the list shows.
-        Provider::Codex if change == Change::Remove => {
-            codex::change(info, state.unwrap_or(plugin), change)
-        }
         Provider::Codex => codex::change(info, plugin, change),
     }?;
     let now = installed(p, info).with_context(|| {

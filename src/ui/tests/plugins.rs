@@ -805,13 +805,27 @@ fn the_installed_one_of_two_with_the_same_name_is_shown() -> Result<()> {
         std::fs::write(dir.join("codex-state.json"), there).unwrap();
     })?;
     label_pos(&press(&mut app, &ctx, "Twin · On"), "Maker 2");
+    // Swapped outside initd while the page is open. It shows the new one before anything else.
+    std::fs::write(f.path().join("twins"), "1")?;
     let ask = "Remove Twin from Codex?";
+    let out = turn(&mut app, &ctx, Change::Remove, ask, "Remove");
+    assert!(mentions(
+        &out,
+        "Another plugin with this name is installed now."
+    ));
+    // The new list comes a moment after the answer.
+    let end = Instant::now() + Duration::from_secs(25);
+    while !shows(&look(&mut app, &ctx), "Maker 1") {
+        assert!(Instant::now() < end, "It still shows the old one");
+        wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    }
+    assert!(f.calls(Provider::Codex).is_empty());
     let out = turn(&mut app, &ctx, Change::Remove, ask, "Remove");
     label_pos(&out, "Not installed");
     let calls = f.calls(Provider::Codex);
     assert_eq!(
         calls.trim(),
-        r#"plugin/uninstall {"pluginId": "plugins~Plugin_twin-2"}"#
+        r#"plugin/uninstall {"pluginId": "plugins~Plugin_twin-1"}"#
     );
     Ok(())
 }
