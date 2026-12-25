@@ -53,7 +53,7 @@ impl Source {
     pub fn describe(&self) -> String {
         let text = match self {
             Self::Unknown => "Not stated".into(),
-            Self::Remote => "Kept by OpenAI".into(),
+            Self::Remote => "OpenAI".into(),
             Self::Folder(path) => path.display().to_string(),
             Self::Git { url, path, commit } => {
                 let mut text = self.repository().unwrap_or_else(|| url.clone());
@@ -104,9 +104,9 @@ impl Along {
     }
 
     pub fn gaps(&self, id: &str) -> impl Iterator<Item = String> {
-        self.unread.iter().map(move |text| {
-            format!("{id} names another plugin in a way that initd cannot read: {text}")
-        })
+        self.unread
+            .iter()
+            .map(move |text| format!("{id} names a plugin that initd cannot read: {text}"))
     }
 }
 
@@ -462,12 +462,12 @@ pub(crate) fn change(
     // Two plugins of Codex can share a name, and someone can swap them outside initd.
     ensure!(
         state.is_none_or(|other| other.remote == plugin.remote),
-        "Another plugin with this name is installed now. Nothing was changed. Look at it again first."
+        "Another plugin with this name is installed now. Nothing was changed."
     );
     if change == Change::Update {
         ensure!(
             state.is_some() && state.map(|now| &now.version) == review.from.as_ref(),
-            "Another version is installed now. Nothing was changed. Look at it again first."
+            "Another version is installed now. Nothing was changed."
         );
     }
     let fetches = change == Change::Update || change == Change::Install && state.is_none();
@@ -514,7 +514,7 @@ pub(crate) fn change(
         let version = version.map_or("", |other| &other.version);
         ensure!(
             change != Change::Update || plugin.version.is_empty() || version == plugin.version,
-            "{} now has version {version} and not {}, which the question was about. Look at what it does.",
+            "{} now has version {version}, not {}. Check what it does.",
             p.name(),
             plugin.version
         );
@@ -593,21 +593,19 @@ fn evidence(claude: &Plugin, codex: &Plugin) -> Option<Evidence> {
         if theirs[0].as_ref() == Some(&ours) {
             return Some(Evidence {
                 proven: true,
-                text: format!("Both come from {ours}."),
+                text: format!("Same repository: {ours}"),
             });
         }
         if theirs[1].as_ref() == Some(&ours) {
             return Some(Evidence {
                 proven: true,
-                text: format!(
-                    "Claude gets it from {ours}, which Codex names as its website. Nobody checks that."
-                ),
+                text: format!("Codex links to the repository of Claude’s: {ours}"),
             });
         }
     }
     let claim = |place: String| Evidence {
         proven: false,
-        text: format!("Both name {place} as their website, which nobody checks."),
+        text: format!("Both link to {place}"),
     };
     if let Some(ours) = site(claude)
         && theirs.iter().flatten().any(|other| *other == ours)
@@ -751,6 +749,15 @@ fn said(text: &str) -> String {
         "" => "No reason was given".into(),
         process::HIDDEN => "The reason is not shown, as it may hold a password or key".into(),
         _ => clean(&text, 500),
+    }
+}
+
+/// A hook runs a command. The rest is what a chat may use without asking.
+pub fn does(permission: &str) -> &'static str {
+    if permission.starts_with("Hook ") {
+        "Runs"
+    } else {
+        "May use"
     }
 }
 

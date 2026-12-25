@@ -6,10 +6,21 @@ use egui::Label;
 /// else on the page does not give one.
 const PAUSE: f64 = 0.8;
 
-const COMPARE: &str = "Compare the two publishers before you install both.";
+const COMPARE: &str = "Compare the publishers first.";
 
+/// A name in a column of its own, and all there is to say.
 fn fact(ui: &mut Ui, name: &str, value: &str) {
-    page::wide_fact(ui, 90., name, value);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().interact_size.y = 0.;
+        let font = egui::FontId::proportional(12.);
+        let muted = colors().muted;
+        let text = ui.painter().layout_no_wrap(name.to_owned(), font, muted);
+        let size = egui::vec2(text.size().x.max(76.), 17.);
+        let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let at = r.left_center() - egui::vec2(0., text.size().y / 2.);
+        ui.painter().galley(at, text, muted);
+        ui.add(Label::new(RichText::new(value).size(13.)).wrap());
+    });
 }
 
 /// One plugin that the question is about.
@@ -90,7 +101,7 @@ impl View {
         };
         let plugin = &item.read.plugin;
         let (needs, unknown): (Vec<&String>, Vec<String>) = match &item.read.look {
-            Look::Loading => return Default::default(),
+            Look::Unread | Look::Loading => return Default::default(),
             Look::Ready(details) => {
                 let note = Some(details.note.clone()).filter(|note| !note.is_empty());
                 let unknown = note.into_iter().chain(details.gaps.iter().cloned());
@@ -135,7 +146,7 @@ impl View {
                         "install"
                     }
                 ),
-                "The marketplace installs this plugin with the command below. It runs on this computer as you.",
+                "The marketplace runs this on your computer:",
                 if change == Change::Update {
                     "Run and update"
                 } else {
@@ -144,7 +155,7 @@ impl View {
             ),
             Change::Install => (
                 format!("Install {name} for {place}?"),
-                "Its hooks and servers can run code on this computer as you. Only install a plugin from a publisher you trust.",
+                "It can run code on this computer. Only install from a publisher you trust.",
                 if both { "Install both" } else { "Install" },
             ),
             Change::Update => (
@@ -153,24 +164,20 @@ impl View {
                 } else {
                     format!("Update {name} in {place}?")
                 },
-                "New hooks and servers can run code on this computer as you.",
+                "What is new can run code on this computer.",
                 if several { "Update all" } else { "Update" },
             ),
             Change::Remove => (
                 format!("Remove {name} from {place}?"),
-                "The files of the plugin and the data it saved are deleted.",
+                "Its saved data is deleted too.",
                 "Remove",
             ),
             Change::TurnOn => (
                 format!("Turn on {name} in {place}?"),
-                "Its hooks and servers can run code on this computer again.",
+                "It can run code on this computer again.",
                 "Turn on",
             ),
-            Change::TurnOff => (
-                format!("Turn off {name} in {place}?"),
-                "It stays installed, but new chats do not load it.",
-                "Turn off",
-            ),
+            Change::TurnOff => (format!("Turn off {name} in {place}?"), "", "Turn off"),
         };
         let now = ui.input(|i| i.time);
         let shown = question.shown.get().unwrap_or(now);
@@ -187,16 +194,17 @@ impl View {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.;
             ui.label(RichText::new(heading).font(egui::FontId::new(14., bold())));
-            ui.label(text);
+            if !text.is_empty() {
+                ui.label(text);
+            }
             if let Some((_, why)) = question.other.as_ref().filter(|_| command.is_none()) {
                 let other = BOTH[1 - first.provider as usize];
                 let mut on = both;
-                if checkbox(ui, &mut on, format!("Also install it for {}", other.name())).changed()
-                {
+                if checkbox(ui, &mut on, format!("Also for {}", other.name())).changed() {
                     *act = Some(Act::Both(on));
                 }
                 if both {
-                    ui.label(format!("{why} {COMPARE}"));
+                    ui.label(format!("{why}. {COMPARE}"));
                 }
             }
             let facts = ScrollArea::vertical()
@@ -223,7 +231,7 @@ impl View {
                 question.read.set(true);
             }
             if !loading && !question.read.get() {
-                ui.colored_label(warn, "Scroll to the end of this to go on.");
+                ui.colored_label(warn, "Scroll to the end to go on.");
             }
             let ready = items.iter().all(|item| self.ready(item.provider, setup))
                 && question.read.get()
@@ -242,12 +250,15 @@ impl View {
                 if command.is_some() {
                     // This comes right after the first yes, so its own is somewhere else.
                     let no = ui.button("Cancel");
+                    ui.label(label(page::OUTSIDE));
                     let right = egui::Layout::right_to_left(egui::Align::Center);
                     ui.with_layout(right, yes);
                     no
                 } else {
                     yes(ui);
-                    ui.button("Cancel")
+                    let no = ui.button("Cancel");
+                    ui.label(label(page::OUTSIDE));
+                    no
                 }
             });
             // Someone at the keyboard goes on from here.
@@ -279,14 +290,13 @@ impl View {
             match side.offers.get(&plugin.id).and_then(|o| o.new.as_ref()) {
                 Some(New::Version(to)) => fact(ui, "Version", &format!("{from} → {to}")),
                 Some(New::Files) => {
-                    fact(
-                        ui,
-                        "Version",
-                        "Newer files. The marketplace gives them no version.",
-                    );
+                    fact(ui, "Version", "Newer files, no version");
                 }
                 _ => {
-                    ui.colored_label(warn, "initd can’t tell whether there is something new. Claude Code looks, and installs it if there is.");
+                    ui.colored_label(
+                        warn,
+                        "Not known if there is something new. Claude Code checks and installs it.",
+                    );
                 }
             }
         }
@@ -301,21 +311,16 @@ impl View {
             fact(ui, name, &from);
         }
         match &item.read.look {
-            Look::Loading => {
+            Look::Unread | Look::Loading => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    let what = page::reading(item.provider, plugin);
-                    ui.label(label(what));
+                    ui.label(label("Reading…"));
                 });
             }
             Look::Failed(_) => {}
             Look::Ready(details) => match &details.news {
                 Some(news) if news.is_empty() => {
-                    fact(
-                        ui,
-                        "New",
-                        "No new parts, commands or permissions. What its files do can still be different.",
-                    );
+                    fact(ui, "New", "No new parts or commands");
                 }
                 Some(news) => {
                     for same in news.chunk_by(|a, b| a.0 == b.0) {
@@ -324,9 +329,10 @@ impl View {
                     }
                 }
                 None if details.note.is_empty() => {
-                    fact(ui, "Adds", &page::adds(details, usize::MAX));
-                    if !details.permissions.is_empty() {
-                        fact(ui, "Runs or may do", &details.permissions.join("\n"));
+                    fact(ui, "Adds", &page::adds(details));
+                    let same = |a: &String, b: &String| does(a) == does(b);
+                    for lines in details.permissions.chunk_by(same) {
+                        fact(ui, does(&lines[0]), &lines.join("\n"));
                     }
                 }
                 None => {}
@@ -335,7 +341,7 @@ impl View {
         let (needs, unknown) = self.beside(change, item);
         if !needs.is_empty() {
             let names = needs.join(", ");
-            let text = format!("This also installs or turns on {names}, which can run code too.");
+            let text = format!("Also installs or turns on: {names}");
             ui.colored_label(warn, text);
         }
         for text in unknown {

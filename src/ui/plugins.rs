@@ -2,7 +2,8 @@
 //! a plugin can run code on this computer. Agents have no way to this page.
 use super::*;
 use crate::plugins::{
-    App as Account, Catalogue, Change, Details, New, Offer, Outcome, Plugin, Review, Server, told,
+    App as Account, Catalogue, Change, Details, New, Offer, Outcome, Plugin, Review, Server, does,
+    told,
 };
 use std::{
     cell::Cell,
@@ -161,6 +162,8 @@ fn builtin(plugin: &Plugin) -> bool {
 
 #[derive(Clone)]
 enum Look {
+    /// Reading it can take a download, which nobody asked for yet.
+    Unread,
     Loading,
     Ready(Arc<Details>),
     Failed(String),
@@ -204,19 +207,20 @@ impl Drop for Reading {
     }
 }
 
+/// The lines on the page of a plugin that open a list.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum More {
-    Parts,
+enum Fact {
+    Adds,
     Runs,
+    Cost,
+    Brings,
+    By,
 }
 
-/// The row whose details are shown.
+/// The page of one plugin, with a block for each CLI that has it.
 struct Open {
-    provider: Provider,
-    read: Reading,
-    more: Option<More>,
-    /// The details can be below the edge of the page when they come.
-    reveal: Cell<bool>,
+    blocks: Vec<(Provider, Reading)>,
+    more: Option<(Provider, Fact)>,
 }
 
 struct SignIn {
@@ -235,7 +239,6 @@ impl Drop for SignIn {
 pub(super) struct View {
     sides: [Side; 2],
     tab: Tab,
-    only: Option<Provider>,
     query: String,
     open: Option<Open>,
     question: Option<Question>,
@@ -263,8 +266,9 @@ pub(super) struct View {
 
 enum Act {
     Refresh,
-    Toggle(Provider, usize),
-    More(Option<More>),
+    /// With what the keyboard was on.
+    Open(Provider, usize, Option<egui::Id>),
+    More(Option<(Provider, Fact)>),
     Ask(Question),
     Both(bool),
     Answer,
@@ -289,6 +293,11 @@ impl View {
     pub(super) fn changes(&self, p: Provider) -> bool {
         let side = &self.sides[p as usize];
         side.changing.is_some() || !side.next.is_empty()
+    }
+
+    /// Whether the page of a plugin is open.
+    pub(super) fn opened(&self) -> bool {
+        self.open.is_some()
     }
 
     fn leave(&mut self) {
@@ -413,7 +422,8 @@ impl View {
     /// Whether a CLI still works on a list, on details or on a change.
     pub(super) fn busy(&self) -> bool {
         let sides = &mut self.sides.iter();
-        let open = self.open.iter().map(|open| &open.read);
+        let open = self.open.iter().flat_map(|open| &open.blocks);
+        let open = open.map(|(_, read)| read);
         let asked = self.question.iter().flat_map(|question| &question.items);
         self.changing()
             || self.sign_in.is_some()
@@ -443,11 +453,16 @@ impl View {
     }
 }
 
-const MOVED: &str = "The marketplace changed this plugin just now. Look at it again first.";
+const MOVED: &str = "The marketplace changed it just now. Check it again first.";
 
-fn list_of(ids: &[String]) -> String {
-    let verb = if ids.len() == 1 { "is" } else { "are" };
-    format!("{} {verb}", ids.join(", "))
+fn done(change: Change) -> &'static str {
+    match change {
+        Change::Install => "Installed.",
+        Change::Remove => "Removed.",
+        Change::TurnOn => "Turned on.",
+        Change::TurnOff => "Turned off.",
+        Change::Update => "Updated.",
+    }
 }
 
 impl App {
@@ -460,6 +475,36 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             self.plugins.page(ui, ctx, &self.setup, &mut act);
         });
+        self.plugins_act(act, ctx);
+    }
+
+    /// The page of one plugin, over the settings.
+    pub(super) fn plugin_page(&mut self, ui: &mut Ui, ctx: &Context, bounds: egui::Rect) {
+        let mut act = None;
+        let name = self.plugins.open.as_ref().and_then(|open| {
+            let (_, read) = open.blocks.first()?;
+            Some(read.plugin.title().to_owned())
+        });
+        let (view, setup) = (&self.plugins, &self.setup);
+        let done = self
+            .sheet
+            .show(ui, bounds, &name.unwrap_or_default(), |ui| {
+                view.details(ui, ctx, setup, &mut act);
+            });
+        if done {
+            self.close_plugin(ctx);
+        } else {
+            self.plugins_act(act, ctx);
+        }
+    }
+
+    pub(super) fn close_plugin(&mut self, ctx: &Context) {
+        self.plugins.open = None;
+        self.plugins.question = None;
+        self.sheet.close(ctx);
+    }
+
+    fn plugins_act(&mut self, act: Option<Act>, ctx: &Context) {
         let view = &mut self.plugins;
         match act {
             None => {}
@@ -468,7 +513,7 @@ impl App {
                     self.load_plugins(p, true, ctx);
                 }
             }
-            Some(Act::Toggle(p, i)) => self.toggle_plugin(p, i, ctx),
+            Some(Act::Open(p, i, back)) => self.open_plugin(p, i, back, ctx),
             Some(Act::More(more)) => {
                 if let Some(open) = &mut view.open {
                     open.more = more;
@@ -581,22 +626,27 @@ impl App {
         });
     }
 
-    fn toggle_plugin(&mut self, p: Provider, i: usize, ctx: &Context) {
+    /// Open the page of a plugin, with the same plugin of the other CLI on it.
+    fn open_plugin(&mut self, p: Provider, i: usize, back: Option<egui::Id>, ctx: &Context) {
         let view = &mut self.plugins;
         let Some(plugin) = view.sides[p as usize].plugins.get(i).cloned() else {
             return;
         };
-        let same = |open: &Open| open.provider == p && open.read.plugin.id == plugin.id;
-        if view.open.take().is_some_and(|open| same(&open)) {
-            return;
+        let other = view.pair(p, i).map(|(other, _)| other.clone());
+        view.question = None;
+        let mut blocks = vec![(p, self.read_plugin(p, plugin, None, ctx))];
+        if let Some(other) = other {
+            let p = BOTH[1 - p as usize];
+            let read = if other.state.is_some() {
+                self.read_plugin(p, other, None, ctx)
+            } else {
+                Reading::here(other, Look::Unread)
+            };
+            blocks.push((p, read));
+            blocks.sort_by_key(|(p, _)| *p as usize);
         }
-        let read = self.read_plugin(p, plugin, None, ctx);
-        self.plugins.open = Some(Open {
-            provider: p,
-            read,
-            more: None,
-            reveal: Cell::new(true),
-        });
+        self.plugins.open = Some(Open { blocks, more: None });
+        self.sheet.open(ctx, back);
     }
 
     /// Ask for the details of a plugin, or for what is new in it since the installed one.
@@ -636,9 +686,11 @@ impl App {
             for item in &mut question.items {
                 let plugin = item.read.plugin.clone();
                 let open = self.plugins.open.as_ref();
-                let read = open.map(|open| &open.read).filter(|read| {
-                    change != Change::Update && read.plugin == plugin && !read.loading()
+                let read = open.iter().flat_map(|open| &open.blocks).find(|(p, read)| {
+                    let here = !matches!(read.look, Look::Loading | Look::Unread);
+                    change != Change::Update && *p == item.provider && read.plugin == plugin && here
                 });
+                let read = read.map(|(_, read)| read);
                 item.read = match read {
                     Some(read) => Reading::here(plugin, read.look.clone()),
                     None => {
@@ -718,19 +770,35 @@ impl App {
                 side.results.push((title, Err(MOVED.into())));
             }
         }
-        let Some(open) = view.open.as_ref().filter(|open| open.provider == p) else {
+        let Some(open) = &mut view.open else {
             return;
         };
-        let seen = &open.read.plugin;
+        let Some(at) = open.blocks.iter().position(|(own, _)| *own == p) else {
+            return;
+        };
+        let read = &mut open.blocks[at].1;
+        let seen = &read.plugin;
         let Some(now) = side.find(&seen.id) else {
+            // While the lists load there may be none.
+            if side.known && !side.loading {
+                open.blocks.remove(at);
+                if open.blocks.is_empty() {
+                    self.close_plugin(ctx);
+                }
+            }
             return;
         };
-        if offered(now) != offered(seen) || now.state.is_some() != seen.state.is_some() {
+        let changed = offered(now) != offered(seen) || now.state.is_some() != seen.state.is_some();
+        read.plugin.state.clone_from(&now.state);
+        if changed {
             let now = now.clone();
-            let read = self.read_plugin(p, now, None, ctx);
+            let read = if matches!(read.look, Look::Unread) && now.state.is_none() {
+                Reading::here(now, Look::Unread)
+            } else {
+                self.read_plugin(p, now, None, ctx)
+            };
             if let Some(open) = &mut self.plugins.open {
-                open.read = read;
-                open.more = None;
+                open.blocks[at].1 = read;
             }
         }
     }
@@ -853,13 +921,7 @@ impl App {
                     // It is what the marketplace had, so there is nothing newer.
                     (offer.from, offer.new) = (now.version.clone(), None);
                 }
-                let done = match change {
-                    Change::Install => "Installed.",
-                    Change::Remove => "Removed.",
-                    Change::TurnOn => "Turned on.",
-                    Change::TurnOff => "Turned off.",
-                    Change::Update => "Updated.",
-                };
+                let done = done(change);
                 let mut text = if change == Change::Update && !note.is_empty() {
                     note
                 } else if note.is_empty() {
@@ -868,7 +930,7 @@ impl App {
                     format!("{done} {note}")
                 };
                 if !also.is_empty() {
-                    text += &format!(" {} also on now.", list_of(&also));
+                    text += &format!(" Also on now: {}.", also.join(", "));
                 }
                 // As the question named them, also when the details were not known.
                 let along = &item.read.plugin.along;
@@ -884,14 +946,14 @@ impl App {
                 } else {
                     // Not a failure, but nobody said yes to these.
                     Err(format!(
-                        "{text} The question did not name {}. Check what it does, or turn it off.",
+                        "{text} The question did not name {}. Check it or turn it off.",
                         new.join(", ")
                     ))
                 })
             }
             Outcome::Command { command, hash } => {
                 if !shown || view.question.is_some() || !side.next.is_empty() {
-                    return Some(Err("Nothing was changed. The marketplace wants to run a command first. Try this plugin again by itself to see it.".into()));
+                    return Some(Err("The marketplace wants to run a command first. Try this plugin by itself to see it.".into()));
                 }
                 let read = Reading::here(item.read.plugin.clone(), item.read.look.clone());
                 let item = Item {
@@ -974,11 +1036,9 @@ impl App {
                     Ok(details) => Look::Ready(details.into()),
                     Err(error) => Look::Failed(error),
                 };
-                if let Some(open) = &mut view.open
-                    && open.read.asked == asked
-                {
-                    open.reveal.set(true);
-                    open.read.look = look;
+                let mut open = view.open.iter_mut().flat_map(|open| &mut open.blocks);
+                if let Some((_, read)) = open.find(|(_, read)| read.asked == asked) {
+                    read.look = look;
                 } else if let Some(question) = &mut view.question
                     && let Some(item) = question.items.iter_mut().find(|i| i.read.asked == asked)
                 {
@@ -1009,10 +1069,17 @@ impl App {
                         };
                         self.notice = told.clone();
                     }
-                    self.plugins.sides[p as usize].results.push((title, result));
+                    // The row already shows what went as expected.
+                    if result != Ok(done(change).into()) {
+                        self.plugins.sides[p as usize].results.push((title, result));
+                    }
                 }
                 self.plugins.version += 1;
                 self.look_again(p, ctx);
+                let gone = |open: &Open| open.blocks.iter().all(|(_, r)| r.plugin.state.is_none());
+                if change == Change::Remove && self.plugins.open.as_ref().is_some_and(gone) {
+                    self.close_plugin(ctx);
+                }
                 self.next_change(p, ctx);
                 if self.plugins.changes(p) {
                     return;
@@ -1135,7 +1202,7 @@ pub(super) mod demo {
             details.news = Some(vec![
                 line("New skills", "weekly-summary"),
                 line("New hooks", "SessionStart"),
-                line("Runs or may do", "Hook SessionStart: node scripts/sync.mjs"),
+                line("Runs", "Hook SessionStart: node scripts/sync.mjs"),
             ]);
         }
         details
@@ -1396,15 +1463,28 @@ pub(super) mod demo {
     }
 
     pub fn open(view: &mut View) {
+        let codex = Details {
+            parts: vec![part("Skills", &["notes"]), part("MCP servers", &["notes"])],
+            ..Default::default()
+        };
+        let read = |i: usize, details: Details| {
+            Reading::here(
+                view.sides[i].plugins[0].clone(),
+                Look::Ready(details.into()),
+            )
+        };
         view.open = Some(Open {
-            provider: Provider::Claude,
-            read: Reading::here(
-                view.sides[0].plugins[0].clone(),
-                Look::Ready(notes(false).into()),
-            ),
+            blocks: vec![
+                (Provider::Claude, read(0, notes(false))),
+                (Provider::Codex, read(1, codex)),
+            ],
             more: None,
-            reveal: Cell::new(false),
         });
+    }
+    pub fn more(view: &mut View) {
+        if let Some(open) = &mut view.open {
+            open.more = Some((Provider::Claude, Fact::Adds));
+        }
     }
     pub fn update(view: &mut View) {
         let side = &view.sides[0];
@@ -1412,7 +1492,6 @@ pub(super) mod demo {
         for item in &mut question.items {
             item.read.look = Look::Ready(notes(true).into());
         }
-        view.open = None;
         view.question = Some(question);
     }
     pub fn install(view: &mut View) {
@@ -1423,7 +1502,7 @@ pub(super) mod demo {
             .unwrap();
         let read = Reading::here(row.clone(), Look::Ready(database().into()));
         let mut question = Question::new(Change::Install, vec![Item::new(Provider::Claude, read)]);
-        let why = "Both name github.com/tables/database as their website, which nobody checks.";
+        let why = "Both link to github.com/tables/database";
         question.other = Some(("database@openai-curated".into(), why.into()));
         view.question = Some(question);
     }

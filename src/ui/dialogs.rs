@@ -12,6 +12,9 @@ impl App {
         if dialog != Dialog::Plugins {
             self.plugins.close();
         }
+        if !self.plugins.opened() {
+            self.sheet.clear();
+        }
         let name = match &dialog {
             Dialog::Worktrees => self.trees.heading().0,
             Dialog::None => return,
@@ -202,7 +205,13 @@ impl App {
                 }
             });
         // Escape is consumed by should_close, so evaluate it once.
-        if (close || modal.should_close())
+        let mut done = close || modal.should_close();
+        if done && settings && self.plugins.opened() {
+            // A click beside the settings leaves the page over them first.
+            self.close_plugin(ctx);
+            done = false;
+        }
+        if done
             && !(matches!(
                 dialog,
                 Dialog::Worktrees | Dialog::SessionTemplates | Dialog::Schedule
@@ -243,12 +252,30 @@ impl App {
         }
     }
 
+    /// The settings, and over them the page of one plugin when there is one.
     fn settings_page(&mut self, ui: &mut Ui, ctx: &Context, size: egui::Vec2) -> bool {
+        let (_, bounds) = ui.allocate_space(size);
+        let over = self.plugins.opened() && self.sheet.ready(ctx, bounds);
+        let mut close = false;
+        if !(over && self.sheet.picture(ui, bounds)) {
+            let mut below = ui.new_child(egui::UiBuilder::new().max_rect(bounds).id("settings"));
+            if over {
+                below.disable();
+            }
+            close = self.settings_sections(&mut below, ctx, bounds);
+        }
+        if over {
+            self.plugin_page(ui, ctx, bounds);
+        }
+        close
+    }
+
+    fn settings_sections(&mut self, ui: &mut Ui, ctx: &Context, bounds: egui::Rect) -> bool {
         use egui::{Align2, FontId, Rect, UiBuilder, vec2};
 
         // Use the window bounds for every section. Only the body scrolls.
         const HEADER: f32 = 46.;
-        let (_, bounds) = ui.allocate_space(size);
+        let size = bounds.size();
         let sidebar = (size.x * 0.21).clamp(144., 232.);
         let rail = Rect::from_min_size(bounds.min, vec2(sidebar, size.y));
         let c = colors();

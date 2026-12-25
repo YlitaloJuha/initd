@@ -2278,6 +2278,7 @@ fn previews() -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut marker = None;
         let activity = name.starts_with("code-activity");
+        let mut picture = None;
         for pass in 0.. {
             time += 0.12;
             let modifiers = if ["shortcuts", "jump-links", "jump-keys"]
@@ -2322,6 +2323,7 @@ fn previews() -> Result<()> {
             let out = if name.starts_with("drop") {
                 compose::files(app, &ctx, size, &["shot.png".into()], false)
             } else {
+                let events = events.into_iter().chain(picture.take()).collect();
                 frame_at_scale(app, &ctx, size, time, events, scale, modifiers)
             };
             if name.starts_with("lines") && pass == 2 {
@@ -2363,6 +2365,22 @@ fn previews() -> Result<()> {
                 } else {
                     textures.insert(id, (*img).clone());
                 }
+            }
+            // The app asks its renderer for a picture of the window.
+            let asked = out.viewport_output.values().flat_map(|v| &v.commands);
+            let asked = asked.filter_map(|command| match command {
+                egui::ViewportCommand::Screenshot(which) => Some(which.clone()),
+                _ => None,
+            });
+            for user_data in asked {
+                let shapes = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+                let window = paint(size, &textures, shapes, out.pixels_per_point);
+                let wide = [window.width() as usize, window.height() as usize];
+                picture = Some(egui::Event::Screenshot {
+                    viewport_id: egui::ViewportId::ROOT,
+                    user_data,
+                    image: ColorImage::from_rgb(wide, &window).into(),
+                });
             }
             if name.starts_with("stacks") && pass < 12 {
                 thread::sleep(Duration::from_millis(12));

@@ -369,7 +369,7 @@ pub(super) fn news(
     let old = match details(info, installed, cancel) {
         Ok(old) if old.note.is_empty() => old,
         _ => {
-            let gap = "The installed version could not be read, so all of the new one is listed.";
+            let gap = "The installed version could not be read, so everything is listed.";
             new.gaps.push(gap.into());
             Details::default()
         }
@@ -394,7 +394,7 @@ pub(super) fn news(
         .permissions
         .iter()
         .filter(|line| !old.permissions.contains(line));
-    news.extend(added.map(|line| ("Runs or may do".into(), line.clone())));
+    news.extend(added.map(|line| (super::does(line).into(), line.clone())));
     new.news = Some(news);
     Ok(new)
 }
@@ -431,10 +431,8 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
     } else {
         let note = match &plugin.source {
             Source::Git { .. } | Source::Folder(_) => "",
-            Source::Command(_) => {
-                "Claude Code gets this plugin from a command on this computer, so its parts are not known before you install it."
-            }
-            _ => "Its files cannot be read before you install it.",
+            Source::Command(_) => "Its parts are known only after its command has installed it.",
+            _ => "Its parts are known only after the installation.",
         };
         marks.push((plugin.id.clone(), mark(plugin)?));
         if !note.is_empty() {
@@ -536,7 +534,7 @@ fn needed(
         if details.needs.len() == MOST_NEEDED {
             details
                 .gaps
-                .push("It brings more plugins than initd follows.".into());
+                .push("It brings more plugins than listed here.".into());
             break;
         }
         details.needs.push(id.clone());
@@ -556,9 +554,9 @@ fn needed(
                 (files_of(entry, files, cancel), entry.clone())
             }
             (None, None) => {
-                details.gaps.push(format!(
-                    "It names {id}, which is in none of your marketplaces."
-                ));
+                details
+                    .gaps
+                    .push(format!("It needs {id}, which is not in your marketplaces."));
                 continue;
             }
         };
@@ -566,7 +564,7 @@ fn needed(
         if folder.is_err() {
             details
                 .gaps
-                .push(format!("initd could not read what {id} brings in turn."));
+                .push(format!("What {id} brings could not be read."));
         }
         let again = entry.state.is_some();
         wanted.extend(named(
@@ -671,7 +669,8 @@ fn parts(report: &str) -> Details {
         }
     }
     if details.parts.is_empty() {
-        details.note = "What it adds is not known, as initd cannot read the answer of this version of Claude Code.".into();
+        details.note =
+            "What it adds is not known. initd cannot read the answer of this Claude Code.".into();
     } else if odd {
         details
             .gaps
@@ -680,7 +679,7 @@ fn parts(report: &str) -> Details {
     if !permissions && details.note.is_empty() {
         details
             .gaps
-            .push("Claude Code did not say what it runs or may do without asking.".into());
+            .push("Claude Code did not say what it runs or may use.".into());
     }
     if !always.is_empty() {
         details.cost = Some((clean(&always.replace(" tok", " tokens"), 40), uses));
@@ -755,15 +754,12 @@ pub(super) fn change(
             String::new()
         };
         if answer["updateOutcome"] == "up_to_date" {
-            note = "There was nothing new.".into();
+            note = "Nothing new.".into();
         }
         // Such as `1 auto-installed dependency no longer needed: a. Run …`
         let left = text(&answer, "message").split_once("no longer needed: ");
         if let Some((names, _)) = left.and_then(|(_, rest)| rest.split_once(". ")) {
-            note = format!(
-                "What came along with it is still installed and may be on: {}.",
-                clean(names, 400)
-            );
+            note = format!("Still installed: {}.", clean(names, 400));
         }
         return Ok(Outcome::Done {
             note,

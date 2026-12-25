@@ -112,7 +112,7 @@ fn a_plugin_shows_what_it_adds_before_it_is_installed() -> Result<()> {
     let plugins = f.catalogue(Provider::Claude)?;
     let builder = named(&plugins, "builder");
     let found = details(Provider::Claude, f.info(Provider::Claude), builder, &stop)?;
-    assert!(found.note.contains("from a command") && found.parts.is_empty());
+    assert!(found.note.contains("its command has installed it") && found.parts.is_empty());
     Ok(())
 }
 
@@ -248,11 +248,11 @@ fn a_name_alone_does_not_make_two_plugins_the_same() {
             "https://www.github.com/owner/name/tree/main/a"
         )
         .unwrap(),
-        "Both name github.com/owner/name as their website, which nobody checks."
+        "Both link to github.com/owner/name"
     );
     assert_eq!(
         same("https://www.notes.example/a", "https://notes.example").unwrap(),
-        "Both name notes.example as their website, which nobody checks."
+        "Both link to notes.example"
     );
     for (a, b) in [
         ("", ""),
@@ -291,11 +291,11 @@ fn a_plugin_from_the_repository_beats_one_that_only_names_it() {
     assert_eq!(found[0].0, "notes@official");
     assert_eq!(
         found[0].2,
-        "Claude gets it from github.com/acme/notes, which Codex names as its website. Nobody checks that."
+        "Codex links to the repository of Claude’s: github.com/acme/notes"
     );
     let both = [from("notes@curated", "acme", "", 1)];
     let found = pairs(&[from("notes@official", "acme", "", 9)], &both);
-    assert_eq!(found[0].2, "Both come from github.com/acme/notes.");
+    assert_eq!(found[0].2, "Same repository: github.com/acme/notes");
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn every_way_to_name_another_plugin_shows() -> Result<()> {
     assert_eq!(found.needs, all);
     assert_eq!(
         found.gaps,
-        ["entry names another plugin in a way that initd cannot read: 7"]
+        ["entry names a plugin that initd cannot read: 7"]
     );
     // Its own file decides what it can do without, not the marketplace.
     let found = look(named(&plugins, "own"))?;
@@ -382,7 +382,7 @@ fn every_way_to_name_another_plugin_shows() -> Result<()> {
     assert!(found.needs.contains(&"helper@directory".into()));
     assert_eq!(
         found.gaps,
-        ["split names another plugin in a way that initd cannot read: plugin.json"]
+        ["split names a plugin that initd cannot read: plugin.json"]
     );
     // Once it is there, only what it cannot do without comes back with it.
     let installed = Plugin {
@@ -704,7 +704,7 @@ fn an_update_says_what_is_new_and_is_checked_like_an_installation() -> Result<()
         new.news.as_deref().unwrap(),
         [
             line("New hooks", "SessionStart"),
-            line("Runs or may do", "Hook SessionStart: ./sync.sh")
+            line("Runs", "Hook SessionStart: ./sync.sh")
         ]
     );
     // What it needs in the new version comes along.
@@ -761,7 +761,7 @@ fn another_version_than_the_question_named_is_called_out() -> Result<()> {
     let error = change(p, f.info(p), &seen, Change::Update, None).unwrap_err();
     let error = error.to_string();
     assert!(
-        error.contains("now has version 1.2.0 and not 1.1.0"),
+        error.contains("now has version 1.2.0, not 1.1.0"),
         "{error}"
     );
     // An update leaves it off.

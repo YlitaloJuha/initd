@@ -31,6 +31,7 @@ mod provider_status;
 mod rank;
 mod session_labels;
 mod session_tabs;
+mod sheet;
 mod skillopt;
 mod stacks;
 mod stats;
@@ -319,6 +320,7 @@ pub struct App {
     macro_form: MacroForm,
     learning: skillopt::Learning,
     plugins: plugins::View,
+    sheet: sheet::Sheet,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
@@ -416,6 +418,7 @@ impl App {
             macro_form: Default::default(),
             learning: Default::default(),
             plugins: Default::default(),
+            sheet: Default::default(),
             schedule: ScheduleForm::default(),
             session_editor: Default::default(),
             dialog: Dialog::None,
