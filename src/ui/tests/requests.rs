@@ -575,6 +575,8 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
                 "errors": [{ "message": "No commits between main and totals" }] });
             let answers = vec![
                 (THERE, 0, json!([])),
+                (THERE, 0, json!([])),
+                (THERE, 0, json!([pull("open", &head)])),
                 (MAKE, 422, refused),
                 (MAKE, 0, pull("open", &head)),
             ];
@@ -591,6 +593,11 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             press(&mut app, &ctx, SIZE, "Create pull request");
             wait_for(&mut app, &ctx, "Open #42");
             draw(&mut app, "done-")?;
+            fixture_git(&shop, &["commit", "-q", "--allow-empty", "-m", "Say why"])?;
+            app.open_push(&ctx, shop.clone());
+            wait_for(&mut app, &ctx, "Open #42");
+            draw(&mut app, "more-")?;
+            fixture_git(&shop, &["push", "-q", "../server", "totals"])?;
 
             let signed_out = tool(dir.path(), "gh", &[], vec![])?;
             app.tools.as_mut().unwrap().gh = Some(signed_out);
