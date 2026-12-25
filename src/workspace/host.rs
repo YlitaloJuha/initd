@@ -480,6 +480,7 @@ impl Api {
         let (status, out, err) = self.run(&args, 60, stop)?;
         let answer = serde_json::from_slice::<Value>(&out);
         if !status.success() {
+            let refused = refused(&err);
             let mut said = vec![];
             if let Ok(answer) = &answer {
                 for key in ["message", "error", "error_description", "errors"] {
@@ -497,10 +498,31 @@ impl Api {
                 "{} gave no reason ({status}).",
                 self.tool.display()
             );
+            if refused {
+                return Err(Refused(text).into());
+            }
             bail!(text);
         }
         answer.context("The host gave an answer that initd cannot read")
     }
+}
+
+/// The host said no, so nothing has changed there. After any other failure it may have.
+#[derive(Debug)]
+struct Refused(String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
+/// Both tools end their own report with `HTTP 422`. 408 is a timeout.
+fn refused(report: &str) -> bool {
+    let code = report
+        .rsplit_once("HTTP ")
+        .and_then(|(_, code)| code.get(..3));
+    code.is_some_and(|code| code.starts_with('4') && code != "408")
 }
 
 /// Every text in an error, whichever way the host nests it.
@@ -915,7 +937,7 @@ pub(crate) struct Order {
 #[derive(Clone, Debug)]
 pub(crate) enum Done {
     Made(Request),
-    /// It failed for this reason, but it may be there. The host does not answer that.
+    /// It failed for this reason, but it may be there or still come.
     Unsure(String),
     /// The check found something. Nothing was sent.
     Held(Found),
@@ -1070,8 +1092,8 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
     let into = std::slice::from_ref(&order.into);
     match find(api, into, &page.repo, &plan.name, stop) {
         Ok(Some(request)) if request.open() => Ok(Done::Made(request)),
-        Ok(_) => Err(why),
-        Err(_) => Ok(Done::Unsure(why.to_string())),
+        _ if why.is::<Refused>() => Err(why),
+        _ => Ok(Done::Unsure(why.to_string())),
     }
 }
 

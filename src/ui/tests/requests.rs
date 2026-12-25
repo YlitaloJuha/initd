@@ -137,7 +137,7 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
 fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
     let refused = json!({ "message": "No commits between main and totals" });
-    let answers = vec![(THERE, 0, json!([])), (MAKE, 1, refused)];
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 422, refused)];
     let gh = gh(&mut app, dir.path(), answers)?;
     app.open_push(&ctx, shop.clone());
     wait_for(&mut app, &ctx, "Create pull request");
@@ -334,7 +334,7 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
                 "errors": [{ "message": "No commits between main and totals" }] });
             let answers = vec![
                 (THERE, 0, json!([])),
-                (MAKE, 1, refused),
+                (MAKE, 422, refused),
                 (MAKE, 0, pull("open", "1")),
             ];
             gh(&mut app, dir.path(), answers)?;

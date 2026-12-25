@@ -353,6 +353,8 @@ if text is not None:
     print(json.dumps(text))
 else:
     print('error connecting to the host', file=sys.stderr)
+if code >= 400:
+    sys.exit(f'gh: it said no (HTTP {code})')
 sys.exit(code)
 "#,
     )?;
@@ -775,7 +777,7 @@ mod with_tools {
                 (there, 0, json!([])),
                 (there, 0, json!([])),
                 (there, 0, json!([pull(8, "open", None, from)])),
-                (make, 1, no),
+                (make, 422, no),
                 (make, 1, Value::Null),
             ],
         )?;
@@ -785,11 +787,21 @@ mod with_tools {
         // The connection breaks after GitHub has it.
         assert!(matches!(create(&order, &NO)?, Done::Made(made) if made.number == 8));
 
-        shop.tool(
-            "gh",
-            &["github.com"],
-            vec![repo, (there, 1, Value::Null), (make, 1, Value::Null)],
-        )?;
+        // Not there yet is no proof, whether the connection broke, the server had a fault or the
+        // answer was no answer.
+        for (code, text) in [
+            (1, Value::Null),
+            (502, json!({ "message": "Oops" })),
+            (0, json!("?")),
+        ] {
+            let answers = vec![repo.clone(), (there, 0, json!([])), (make, code, text)];
+            shop.tool("gh", &["github.com"], answers)?;
+            fs::remove_file(tool.with_extension("log"))?;
+            let lost = create(&order, &NO)?;
+            assert!(matches!(lost, Done::Unsure(_)), "{code}: {lost:?}");
+        }
+        let answers = vec![repo, (there, 1, Value::Null), (make, 1, Value::Null)];
+        shop.tool("gh", &["github.com"], answers)?;
         let lost = create(&order, &NO)?;
         assert!(matches!(&lost, Done::Unsure(why) if why == "error connecting to the host"));
         let page = shop.look(gh(tool))?;
