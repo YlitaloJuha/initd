@@ -380,6 +380,9 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             app.open_push(&ctx, shop.clone());
             wait_for(&mut app, &ctx, "Create pull request");
             draw(&mut app, "")?;
+            fill(&mut app, &ctx, "Title", " and only once");
+            let tick = "Let maintainers of acme/shop push to this branch";
+            press(&mut app, &ctx, SIZE, tick);
             press(&mut app, &ctx, SIZE, "Create pull request");
             wait_for(&mut app, &ctx, "No pull request was created.");
             draw(&mut app, "refused-")?;
