@@ -746,7 +746,8 @@ impl App {
         let offered = |plugin: &Plugin| {
             let version = plugin.version.clone();
             let (source, remote) = (plugin.source.clone(), plugin.remote.clone());
-            (source, remote, plugin.along.clone(), version)
+            let sets = (plugin.along.clone(), plugin.inline.clone());
+            (source, remote, sets, version)
         };
         let on = |plugin: &Plugin| plugin.state.as_ref().map(|state| state.enabled);
         if let Some(question) = &view.question {

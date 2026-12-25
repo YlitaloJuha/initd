@@ -135,6 +135,9 @@ pub(crate) struct Plugin {
     /// The other plugins that the marketplace names for it.
     #[serde(skip_serializing_if = "Along::is_empty")]
     pub along: Along,
+    /// What the marketplace itself sets for it, such as `mcpServers`. Its files do not have this.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub inline: serde_json::Map<String, serde_json::Value>,
     /// Why the provider does not let you install it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub refused: String,
@@ -444,7 +447,10 @@ fn moved(p: Provider, info: &Installation, review: &Review) -> Result<Option<Plu
     }?;
     now.index();
     let seen = &review.plugin;
-    let same = now.source == seen.source && now.along == seen.along && marks == review.marks;
+    let same = now.source == seen.source
+        && now.along == seen.along
+        && now.inline == seen.inline
+        && marks == review.marks;
     Ok((!same).then_some(now))
 }
 

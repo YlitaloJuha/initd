@@ -335,7 +335,10 @@ impl View {
             Look::Failed(_) => {}
             Look::Ready(details) => match &details.news {
                 Some(news) if news.is_empty() => {
-                    fact(ui, "New", "No new parts or commands");
+                    // What could not be compared stands below.
+                    if details.gaps.is_empty() {
+                        fact(ui, "New", "No new parts or commands");
+                    }
                 }
                 Some(news) => {
                     for same in news.chunk_by(|a, b| a.0 == b.0) {
