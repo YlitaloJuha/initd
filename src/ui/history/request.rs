@@ -23,7 +23,8 @@ pub(super) enum Ask {
 #[derive(Default)]
 struct Form {
     branch: String,
-    into: usize,
+    /// The name of the repository that the person chose.
+    into: String,
     base: String,
     title: String,
     text: String,
@@ -40,7 +41,6 @@ impl Form {
                 ..Self::default()
             };
         }
-        self.into = self.into.min(page.into.len().saturating_sub(1));
         let now = [&page.base, &page.title, &page.text].map(Clone::clone);
         let fields = [&mut self.base, &mut self.title, &mut self.text];
         for ((field, old), new) in fields.into_iter().zip(&self.filled).zip(&now) {
@@ -291,12 +291,19 @@ impl Section {
         let tool = page.ready == Ready::Yes && page.trouble.is_none();
         let idle = !self.making && self.asking.is_none();
         let form = &mut self.form;
+        let chosen = |name: &str| page.into.iter().find(|repo| repo.name == name);
+        let first = page.into.first().unwrap_or(&page.repo);
+        let mut into = chosen(&form.into).unwrap_or(first).clone();
         ui.add_enabled_ui(idle, |ui| {
             if page.into.len() > 1 {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(label("Into"));
-                    for (i, repo) in page.into.iter().enumerate() {
-                        ui.selectable_value(&mut form.into, i, &repo.name);
+                    for repo in &page.into {
+                        let on = *repo == into;
+                        if ui.selectable_label(on, &repo.name).clicked() {
+                            form.into.clone_from(&repo.name);
+                            into = repo.clone();
+                        }
                     }
                 });
             }
@@ -331,7 +338,6 @@ impl Section {
                     });
             }
         });
-        let into = page.into.get(form.into).unwrap_or(&page.repo).clone();
         if tool && kind.shares_branch() && into != page.repo {
             let text = format!("Let maintainers of {} push to this branch", into.name);
             ui.add_enabled(idle, egui::Checkbox::new(&mut form.edits, text));

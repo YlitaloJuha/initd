@@ -205,6 +205,25 @@ fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> R
 }
 
 #[test]
+fn the_chosen_target_stays_when_others_appear() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let add = |name: &str| {
+        let address = format!("git@github.com:{name}/shop.git");
+        fixture_git(&shop, &["remote", "add", name, &address])
+    };
+    add("team")?;
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "Open on GitHub");
+    press(&mut app, &ctx, SIZE, "team/shop");
+    add("upstream")?;
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "upstream/shop");
+    let link = opens(&mut app, &ctx, "Open on GitHub").unwrap();
+    assert!(link.starts_with("https://github.com/team/shop/"), "{link}");
+    Ok(())
+}
+
+#[test]
 fn a_line_that_gitlab_would_run_is_named() -> Result<()> {
     let (_dir, shop, mut app, ctx) = pushed("git@gitlab.com:mira/shop.git")?;
     app.open_push(&ctx, shop);
