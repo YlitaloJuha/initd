@@ -634,7 +634,7 @@ pub struct Pipe {
 }
 // JavaScript can cut an emoji in half when it shortens text. The half that is
 // left becomes a lone \uD83D, which JSON.stringify writes and serde rejects.
-fn whole_escapes(mut text: &[u8]) -> Vec<u8> {
+pub(crate) fn whole_escapes(mut text: &[u8]) -> Vec<u8> {
     let unit = |text: &[u8]| {
         let hex = text.strip_prefix(b"\\u")?.get(..4)?;
         u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()

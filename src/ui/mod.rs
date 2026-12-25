@@ -1883,6 +1883,7 @@ impl eframe::App for App {
 impl Drop for App {
     fn drop(&mut self) {
         self.learning.stop();
+        self.plugins.finish();
         if self.ready_to_close {
             return;
         }

@@ -679,6 +679,9 @@ impl App {
                 if self.setup.updating.contains(&true) {
                     ui.label("Wait for the CLI update to finish.");
                 }
+                if self.plugins.changing() {
+                    ui.label("Wait for the plugin change to finish. It can take a few minutes.");
+                }
                 for p in BOTH {
                     let connection = &self.setup.connections[p as usize];
                     if connection.running()
@@ -954,7 +957,13 @@ impl App {
         ui.label("The installed updater may download and replace this CLI. Its release channel determines the installed version.");
         ui.add(egui::Label::new(RichText::new(info.exe.display().to_string()).monospace()).wrap());
         copy(ui, ctx, &format!("{} update", p.cli()));
-        let ready = !self.setup.checking[i] && !self.setup.updating[i] && !self.provider_busy(p);
+        if self.plugins.changes(p) {
+            ui.label("Wait for the plugin change to finish.");
+        }
+        let ready = !self.setup.checking[i]
+            && !self.setup.updating[i]
+            && !self.provider_busy(p)
+            && !self.plugins.changes(p);
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(ready, primary("Run updater")).clicked() {
                 let info = self.setup.info[i].clone();

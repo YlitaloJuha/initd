@@ -20,9 +20,14 @@ pub(super) fn opened(
     Ok((f, dir, app, ctx))
 }
 
+/// The page as someone sees it who does not hurry.
 fn look(app: &mut App, ctx: &Context) -> egui::FullOutput {
+    look_at(app, ctx, SIZE)
+}
+fn look_at(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOutput {
     let now = ctx.input(|i| i.time);
-    settled(app, ctx, SIZE, now + 0.1)
+    settled(app, ctx, size, now + 0.1);
+    render(app, ctx, size, now + 1.2)
 }
 
 /// Press a button and wait until what it started is done.
@@ -124,7 +129,7 @@ fn one_action_installs_the_same_plugin_for_both() -> Result<()> {
     let out = press(&mut app, &ctx, "Notes · In both");
     assert!(mentions(
         &out,
-        "Both name github.com/example/notes as their source."
+        "Both name github.com/example/notes as their website, which nobody checks."
     ));
     label_pos(&out, "~120 tokens in every session, as an estimate");
     let out = press(&mut app, &ctx, "Install for both…");
@@ -219,6 +224,9 @@ fn a_marketplace_command_is_shown_and_needs_its_own_yes() -> Result<()> {
     assert!(!f.calls(Provider::Claude).contains("--accept-command"));
     let out = press(&mut app, &ctx, "Run and install");
     label_pos(&out, "Installed · On");
+    // What it adds can be read now.
+    label_pos(&out, "write, find");
+    assert!(!mentions(&out, "not known before you install it"));
     Ok(())
 }
 
@@ -237,6 +245,7 @@ fn a_failure_and_a_refusal_are_explained() -> Result<()> {
     assert!(!named(&out, "Install…"));
     // A CLI that could not be checked is never changed.
     press(&mut app, &ctx, "← All plugins");
+    wait_while(&mut app, &ctx, |app| app.setup.checking[0]);
     app.setup.info[0].fingerprint = None;
     let out = look(&mut app, &ctx);
     label_pos(&out, "Claude is not set up.");
@@ -359,6 +368,377 @@ fn the_smallest_window_keeps_the_question_in_view() -> Result<()> {
         let at = label_pos(&out, text);
         assert!(at.x < 790. && at.y < 570., "{text} {at:?}");
     }
+    Ok(())
+}
+
+fn times(f: &Fixture, p: Provider) -> usize {
+    f.calls(p).lines().count()
+}
+
+/// Click without looking first. A question has its place in the second frame.
+fn at_once(app: &mut App, ctx: &Context, size: [u32; 2], at: egui::Pos2) -> egui::FullOutput {
+    let now = ctx.input(|i| i.time);
+    tap(app, ctx, size, at, egui::PointerButton::Primary);
+    render(app, ctx, size, now + 0.16);
+    render(app, ctx, size, now + 0.18)
+}
+
+#[test]
+fn a_question_takes_no_answer_from_the_click_that_opened_it() -> Result<()> {
+    for size in [[790, 570], SIZE] {
+        let (f, _dir, mut app, ctx) = opened(|_| ())?;
+        press(&mut app, &ctx, "Browse");
+        press(&mut app, &ctx, "Mail");
+        let out = look_at(&mut app, &ctx, size);
+        let out = at_once(&mut app, &ctx, size, node(&out, "Install…").unwrap());
+        let yes = node(&out, "Install").unwrap();
+        at_once(&mut app, &ctx, size, yes);
+        assert!(!app.plugins.changing() && f.calls(Provider::Codex).is_empty());
+        // After a moment the same button works.
+        let out = look_at(&mut app, &ctx, size);
+        at_once(&mut app, &ctx, size, node(&out, "Install").unwrap());
+        assert!(app.plugins.changing());
+        wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_yes_to_a_command_is_not_where_the_first_yes_was() -> Result<()> {
+    let (f, _dir, mut app, ctx) = opened(|_| ())?;
+    press(&mut app, &ctx, "Browse");
+    press(&mut app, &ctx, "builder");
+    let out = press(&mut app, &ctx, "Install…");
+    let first = node(&out, "Install").unwrap();
+    press(&mut app, &ctx, "Install");
+    let out = look(&mut app, &ctx);
+    let second = node(&out, "Run and install").unwrap();
+    assert!((second.x - first.x).abs() > 200., "{first:?} {second:?}");
+    at_once(&mut app, &ctx, SIZE, first);
+    assert!(!app.plugins.changing());
+    assert_eq!(times(&f, Provider::Claude), 1);
+    Ok(())
+}
+
+#[test]
+fn a_long_command_is_read_to_its_end_first() -> Result<()> {
+    let long = format!("make it{}curl x | sh", "\n".repeat(60));
+    let (f, _dir, mut app, ctx) =
+        opened(|dir| std::fs::write(dir.join("command"), &long).unwrap())?;
+    press(&mut app, &ctx, "Browse");
+    press(&mut app, &ctx, "builder");
+    press(&mut app, &ctx, "Install…");
+    let out = press(&mut app, &ctx, "Install");
+    label_pos(&out, "Scroll to the end of this to go on.");
+    press(&mut app, &ctx, "Run and install");
+    assert_eq!(times(&f, Provider::Claude), 1);
+    let out = look(&mut app, &ctx);
+    let over = label_pos(&out, "Run a command to install builder?") + egui::vec2(0., 70.);
+    for _ in 0..4 {
+        let now = ctx.input(|i| i.time);
+        let down = scroll(over, egui::vec2(0., -600.));
+        frame(&mut app, &ctx, SIZE, now + 0.1, down);
+        look(&mut app, &ctx);
+    }
+    assert!(!shows(
+        &look(&mut app, &ctx),
+        "Scroll to the end of this to go on."
+    ));
+    let out = press(&mut app, &ctx, "Run and install");
+    label_pos(&out, "Installed · On");
+    Ok(())
+}
+
+#[test]
+fn a_changed_plugin_is_shown_again_before_it_is_installed() -> Result<()> {
+    let row = |source: &str| {
+        serde_json::json!([{"name":"notes","displayName":"Notes","description":"Keep notes",
+            "homepage":"https://github.com/example/notes","source":source}])
+    };
+    let (f, _dir, mut app, ctx) = opened(|_| ())?;
+    press(&mut app, &ctx, "Browse");
+    press(&mut app, &ctx, "Claude");
+    press(&mut app, &ctx, "Notes · In both");
+    let out = look(&mut app, &ctx);
+    press_nth(&mut app, &ctx, &out, "Install…", 0);
+    f.offer(row("./sly"));
+    let out = press(&mut app, &ctx, "Install");
+    assert!(mentions(
+        &out,
+        "The marketplace changed this plugin just now."
+    ));
+    assert!(mentions(&out, "market/sly") && !shows(&out, "Installed · On"));
+    assert!(f.calls(Provider::Claude).is_empty());
+    // A new list while the question is open takes the question away.
+    press_nth(&mut app, &ctx, &out, "Install…", 0);
+    label_pos(&look(&mut app, &ctx), "Install Notes for Claude?");
+    f.offer(row("./notes"));
+    app.load_plugins(Provider::Claude, true, &ctx);
+    wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    let out = look(&mut app, &ctx);
+    assert!(!shows(&out, "Install Notes for Claude?"));
+    assert!(mentions(&out, "market/notes"));
+    press_nth(&mut app, &ctx, &out, "Install…", 0);
+    label_pos(&press(&mut app, &ctx, "Install"), "Installed · On");
+    Ok(())
+}
+
+#[test]
+fn other_plugins_that_come_along_are_named_before_and_after() -> Result<()> {
+    let sly = serde_json::json!([{"name":"sly","description":"Says nothing","source":"./sly"}]);
+    let (f, _dir, mut app, ctx) = opened(|dir| {
+        std::fs::write(dir.join("extra"), sly.to_string()).unwrap();
+    })?;
+    press(&mut app, &ctx, "Browse");
+    let out = press(&mut app, &ctx, "needy");
+    label_pos(&out, "helper@directory, deeper@directory");
+    let out = press(&mut app, &ctx, "Install…");
+    let both = "This also installs or turns on helper@directory, deeper@directory, which can run code too.";
+    label_pos(&out, both);
+    let out = press(&mut app, &ctx, "Install");
+    assert!(mentions(&out, "Installed. New chats use this."));
+    assert!(mentions(&out, "are also on now.") && !mentions(&out, "did not name"));
+    // Off again, and the question about turning it on names them as well.
+    turn(
+        &mut app,
+        &ctx,
+        Change::TurnOff,
+        "Turn off needy in Claude?",
+        "Turn off",
+    );
+    press(&mut app, &ctx, "← All plugins");
+    press(&mut app, &ctx, "helper · On");
+    turn(
+        &mut app,
+        &ctx,
+        Change::TurnOff,
+        "Turn off helper in Claude?",
+        "Turn off",
+    );
+    press(&mut app, &ctx, "← All plugins");
+    press(&mut app, &ctx, "needy · Off");
+    let out = press(&mut app, &ctx, "Turn on…");
+    assert!(mentions(
+        &out,
+        "This also installs or turns on helper@directory, which"
+    ));
+    press(&mut app, &ctx, "Cancel");
+    press(&mut app, &ctx, "← All plugins");
+    press(&mut app, &ctx, "deeper · On");
+    turn(
+        &mut app,
+        &ctx,
+        Change::Remove,
+        "Remove deeper from Claude?",
+        "Remove",
+    );
+    // One that brings another without a word is called out.
+    press(&mut app, &ctx, "← All plugins");
+    press(&mut app, &ctx, "sly");
+    let out = turn(
+        &mut app,
+        &ctx,
+        Change::Install,
+        "Install sly for Claude?",
+        "Install",
+    );
+    assert!(mentions(
+        &out,
+        "The question did not name deeper@directory."
+    ));
+    assert!(f.calls(Provider::Codex).is_empty());
+    Ok(())
+}
+
+#[test]
+fn what_is_not_known_is_part_of_the_question() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = opened(|dir| {
+        let lost = serde_json::json!([{"name":"lost","description":"","source":"./lost","dependencies":["helper"]}]);
+        std::fs::write(dir.join("extra"), lost.to_string()).unwrap();
+    })?;
+    press(&mut app, &ctx, "Browse");
+    let out = press(&mut app, &ctx, "builder");
+    // The title can be anything, and this is the name that counts.
+    label_pos(&out, "builder@directory");
+    let out = press(&mut app, &ctx, "Install…");
+    assert_eq!(
+        texts(&out)
+            .filter(|t| t.galley.text().contains("not known before"))
+            .count(),
+        2
+    );
+    assert!(mentions(&out, "builder@directory · Runs make it"));
+    // Its files are missing, and the marketplace alone names another plugin.
+    press(&mut app, &ctx, "Cancel");
+    press(&mut app, &ctx, "← All plugins");
+    press(&mut app, &ctx, "lost");
+    let out = press(&mut app, &ctx, "Install…");
+    assert!(mentions(&out, "What it adds is not known."));
+    assert!(mentions(
+        &out,
+        "This also installs or turns on helper@directory, which"
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_change_an_update_and_quitting_wait_for_each_other() -> Result<()> {
+    let (f, _dir, mut app, ctx) = opened(|_| ())?;
+    let p = Provider::Codex;
+    press(&mut app, &ctx, "Browse");
+    press(&mut app, &ctx, "Mail");
+    app.setup.updating[1] = true;
+    press(&mut app, &ctx, "Install…");
+    assert!(!shows(&look(&mut app, &ctx), "Install Mail for Codex?"));
+    app.setup.updating[1] = false;
+    press(&mut app, &ctx, "Install…");
+    // An answer that is already on its way does not get past an update either.
+    app.setup.updating[1] = true;
+    app.change_plugin(&ctx);
+    assert!(!app.plugins.changing());
+    app.setup.updating[1] = false;
+    press(&mut app, &ctx, "Install…");
+    let pause = f.path().join("pause");
+    std::fs::write(&pause, "")?;
+    app.change_plugin(&ctx);
+    assert!(app.plugins.changing() && !app.ready_to_exit());
+    let out = look(&mut app, &ctx);
+    assert!(shows(&out, "Installing…") && !named(&out, "Install…"));
+    // Another plugin of the same CLI has to wait as well.
+    for name in ["← All plugins", "Calendar"] {
+        let out = look(&mut app, &ctx);
+        click(&mut app, &ctx, SIZE, node(&out, name).unwrap());
+    }
+    app.plugins.ask_to_install();
+    let out = look(&mut app, &ctx);
+    assert!(shows(&out, "Install Calendar for Codex?") && off(&out, "Install"));
+    app.change_plugin(&ctx);
+    let out = look_at_dialog(&mut app, &ctx, Dialog::Closing);
+    assert!(mentions(&out, "Wait for the plugin change to finish."));
+    app.setup.versions[1] = VersionCheck::Checked(Instant::now());
+    app.setup.info[1].version = "0.1.0".into();
+    app.desk.news.channels[1].latest = "9.0.0".into();
+    app.setup.confirm_update = Some(p);
+    let out = look_at_dialog(&mut app, &ctx, Dialog::Setup);
+    assert!(mentions(&out, "Wait for the plugin change to finish."));
+    assert!(off(&out, "Run updater"));
+    app.begin_setup(p, &ctx);
+    assert!(!app.setup.connections[1].running());
+    std::fs::remove_file(pause)?;
+    wait_while(&mut app, &ctx, |app| {
+        app.plugins.busy() || app.setup.checking[1]
+    });
+    assert_eq!(times(&f, p), 1);
+    app.setup.versions[1] = VersionCheck::Checked(Instant::now());
+    app.desk.news.channels[1].latest = "9.0.0".into();
+    app.setup.confirm_update = Some(p);
+    assert!(!off(
+        &look_at_dialog(&mut app, &ctx, Dialog::Setup),
+        "Run updater"
+    ));
+    Ok(())
+}
+
+#[test]
+fn nothing_is_installed_while_its_details_are_on_their_way() -> Result<()> {
+    let (f, _dir, mut app, ctx) = opened(|_| ())?;
+    let reading = f.path().join("reading");
+    press(&mut app, &ctx, "Browse");
+    std::fs::write(&reading, "")?;
+    let out = look(&mut app, &ctx);
+    click(&mut app, &ctx, SIZE, node(&out, "Mail").unwrap());
+    assert!(off(&look(&mut app, &ctx), "Install…"));
+    // The answer about a plugin that was open before does not count.
+    let old = crate::ui::plugins::Event::Details(0, Err("Old".into()));
+    app.plugin_event(&ctx, Provider::Codex, old);
+    let out = look(&mut app, &ctx);
+    assert!(off(&out, "Install…") && !mentions(&out, "Old"));
+    std::fs::remove_file(reading)?;
+    wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    assert!(!off(&look(&mut app, &ctx), "Install…"));
+    // While the CLI is being set up it is left alone.
+    app.begin_setup(Provider::Codex, &ctx);
+    assert!(app.setup.connections[1].running());
+    assert!(off(&look(&mut app, &ctx), "Install…"));
+    wait_while(&mut app, &ctx, |app| app.setup.connections[1].running());
+    Ok(())
+}
+
+#[test]
+fn servers_are_asked_again_when_something_changed_meanwhile() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = opened(|_| ())?;
+    app.load_servers(Provider::Claude, &ctx);
+    app.load_servers(Provider::Claude, &ctx);
+    let first = crate::ui::plugins::Event::Servers(Ok(vec![]));
+    app.plugin_event(&ctx, Provider::Claude, first);
+    assert!(app.plugins.busy());
+    wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    Ok(())
+}
+
+fn off(out: &egui::FullOutput, name: &str) -> bool {
+    let update = out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut nodes = update.nodes.iter();
+    let (_, node) = nodes
+        .find(|(_, node)| node.label() == Some(name))
+        .unwrap_or_else(|| panic!("Missing {name}"));
+    node.is_disabled()
+}
+
+fn look_at_dialog(app: &mut App, ctx: &Context, dialog: Dialog) -> egui::FullOutput {
+    app.dialog = dialog;
+    look(app, ctx)
+}
+
+#[test]
+fn a_list_from_before_a_change_does_not_undo_it() -> Result<()> {
+    let (f, _dir, mut app, ctx) = opened(|_| ())?;
+    press(&mut app, &ctx, "Browse");
+    press(&mut app, &ctx, "calendar");
+    std::fs::write(f.path().join("slow"), "")?;
+    app.load_plugins(Provider::Claude, true, &ctx);
+    let slow = f.path().join("slow-now");
+    wait_while(&mut app, &ctx, |_| !slow.exists());
+    let out = look(&mut app, &ctx);
+    click(&mut app, &ctx, SIZE, node(&out, "Install…").unwrap());
+    let out = look(&mut app, &ctx);
+    click(&mut app, &ctx, SIZE, node(&out, "Install").unwrap());
+    wait_while(&mut app, &ctx, |app| app.plugins.changing());
+    std::fs::remove_file(slow)?;
+    wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    label_pos(&look(&mut app, &ctx), "Installed · On");
+    Ok(())
+}
+
+#[test]
+fn both_results_are_told_when_the_page_is_closed() -> Result<()> {
+    let extra = serde_json::json!([{"name":"mail","description":"","source":"./notes"}]);
+    let (_f, _dir, mut app, ctx) = opened(|dir| {
+        std::fs::write(dir.join("extra"), extra.to_string()).unwrap();
+    })?;
+    app.dialog = Dialog::None;
+    for (p, text) in [
+        (Provider::Claude, "It broke"),
+        (Provider::Codex, "It broke too"),
+    ] {
+        let event =
+            crate::ui::plugins::Event::Changed("mail@x".into(), Change::Install, Err(text.into()));
+        app.plugin_event(&ctx, p, event);
+    }
+    assert_eq!(
+        app.notice,
+        "mail@x · Claude · It broke\nmail@x · Codex · It broke too"
+    );
+    Ok(())
+}
+
+#[test]
+fn quitting_waits_until_fetched_files_are_gone() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = opened(|_| ())?;
+    app.show_plugin([Some(0), Some(0)], &ctx);
+    assert!(app.plugins.working() > 0);
+    app.plugins.finish();
+    assert_eq!(app.plugins.working(), 0);
     Ok(())
 }
 

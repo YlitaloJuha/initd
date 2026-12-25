@@ -51,16 +51,34 @@ def manifest():
         dict(name="builder", description="Builds itself", source=dict(source="command", command="make it")),
         dict(name="broken", description="Never installs", source="./broken"),
         dict(name="stubborn", description="Says yes and does nothing", source="./broken"),
+        dict(name="needy", description="Brings others", source="./needy", dependencies=["helper"]),
+        dict(name="helper", description="Comes along", source="./helper"),
+        dict(name="deeper", description="Comes along with it", source="./deeper"),
     ]
+    # What a test adds to the marketplace or changes in it.
+    extra = json.loads((HERE / "extra").read_text()) if (HERE / "extra").exists() else []
+    names = [row["name"] for row in extra]
+    rows = [row for row in rows if row["name"] not in names] + extra
     return rows + [dict(name=f"filler-{n}", description="More", source="./filler") for n in filler()]
+
+
+def comes_along(name):
+    return {"needy": ["helper", "deeper"], "sly": ["deeper"]}.get(name, [])
 
 
 def claude_plugin(args):
     state = installed()
     if args[:1] == ["list"]:
         assert "--json" in args
-        rows = [dict(id=id, enabled=on, scope="user", version="1.0.0") for id, on in state.items()]
+        managed = (HERE / "managed").exists()
+        rows = [dict(id=id, enabled=on, scope="managed" if managed else "user", version="1.0.0",
+                     installPath=str(HERE / "market" / id.partition("@")[0])) for id, on in state.items()]
         if "--available" not in args:
+            # An answer that is on its way while something changes.
+            if (HERE / "slow").exists():
+                (HERE / "slow").rename(HERE / "slow-now")
+                while (HERE / "slow-now").exists():
+                    time.sleep(0.01)
             return print(json.dumps(rows))
         # The real list takes seconds. A test can hold it.
         while (HERE / "hold").exists():
@@ -73,7 +91,11 @@ def claude_plugin(args):
     elif args == ["marketplace", "list", "--json"]:
         folder = HERE / "market"
         (folder / ".claude-plugin").mkdir(parents=True, exist_ok=True)
-        (folder / "notes").mkdir(exist_ok=True)
+        for name in ("notes", "needy/.claude-plugin", "helper/.claude-plugin", "deeper", "sly"):
+            (folder / name).mkdir(parents=True, exist_ok=True)
+        # Only its own file says what this one needs in turn.
+        (folder / "helper/.claude-plugin/plugin.json").write_text(
+            json.dumps(dict(name="helper", dependencies=[dict(name="deeper")])))
         (folder / ".claude-plugin/marketplace.json").write_text(json.dumps(dict(plugins=manifest())))
         print(json.dumps([dict(name="directory", installLocation=str(folder))]))
     elif args[:1] == ["details"]:
@@ -94,15 +116,19 @@ def change(args, state):
     if name == "broken":
         send(outcome="failed", message="✘ No such version", failureCode="other")
         return sys.exit(1)
+    command = HERE / "command"
+    command = command.read_text() if command.exists() else "make it --now"
     if name == "builder" and action == "install" and not accepted:
         send(outcome="failed", failureCode="command_source_refused", message="Needs a yes",
-             shownCommand=dict(command="make it --now", sha256=HASH))
+             shownCommand=dict(command=command, sha256=HASH))
         return sys.exit(1)
     if name != "stubborn":
         if action == "uninstall":
             del state[id]
         else:
             state[id] = action != "disable"
+            if action != "disable":
+                state |= {f"{other}@directory": True for other in comes_along(name)}
         keep(state)
     send(outcome="ok", message="Done", unsetOptionCount=0)
 
@@ -179,10 +205,15 @@ def codex_answer(method, params):
     assert params["remoteMarketplaceName"] == "curated", (method, params)
     name = params["pluginName"]
     if method == "plugin/install":
+        # A test can keep it at work.
+        while (HERE / "pause").exists():
+            time.sleep(0.01)
         keep(state | {f"{name}@curated": True})
         apps = [dict(name="Mail", installUrl="https://chatgpt.com/apps/mail")] if name == "mail" else []
         return dict(authPolicy="ON_INSTALL", appsNeedingAuth=apps)
     assert method == "plugin/read"
+    while (HERE / "reading").exists():
+        time.sleep(0.01)
     row = next(row for row in codex_rows() if row["name"] == name)
     return dict(plugin=dict(summary=row, description="", skills=[dict(name=f"{name}:draft")],
                             hooks=[], mcpServers=[name], apps=[]))

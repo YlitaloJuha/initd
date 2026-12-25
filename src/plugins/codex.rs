@@ -14,6 +14,29 @@ use std::{
 /// Far above today's size, and still an end for an answer that never stops.
 const LARGEST: u64 = 2 * 1024 * 1024 * 1024;
 
+/// Text that may hold half an emoji, which one author must not break the whole list with.
+struct Text(String);
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        struct Any;
+        impl serde::de::Visitor<'_> for Any {
+            type Value = Text;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("text")
+            }
+            fn visit_str<E>(self, text: &str) -> std::result::Result<Text, E> {
+                Ok(Text(text.into()))
+            }
+            fn visit_bytes<E>(self, bytes: &[u8]) -> std::result::Result<Text, E> {
+                // The half takes three bytes, and each would become a mark of its own.
+                let text = String::from_utf8_lossy(bytes);
+                Ok(Text(text.replace("\u{fffd}\u{fffd}\u{fffd}", "\u{fffd}")))
+            }
+        }
+        from.deserialize_bytes(Any)
+    }
+}
+
 #[derive(Deserialize)]
 struct Frame {
     #[serde(default)]
@@ -42,11 +65,11 @@ struct Summary {
     installed: bool,
     #[serde(default)]
     enabled: bool,
-    version: Option<String>,
-    local_version: Option<String>,
-    install_policy: Option<String>,
-    availability: Option<String>,
-    disabled_reason: Option<String>,
+    version: Option<Text>,
+    local_version: Option<Text>,
+    install_policy: Option<Text>,
+    availability: Option<Text>,
+    disabled_reason: Option<Text>,
     source: Option<Origin>,
     interface: Option<Interface>,
 }
@@ -54,72 +77,89 @@ struct Summary {
 #[serde(rename_all = "camelCase")]
 struct Origin {
     r#type: String,
-    path: Option<String>,
-    url: Option<String>,
-    sha: Option<String>,
-    package: Option<String>,
+    path: Option<Text>,
+    url: Option<Text>,
+    sha: Option<Text>,
+    package: Option<Text>,
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Interface {
-    display_name: Option<String>,
-    short_description: Option<String>,
-    developer_name: Option<String>,
-    website_url: Option<String>,
+    display_name: Option<Text>,
+    short_description: Option<Text>,
+    developer_name: Option<Text>,
+    website_url: Option<Text>,
+}
+
+fn text(value: Option<Text>, max: usize) -> String {
+    clean(&value.map(|text| text.0).unwrap_or_default(), max)
 }
 
 fn plugins(list: Listing) -> Vec<Plugin> {
     let featured: HashMap<_, _> = list.featured_plugin_ids.iter().zip(0u32..).collect();
     let mut plugins = vec![];
     let mut place = featured.len() as u32;
+    let mut known = std::collections::HashSet::new();
     for market in list.marketplaces {
         for row in market.plugins {
-            if !valid_id(&row.id) {
+            // Codex lists a few of them twice.
+            if !valid_id(&row.id) || !known.insert(row.id.clone()) {
                 continue;
             }
-            let shown = row.interface.unwrap_or_default();
-            let text = |value: Option<String>, max| clean(&value.unwrap_or_default(), max);
             place += 1;
+            let place = featured.get(&row.id).copied().unwrap_or(place);
             plugins.push(Plugin {
-                title: text(shown.display_name, 80),
-                about: text(shown.short_description, 300),
-                publisher: text(shown.developer_name, 80),
-                website: shown.website_url.and_then(|a| page(&a)).unwrap_or_default(),
-                version: text(row.local_version.or(row.version), 40),
-                source: row.source.map(origin).unwrap_or_default(),
                 market: market.path.clone(),
-                refused: refused(
-                    row.install_policy.as_deref(),
-                    row.availability.as_deref(),
-                    row.disabled_reason.as_deref(),
-                )
-                .into(),
-                place: featured.get(&row.id).copied().unwrap_or(place),
-                state: row.installed.then_some(State {
-                    enabled: row.enabled,
-                    ..Default::default()
-                }),
-                id: row.id,
-                ..Default::default()
+                place,
+                ..entry(row)
             });
         }
     }
     plugins
 }
 
+fn entry(row: Summary) -> Plugin {
+    let shown = row.interface.unwrap_or_default();
+    let word = |value: &Option<Text>| value.as_ref().map(|text| text.0.clone());
+    Plugin {
+        title: text(shown.display_name, 80),
+        about: text(shown.short_description, 300),
+        publisher: text(shown.developer_name, 80),
+        website: shown
+            .website_url
+            .and_then(|a| page(&a.0))
+            .unwrap_or_default(),
+        version: text(row.local_version.or(row.version), 40),
+        source: row.source.map(origin).unwrap_or_default(),
+        refused: refused(
+            word(&row.install_policy).as_deref(),
+            word(&row.availability).as_deref(),
+            word(&row.disabled_reason).as_deref(),
+        )
+        .into(),
+        state: row.installed.then_some(State {
+            enabled: row.enabled,
+            ..Default::default()
+        }),
+        id: row.id,
+        ..Default::default()
+    }
+}
+
 fn origin(source: Origin) -> Source {
+    let path = source.path.map(|path| path.0).unwrap_or_default();
     match source.r#type.as_str() {
         "remote" => Source::Remote,
-        "local" => Source::Folder(source.path.unwrap_or_default().into()),
-        "git" => match source.url.as_deref().and_then(page) {
+        "local" => Source::Folder(path.into()),
+        "git" => match source.url.and_then(|url| page(&url.0)) {
             Some(url) => Source::Git {
                 url,
-                path: clean(&source.path.unwrap_or_default(), 200),
-                commit: clean(&source.sha.unwrap_or_default(), 64),
+                path: clean(&path, 200),
+                commit: text(source.sha, 64),
             },
             None => Source::Unknown,
         },
-        "npm" => Source::Package(clean(&source.package.unwrap_or_default(), 200)),
+        "npm" => Source::Package(text(source.package, 200)),
         _ => Source::Unknown,
     }
 }
@@ -207,9 +247,40 @@ fn named(plugin: &Plugin) -> Value {
 }
 
 pub(super) fn details(info: &Installation, plugin: &Plugin) -> Result<Details> {
+    Ok(look(info, plugin)?.1)
+}
+
+pub(super) fn again(
+    info: &Installation,
+    review: &Review,
+) -> Result<(Plugin, Vec<(String, String)>)> {
+    let (now, details) = look(info, &review.plugin)?;
+    // Without the details from before there is nothing to compare them with.
+    let marks = if review.marks.is_empty() {
+        vec![]
+    } else {
+        details.marks
+    };
+    Ok((now, marks))
+}
+
+fn look(info: &Installation, plugin: &Plugin) -> Result<(Plugin, Details)> {
     let cli = Cli::new(Provider::Codex, info)?;
     let answer = query(&cli.exe, 60, "plugin/read", named(plugin))?;
-    Ok(parts(&answer["plugin"]))
+    let summary = Summary::deserialize(&answer["plugin"]["summary"])
+        .context("Codex sent details that initd cannot read")?;
+    ensure!(summary.id == plugin.id, "Codex answered for another plugin");
+    let now = Plugin {
+        market: plugin.market.clone(),
+        place: plugin.place,
+        ..entry(summary)
+    };
+    let mut details = parts(&answer["plugin"]);
+    if plugin.state.is_none() {
+        let mark = format!("{:?} {} {:?}", now.source, now.version, details.parts);
+        details.marks.push((now.id.clone(), mark));
+    }
+    Ok((now, details))
 }
 
 fn parts(plugin: &Value) -> Details {
@@ -227,6 +298,16 @@ fn parts(plugin: &Value) -> Details {
         let mut name = row["eventName"].as_str()?.chars();
         Some(name.next()?.to_uppercase().chain(name).collect())
     };
+    // Silence is not the same as nothing.
+    let gaps = [
+        ("skills", "Codex did not say which skills it adds."),
+        ("hooks", "Codex did not say which hooks it adds."),
+        ("mcpServers", "Codex did not say which MCP servers it adds."),
+    ]
+    .into_iter()
+    .filter(|(key, _)| !plugin[key].is_array())
+    .map(|(_, gap)| gap.into())
+    .collect();
     let parts = [
         ("Skills", names("skills", &own)),
         ("Hooks", names("hooks", &event)),
@@ -255,6 +336,7 @@ fn parts(plugin: &Value) -> Details {
         about: clean(about, 2000),
         parts: parts.into(),
         links,
+        gaps,
         ..Default::default()
     }
 }
@@ -292,6 +374,7 @@ pub(super) fn change(info: &Installation, plugin: &Plugin, change: Change) -> Re
     Ok(Outcome::Done {
         note: String::new(),
         apps,
+        also: vec![],
     })
 }
 
@@ -304,8 +387,8 @@ pub(super) fn servers(info: &Installation) -> Result<Vec<Server>> {
         4 * 1024 * 1024,
     )
     .context("Codex could not list its MCP servers")?;
-    let rows: Vec<Value> =
-        serde_json::from_slice(&bytes).context("Codex sent a list that initd cannot read")?;
+    let rows: Vec<Value> = serde_json::from_slice(&process::whole_escapes(&bytes))
+        .context("Codex sent a list that initd cannot read")?;
     let waiting = |row: &&Value| row["auth_status"] == "not_logged_in" && row["enabled"] != false;
     Ok(rows
         .iter()
@@ -366,7 +449,7 @@ mod reading {
     fn a_long_list_is_read_from_a_stream_with_missing_and_unknown_fields() {
         let words = "\"word\",".repeat(200_000);
         let text = format!(
-            "{{\"method\":\"skills/changed\",\"params\":{{}}}}\n{{\"id\":2,\"result\":{{\"featuredPluginIds\":[\"b@m\"],\"marketplaces\":[{{\"name\":\"m\",\"path\":null,\"plugins\":[{{\"id\":\"a@m\",\"interface\":null,\"keywords\":[{words}\"\\ud83d\"]}},{{\"id\":\"b@m\",\"installPolicy\":\"NOT_AVAILABLE\",\"disabledReason\":\"plan_not_eligible\",\"source\":{{\"type\":\"remote\"}},\"interface\":{{\"displayName\":\"B\\n\\u202e!\",\"websiteUrl\":\"javascript:x\"}}}},{{\"id\":\"--flag@m\"}}]}}]}}}}\n"
+            "{{\"method\":\"skills/changed\",\"params\":{{}}}}\n{{\"id\":2,\"result\":{{\"featuredPluginIds\":[\"b@m\"],\"marketplaces\":[{{\"name\":\"m\",\"path\":null,\"plugins\":[{{\"id\":\"a@m\",\"interface\":null,\"keywords\":[{words}\"\\ud83d\"]}},{{\"id\":\"b@m\",\"installPolicy\":\"NOT_AVAILABLE\",\"disabledReason\":\"plan_not_eligible\",\"source\":{{\"type\":\"remote\"}},\"interface\":{{\"displayName\":\"B\\n\\u202e!\\ud83d\",\"websiteUrl\":\"javascript:x\"}}}},{{\"id\":\"--flag@m\"}},{{\"id\":\"a@m\"}}]}}]}}}}\n"
         );
         let mut out = std::io::BufReader::with_capacity(64, text.as_bytes());
         assert!(frame(&mut out).unwrap().id.is_null());
@@ -376,7 +459,10 @@ mod reading {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].title(), found[0].place), ("a", 2));
         let b = &found[1];
-        assert_eq!((b.title(), b.place, b.website.as_str()), ("B !", 0, ""));
+        assert_eq!(
+            (b.title(), b.place, b.website.as_str()),
+            ("B !\u{fffd}", 0, "")
+        );
         assert_eq!(b.refused, "Your plan does not include it.");
         assert_eq!(b.source, Source::Remote);
         assert!(frame(&mut out).is_err());

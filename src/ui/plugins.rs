@@ -1,23 +1,32 @@
 //! Settings → Plugins. Every change starts with a click here and waits for a second one, because
 //! a plugin can run code on this computer. Agents have no way to this page.
 use super::*;
-use crate::plugins::{App as Account, Catalogue, Change, Details, Outcome, Plugin, Server};
+use crate::plugins::{
+    App as Account, Catalogue, Change, Details, Outcome, Plugin, Review, Server, told,
+};
 use egui::{FontId, Rect, Sense, UiBuilder, vec2};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    cell::Cell,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const ROW: f32 = 50.;
 /// Asking the CLIs again takes seconds. Until then the last answer is good enough.
 const FRESH: Duration = Duration::from_secs(600);
+/// A question takes no answer at first, so that a double-click or a click meant for something
+/// else on the page does not give one.
+const PAUSE: f64 = 0.8;
 
 pub(super) enum Event {
     Saved(Option<Catalogue>),
-    Installed(Reply<Vec<Plugin>>),
+    /// With the turn of the side when it was asked.
+    Installed(u64, Reply<Vec<Plugin>>),
     Catalogue(Reply<Catalogue>),
     Servers(Reply<Vec<Server>>),
-    Details(String, Reply<Details>),
+    Details(u64, Reply<Details>),
     Changed(String, Change, Reply<(Outcome, Vec<Plugin>)>),
     SignInPage(String),
     SignedIn(Reply<()>),
@@ -43,8 +52,14 @@ struct Side {
     checked: Option<Instant>,
     servers: Vec<Server>,
     asking_servers: bool,
+    /// Something changed since the servers were asked for.
+    ask_servers_again: bool,
+    /// Goes up with every change, so that a list from before it is not taken for a new one.
+    turn: u64,
     errors: Vec<String>,
     changing: Option<(String, Change)>,
+    /// The other plugins that the last question named.
+    named: Vec<String>,
     result: Option<(String, Reply<String>)>,
     accounts: Vec<Account>,
 }
@@ -71,6 +86,7 @@ impl Side {
         for (plugin, place) in self.installed.iter().zip(places) {
             if let Some(i) = place {
                 self.plugins[i].state = plugin.state.clone();
+                self.plugins[i].folder = plugin.folder.clone();
                 if !plugin.version.is_empty() {
                     self.plugins[i].version = plugin.version.clone();
                 }
@@ -88,7 +104,7 @@ pub(super) type Pair = [Option<usize>; 2];
 
 enum Look {
     Loading,
-    Ready(Details),
+    Ready(Box<Details>),
     Failed(String),
 }
 
@@ -97,14 +113,43 @@ struct Question {
     sides: [bool; 2],
     /// What the marketplace wants to run, and the hash that accepts it.
     command: Option<(String, String)>,
+    /// When it came on screen, and whether all of it was.
+    shown: Cell<Option<f64>>,
+    read: Cell<bool>,
+}
+impl Question {
+    fn new(change: Change, sides: [bool; 2]) -> Self {
+        Self {
+            change,
+            sides,
+            command: None,
+            shown: Cell::new(None),
+            read: Cell::new(false),
+        }
+    }
 }
 
 /// The plugin whose details are shown.
 struct Open {
     ids: [Option<String>; 2],
+    /// What the details are about. The lists can change while the user reads.
+    seen: [Option<Plugin>; 2],
     looks: [Option<Look>; 2],
+    /// Which answer each side waits for.
+    asked: [u64; 2],
     question: Option<Question>,
     stop: Arc<AtomicBool>,
+}
+impl Open {
+    fn details(&self, p: Provider) -> Option<&Details> {
+        match &self.looks[p as usize] {
+            Some(Look::Ready(details)) => Some(details),
+            _ => None,
+        }
+    }
+    fn loading(&self, p: Provider) -> bool {
+        matches!(self.looks[p as usize], Some(Look::Loading))
+    }
 }
 impl Drop for Open {
     fn drop(&mut self) {
@@ -132,6 +177,12 @@ pub(super) struct View {
     query: String,
     open: Option<Open>,
     sign_in: Option<SignIn>,
+    /// Counts the details that were asked for.
+    asked: u64,
+    /// Each of them holds a copy until its files are gone.
+    working: Arc<()>,
+    /// The last notice of this page, which a second one joins.
+    told: String,
     /// Counts the changes of the lists, so that rows are only sorted when something changed.
     version: u64,
     pairs: [HashMap<usize, (usize, String)>; 2],
@@ -163,6 +214,19 @@ impl View {
         self.sides.iter().any(|side| side.changing.is_some())
     }
 
+    pub(super) fn changes(&self, p: Provider) -> bool {
+        self.sides[p as usize].changing.is_some()
+    }
+
+    /// Before initd quits, let the details clear away the files that they fetched.
+    pub(super) fn finish(&mut self) {
+        self.open = None;
+        let end = Instant::now() + Duration::from_secs(3);
+        while Arc::strong_count(&self.working) > 1 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Whether a CLI still works on a list, on details or on a change.
     #[cfg(all(test, unix))]
     pub(super) fn busy(&self) -> bool {
@@ -176,6 +240,10 @@ impl View {
                 let mut looks = open.looks.iter().flatten();
                 looks.any(|look| matches!(look, Look::Loading))
             })
+    }
+    #[cfg(all(test, unix))]
+    pub(super) fn working(&self) -> usize {
+        Arc::strong_count(&self.working) - 1
     }
     #[cfg(all(test, unix))]
     pub(super) fn waiting_for_page(&self) -> bool {
@@ -196,11 +264,7 @@ impl View {
     }
     #[cfg(all(test, unix))]
     pub(super) fn ask_to_install(&mut self) {
-        self.open.as_mut().unwrap().question = Some(Question {
-            change: Change::Install,
-            sides: [true; 2],
-            command: None,
-        });
+        self.open.as_mut().unwrap().question = Some(Question::new(Change::Install, [true; 2]));
     }
     #[cfg(all(test, unix))]
     pub(super) fn count(&self, p: Provider) -> usize {
@@ -617,11 +681,14 @@ impl View {
             return;
         }
         let ready = BOTH.map(|p| self.ready(p, setup));
+        let room = ui.available_height();
         if let Some(question) = &open.question {
             egui::TopBottomPanel::bottom("plugin question")
                 .frame(Frame::new().inner_margin(egui::Margin::symmetric(0, 10)))
                 .show_separator_line(false)
-                .show_inside(ui, |ui| ask(ui, question, plugins, ready, act));
+                .show_inside(ui, |ui| {
+                    ask(ui, question, plugins, &self.beside(open), room, ready, act)
+                });
         }
         ScrollArea::vertical()
             .id_salt("plugin details")
@@ -659,14 +726,13 @@ impl View {
                 if both
                     && open.question.is_none()
                     && ui
-                        .add_enabled(ready == [true; 2], primary("Install for both…"))
+                        .add_enabled(
+                            ready == [true; 2] && BOTH.iter().all(|p| !open.loading(*p)),
+                            primary("Install for both…"),
+                        )
                         .clicked()
                 {
-                    *act = Some(Act::Ask(Question {
-                        change: Change::Install,
-                        sides: [true; 2],
-                        command: None,
-                    }));
+                    *act = Some(Act::Ask(Question::new(Change::Install, [true; 2])));
                 }
                 for (p, plugin) in BOTH.into_iter().zip(plugins) {
                     if let Some(plugin) = plugin {
@@ -709,6 +775,36 @@ impl View {
             && self.sides[i].known
             && setup.info[i].fingerprint.is_some()
             && !setup.updating[i]
+            && !setup.connections[i].running()
+    }
+
+    /// For each side, the other plugins that a yes also installs or turns on, and what is not
+    /// known about it.
+    fn beside(&self, open: &Open) -> [Beside; 2] {
+        BOTH.map(|p| {
+            let installed = &self.sides[p as usize].installed;
+            let on = |id: &String| {
+                let mut installed = installed.iter().filter(|plugin| plugin.id == *id);
+                installed.any(|plugin| plugin.state.as_ref().is_some_and(|s| s.enabled))
+            };
+            let (needs, unknown) = match (open.details(p), &open.seen[p as usize]) {
+                (Some(details), _) => {
+                    let note = Some(details.note.clone()).filter(|note| !note.is_empty());
+                    let unknown = note.into_iter().chain(details.gaps.iter().cloned());
+                    (details.needs.as_slice(), unknown.collect())
+                }
+                // The marketplace may still have named some.
+                (None, Some(plugin)) => (
+                    plugin.needs.as_slice(),
+                    vec!["What it adds is not known.".into()],
+                ),
+                (None, None) => Default::default(),
+            };
+            Beside {
+                needs: needs.iter().filter(|id| !on(id)).cloned().collect(),
+                unknown,
+            }
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -770,10 +866,7 @@ impl View {
                 });
             }
         }
-        let details = match &open.looks[i] {
-            Some(Look::Ready(details)) => Some(details),
-            _ => None,
-        };
+        let details = open.details(p);
         // Codex names a server only in the details, and Claude the plugin of a server.
         let servers = side.servers.iter().filter(|server| {
             server.plugin.as_deref() == Some(plugin.name())
@@ -820,10 +913,8 @@ impl View {
         for (name, value) in [
             ("Publisher", plugin.publisher.as_str()),
             ("Source", &source),
-            (
-                "Marketplace",
-                if builtin { "" } else { plugin.marketplace() },
-            ),
+            // A title can copy another one, and this name cannot.
+            ("Full name", if builtin { "" } else { &plugin.id }),
             ("Version", &plugin.version),
         ] {
             if !value.is_empty() {
@@ -866,20 +957,21 @@ impl View {
                 },
             };
             for &(change, name) in actions {
-                if ui.add_enabled(ready[i], Button::new(name)).clicked() {
+                // What it adds comes first, also when that takes a moment.
+                let adds = matches!(change, Change::Install | Change::TurnOn);
+                let ready = ready[i] && !(adds && open.loading(p));
+                if ui.add_enabled(ready, Button::new(name)).clicked() {
                     let mut sides = [false; 2];
                     sides[i] = true;
-                    *act = Some(Act::Ask(Question {
-                        change,
-                        sides,
-                        command: None,
-                    }));
+                    *act = Some(Act::Ask(Question::new(change, sides)));
                 }
             }
         });
     }
 }
 
+const MOVED: &str =
+    "The marketplace changed this plugin just now. Look at it again before you install it.";
 const CONNECTORS: &str = "https://claude.ai/settings/connectors";
 
 fn title_of(plugins: [Option<&Plugin>; 2]) -> &str {
@@ -889,6 +981,11 @@ fn title_of(plugins: [Option<&Plugin>; 2]) -> &str {
         .map(|plugin| plugin.title())
         .or_else(|| all.next().map(Plugin::name))
         .unwrap_or_default()
+}
+
+fn list_of(ids: &[String]) -> String {
+    let verb = if ids.len() == 1 { "is" } else { "are" };
+    format!("{} {verb}", ids.join(", "))
 }
 
 fn fact(ui: &mut Ui, name: &str, value: &str) {
@@ -906,25 +1003,34 @@ fn fact(ui: &mut Ui, name: &str, value: &str) {
 }
 
 fn adds(ui: &mut Ui, p: Provider, details: &Details) {
-    if !details.note.is_empty() {
-        ui.label(label(&details.note));
-        return;
-    }
-    let mut nothing = true;
-    for part in details.parts.iter().filter(|part| part.count > 0) {
-        nothing = false;
-        let mut names = part.names.iter().take(40).cloned().collect::<Vec<_>>();
-        if part.count > names.len() {
-            names.push(format!("{} more", part.count - names.len()));
+    if details.note.is_empty() {
+        let mut nothing = details.gaps.is_empty();
+        for part in details.parts.iter().filter(|part| part.count > 0) {
+            nothing = false;
+            let mut names = part.names.iter().take(40).cloned().collect::<Vec<_>>();
+            if part.count > names.len() {
+                names.push(format!("{} more", part.count - names.len()));
+            }
+            fact(
+                ui,
+                &format!("{} ({})", part.kind, part.count),
+                &names.join(", "),
+            );
         }
-        fact(
-            ui,
-            &format!("{} ({})", part.kind, part.count),
-            &names.join(", "),
-        );
+        if nothing {
+            ui.label(label("It names no skills, hooks or servers."));
+        }
+    } else {
+        ui.label(label(&details.note));
     }
-    if nothing {
-        ui.label(label("It names no skills, hooks or servers."));
+    if !details.needs.is_empty() {
+        fact(ui, "Other plugins", &details.needs.join(", "));
+        ui.label(label(
+            "It needs these. They are installed and turned on along with it.",
+        ));
+    }
+    for gap in &details.gaps {
+        ui.colored_label(colors().warn, gap);
     }
     if let Some((always, uses)) = &details.cost {
         fact(
@@ -948,14 +1054,25 @@ fn adds(ui: &mut Ui, p: Provider, details: &Details) {
             for line in details.permissions.iter().take(60) {
                 ui.add(egui::Label::new(RichText::new(line).monospace().size(12.)).wrap());
             }
+            if details.permissions.len() > 60 {
+                ui.label(label(format!("{} more", details.permissions.len() - 60)));
+            }
         });
     }
+}
+
+#[derive(Default)]
+struct Beside {
+    needs: Vec<String>,
+    unknown: Vec<String>,
 }
 
 fn ask(
     ui: &mut Ui,
     question: &Question,
     plugins: [Option<&Plugin>; 2],
+    beside: &[Beside; 2],
+    room: f32,
     ready: [bool; 2],
     act: &mut Option<Act>,
 ) {
@@ -970,51 +1087,96 @@ fn ask(
         [(p, _)] => p.name(),
         _ => "both",
     };
+    let runs = question.command.is_some();
+    let (heading, text, button) = match question.change {
+        _ if runs => (
+            format!("Run a command to install {name}?"),
+            "The marketplace installs this plugin with the command below. It runs on this computer as you.",
+            "Run and install",
+        ),
+        Change::Install => (
+            format!("Install {name} for {place}?"),
+            "Its hooks and servers can run code on this computer as you. Only install a plugin from a publisher you trust.",
+            if chosen.len() == 2 {
+                "Install both"
+            } else {
+                "Install"
+            },
+        ),
+        Change::Remove => (
+            format!("Remove {name} from {place}?"),
+            "The files of the plugin and the data it saved are deleted.",
+            "Remove",
+        ),
+        Change::TurnOn => (
+            format!("Turn on {name} in {place}?"),
+            "Its hooks and servers can run code on this computer again.",
+            "Turn on",
+        ),
+        Change::TurnOff => (
+            format!("Turn off {name} in {place}?"),
+            "It stays installed, but new chats do not load it.",
+            "Turn off",
+        ),
+    };
+    let now = ui.input(|i| i.time);
+    let shown = question.shown.get().unwrap_or(now);
+    question.shown.set(Some(shown));
+    let wait = shown + PAUSE - now;
+    if wait > 0. {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(wait));
+    }
     inset()
         .stroke(Stroke::new(1_f32, colors().warn))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let (heading, text, button) = match question.change {
-                _ if question.command.is_some() => (
-                    format!("Run a command to install {name}?"),
-                    "The marketplace installs this plugin with the command below. It runs on this computer as you.",
-                    "Run and install",
-                ),
-                Change::Install => (
-                    format!("Install {name} for {place}?"),
-                    "Its hooks and servers can run code on this computer as you. Only install a plugin from a publisher you trust.",
-                    if chosen.len() == 2 { "Install both" } else { "Install" },
-                ),
-                Change::Remove => (
-                    format!("Remove {name} from {place}?"),
-                    "The files of the plugin and the data it saved are deleted.",
-                    "Remove",
-                ),
-                Change::TurnOn => (
-                    format!("Turn on {name} in {place}?"),
-                    "Its hooks and servers can run code on this computer again.",
-                    "Turn on",
-                ),
-                Change::TurnOff => (
-                    format!("Turn off {name} in {place}?"),
-                    "It stays installed, but new chats do not load it.",
-                    "Turn off",
-                ),
-            };
             ui.strong(heading);
             ui.label(text);
-            if let Some((command, _)) = &question.command {
-                ScrollArea::vertical().max_height(90.).show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(command).monospace().size(12.))
-                            .selectable(true)
-                            .wrap(),
-                    );
+            let facts = ScrollArea::vertical()
+                .id_salt(("plugin question", runs))
+                .max_height((room * 0.35).clamp(70., 240.))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if let Some((command, _)) = &question.command {
+                        ui.add(
+                            egui::Label::new(RichText::new(command).monospace().size(12.))
+                                .selectable(true)
+                                .wrap(),
+                        );
+                    }
+                    for (p, plugin) in &chosen {
+                        if question.change == Change::Install && !runs {
+                            let from = format!("{} · {}", plugin.id, plugin.source.describe());
+                            fact(ui, p.name(), &from);
+                        }
+                        if !matches!(question.change, Change::Install | Change::TurnOn) {
+                            continue;
+                        }
+                        let Beside { needs, unknown } = &beside[*p as usize];
+                        if !needs.is_empty() {
+                            ui.colored_label(
+                                colors().warn,
+                                format!(
+                                    "This also installs or turns on {}, which can run code too.",
+                                    needs.join(", ")
+                                ),
+                            );
+                        }
+                        if question.change == Change::Install && !runs {
+                            for text in unknown {
+                                ui.colored_label(colors().warn, text);
+                            }
+                        }
+                    }
                 });
-            } else if question.change == Change::Install {
-                for (p, plugin) in &chosen {
-                    fact(ui, p.name(), &plugin.source.describe());
-                }
+            // A long command must not hide its end below the edge.
+            let end = facts.state.offset.y + facts.inner_rect.height();
+            if end >= facts.content_size.y - 2. {
+                question.read.set(true);
+            }
+            if !question.read.get() {
+                ui.colored_label(colors().warn, "Scroll to the end of this to go on.");
             }
             ui.label(label(format!(
                 "This also applies outside initd, wherever you use {}.",
@@ -1023,8 +1185,9 @@ fn ask(
                     _ => "them",
                 }
             )));
-            ui.horizontal(|ui| {
-                let ready = chosen.iter().all(|(p, _)| ready[*p as usize]);
+            let ready =
+                chosen.iter().all(|(p, _)| ready[*p as usize]) && question.read.get() && wait <= 0.;
+            let mut yes = |ui: &mut Ui| {
                 let button = if question.change == Change::Remove {
                     danger(button)
                 } else {
@@ -1033,10 +1196,22 @@ fn ask(
                 if ui.add_enabled(ready, button).clicked() {
                     *act = Some(Act::Answer);
                 }
-                if ui.button("Cancel").clicked() {
-                    *act = Some(Act::Cancel);
+            };
+            let mut no = false;
+            ui.horizontal(|ui| {
+                if runs {
+                    // This comes right after the first yes, so its own is somewhere else.
+                    no = ui.button("Cancel").clicked();
+                    let right = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(right, yes);
+                } else {
+                    yes(ui);
+                    no = ui.button("Cancel").clicked();
                 }
             });
+            if no {
+                *act = Some(Act::Cancel);
+            }
         });
 }
 
@@ -1090,7 +1265,7 @@ impl App {
     }
 
     /// Show the saved list at once, then what is installed, then the new list.
-    fn load_plugins(&mut self, p: Provider, again: bool, ctx: &Context) {
+    pub(super) fn load_plugins(&mut self, p: Provider, again: bool, ctx: &Context) {
         let info = &self.setup.info[p as usize];
         let side = &mut self.plugins.sides[p as usize];
         if side.loading || info.fingerprint.is_none() || side.opened && !again {
@@ -1106,57 +1281,103 @@ impl App {
         self.plugins.version += 1;
         let dir = self.store.dir.clone();
         let (tx, info, repaint) = (self.tx.clone(), info.clone(), ctx.clone());
+        let turn = side.turn;
         thread::spawn(move || {
             let send = |event| {
                 let _ = tx.send(Message::Plugins(p, event));
                 repaint.request_repaint();
             };
-            let text = |e: anyhow::Error| format!("{e:#}");
             let saved = empty.then(|| crate::plugins::saved(&dir, p)).flatten();
             let known = fresh && saved.is_some();
             send(Event::Saved(saved));
             send(Event::Installed(
-                crate::plugins::installed(p, &info).map_err(text),
+                turn,
+                crate::plugins::installed(p, &info).map_err(|e| told(&e)),
             ));
             send(Event::Catalogue(if known {
                 Err(String::new())
             } else {
-                crate::plugins::catalogue(p, &info, &dir).map_err(text)
+                crate::plugins::catalogue(p, &info, &dir).map_err(|e| told(&e))
             }));
         });
         self.load_servers(p, ctx);
     }
 
-    fn load_servers(&mut self, p: Provider, ctx: &Context) {
+    pub(super) fn load_servers(&mut self, p: Provider, ctx: &Context) {
         let side = &mut self.plugins.sides[p as usize];
         if std::mem::replace(&mut side.asking_servers, true) {
+            side.ask_servers_again = true;
             return;
         }
         self.plugin_work(ctx, p, move |info| {
-            Event::Servers(crate::plugins::servers(p, info).map_err(|e| format!("{e:#}")))
+            Event::Servers(crate::plugins::servers(p, info).map_err(|e| told(&e)))
         });
     }
 
     pub(super) fn show_plugin(&mut self, pair: Pair, ctx: &Context) {
         let plugins = self.plugins.plugins(pair).map(Option::<&Plugin>::cloned);
-        let stop = Arc::new(AtomicBool::new(false));
-        for (p, plugin) in BOTH.into_iter().zip(plugins.clone()) {
-            let (Some(plugin), stop) = (plugin, stop.clone()) else {
-                continue;
-            };
-            self.plugin_work(ctx, p, move |info| {
-                let result = crate::plugins::details(p, info, &plugin, &stop);
-                Event::Details(plugin.id, result.map_err(|e| format!("{e:#}")))
-            });
-        }
         self.plugins.open = Some(Open {
-            looks: plugins
-                .each_ref()
-                .map(|p| p.as_ref().map(|_| Look::Loading)),
-            ids: plugins.map(|plugin| plugin.map(|plugin| plugin.id)),
+            ids: plugins.each_ref().map(|p| Some(p.as_ref()?.id.clone())),
+            seen: plugins,
+            looks: [None, None],
+            asked: [0; 2],
             question: None,
-            stop,
+            stop: Default::default(),
         });
+        for p in BOTH {
+            self.look_at(p, ctx);
+        }
+    }
+
+    /// Read what the open plugin adds, from what the lists say about it now.
+    fn look_at(&mut self, p: Provider, ctx: &Context) {
+        let i = p as usize;
+        let side = &self.plugins.sides[i];
+        let Some(open) = &mut self.plugins.open else {
+            return;
+        };
+        let id = open.ids[i].as_deref();
+        let Some(plugin) = id.and_then(|id| Some(side.plugins[side.index(id)?].clone())) else {
+            return;
+        };
+        self.plugins.asked += 1;
+        let asked = self.plugins.asked;
+        open.asked[i] = asked;
+        open.looks[i] = Some(Look::Loading);
+        open.seen[i] = Some(plugin.clone());
+        // An answer to what was there before is not an answer to this.
+        open.question = None;
+        let (stop, working) = (open.stop.clone(), self.plugins.working.clone());
+        self.plugin_work(ctx, p, move |info| {
+            let result = crate::plugins::details(p, info, &plugin, &stop);
+            drop(working);
+            Event::Details(asked, result.map_err(|e| told(&e)))
+        });
+    }
+
+    /// Read the details again if the lists now say something else about the open plugin.
+    fn look_again(&mut self, p: Provider, ctx: &Context) {
+        let i = p as usize;
+        let side = &mut self.plugins.sides[i];
+        let Some(open) = &self.plugins.open else {
+            return;
+        };
+        let now = open.ids[i].as_deref().and_then(|id| side.index(id));
+        let (Some(now), Some(seen)) = (now, &open.seen[i]) else {
+            return;
+        };
+        let now = &side.plugins[now];
+        let offered = |plugin: &Plugin| {
+            let version = plugin.version.clone();
+            (plugin.source.clone(), plugin.needs.clone(), version)
+        };
+        let moved = now.state.is_none() && seen.state.is_none() && offered(now) != offered(seen);
+        if moved {
+            side.result = Some((now.id.clone(), Err(MOVED.into())));
+        }
+        if moved || now.state.is_some() != seen.state.is_some() {
+            self.look_at(p, ctx);
+        }
     }
 
     pub(super) fn change_plugin(&mut self, ctx: &Context) {
@@ -1167,27 +1388,33 @@ impl App {
             return;
         };
         let ids = open.ids.clone();
+        let reviews = BOTH.map(|p| {
+            let details = open.details(p);
+            Some(Review {
+                plugin: open.seen[p as usize].clone()?,
+                needs: details.map_or(vec![], |details| details.needs.clone()),
+                marks: details.map_or(vec![], |details| details.marks.clone()),
+            })
+        });
         for p in BOTH {
             let i = p as usize;
             if !question.sides[i] || !self.plugins.ready(p, &self.setup) {
                 continue;
             }
             let side = &mut self.plugins.sides[i];
-            let Some(plugin) = ids[i]
-                .as_deref()
-                .and_then(|id| side.index(id))
-                .map(|n| side.plugins[n].clone())
-            else {
+            let (Some(_), Some(review)) = (&ids[i], reviews[i].clone()) else {
                 continue;
             };
             let change = question.change;
-            side.changing = Some((plugin.id.clone(), change));
+            side.changing = Some((review.plugin.id.clone(), change));
+            side.named = [&review.needs[..], &review.plugin.needs].concat();
+            side.turn += 1;
             side.result = None;
             side.accounts.clear();
             let accept = question.command.as_ref().map(|(_, hash)| hash.clone());
             self.plugin_work(ctx, p, move |info| {
-                let result = crate::plugins::change(p, info, &plugin, change, accept.as_deref());
-                Event::Changed(plugin.id, change, result.map_err(|e| format!("{e:#}")))
+                let result = crate::plugins::change(p, info, &review, change, accept.as_deref());
+                Event::Changed(review.plugin.id, change, result.map_err(|e| told(&e)))
             });
         }
     }
@@ -1215,7 +1442,7 @@ impl App {
             Event::SignedIn(if stop.load(Ordering::Acquire) {
                 Err(String::new())
             } else {
-                result.map_err(|e| format!("{e:#}"))
+                result.map_err(|e| told(&e))
             })
         });
     }
@@ -1239,14 +1466,16 @@ impl App {
                     side.mark();
                 }
             }
-            Event::Installed(Ok(plugins)) => {
+            // A change came in between, and its own answer is newer.
+            Event::Installed(turn, _) if turn != side.turn => return,
+            Event::Installed(_, Ok(plugins)) => {
                 side.installed = plugins;
                 side.known = true;
                 if side.opened {
                     side.mark();
                 }
             }
-            Event::Installed(Err(error)) => fail(side, error),
+            Event::Installed(_, Err(error)) => fail(side, error),
             Event::Catalogue(result) => {
                 side.loading = false;
                 match result {
@@ -1267,13 +1496,18 @@ impl App {
                     Ok(servers) => side.servers = servers,
                     Err(error) => fail(side, error),
                 }
+                if std::mem::take(&mut side.ask_servers_again) {
+                    self.load_servers(p, ctx);
+                }
+                self.plugins.version += 1;
+                return;
             }
-            Event::Details(id, result) => {
+            Event::Details(asked, result) => {
                 if let Some(open) = &mut view.open
-                    && open.ids[p as usize].as_ref() == Some(&id)
+                    && open.asked[p as usize] == asked
                 {
                     open.looks[p as usize] = Some(match result {
-                        Ok(details) => Look::Ready(details),
+                        Ok(details) => Look::Ready(details.into()),
                         Err(error) => Look::Failed(error),
                     });
                 }
@@ -1281,6 +1515,8 @@ impl App {
             }
             Event::Changed(id, change, result) => {
                 side.changing = None;
+                side.turn += 1;
+                let mut moved = false;
                 let name = side
                     .index(&id)
                     .map_or(id.as_str(), |i| side.plugins[i].title())
@@ -1292,7 +1528,15 @@ impl App {
                             side.mark();
                         }
                         match outcome {
-                            Outcome::Done { note, apps } => {
+                            Outcome::Moved(plugin) => {
+                                moved = true;
+                                if let Some(i) = side.index(&id) {
+                                    side.plugins[i] = *plugin;
+                                    side.mark();
+                                }
+                                Err(MOVED.to_owned())
+                            }
+                            Outcome::Done { note, apps, also } => {
                                 side.accounts = apps;
                                 let done = match change {
                                     Change::Install => "Installed.",
@@ -1300,11 +1544,25 @@ impl App {
                                     Change::TurnOn => "Turned on.",
                                     Change::TurnOff => "Turned off.",
                                 };
-                                Ok(if note.is_empty() {
+                                let mut text = if note.is_empty() {
                                     format!("{done} New chats use this.")
                                 } else {
                                     format!("{done} {note}")
-                                })
+                                };
+                                if !also.is_empty() {
+                                    text += &format!(" {} also on now.", list_of(&also));
+                                }
+                                let mut new = also;
+                                new.retain(|id| !side.named.contains(id));
+                                if new.is_empty() {
+                                    Ok(text)
+                                } else {
+                                    // Not a failure, but nobody said yes to these.
+                                    Err(format!(
+                                        "{text} The question did not name {}. Check what it does, or turn it off.",
+                                        new.join(", ")
+                                    ))
+                                }
                             }
                             Outcome::Command { command, hash } => match &mut view.open {
                                 Some(open)
@@ -1314,9 +1572,8 @@ impl App {
                                     let mut sides = [false; 2];
                                     sides[p as usize] = true;
                                     open.question = Some(Question {
-                                        change,
-                                        sides,
                                         command: Some((command, hash)),
+                                        ..Question::new(change, sides)
                                     });
                                     view.version += 1;
                                     return;
@@ -1328,22 +1585,34 @@ impl App {
                     Err(error) => Err(error),
                 };
                 if !shown {
-                    self.notice = match &result {
-                        Ok(text) => format!("{name} · {} · {text}", p.name()),
-                        Err(text) => format!("{name} · {} · {text}", p.name()),
+                    let (Ok(text) | Err(text)) = &result;
+                    let text = format!("{name} · {} · {text}", p.name());
+                    // Both CLIs can finish while the page is closed.
+                    self.notice = if !view.told.is_empty() && self.notice == view.told {
+                        format!("{}\n{text}", view.told)
+                    } else {
+                        text
                     };
+                    view.told = self.notice.clone();
                 }
                 let failed = result.is_err();
                 side.result = Some((id, result));
                 view.version += 1;
+                if moved {
+                    self.look_at(p, ctx);
+                } else {
+                    self.look_again(p, ctx);
+                }
                 self.load_servers(p, ctx);
                 if failed {
                     // It can have changed something before it failed.
+                    let turn = self.plugins.sides[p as usize].turn;
                     self.plugin_work(ctx, p, move |info| {
                         let list = crate::plugins::installed(p, info);
-                        Event::Installed(list.map_err(|e| format!("{e:#}")))
+                        Event::Installed(turn, list.map_err(|e| told(&e)))
                     });
-                } else {
+                }
+                if !moved {
                     // Commands and skills in the composer come from the plugins too.
                     self.inspect(p, true, ctx);
                 }
@@ -1383,6 +1652,7 @@ impl App {
             }
         }
         view.version += 1;
+        self.look_again(p, ctx);
     }
 
     /// The page keeps its heading and search in place, so it scrolls by itself.

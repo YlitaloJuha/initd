@@ -83,9 +83,13 @@ impl Setup {
 }
 
 impl App {
-    fn begin_setup(&mut self, p: Provider, ctx: &Context) {
+    pub(super) fn begin_setup(&mut self, p: Provider, ctx: &Context) {
         let i = p as usize;
-        if self.setup.checking[i] || self.setup.updating[i] || self.provider_busy(p) {
+        if self.setup.checking[i]
+            || self.setup.updating[i]
+            || self.provider_busy(p)
+            || self.plugins.changes(p)
+        {
             return;
         }
         let allow_install = self.setup.info[i].exe.as_os_str().is_empty();
@@ -169,7 +173,7 @@ impl App {
                 "codex login",
             ),
         };
-        let busy = self.provider_busy(p);
+        let busy = self.provider_busy(p) || self.plugins.changes(p);
         let ready = self.setup.ready(p);
         let needs_models = self.setup.needs_models(p);
         let connection = &mut self.setup.connections[i];

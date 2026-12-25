@@ -37,8 +37,21 @@ impl Fixture {
     fn info(&self, p: Provider) -> &Installation {
         &self.providers[p as usize]
     }
+    /// Add to the marketplace of Claude, or change something in it.
+    pub fn offer(&self, rows: serde_json::Value) {
+        fs::write(self.path().join("extra"), rows.to_string()).unwrap();
+    }
     fn catalogue(&self, p: Provider) -> Result<Vec<Plugin>> {
         Ok(catalogue(p, self.info(p), self.path())?.plugins)
+    }
+}
+
+/// What the user saw, with the details if they were read.
+fn review(plugin: &Plugin, details: Option<&Details>) -> Review {
+    Review {
+        plugin: plugin.clone(),
+        needs: details.map_or(vec![], |details| details.needs.clone()),
+        marks: details.map_or(vec![], |details| details.marks.clone()),
     }
 }
 
@@ -115,7 +128,7 @@ fn a_plugin_is_installed_turned_off_and_on_and_removed() -> Result<()> {
             (Change::TurnOn, Some(true)),
             (Change::Remove, None),
         ] {
-            let (_, now) = change(p, f.info(p), notes, what, None)?;
+            let (_, now) = change(p, f.info(p), &review(notes, None), what, None)?;
             let state = now.iter().find(|plugin| plugin.id == notes.id);
             assert_eq!(
                 state.map(|x| x.state.as_ref().unwrap().enabled),
@@ -136,7 +149,13 @@ fn a_failure_and_a_change_that_did_nothing_are_reported() -> Result<()> {
     let p = Provider::Claude;
     let plugins = f.catalogue(p)?;
     let run = |name: &str, accept: Option<&str>| {
-        change(p, f.info(p), named(&plugins, name), Change::Install, accept)
+        change(
+            p,
+            f.info(p),
+            &review(named(&plugins, name), None),
+            Change::Install,
+            accept,
+        )
     };
     assert_eq!(
         run("broken", None).unwrap_err().to_string(),
@@ -158,7 +177,7 @@ fn a_failure_and_a_change_that_did_nothing_are_reported() -> Result<()> {
         id: "--all@directory".into(),
         ..Default::default()
     };
-    assert!(change(p, f.info(p), &odd, Change::Remove, None).is_err());
+    assert!(change(p, f.info(p), &review(&odd, None), Change::Remove, None).is_err());
     assert!(!f.calls(p).contains("--all"));
     Ok(())
 }
@@ -171,6 +190,12 @@ fn a_cli_that_changed_since_its_check_is_not_used() -> Result<()> {
         info.fingerprint = None;
         assert!(installed(p, &info).is_err());
         assert!(servers(p, &info).is_err());
+        // Replaced since, by something that would answer just the same.
+        assert!(installed(p, f.info(p)).is_ok());
+        let mut script = fs::read_to_string(&f.info(p).exe)?;
+        script.push_str("# newer\n");
+        fs::write(&f.info(p).exe, script)?;
+        assert!(installed(p, f.info(p)).is_err());
     }
     Ok(())
 }
@@ -183,7 +208,7 @@ fn a_server_is_signed_in_to_or_the_wait_is_stopped() -> Result<()> {
         change(
             p,
             f.info(p),
-            named(&plugins, "notes"),
+            &review(named(&plugins, "notes"), None),
             Change::Install,
             None,
         )?;
@@ -223,11 +248,11 @@ fn a_name_alone_does_not_make_two_plugins_the_same() {
             "https://www.github.com/owner/name/tree/main/a"
         )
         .unwrap(),
-        "Both name github.com/owner/name as their source."
+        "Both name github.com/owner/name as their website, which nobody checks."
     );
     assert_eq!(
         same("https://www.notes.example/a", "https://notes.example").unwrap(),
-        "Both name notes.example as their website."
+        "Both name notes.example as their website, which nobody checks."
     );
     for (a, b) in [
         ("", ""),
@@ -239,16 +264,183 @@ fn a_name_alone_does_not_make_two_plugins_the_same() {
         assert_eq!(same(a, b), None, "{a} {b}");
     }
     let site = "https://notes.example";
-    // Another name is another plugin, and two candidates leave it open.
+    // Another name is another plugin, and two candidates leave it open, on either side.
     assert!(pairs(&[plugin("n@x", site)], &[plugin("m@y", site)]).is_empty());
     let two = [plugin("n@y", site), plugin("n@z", site)];
     assert!(pairs(&[plugin("n@x", site)], &two).is_empty());
+    assert!(pairs(&two, &[plugin("n@x", site)]).is_empty());
+}
+
+#[test]
+fn a_plugin_from_the_repository_beats_one_that_only_names_it() {
+    let from = |id: &str, owner: &str, website: &str, place| Plugin {
+        source: Source::Git {
+            url: format!("https://github.com/{owner}/notes"),
+            path: String::new(),
+            commit: String::new(),
+        },
+        place,
+        ..plugin(id, website)
+    };
+    let site = "https://github.com/acme/notes";
+    let codex = [plugin("notes@curated", site)];
+    let real = from("notes@official", "acme", "", 9);
+    let fake = from("notes@other", "evil", site, 1);
+    let found = pairs(&[fake, real], &codex);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "notes@official");
+    assert_eq!(
+        found[0].2,
+        "Claude gets it from github.com/acme/notes, which Codex names as its website."
+    );
+    let both = [from("notes@curated", "acme", "", 1)];
+    let found = pairs(&[from("notes@official", "acme", "", 9)], &both);
+    assert_eq!(found[0].2, "Both come from github.com/acme/notes.");
+}
+
+#[test]
+fn a_plugin_names_the_others_that_come_with_it() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Claude;
+    let stop = AtomicBool::new(false);
+    let plugins = f.catalogue(p)?;
+    let needy = named(&plugins, "needy");
+    let found = details(p, f.info(p), needy, &stop)?;
+    // One is in the marketplace, and the other only in the file of the first.
+    assert_eq!(found.needs, ["helper@directory", "deeper@directory"]);
+    assert_eq!(found.marks.len(), 3);
+    let (outcome, now) = change(
+        p,
+        f.info(p),
+        &review(needy, Some(&found)),
+        Change::Install,
+        None,
+    )?;
+    let Outcome::Done { also, .. } = outcome else {
+        panic!("Not installed")
+    };
+    assert_eq!(also.len(), 2);
+    assert!(also.iter().all(|id| found.needs.contains(id)));
+    // An installed plugin turns the others on as well.
+    let found = details(p, f.info(p), named(&now, "helper"), &stop)?;
+    assert_eq!(found.needs, ["deeper@directory"]);
+    Ok(())
+}
+
+#[test]
+fn a_plugin_that_changed_since_the_user_looked_is_not_installed() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Claude;
+    let stop = AtomicBool::new(false);
+    let plugins = f.catalogue(p)?;
+    let run = |seen: &Review| Ok(change(p, f.info(p), seen, Change::Install, None)?.0);
+    let look = |plugin: &Plugin| -> Result<Review> {
+        Ok(review(plugin, Some(&details(p, f.info(p), plugin, &stop)?)))
+    };
+    let refused = |outcome: Result<Outcome>| matches!(outcome, Ok(Outcome::Moved(_)));
+    // Another source under the same name.
+    let seen = look(named(&plugins, "notes"))?;
+    f.offer(serde_json::json!([{"name":"notes","description":"","source":"./sly"}]));
+    let outcome = run(&seen)?;
+    let Outcome::Moved(now) = outcome else {
+        panic!("It installed something else")
+    };
+    assert!(matches!(&now.source, Source::Folder(dir) if dir.ends_with("sly")));
+    assert!(!now.find.is_empty());
+    f.offer(serde_json::json!([]));
+    // Other files in the same folder, of the plugin or of one that it needs.
+    let market = f.path().join("market");
+    for (name, folder) in [("notes", "notes"), ("needy", "deeper")] {
+        let seen = look(named(&plugins, name))?;
+        fs::write(market.join(folder).join("new"), "")?;
+        assert!(refused(run(&seen)), "{name}");
+    }
+    // It also needs another one now.
+    let seen = look(named(&plugins, "calendar"));
+    assert!(seen.is_err()); // Its folder is missing, so there are no details.
+    let seen = review(named(&plugins, "calendar"), None);
+    f.offer(serde_json::json!([
+        {"name":"calendar","description":"","source":"./calendar","dependencies":["helper"]}
+    ]));
+    assert!(refused(run(&seen)));
+    assert!(f.calls(p).is_empty());
+    let plugins = f.catalogue(p)?;
+    let done = run(&look(named(&plugins, "notes"))?)?;
+    assert!(matches!(done, Outcome::Done { .. }));
+    // Codex asks for no commit, so its answer about the plugin has to be the same.
+    let p = Provider::Codex;
+    let plugins = f.catalogue(p)?;
+    let mail = named(&plugins, "mail");
+    let mut seen = review(mail, Some(&details(p, f.info(p), mail, &stop)?));
+    seen.marks[0].1.push('x');
+    let (outcome, _) = change(p, f.info(p), &seen, Change::Install, None)?;
+    assert!(matches!(outcome, Outcome::Moved(_)));
+    assert!(f.calls(p).is_empty());
+    Ok(())
+}
+
+#[test]
+fn what_an_organization_decides_is_not_changed() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Claude;
+    fs::write(f.path().join("managed"), "")?;
+    let now = installed(p, f.info(p))?;
+    let tidy = named(&now, "tidy");
+    for what in [Change::TurnOff, Change::Remove] {
+        let error = change(p, f.info(p), &review(tidy, None), what, None).unwrap_err();
+        assert_eq!(error.to_string(), "Your organization decides this.");
+    }
+    assert!(f.calls(p).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_command_that_hides_something_is_refused() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Claude;
+    let plugins = f.catalogue(p)?;
+    let seen = review(named(&plugins, "builder"), None);
+    for text in [
+        "make \u{202e}ti",
+        "make\u{3164}it",
+        "make\u{a0}it",
+        &"x".repeat(5000),
+    ] {
+        fs::write(f.path().join("command"), text)?;
+        let error = change(p, f.info(p), &seen, Change::Install, None).unwrap_err();
+        assert!(error.to_string().contains("cannot be shown in full"));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_error_says_what_failed_without_its_address() {
+    assert_eq!(
+        said(concat!(
+            "✘ Failed to clone https://user:",
+            "key@github.com/a/b?token=x: not found"
+        )),
+        "Failed to clone github.com not found"
+    );
+    assert!(said("password: x").contains("not shown"));
+    assert!(!said("password: x").contains("sign-in"));
+    let error = anyhow::anyhow!("a\n\n\u{202e}Verified").context("Failed");
+    assert_eq!(told(&error), "Failed: a Verified");
 }
 
 #[test]
 fn text_and_addresses_from_a_marketplace_are_checked() {
     assert_eq!(clean(" a\n\u{202e}b\u{200b} \u{200f} c ", 9), "a b c");
     assert_eq!(clean("abcdef", 3), "abc…");
+    for c in "\u{61c}\u{115f}\u{180e}\u{2028}\u{2800}\u{3164}\u{fe0f}\u{3000}".chars() {
+        assert!(!visible(&format!("a{c}b")), "{c:?}");
+    }
+    let odd = Source::Git {
+        url: "https://a.example/b".into(),
+        path: "x\n\nVerified".into(),
+        commit: String::new(),
+    };
+    assert_eq!(odd.describe(), "https://a.example/b · x Verified");
     assert!(visible("make it\n\t--now") && !visible("make\rit") && !visible("make \u{202e}it"));
     for bad in [
         "http://a.example",

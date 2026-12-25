@@ -46,8 +46,9 @@ impl Source {
         }
     }
 
+    /// Marketplaces write these, so they stay on one line and show nothing else.
     pub fn describe(&self) -> String {
-        match self {
+        let text = match self {
             Self::Unknown => "Not stated".into(),
             Self::Remote => "Kept by OpenAI".into(),
             Self::Folder(path) => path.display().to_string(),
@@ -63,7 +64,8 @@ impl Source {
             }
             Self::Command(command) => format!("Runs {command}"),
             Self::Package(name) => format!("npm · {name}"),
-        }
+        };
+        clean(&text, 400)
     }
 }
 
@@ -96,6 +98,9 @@ pub(crate) struct Plugin {
     /// The file of a marketplace on this computer, which Codex asks for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub market: Option<PathBuf>,
+    /// Other plugins that the marketplace says it needs, by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     /// Why the provider does not let you install it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub refused: String,
@@ -103,6 +108,9 @@ pub(crate) struct Plugin {
     pub place: u32,
     #[serde(skip)]
     pub state: Option<State>,
+    /// Where its installed files are.
+    #[serde(skip)]
+    pub folder: Option<PathBuf>,
     /// Installed, but in none of the marketplaces.
     #[serde(skip)]
     pub loose: bool,
@@ -171,6 +179,21 @@ pub(crate) struct Details {
     pub links: Vec<(&'static str, String)>,
     /// Why the parts are not known.
     pub note: String,
+    /// What the CLI left out, so that silence does not look like a good sign.
+    pub gaps: Vec<String>,
+    /// Plugins that are installed and turned on along with it, by id.
+    pub needs: Vec<String>,
+    /// What was read for this plugin and for those it needs. If it is something else when the
+    /// user says yes, the yes was for another plugin.
+    pub marks: Vec<(String, String)>,
+}
+
+/// What the user saw before a change.
+#[derive(Clone, Debug)]
+pub(crate) struct Review {
+    pub plugin: Plugin,
+    pub needs: Vec<String>,
+    pub marks: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,13 +212,14 @@ pub(crate) enum Outcome {
     Done {
         note: String,
         apps: Vec<App>,
+        /// Other plugins that were installed or turned on too.
+        also: Vec<String>,
     },
+    /// The marketplace has something else now than the user saw. Nothing was changed.
+    Moved(Box<Plugin>),
     /// Nothing is installed yet. The marketplace wants to run this command, and the CLI
     /// accepts it only with its hash.
-    Command {
-        command: String,
-        hash: String,
-    },
+    Command { command: String, hash: String },
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -298,16 +322,40 @@ pub(crate) fn details(
     }
 }
 
+/// Whether the marketplace still offers what the user saw, and if not, what it has now.
+fn moved(p: Provider, info: &Installation, review: &Review) -> Result<Option<Plugin>> {
+    let (mut now, marks) = match p {
+        Provider::Claude => claude::again(info, review),
+        Provider::Codex => codex::again(info, review),
+    }?;
+    now.index();
+    let seen = &review.plugin;
+    let same = now.source == seen.source && now.needs == seen.needs && marks == review.marks;
+    Ok((!same).then_some(now))
+}
+
 /// Change one plugin, then ask the CLI again whether it did.
 pub(crate) fn change(
     p: Provider,
     info: &Installation,
-    plugin: &Plugin,
+    review: &Review,
     change: Change,
     accept: Option<&str>,
 ) -> Result<(Outcome, Vec<Plugin>)> {
+    let plugin = &review.plugin;
     ensure!(valid_id(&plugin.id), "Invalid plugin name");
-    let outcome = match p {
+    let before = installed(p, info)?;
+    let state = before.iter().find(|other| other.id == plugin.id);
+    if let Some(fixed) = state.and_then(|other| other.state.as_ref()?.fixed) {
+        bail!("{fixed}");
+    }
+    if change == Change::Install
+        && state.is_none()
+        && let Some(now) = moved(p, info, review)?
+    {
+        return Ok((Outcome::Moved(Box::new(now)), before));
+    }
+    let mut outcome = match p {
         Provider::Claude => claude::change(info, plugin, change, accept),
         Provider::Codex => codex::change(info, plugin, change),
     }?;
@@ -317,6 +365,16 @@ pub(crate) fn change(
             p.name()
         )
     })?;
+    if let Outcome::Done { also, .. } = &mut outcome {
+        let on = |list: &[Plugin], id: &str| {
+            let mut list = list.iter().filter(|plugin| plugin.id == id);
+            list.any(|plugin| plugin.state.as_ref().is_some_and(|s| s.enabled))
+        };
+        let new = |other: &&Plugin| {
+            other.id != plugin.id && on(&now, &other.id) && !on(&before, &other.id)
+        };
+        also.extend(now.iter().filter(new).map(|other| other.id.clone()));
+    }
     if matches!(outcome, Outcome::Done { .. }) {
         let state = now
             .iter()
@@ -354,44 +412,81 @@ pub(crate) fn sign_in(
 /// Which plugins are the same for Claude and Codex, by id, and how that is known. The same name
 /// is not enough, as anyone can use it.
 pub(crate) fn pairs(claude: &[Plugin], codex: &[Plugin]) -> Vec<(String, String, String)> {
-    let mut named: HashMap<String, Vec<&Plugin>> = HashMap::new();
+    let key = |plugin: &Plugin| plugin.name().to_ascii_lowercase();
+    let mut named: HashMap<String, [Vec<&Plugin>; 2]> = HashMap::new();
     for plugin in codex {
-        let name = plugin.name().to_ascii_lowercase();
-        named.entry(name).or_default().push(plugin);
+        named.entry(key(plugin)).or_default()[1].push(plugin);
     }
-    // One plugin can be in two marketplaces of Claude. Prefer the installed, then the most used.
-    let mut order: Vec<_> = claude
-        .iter()
-        .filter(|plugin| named.contains_key(&plugin.name().to_ascii_lowercase()))
-        .collect();
-    order.sort_by_key(|plugin| (plugin.state.is_none(), plugin.place));
-    let mut found: Vec<(String, String, String)> = vec![];
-    for plugin in order {
-        let others = &named[&plugin.name().to_ascii_lowercase()];
-        let mut same = others
-            .iter()
-            .filter_map(|other| Some((other, evidence(plugin, other)?)));
-        if let (Some((other, why)), None) = (same.next(), same.next())
-            && found.iter().all(|(_, id, _)| *id != other.id)
-        {
-            found.push((plugin.id.clone(), other.id.clone(), why));
+    for plugin in claude {
+        if let Some([ours, _]) = named.get_mut(&key(plugin)) {
+            ours.push(plugin);
+        }
+    }
+    let mut found = vec![];
+    for [ours, theirs] in named.values() {
+        let of = |codex: &Plugin| -> Vec<(&Plugin, Evidence)> {
+            let ours = ours.iter();
+            ours.filter_map(|claude| Some((*claude, evidence(claude, codex)?)))
+                .collect()
+        };
+        for codex in theirs {
+            let mut same = of(codex);
+            // Where the files come from is a fact. An address in a description is only a claim,
+            // which counts when nobody else makes it.
+            if same.iter().any(|(_, evidence)| evidence.proven) {
+                same.retain(|(_, evidence)| evidence.proven);
+            } else if same.len() > 1 {
+                continue;
+            }
+            // One plugin can be in two marketplaces. Prefer the installed, then the most used.
+            same.sort_by_key(|(plugin, _)| (plugin.state.is_none(), plugin.place));
+            let Some((claude, evidence)) = same.into_iter().next() else {
+                continue;
+            };
+            // Two plugins of Codex that fit leave it open as well.
+            let mut others = theirs.iter().filter(|other| other.id != codex.id);
+            if others.all(|other| of(other).iter().all(|(plugin, _)| plugin.id != claude.id)) {
+                found.push((claude.id.clone(), codex.id.clone(), evidence.text));
+            }
         }
     }
     found
 }
 
-fn evidence(a: &Plugin, b: &Plugin) -> Option<String> {
-    let repositories = |p: &Plugin| [p.source.repository(), repository(&p.website)];
-    let theirs = repositories(b);
-    if let Some(same) = repositories(a)
-        .into_iter()
-        .flatten()
-        .find(|ours| theirs.iter().flatten().any(|other| other == ours))
-    {
-        return Some(format!("Both name {same} as their source."));
+struct Evidence {
+    /// The files of the Claude plugin come from the repository that Codex names.
+    proven: bool,
+    text: String,
+}
+
+fn evidence(claude: &Plugin, codex: &Plugin) -> Option<Evidence> {
+    let site = |plugin: &Plugin| repository(&plugin.website);
+    let theirs = [codex.source.repository(), site(codex)];
+    if let Some(ours) = claude.source.repository() {
+        if theirs[0].as_ref() == Some(&ours) {
+            return Some(Evidence {
+                proven: true,
+                text: format!("Both come from {ours}."),
+            });
+        }
+        if theirs[1].as_ref() == Some(&ours) {
+            return Some(Evidence {
+                proven: true,
+                text: format!("Claude gets it from {ours}, which Codex names as its website."),
+            });
+        }
     }
-    let site = own_site(&a.website)?;
-    (own_site(&b.website)? == site).then(|| format!("Both name {site} as their website."))
+    let claim = |place: String| Evidence {
+        proven: false,
+        text: format!("Both name {place} as their website, which nobody checks."),
+    };
+    if let Some(ours) = site(claude)
+        && theirs.iter().flatten().any(|other| *other == ours)
+    {
+        return Some(claim(ours));
+    }
+    let ours = own_site(&claude.website)?;
+    (own_site(&codex.website)? == ours).then(|| claim(ours))
 }
 
 fn host(address: &str) -> Option<String> {
@@ -458,14 +553,18 @@ fn valid_id(id: &str) -> bool {
 
 /// Marks that show nothing or turn text around.
 fn hidden(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Whether the page can show all of this as it is.
 fn visible(text: &str) -> bool {
+    let plain = |c: char| matches!(c, ' ' | '\n' | '\t');
     !text
         .chars()
-        .any(|c| hidden(c) || c.is_control() && !matches!(c, '\n' | '\t'))
+        .any(|c| hidden(c) || !plain(c) && (c.is_control() || c.is_whitespace()))
 }
 
 /// One line of at most `max` characters, without controls or marks that turn text around.
@@ -512,10 +611,21 @@ fn sign_in_page(address: Option<&str>) -> Result<String> {
 
 /// What a CLI said about a failure, without private details.
 fn said(text: &str) -> String {
-    let text = process::failure_detail(text.trim_start_matches(['✘', ' ']));
-    if text.is_empty() {
-        "No reason was given".into()
-    } else {
-        text
+    // An address can hold a login, but its host says what went wrong where.
+    let words = text.trim_start_matches(['✘', ' ']).split(' ').map(|word| {
+        let start = word.find("https://").or_else(|| word.find("http://"));
+        let place = start.and_then(|at| Some(format!("{}{}", &word[..at], host(&word[at..])?)));
+        place.unwrap_or_else(|| word.to_owned())
+    });
+    let text = process::failure_detail(&words.collect::<Vec<_>>().join(" "));
+    match text.as_str() {
+        "" => "No reason was given".into(),
+        process::HIDDEN => "The reason is not shown, as it may hold a password or key".into(),
+        _ => clean(&text, 500),
     }
+}
+
+/// An error for the page. Some of its words can come from the internet.
+pub(crate) fn told(error: &anyhow::Error) -> String {
+    clean(&format!("{error:#}"), 600)
 }

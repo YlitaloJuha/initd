@@ -13,7 +13,12 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn list(cli: &Cli, args: &[&str], seconds: u64) -> Result<Value> {
     let bytes = process::output(cli.command().args(args), seconds, LIST)
         .context("Claude Code could not list its plugins. An older version may need an update")?;
-    serde_json::from_slice(&bytes).context("Claude Code sent a list that initd cannot read")
+    read(&bytes).context("Claude Code sent a list that initd cannot read")
+}
+
+/// JSON from many authors. Half an emoji in one description must not cost the whole list.
+fn read(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(&process::whole_escapes(bytes))
 }
 
 pub(super) fn installed(info: &Installation) -> Result<Vec<Plugin>> {
@@ -48,6 +53,7 @@ fn rows(found: &[Value]) -> Vec<Plugin> {
                 builtin: id.ends_with("@builtin"),
                 fixed,
             }),
+            folder: row["installPath"].as_str().map(PathBuf::from),
             ..Default::default()
         };
         // The same plugin can be there for the user and for projects.
@@ -61,10 +67,13 @@ fn rows(found: &[Value]) -> Vec<Plugin> {
 }
 
 pub(super) fn catalogue(info: &Installation) -> Result<Vec<Plugin>> {
-    let cli = Cli::new(Provider::Claude, info)?;
-    let found = list(&cli, &["plugin", "list", "--json", "--available"], 240)?;
+    offered(&Cli::new(Provider::Claude, info)?)
+}
+
+fn offered(cli: &Cli) -> Result<Vec<Plugin>> {
+    let found = list(cli, &["plugin", "list", "--json", "--available"], 240)?;
     // The marketplaces on this computer know more about their plugins than the list.
-    let markets = list(&cli, &["plugin", "marketplace", "list", "--json"], 60)
+    let markets = list(cli, &["plugin", "marketplace", "list", "--json"], 60)
         .ok()
         .map(|markets| manifests(&markets))
         .unwrap_or_default();
@@ -82,10 +91,7 @@ fn manifests(markets: &Value) -> Vec<Market> {
     let read = |market: &Value| {
         let folder = PathBuf::from(market["installLocation"].as_str()?);
         let file = folder.join(".claude-plugin/marketplace.json");
-        if file.metadata().ok()?.len() > LIST as u64 {
-            return None;
-        }
-        let mut manifest: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        let mut manifest = read(&source::small(&file, LIST)?).ok()?;
         let Value::Array(plugins) = manifest["plugins"].take() else {
             return None;
         };
@@ -140,6 +146,7 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
                 plugins.len() - 1
             });
             let plugin = &mut plugins[i];
+            plugin.needs = needs(&row["dependencies"], &market.name);
             plugin.title = clean(text(row, "displayName"), 80);
             plugin.website = page(text(row, "homepage")).unwrap_or_default();
             let author = &row["author"];
@@ -157,6 +164,23 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
     plugins
 }
 
+/// The ids in a list such as `["a", "b@market", {"name": "c"}]`.
+fn needs(value: &Value, market: &str) -> Vec<String> {
+    let mut ids: Vec<String> = vec![];
+    for row in value.as_array().into_iter().flatten() {
+        let name = row.as_str().or(row["name"].as_str()).unwrap_or_default();
+        let id = if name.contains('@') {
+            name.to_owned()
+        } else {
+            format!("{name}@{}", row["marketplace"].as_str().unwrap_or(market))
+        };
+        if valid_id(&id) && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 fn source(value: &Value, market: Option<&Path>) -> Source {
     if let Some(path) = value.as_str() {
         return match (market, source::within(path)) {
@@ -165,10 +189,14 @@ fn source(value: &Value, market: Option<&Path>) -> Source {
         };
     }
     let kind = text(value, "source");
+    let path = text(value, "path");
+    if source::within(path).is_err() {
+        return Source::Unknown;
+    }
     let git = |url: String| Source::Git {
         url,
-        path: text(value, "path").into(),
-        commit: text(value, "sha").into(),
+        path: path.into(),
+        commit: clean(text(value, "sha"), 64),
     };
     match kind {
         "url" | "git" | "git-subdir" => match page(text(value, "url")) {
@@ -185,6 +213,9 @@ fn source(value: &Value, market: Option<&Path>) -> Source {
     }
 }
 
+/// More than any plugin names today. Each one can take a download.
+const MOST_NEEDED: usize = 12;
+
 pub(super) fn details(
     info: &Installation,
     plugin: &Plugin,
@@ -193,52 +224,166 @@ pub(super) fn details(
     let cli = Cli::new(Provider::Claude, info)?;
     let mut cmd = cli.command();
     let files = tempfile::tempdir()?;
-    let mut name = plugin.id.clone();
-    let mut folder = None;
-    if plugin.state.is_none() {
-        let note = |note: &str| {
-            Ok(Details {
-                note: note.into(),
-                ..Default::default()
-            })
-        };
-        let dir = match &plugin.source {
-            Source::Folder(path) => path.clone(),
-            Source::Git { url, path, commit } => {
-                source::fetch(plugin.name(), (url, path, commit), files.path(), cancel)?
-            }
+    let mut marks = vec![];
+    let folder;
+    if plugin.state.is_some() {
+        folder = plugin.folder.clone();
+        cmd.args(["plugin", "details", &plugin.id]);
+    } else {
+        let note = match &plugin.source {
+            Source::Git { .. } | Source::Folder(_) => "",
             Source::Command(_) => {
-                return note(
-                    "Claude Code gets this plugin from a command on this computer, so its parts are not known before you install it.",
-                );
+                "Claude Code gets this plugin from a command on this computer, so its parts are not known before you install it."
             }
-            _ => return note("Its files cannot be read before you install it."),
+            _ => "Its files cannot be read before you install it.",
         };
-        name = manifest_name(&dir).unwrap_or_else(|| plugin.name().into());
+        marks.push((plugin.id.clone(), mark(plugin)?));
+        if !note.is_empty() {
+            return Ok(Details {
+                note: note.into(),
+                needs: plugin.needs.clone(),
+                marks,
+                ..Default::default()
+            });
+        }
+        let dir = files_of(plugin, &files.path().join("0"), cancel)?;
+        let name = manifest(&dir)
+            .and_then(|manifest| manifest["name"].as_str().map(str::to_owned))
+            .filter(|name| valid_name(name))
+            .unwrap_or_else(|| plugin.name().into());
+        cmd.arg("--plugin-dir").arg(&dir);
+        cmd.args(["plugin", "details", &name]);
         folder = Some(dir);
     }
-    if let Some(dir) = &folder {
-        cmd.arg("--plugin-dir").arg(dir);
-    }
     let bytes = process::read_output(
-        cmd.args(["plugin", "details", &name]),
+        &mut cmd,
         60,
         1024 * 1024,
         std::process::Stdio::null(),
         cancel,
     )
     .context("Claude Code could not list what the plugin adds")?;
-    Ok(parts(&String::from_utf8_lossy(&bytes)))
+    let mut details = parts(&String::from_utf8_lossy(&bytes));
+    details.marks = marks;
+    let mut wanted = plugin.needs.clone();
+    if let Some(folder) = &folder {
+        wanted.extend(declared(folder, plugin.marketplace()));
+    }
+    if !wanted.is_empty() {
+        needed(
+            &cli,
+            info,
+            plugin,
+            wanted,
+            files.path(),
+            cancel,
+            &mut details,
+        )?;
+    }
+    Ok(details)
 }
 
-fn manifest_name(dir: &Path) -> Option<String> {
-    let file = dir.join(".claude-plugin/plugin.json");
-    if file.metadata().ok()?.len() > 1024 * 1024 {
-        return None;
+/// Follow what a plugin needs, as Claude Code installs and turns on all of it along with it.
+/// Its own report does not say so.
+fn needed(
+    cli: &Cli,
+    info: &Installation,
+    plugin: &Plugin,
+    wanted: Vec<String>,
+    files: &Path,
+    cancel: &AtomicBool,
+    details: &mut Details,
+) -> Result<()> {
+    let here = installed(info)?;
+    let offered = offered(cli)?;
+    let mut wanted: std::collections::VecDeque<_> = wanted.into();
+    while let Some(id) = wanted.pop_front() {
+        if id == plugin.id || details.needs.contains(&id) {
+            continue;
+        }
+        if details.needs.len() == MOST_NEEDED {
+            details
+                .gaps
+                .push("It needs more plugins than initd follows.".into());
+            break;
+        }
+        details.needs.push(id.clone());
+        let entry = offered.iter().find(|other| other.id == id);
+        let folder = if let Some(there) = here.iter().find(|other| other.id == id) {
+            there.folder.clone().context("not known")
+        } else if let Some(entry) = entry {
+            details.marks.push((id.clone(), mark(entry)?));
+            let place = files.join(details.needs.len().to_string());
+            files_of(entry, &place, cancel)
+        } else {
+            details.gaps.push(format!(
+                "It needs {id}, which is in none of your marketplaces."
+            ));
+            continue;
+        };
+        wanted.extend(entry.into_iter().flat_map(|entry| entry.needs.clone()));
+        match folder {
+            Ok(folder) => {
+                let market = id.split_once('@').map_or("", |(_, market)| market);
+                wanted.extend(declared(&folder, market));
+            }
+            Err(_) => details
+                .gaps
+                .push(format!("initd could not read what {id} needs in turn.")),
+        }
     }
-    let manifest: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    let name = manifest["name"].as_str()?;
-    valid_name(name).then(|| name.to_owned())
+    Ok(())
+}
+
+/// The files of a plugin that is not installed.
+fn files_of(plugin: &Plugin, dir: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+    match &plugin.source {
+        Source::Folder(path) => Ok(path.clone()),
+        Source::Git { url, path, commit } => {
+            std::fs::create_dir(dir)?;
+            source::fetch(plugin.name(), (url, path, commit), dir, cancel)
+        }
+        _ => bail!("Its files cannot be read before you install it"),
+    }
+}
+
+/// What the marketplace offers under this name now. A commit says it all, and a folder can change
+/// under the same name.
+fn mark(plugin: &Plugin) -> Result<String> {
+    let files = match &plugin.source {
+        Source::Folder(path) if path.is_dir() => source::digest(path)?,
+        _ => None,
+    };
+    Ok(format!("{:?} {:?} {files:?}", plugin.source, plugin.needs))
+}
+
+pub(super) fn again(
+    info: &Installation,
+    review: &Review,
+) -> Result<(Plugin, Vec<(String, String)>)> {
+    let offered = catalogue(info)?;
+    let find = |id: &str| {
+        let plugin = offered.iter().find(|plugin| plugin.id == id);
+        plugin.with_context(|| format!("The marketplace no longer offers {id}"))
+    };
+    let marks = review.marks.iter();
+    let marks = marks.map(|(id, _)| Ok((id.clone(), mark(find(id)?)?)));
+    Ok((
+        find(&review.plugin.id)?.clone(),
+        marks.collect::<Result<_>>()?,
+    ))
+}
+
+fn manifest(dir: &Path) -> Option<Value> {
+    read(&source::small(
+        &dir.join(".claude-plugin/plugin.json"),
+        1024 * 1024,
+    )?)
+    .ok()
+}
+
+fn declared(dir: &Path, market: &str) -> Vec<String> {
+    manifest(dir).map_or(vec![], |manifest| needs(&manifest["dependencies"], market))
 }
 
 /// Read the report that `claude plugin details` prints for people.
@@ -247,6 +392,8 @@ fn parts(report: &str) -> Details {
     let mut heading = "";
     let mut always = String::new();
     let mut uses = vec![];
+    let mut permissions = false;
+    let mut odd = false;
     for line in report.lines() {
         let inner = line.trim();
         if inner.is_empty() {
@@ -254,29 +401,16 @@ fn parts(report: &str) -> Details {
         }
         if !line.starts_with(' ') {
             heading = inner;
+            permissions |= heading == "Permissions";
             continue;
         }
         if let Some(about) = inner.strip_prefix("Description: ") {
             details.about = clean(about, 2000);
         } else if heading == "Component inventory" {
-            let Some((kind, rest)) = inner.split_once(" (") else {
-                continue;
-            };
-            let Some((count, names)) = rest.split_once(')') else {
-                continue;
-            };
-            let Ok(count) = count.parse() else { continue };
-            // A remark follows the names after two spaces.
-            let names = names.trim_start().split("  (").next().unwrap_or_default();
-            details.parts.push(Part {
-                kind: clean(kind, 40),
-                count,
-                names: names
-                    .split(", ")
-                    .filter(|name| !name.is_empty())
-                    .map(|name| clean(name, 100))
-                    .collect(),
-            });
+            match part(inner) {
+                Some(part) => details.parts.push(part),
+                None => odd = true,
+            }
         } else if heading == "Permissions" && inner != "Nothing pre-approved" {
             details.permissions.push(clean(inner, 400));
         } else if let Some(rest) = inner.strip_prefix("Always-on:") {
@@ -294,10 +428,39 @@ fn parts(report: &str) -> Details {
             }
         }
     }
+    if details.parts.is_empty() {
+        details.note = "What it adds is not known, as initd cannot read the answer of this version of Claude Code.".into();
+    } else if odd {
+        details
+            .gaps
+            .push("Part of what it adds could not be read.".into());
+    }
+    if !permissions && details.note.is_empty() {
+        details
+            .gaps
+            .push("Claude Code did not say what it runs or may do without asking.".into());
+    }
     if !always.is_empty() {
-        details.cost = Some((always.replace(" tok", " tokens"), uses));
+        details.cost = Some((clean(&always.replace(" tok", " tokens"), 40), uses));
     }
     details
+}
+
+/// A row such as `Hooks (1)  Stop  (harness-only)`.
+fn part(row: &str) -> Option<Part> {
+    let (kind, rest) = row.split_once(" (")?;
+    let (count, names) = rest.split_once(')')?;
+    // A remark follows the names after two spaces.
+    let names = names.trim_start().split("  (").next().unwrap_or_default();
+    Some(Part {
+        kind: clean(kind, 40),
+        count: count.parse().ok()?,
+        names: names
+            .split(", ")
+            .filter(|name| !name.is_empty())
+            .map(|name| clean(name, 100))
+            .collect(),
+    })
 }
 
 pub(super) fn change(
@@ -338,7 +501,7 @@ pub(super) fn change(
         })?;
     if answer["outcome"] == "ok" || answer["alreadyInGoalState"] == true {
         let unset = answer["unsetOptionCount"].as_u64().unwrap_or_default();
-        let note = if unset > 0 {
+        let mut note = if unset > 0 {
             format!(
                 "It has {} to fill in first. Run claude plugin configure {} in a terminal.",
                 crate::model::count(unset as usize, "setting"),
@@ -347,7 +510,19 @@ pub(super) fn change(
         } else {
             String::new()
         };
-        return Ok(Outcome::Done { note, apps: vec![] });
+        // Such as `1 auto-installed dependency no longer needed: a. Run …`
+        let left = text(&answer, "message").split_once("no longer needed: ");
+        if let Some((names, _)) = left.and_then(|(_, rest)| rest.split_once(". ")) {
+            note = format!(
+                "What came along with it is still installed and may be on: {}.",
+                clean(names, 400)
+            );
+        }
+        return Ok(Outcome::Done {
+            note,
+            apps: vec![],
+            also: vec![],
+        });
     }
     let shown = &answer["shownCommand"];
     if change == Change::Install
@@ -492,7 +667,47 @@ mod reading {
         assert_eq!(always, "~451 tokens");
         let expected = [("write", "~900"), ("read", "~2.9k")];
         assert_eq!(uses, expected.map(|(a, b)| (a.into(), b.into())));
-        assert_eq!(parts("Something new"), Details::default());
+        assert!(details.gaps.is_empty() && details.note.is_empty());
+    }
+
+    #[test]
+    fn what_the_report_leaves_out_is_not_passed_off_as_nothing() {
+        for strange in ["Something new", "", "Component inventory\n  Skills: 2\n"] {
+            assert!(parts(strange).note.contains("not known"), "{strange}");
+        }
+        let silent = parts("Component inventory\n  Hooks (1)  Stop\n");
+        assert!(silent.gaps[0].contains("did not say what it runs"));
+        let odd = parts(
+            "Component inventory\n  Skills (0)\n  Daemons: all\n\nPermissions\n  Nothing pre-approved\n",
+        );
+        assert_eq!(odd.gaps, ["Part of what it adds could not be read."]);
+    }
+
+    #[test]
+    fn half_an_emoji_does_not_cost_the_list() {
+        let list = read(br#"[{"id":"a@m","summary":"x \ud83d y"},{"id":"b@m"}]"#).unwrap();
+        assert_eq!(rows(list.as_array().unwrap()).len(), 2);
+    }
+
+    #[test]
+    fn a_source_cannot_write_its_own_line() {
+        let row = |path: &str| json!({"source":"git-subdir","url":"https://github.com/a/b","path":path,"sha":"0"});
+        assert!(matches!(
+            source(&row("plugins/a"), None),
+            Source::Git { .. }
+        ));
+        let fake = "a\n\nVerified by Anthropic";
+        assert_eq!(source(&row(fake), None), Source::Unknown);
+        assert_eq!(source(&json!(fake), Some(Path::new("/m"))), Source::Unknown);
+    }
+
+    #[test]
+    fn needed_plugins_are_found_in_every_form() {
+        let found = needs(
+            &json!(["a", "b@other", {"name":"c","version":"^1"}, {"name":"d","marketplace":"o"}, "--x", "a", 3]),
+            "m",
+        );
+        assert_eq!(found, ["a@m", "b@other", "c@m", "d@o"]);
     }
 
     #[test]
