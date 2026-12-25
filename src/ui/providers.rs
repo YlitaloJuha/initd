@@ -573,8 +573,8 @@ fn release(ui: &mut Ui, item: &mut news::Item) -> bool {
         ui.hyperlink_to(RichText::new("Open release notes").size(13.), &item.url)
             .on_hover_text(&item.url);
         if item.pinned {
-            let note = TextEdit::multiline(&mut item.note)
-                .id_salt(("release note", &item.url, &item.title))
+            let id = ui.make_persistent_id(("release note", &item.url, &item.title));
+            let note = caret::multiline(ui, id, &mut item.note)
                 .desired_rows(1)
                 .desired_width(f32::INFINITY)
                 .char_limit(2000)

@@ -725,10 +725,8 @@ fn draft_field(
         .min_scrolled_height(line_height * 2.)
         .max_height(line_height * lines as f32 + 4.)
         .show(ui, |ui| {
-            caret::whole_characters(ui, id, text);
             let response = ui.add(
-                TextEdit::multiline(text)
-                    .id(id)
+                caret::multiline(ui, id, text)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .font(FontId::proportional(size))

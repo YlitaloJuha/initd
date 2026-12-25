@@ -463,9 +463,9 @@ impl App {
     fn instructions(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
         section(ui, "Your instructions");
         ui.label(label("Saved for this model on this computer."));
+        let field = ui.make_persistent_id(("macro", p, id));
         ui.add(
-            TextEdit::multiline(&mut self.macro_form.text)
-                .id_salt(("macro", p, id))
+            caret::multiline(ui, field, &mut self.macro_form.text)
                 .desired_width(f32::INFINITY)
                 .desired_rows(5)
                 .char_limit(4000)

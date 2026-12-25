@@ -336,7 +336,8 @@ impl Section {
                     .id_salt("request text")
                     .max_height(110.)
                     .show(ui, |ui| {
-                        let field = TextEdit::multiline(&mut form.text)
+                        let id = ui.id().with("description");
+                        let field = caret::multiline(ui, id, &mut form.text)
                             .hint_text("Description")
                             .desired_rows(4)
                             .desired_width(f32::INFINITY);

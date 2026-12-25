@@ -198,7 +198,8 @@ impl Draft {
             ScrollArea::vertical()
                 .id_salt(("commit message", &repo.root))
                 .show(ui, |ui| {
-                    let field = TextEdit::multiline(&mut self.message)
+                    let id = ui.id().with("message");
+                    let field = caret::multiline(ui, id, &mut self.message)
                         .desired_width(f32::INFINITY)
                         .desired_rows(2)
                         .interactive(self.stop.is_none())

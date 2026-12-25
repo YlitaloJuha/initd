@@ -127,9 +127,7 @@ impl<'a> Notes<'a> {
                 }
                 // Text that is pasted here has to be checked for secrets, as in the message box.
                 // That check belongs before the field, which takes the text and saves it.
-                caret::whole_characters(ui, field, &c.text);
-                let text = TextEdit::multiline(&mut c.text)
-                    .id(field)
+                let text = caret::multiline(ui, field, &mut c.text)
                     .desired_width(ui.available_width())
                     .desired_rows(1)
                     .interactive(!self.locked)

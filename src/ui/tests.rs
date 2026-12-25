@@ -53,6 +53,7 @@ mod session_projects;
 mod side_panel;
 mod skillopt;
 mod slider;
+mod text_keys;
 mod turns;
 use crate::provider::{Signal, StepUpdate};
 use egui::{

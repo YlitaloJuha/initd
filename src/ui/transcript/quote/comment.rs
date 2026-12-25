@@ -228,9 +228,7 @@ impl Comment {
                     .max_height((column.height() - 80.).clamp(22., 130.))
                     .show(ui, |ui| {
                         let hint = "Add an optional comment…";
-                        caret::whole_characters(ui, field, &self.note);
-                        let edit = TextEdit::multiline(&mut self.note)
-                            .id(field)
+                        let edit = caret::multiline(ui, field, &mut self.note)
                             .desired_width(f32::INFINITY)
                             .desired_rows(1)
                             .font(FontId::proportional(14.))
