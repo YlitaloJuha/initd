@@ -52,6 +52,7 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
 | [History and diffs](docs/manual/workspace.md#files-and-repositories) | Inspect commits, uncommitted changes and changed lines alongside the conversation. Tick files and commit them. |
 | [HTML previews](docs/manual/workspace.md#side-panel) | Preview HTML in chat or open it in the built-in browser. Choose **Show as web page** from an HTML file. |
 | [Browser settings](docs/manual/workspace.md#side-panel) | Choose a search engine, use session-only cookies for new tabs and control agent access to the page. |
+| [Fewer ads and trackers](docs/manual/workspace.md#ads-and-trackers) | The built-in browser blocks them from the start, with a switch for each site. Local addresses are never blocked. |
 | [Notes](docs/manual/workspace.md#side-panel) | Jot down an idea in a temporary scratchpad and add it to your draft when ready. |
 
 ### Show the agent what you mean

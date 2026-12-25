@@ -230,6 +230,22 @@ Drag the left edge to resize. **Split below** opens a second launcher with its o
 - **Commands** holds the commands you save for a project folder, such as `npm run dev`. Choose **+** beside the heading to add the first one and the pencil to edit or remove them. A name is optional. Select a command to run it in a terminal tab in that folder. When it has ended, the tab shows how, and **Run again** starts it once more. A failed command offers **Add to chat** in every shell. If the panel is too low to show them all, find the rest with **⌘K** or **Ctrl+K**. initd runs only commands that you typed there, and only when you choose one. A chat in a [worktree](#git-worktrees) has the commands of its project and runs them in the worktree.
 - **Notes** is a temporary lined scratchpad. **Copy note** puts the text on your clipboard. **Add to chat** appends the note to the main draft without sending it. Closing a tab containing text asks you to **Keep editing** or **Discard note**. Empty tabs close immediately. Notes are not saved across app restarts.
 
+### Ads and trackers
+
+The browser blocks ads and trackers from the start. initd carries a list of about 100,000 domains from [EasyList and EasyPrivacy](https://easylist.to/). When a page asks another site on that list for something, the request is never sent. You can still open a listed site yourself.
+
+Both switches are in **Browser settings**:
+
+- **Block ads and trackers** is for all tabs and works from the next page you open.
+- **On this site** is for the site of the open page. Turn it off if the site does not work or refuses you. The page reloads, and initd remembers the site by its name in your settings, also from a tab with session-only cookies.
+
+Local addresses are never blocked, so your own pages keep all their files. That means `localhost`, names without a dot, names that end in `.localhost`, `.test`, `.local`, `.internal` or `.home.arpa`, and the addresses of private networks. HTML previews in chat work as before.
+
+- Some empty boxes stay where ads were, and ads from the site's own address still get through. Some rules of the original lists are left out because they cover only single paths or pages.
+- On macOS, WebKit prepares the list when you open the first browser tab after an update, which takes about two seconds. A page that you open in that time waits up to a second and then loads without blocking. **Browser settings** says so, and **Reload** blocks from then on.
+- On Windows, frames from other sites are covered only with a recent WebView2 Runtime. **Browser settings** says when they are not.
+- The list changes only with a new version of initd. The app never fetches it.
+
 ### Passwords and agents
 
 Once a password is entered on a site in the built-in browser, agents lose access to that site in every tab and session. This applies to Claude and Codex, whatever you allowed before and also with **Bypass** or **Full access**. A waiting or running browser request is refused, and agents cannot ask you to open the site.
