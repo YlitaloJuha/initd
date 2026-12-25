@@ -492,6 +492,11 @@ impl Running {
         *now += 1;
         Ok(Self(key))
     }
+    #[cfg(all(test, unix))]
+    fn any(program: &Path) -> bool {
+        let all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        all.keys().any(|(running, _)| running == program)
+    }
 }
 impl Drop for Running {
     fn drop(&mut self) {
@@ -524,6 +529,16 @@ fn named(program: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// Wait until nothing of this program is left.
+#[cfg(all(test, unix))]
+pub(crate) fn quiet(program: &Path) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while Running::any(program) {
+        assert!(Instant::now() < end, "it still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// How many `let_finish` starts at once with the same `about`, and how long each may take in seconds.
 pub(crate) const MOST: usize = 5;
 pub(crate) const HANGS: u64 = 600;
@@ -549,7 +564,7 @@ pub(crate) fn let_finish(
             .stderr(Stdio::piped());
         let answer = Group::begin(&mut cmd, false)
             .and_then(|group| end(&cmd, group, HANGS, limit, &AtomicBool::new(false)));
-        drop((running, keep));
+        drop((keep, running));
         let _ = tx.send(answer);
     });
     let until = Instant::now() + Duration::from_secs(seconds);

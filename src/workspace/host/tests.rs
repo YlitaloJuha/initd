@@ -1097,8 +1097,9 @@ mod with_tools {
                 stop.store(true, Ordering::Release);
             });
         }
-        let page = shop.look(gh(tool))?;
+        let page = shop.look(gh(tool.clone()))?;
         fs::write(go, "")?;
+        process::quiet(&tool);
         assert_eq!(page.ready, Ready::Yes);
         assert_eq!(
             page.trouble.as_deref(),
@@ -1253,6 +1254,7 @@ mod with_tools {
         let all = r#"{"title":"Kept"}"#.repeat(process::MOST);
         wait(&|| fs::read_to_string(at("ended")).is_ok_and(|text| text == all));
         wait(&|| api.call("GET", "x", Some(&body), &NO).is_ok());
+        process::quiet(&api.tool);
         Ok(())
     }
 
@@ -1269,6 +1271,38 @@ mod with_tools {
             assert!(Instant::now() < end, "it was killed");
             thread::sleep(Duration::from_millis(20));
         }
+        process::quiet(&api.tool);
+        Ok(())
+    }
+
+    /// A tool can still run when initd quits, and then nobody removes what it was given.
+    #[test]
+    fn a_text_that_was_left_behind_is_removed_by_the_next_question() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = |name: &str, age: u64| {
+            let made = tempfile::Builder::new().prefix(name).tempdir()?;
+            fs::write(made.path().join("body.json"), "{}")?;
+            let then = std::time::SystemTime::now() - Duration::from_secs(age);
+            fs::File::open(made.path())?.set_modified(then)?;
+            anyhow::Ok(made)
+        };
+        let (old, new) = (folder(FOLDER, 1300)?, folder(FOLDER, 1100)?);
+        let other = folder("someone-", 1300)?;
+        let body = json!({ "title": "Kept" });
+        // Only the person may read it, and it is gone after the answer.
+        let text = format!(
+            "for last; do :; done; ls -ld \"${{last%/*}}\" > '{}/seen'; echo \"$last\"",
+            dir.path().display()
+        );
+        let api = script(dir.path(), Kind::GitHub, &text)?;
+        let (_, out, _) = api.run(&[], Some(&body), 20, &NO)?;
+        let file = PathBuf::from(String::from_utf8(out)?.trim());
+        assert!(file.ends_with("body.json") && !file.exists());
+        assert!(fs::read_to_string(dir.path().join("seen"))?.starts_with("drwx------"));
+        assert_eq!(
+            [&old, &new, &other].map(|f| f.path().exists()),
+            [false, true, true]
+        );
         Ok(())
     }
 

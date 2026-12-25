@@ -15,8 +15,12 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{path::PathBuf, process::ExitStatus, sync::atomic::AtomicBool};
-use tempfile::NamedTempFile;
+use std::{
+    path::{Path, PathBuf},
+    process::ExitStatus,
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
 use url::Url;
 
 /// Looks for keys and passwords in a title and description that are about to leave this computer.
@@ -424,6 +428,23 @@ impl Tools {
     }
 }
 
+/// The start of the name of each folder for a tool.
+const FOLDER: &str = "initd-host-";
+
+/// Remove the folders of tools that still ran when initd quit. They can have a title and a text.
+fn clear(temp: &Path) {
+    let old = Duration::from_secs(2 * process::HANGS);
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(FOLDER);
+        // Not where a link leads.
+        let folder = ours && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let changed = || entry.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if folder && changed().is_some_and(|age| age > old) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// One host, asked through its tool.
 #[derive(Clone, Debug)]
 struct Api {
@@ -435,18 +456,31 @@ struct Api {
     patience: u64,
 }
 impl Api {
-    /// The tool goes on when nobody waits for it any more, with `input` until it ends.
+    /// The tool goes on when nobody waits for it any more, with `body` until it ends. That goes
+    /// through a file, so no letter in it means anything to the tool.
     fn run(
         &self,
         args: &[&str],
-        input: Option<NamedTempFile>,
+        body: Option<&Value>,
         seconds: u64,
         stop: &AtomicBool,
     ) -> Result<(ExitStatus, Vec<u8>, String)> {
-        // An empty folder, so that the tool takes nothing from the one it runs in.
-        let empty = tempfile::tempdir()?;
+        clear(&std::env::temp_dir());
+        let mut folder = tempfile::Builder::new();
+        #[cfg(unix)]
+        folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let folder = folder.prefix(FOLDER).tempdir()?;
+        // An empty one, so that the tool takes nothing from the folder it runs in.
+        let empty = folder.path().join("empty");
+        std::fs::create_dir(&empty)?;
         let mut cmd = process::command(&self.tool);
-        cmd.current_dir(empty.path()).args(args);
+        cmd.current_dir(empty).args(args);
+        if let Some(body) = body {
+            let file = folder.path().join("body.json");
+            std::fs::write(&file, serde_json::to_vec(body)?)?;
+            cmd.args(["--header", "Content-Type: application/json", "--input"]);
+            cmd.arg(file);
+        }
         cmd.envs(self.env.iter().map(|(name, value)| (name, value)));
         // Another server, or a token that goes to any server. `gh` sends GH_TOKEN to GitHub only.
         for name in [
@@ -489,8 +523,7 @@ impl Api {
         }
         cmd.env("GLAB_CHECK_UPDATE", "false");
         let most = 8 * 1024 * 1024;
-        let keep = (empty, input);
-        let (status, out, err) = process::let_finish(cmd, &self.host, seconds, most, keep, stop)?;
+        let (status, out, err) = process::let_finish(cmd, &self.host, seconds, most, folder, stop)?;
         Ok((status, out, String::from_utf8_lossy(&err).into_owned()))
     }
 
@@ -517,8 +550,7 @@ impl Api {
         Ok(Some(visible(own_git::readable(&text).trim(), &['\n'])))
     }
 
-    /// Both tools take the same options. A body goes through a file, so no letter in it means
-    /// anything to them.
+    /// Both tools take the same options.
     fn call(
         &self,
         method: &str,
@@ -526,12 +558,7 @@ impl Api {
         body: Option<&Value>,
         stop: &AtomicBool,
     ) -> Result<Value> {
-        let file = NamedTempFile::new()?;
-        let input = file.path().to_str();
-        let input = input
-            .context("A temporary file has an odd name")?
-            .to_owned();
-        let mut args = vec![
+        let args = [
             "api",
             "--hostname",
             &self.host,
@@ -540,21 +567,12 @@ impl Api {
             method,
             path,
         ];
-        if let Some(body) = body {
-            serde_json::to_writer(&file, body)?;
-            args.extend([
-                "--header",
-                "Content-Type: application/json",
-                "--input",
-                &input,
-            ]);
-        }
         // What creates something is waited for until it ends, so that nobody does it twice.
         let seconds = match body {
             Some(_) => process::HANGS + 10,
             None => self.patience,
         };
-        let (status, out, err) = self.run(&args, Some(file), seconds, stop)?;
+        let (status, out, err) = self.run(&args, body, seconds, stop)?;
         let (code, out) = parts(&out);
         let answer = serde_json::from_slice::<Value>(out);
         if !status.success() {
