@@ -1079,7 +1079,9 @@ mod with_tools {
             "echo >> '{here}/began'\n\
              for i in $(seq 400); do [ -e '{here}/go' ] && break; sleep 0.05; done"
         );
-        let tool = script(&dir, Kind::GitHub, &text)?.tool;
+        let mut api = script(&dir, Kind::GitHub, &text)?;
+        api.host = "github.com".into();
+        let tool = api.tool.clone();
         let began = || {
             fs::read_to_string(dir.join("began"))
                 .unwrap_or_default()
@@ -1098,7 +1100,12 @@ mod with_tools {
             });
         }
         let page = shop.look(gh(tool.clone()))?;
+        // Nothing was sent, so nobody has to wonder whether it is there.
+        let mut order = order(shop.plan()?, page.clone());
+        order.page.api = Some(api);
+        let made = create(&order, &NO);
         fs::write(go, "")?;
+        assert!(made.unwrap_err().is::<process::Busy>());
         process::quiet(&tool);
         assert_eq!(page.ready, Ready::Yes);
         assert_eq!(
