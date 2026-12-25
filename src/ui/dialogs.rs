@@ -128,12 +128,13 @@ impl App {
                     Dialog::Stats | Dialog::Commit | Dialog::Review | Dialog::Reply
                 );
                 let usage = dialog == Dialog::Stats;
+                let diff = matches!(dialog, Dialog::Commit | Dialog::Review | Dialog::Reply);
                 let results = dialog == Dialog::Code && self.explorer.get(&self.desk.active)
                     .is_some_and(|ex| ex.code.service.is_some());
                 let multi = results && self.desk.session().folders.len() > 1;
                 let width = match dialog {
                     Dialog::Schedule => 474.,
-                    Dialog::Stats => 1080.,
+                    _ if usage || diff => 1080.,
                     _ if multi => 1000.,
                     _ if wide || results => 875.,
                     _ => 590.,
@@ -144,7 +145,7 @@ impl App {
                     // The project finder needs room for its results.
                     ui.set_height(room.min(450.));
                 } else if wide || results {
-                    ui.set_height(room.min(if usage { 780. } else if multi { 710. } else { 580. }));
+                    ui.set_height(room.min(if usage || diff { 780. } else if multi { 710. } else { 580. }));
                 } else {
                     ui.set_max_height(room);
                 }

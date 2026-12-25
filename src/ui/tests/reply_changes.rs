@@ -68,8 +68,9 @@ fn all(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
 fn shown(store: &Path, changes: &model::Changes) -> Result<Vec<(String, String, String)>> {
     let repos = turns::open(store, &changes.id)?;
     let row = |(n, (status, name))| {
-        let lines = turns::lines(store, &changes.id, &repos, n)?.join("\n");
-        Ok((status, name, lines))
+        let rows = turns::lines(store, &changes.id, &repos, n)?;
+        let lines = rows.into_iter().map(|row| row.text).collect::<Vec<_>>();
+        Ok((status, name, lines.join("\n")))
     };
     turns::rows(&repos)
         .into_iter()

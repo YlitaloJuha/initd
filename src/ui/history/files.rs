@@ -1,6 +1,7 @@
 //! Changed files beside the selected file's patch.
+use super::diff::Diff;
 use super::*;
-use crate::workspace::commit::Stamp;
+use crate::workspace::{commit::Stamp, patch::Row};
 use std::collections::BTreeSet;
 
 pub(super) struct Reading<T> {
@@ -43,7 +44,7 @@ pub(super) struct Files {
     reveal: bool,
     reread: bool,
     /// The lines, and the file they were read from when it is one on disk.
-    patch: Option<Reading<(Stamp, Vec<String>)>>,
+    patch: Option<Reading<Diff>>,
 }
 
 impl Files {
@@ -64,7 +65,7 @@ impl Files {
     }
 
     /// Returns what the file on the screen was like when it was read.
-    pub(super) fn show<F: FnOnce() -> Result<(Stamp, Vec<String>)> + Send + 'static>(
+    pub(super) fn show<F: FnOnce() -> Result<(Stamp, Vec<Row>)> + Send + 'static>(
         &mut self,
         ui: &mut Ui,
         key: impl std::hash::Hash + Copy,
@@ -176,6 +177,10 @@ impl Files {
             });
         });
         let path = &self.selected;
+        let read = |path: &str| {
+            let read = read(path);
+            move || read().map(|(stamp, rows)| Diff::new(stamp, rows))
+        };
         let patch = self
             .patch
             .get_or_insert_with(|| Reading::new(ui.ctx(), read(path)));
@@ -190,40 +195,9 @@ impl Files {
             if let Some(note) = note {
                 ui.label(label(note).color(colors().warn));
             }
-            let (stamp, lines) = patch.show(ui, "Reading changes…")?;
-            if lines.is_empty() {
-                ui.label(label("No patch available for this file."));
-                return Some(*stamp);
-            }
-            ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::both()
-                .id_salt(("diff", key, path))
-                .auto_shrink([false, false])
-                .show_rows(ui, 18., lines.len(), |ui, rows| {
-                    for line in &lines[rows] {
-                        let ink = match line.as_bytes().first() {
-                            Some(b'+') => colors().good,
-                            Some(b'-') => colors().red,
-                            Some(b'@') => colors().fg,
-                            Some(b' ') => colors().fg,
-                            _ => colors().muted,
-                        };
-                        // Keep the original indentation on a common left margin.
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 18.),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(line).monospace().size(12.).color(ink),
-                                    )
-                                    .extend(),
-                                );
-                            },
-                        );
-                    }
-                });
-            Some(*stamp)
+            let diff = patch.show(ui, "Reading changes…")?;
+            diff.show(ui, (key, path));
+            Some(diff.stamp)
         })
         .inner
     }

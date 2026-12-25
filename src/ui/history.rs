@@ -1,5 +1,6 @@
 //! Git history is independent of the working tree and its scroll position.
 mod commit;
+mod diff;
 mod files;
 mod graph;
 mod inspection;

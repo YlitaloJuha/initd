@@ -722,10 +722,15 @@ pub(crate) fn roots(repos: &[Repo]) -> Vec<PathBuf> {
 }
 
 /// The lines to show for one of the files.
-pub(crate) fn lines(store: &Path, id: &str, repos: &[Repo], n: usize) -> Result<Vec<String>> {
+pub(crate) fn lines(
+    store: &Path,
+    id: &str,
+    repos: &[Repo],
+    n: usize,
+) -> Result<Vec<super::patch::Row>> {
     let (repo, file) = all(repos).nth(n).context("No longer listed")?;
     if let Some(why) = &file.left {
-        return Ok(vec![why.clone()]);
+        return Ok(vec![super::patch::Row::note(why)]);
     }
     super::patch::between(&folder(store, id)?.join(&repo.git), &repo.trees, &file.path)
 }
