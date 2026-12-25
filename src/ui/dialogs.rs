@@ -697,6 +697,9 @@ impl App {
                         push.stop();
                     }
                 }
+                if self.pushes.values().any(history::Push::asking_host) {
+                    ui.label("Wait for the Git host to answer.");
+                }
                 ui.separator();
                 let exit = if self.dirty() || self.paint.editor.is_some() {
                     danger("Discard unsaved edits and close")

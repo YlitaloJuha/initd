@@ -4,7 +4,7 @@ use workspace::trees::{self as git, Review, Tree};
 
 #[derive(Default)]
 pub(super) struct Manager {
-    owned: Vec<Tree>,
+    pub(super) owned: Vec<Tree>,
     selected: HashSet<PathBuf>,
     switching: bool,
     label: String,

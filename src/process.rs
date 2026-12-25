@@ -3,7 +3,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -13,9 +15,12 @@ use std::{
 };
 
 pub fn locate(name: &str) -> Option<PathBuf> {
-    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect();
+    locate_with(name, &env::var_os("PATH").unwrap_or_default())
+}
+
+/// Look in the folders of this PATH first.
+pub(crate) fn locate_with(name: &str, path: &OsStr) -> Option<PathBuf> {
+    let mut dirs: Vec<_> = env::split_paths(path).filter(|p| p.is_absolute()).collect();
     if let Some(base) = directories::BaseDirs::new() {
         dirs.push(base.home_dir().join(".local/bin"));
         #[cfg(windows)]
@@ -26,6 +31,15 @@ pub fn locate(name: &str) -> Option<PathBuf> {
             // installed. Use its stable launcher, never a pinned release path.
             if name == "codex" {
                 dirs.push(base.data_local_dir().join("Programs/OpenAI/Codex/bin"));
+            }
+            // The same after an installation while initd runs.
+            let programs = ["ProgramFiles", "ProgramFiles(x86)"];
+            for programs in programs.iter().filter_map(env::var_os) {
+                match name {
+                    "gh" => dirs.push(PathBuf::from(programs).join("GitHub CLI")),
+                    "glab" => dirs.push(PathBuf::from(programs).join("glab")),
+                    _ => {}
+                }
             }
         }
     }
@@ -391,6 +405,26 @@ pub(crate) fn read_output(
     input: Stdio,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<u8>> {
+    let (status, out, err) = answer(cmd, seconds, limit, input, cancel)?;
+    if !status.success() {
+        bail!(
+            "{} exited with {status} · {}",
+            cmd.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&err).trim()
+        )
+    }
+    Ok(out)
+}
+
+/// What a command printed and how it ended, also when it failed. Some tools explain an error in
+/// the output that is for programs. It is complete or refused.
+pub(crate) fn answer(
+    cmd: &mut Command,
+    seconds: u64,
+    limit: usize,
+    input: Stdio,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut group = Group::start(cmd.stdin(input))?;
     let out = capture(group.child.stdout.take().unwrap(), limit);
     let err = capture(group.child.stderr.take().unwrap(), 4096);
@@ -402,18 +436,14 @@ pub(crate) fn read_output(
         );
         if let Some(status) = group.child.try_wait()? {
             if !status.success() {
-                let msg = err
-                    .recv_timeout(Duration::from_millis(300))
-                    .unwrap_or_default();
-                bail!(
-                    "{} exited with {status} · {}",
-                    cmd.get_program().to_string_lossy(),
-                    String::from_utf8_lossy(&msg).trim()
-                )
+                let wait = Duration::from_millis(300);
+                let err = err.recv_timeout(wait).unwrap_or_default();
+                let out = out.recv_timeout(wait).unwrap_or_default();
+                return Ok((status, out, err));
             }
             let bytes = out.recv_timeout(Duration::from_secs(2))?;
             ensure!(bytes.len() <= limit, TOO_LARGE);
-            return Ok(bytes);
+            return Ok((status, bytes, vec![]));
         }
         ensure!(
             start.elapsed() < Duration::from_secs(seconds),
@@ -539,10 +569,13 @@ pub(crate) fn shell_env(
     names: &[&'static str],
 ) -> Vec<(&'static str, std::ffi::OsString)> {
     use std::os::unix::ffi::OsStringExt;
-    // No $NAME here. With `set -u` in a startup file one that is not set ends the shell, and PATH
-    // would be lost with it. After `exec` nothing else in those files can fail either.
-    let print = "printf '\\0initd-env\\0'; exec /usr/bin/env -0";
-    let text = output(detached(shell).args(["-ilc", print]), 10, 4 * 1024 * 1024);
+    // The person's shell only starts another one. With `set -u` in a startup file a name that is
+    // not set would end it, and PATH would be lost. After `exec` nothing else there can fail
+    // either. `env -0` would do, but macOS has it only since 12.3.
+    let values = names.iter().map(|name| format!(" \"{name}=${{{name}-}}\""));
+    let values: String = values.collect();
+    let print = format!("exec /bin/sh -c 'printf \"%s\\0\" \"\" initd-env{values}'");
+    let text = output(detached(shell).args(["-ilc", &print]), 10, 4 * 1024 * 1024);
     let text = text.unwrap_or_default();
     let all = text.split(|b| *b == 0).skip_while(|e| *e != b"initd-env");
     let all: Vec<_> = all.skip(1).collect();

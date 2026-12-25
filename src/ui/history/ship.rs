@@ -18,6 +18,7 @@ const MOVED: &str = "Someone changed the branch on the server meanwhile. initd c
 
 enum Ask {
     Refresh,
+    Request(request::Ask),
     Push(Box<Order>),
     Fine(Id),
 }
@@ -42,6 +43,7 @@ pub(in crate::ui) struct Push {
     stop: Option<Arc<AtomicBool>>,
     held: Option<Found>,
     said: Option<Said>,
+    pub(super) request: request::Section,
     /// A push that may still arrive, and when to look.
     later: Option<(Plan, VecDeque<Instant>)>,
 }
@@ -56,6 +58,10 @@ impl Push {
     }
     pub(in crate::ui) fn running(&self) -> bool {
         self.stop.is_some()
+    }
+    /// Whether a pull request is being created. That cannot be stopped halfway.
+    pub(in crate::ui) fn asking_host(&self) -> bool {
+        self.request.making()
     }
     pub(in crate::ui) fn stop(&self) {
         if let Some(stop) = &self.stop {
@@ -79,6 +85,19 @@ impl Push {
     }
     pub(super) fn forget(&mut self, id: Id) {
         self.held.take_if(|found| !found.forget(id));
+    }
+    pub(super) fn plan(&self) -> Option<&Plan> {
+        match &self.look {
+            Some(Ok(Look::Ready(plan))) => Some(plan),
+            _ => None,
+        }
+    }
+    /// What the server printed after the last push.
+    pub(super) fn links(&self) -> Vec<String> {
+        self.said
+            .as_ref()
+            .map(|said| said.links.clone())
+            .unwrap_or_default()
     }
     fn ask(&mut self, ctx: &Context, root: &Path) {
         self.leave();
@@ -115,7 +134,7 @@ impl Push {
         };
         ui.horizontal(|ui| {
             ui.with_layout(side, |ui| {
-                let idle = self.asking.is_none() && !self.running();
+                let idle = self.asking.is_none() && !self.running() && !self.request.making();
                 ui.add_enabled_ui(idle, |ui| {
                     if Icon::Refresh
                         .button(ui, 26., false, "Ask the server again")
@@ -170,7 +189,7 @@ impl Push {
                 ui.label("Git does not say where this branch goes. Choose a remote.");
                 ui.horizontal_wrapped(|ui| {
                     for remote in remotes {
-                        if ui.button(remote).clicked() {
+                        if ui.button(push::named(remote)).clicked() {
                             choice = Some(Want {
                                 remote: Some(remote.clone()),
                                 ..self.want.on(branch)
@@ -301,6 +320,12 @@ impl Push {
         let Some(Ok(Look::Ready(plan))) = &self.look else {
             return ask;
         };
+        if !self.running() && request::fits(plan) && self.asking.is_none() {
+            let pushed = plan.state == State::Same;
+            if let Some(next) = self.request.show(ui, plan, pushed) {
+                ask = Some(Ask::Request(next));
+            }
+        }
         if !self.running() && !matches!(plan.state, State::New | State::Ahead) {
             return ask;
         }
@@ -388,7 +413,7 @@ impl Push {
     }
 }
 
-fn report(ui: &mut Ui, id: (&str, &Path), text: &str, most: f32) {
+pub(super) fn report(ui: &mut Ui, id: (&str, &Path), text: &str, most: f32) {
     inset().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ScrollArea::vertical()
@@ -411,6 +436,7 @@ impl App {
         let push = self.pushes.entry(root.clone()).or_default();
         if !push.running() {
             push.look = None;
+            push.request.again();
             push.ask(ctx, &root);
         }
         self.review = None;
@@ -422,6 +448,7 @@ impl App {
         let root = self.pushing.take();
         if let Some(push) = root.and_then(|root| self.pushes.get_mut(&root)) {
             push.leave();
+            push.request.leave();
             // It has been read. What went wrong stays until the next try.
             push.said.take_if(|said| said.good);
         }
@@ -437,6 +464,7 @@ impl App {
             Some(Ask::Refresh) => {
                 push.said = None;
                 push.held = None;
+                push.request.forget();
                 push.ask(ctx, &root);
             }
             Some(Ask::Push(mut order)) => {
@@ -452,6 +480,7 @@ impl App {
                 });
             }
             Some(Ask::Fine(id)) => self.not_secret(id),
+            Some(Ask::Request(ask)) => self.request(ctx, root, ask),
             None => {}
         }
     }
@@ -541,7 +570,7 @@ impl App {
         for (root, plan, last) in due {
             self.background(ctx, move || {
                 let landed = push::landed(&root, &plan);
-                Message::Landed(root, plan, landed, last)
+                Message::Landed(root, Box::new(plan), landed, last)
             });
         }
     }
@@ -550,7 +579,7 @@ impl App {
         &mut self,
         ctx: &Context,
         root: PathBuf,
-        plan: Plan,
+        plan: Box<Plan>,
         landed: There,
         last: bool,
     ) {
@@ -584,8 +613,12 @@ impl App {
             }
         } else if last {
             push.later = None;
-            if let Some(said) = push.said.as_mut().filter(|_| landed == There::No) {
-                said.title = "Not on the server after 5 minutes.".into();
+            if let Some(said) = &mut push.said {
+                said.title = match landed {
+                    There::No => "Not on the server after 5 minutes.",
+                    _ => "initd does not know whether your commits arrived.",
+                }
+                .into();
             }
         }
     }

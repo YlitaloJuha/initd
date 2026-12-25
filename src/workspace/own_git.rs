@@ -46,10 +46,14 @@ pub(super) fn shell() -> Env {
 /// Tests read no Git settings of the person who runs them and reach no network.
 #[cfg(test)]
 pub(super) fn shell() -> Env {
+    // In place of SSH, whatever the address: the folder that the repository names, or nothing.
+    let ssh = r#"sh -c 'for last; do :; done; dir=$(git config initd.server) && eval "${last%% *} \"$dir\""' ssh"#;
     let set = [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_ALLOW_PROTOCOL", "file"),
+        ("GIT_ALLOW_PROTOCOL", "file:ssh"),
+        ("GIT_SSH_COMMAND", ssh),
+        ("GIT_SSH_VARIANT", "ssh"),
     ];
     set.map(|(name, value)| (name, value.into())).into()
 }
@@ -131,6 +135,11 @@ impl<'a> OwnGit<'a> {
             None => bail!("Stopped after {MINUTES} minutes.\n{text}"),
         }
     }
+}
+
+/// What another tool said, as a report of Git is shown.
+pub(super) fn readable(text: &str) -> String {
+    without_sign_in(&plain(text), &[])
 }
 
 /// The words that a terminal would show, without colours and other control codes.

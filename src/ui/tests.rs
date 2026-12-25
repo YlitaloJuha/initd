@@ -32,6 +32,8 @@ mod pushes;
 #[cfg(unix)]
 mod reply_changes;
 #[cfg(unix)]
+mod requests;
+#[cfg(unix)]
 mod saving;
 mod search;
 mod session_projects;
@@ -2685,6 +2687,10 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("push-")) {
         return pushes::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("request-")) {
+        return requests::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reply-")) {

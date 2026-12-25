@@ -157,7 +157,7 @@ This is a help and not a guarantee:
 
 ### Push
 
-Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never opens a pull request by itself. The new commits are [checked for keys and passwords](#keys-and-passwords) first. If something is new since you looked, you see it and press again.
+Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never creates a pull request by itself. The new commits are [checked for keys and passwords](#keys-and-passwords) first. If something is new since you looked, you see it and press again.
 
 - Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose. The choice is for that branch only.
 - The server's default branch needs a tick at **Push straight to main** first, again for every push.
@@ -168,7 +168,26 @@ Choose **Push…** under **Git changes**, or after a commit in **Review changes*
 - After **Stop** or a broken connection, the server can still have taken the push. initd asks it again and says what it found. If the server does not answer or someone else changed the branch meanwhile, it says that it does not know.
 - Some servers print the address of a page to open a pull or merge request. It is shown in full and opens when you click it.
 
-initd gives agents no tool to push. An agent can still run `git push` in its own shell when its permissions allow that.
+### Pull and merge requests
+
+This comes with **Push…** and is only in builds you make yourself so far.
+
+When a branch is on the server, the view **Push** asks the Git host whether there is a pull request for it. An open one is shown with **Open #42**. Otherwise there is a form with the target, title and description. They start with your commits, or with the template of the project. Nothing is sent before you press the button.
+
+| Host | What the button does |
+| --- | --- |
+| GitHub and GitLab, with their tool `gh` or `glab` installed and signed in | **Create pull request** or **Create merge request** creates it from initd |
+| GitHub, GitLab and Gitea without a tool | **Open on …** opens the form in your browser with branches, title and description |
+| Forgejo, Codeberg, Azure DevOps, Bitbucket | The same with the branches only |
+| Any other server | Opens the page of the repository when initd knows it. A link that the server prints after a push is shown too. |
+
+- initd uses the sign-in of `gh` or `glab` and never sees it. It installs neither, and shows the commands to do it yourself. A token that is only set in your shell's startup files does not count as signed in.
+- For your own server initd asks **What runs on git.example.com?** once, unless a signed-in tool knows it. With an SSH address it may also ask where the web pages are. **Change** corrects both.
+- From a fork you choose the original or the fork as the target. On GitHub a tick lets the maintainers of the original push to your branch, as on its page. Without `gh`, add the original as a remote named `upstream`. On GitLab, Azure DevOps and Bitbucket you choose the original in the browser.
+- The title and description are not checked for keys and passwords yet.
+- Checks, comments, merging and closing are on the page of the host.
+
+initd gives agents no tool to push or to create a pull request. An agent can still run `git push` or `gh` in its own shell when its permissions allow that.
 
 Select a repository in the vertical list under **Git changes**. The **Commit tree** below the working files shows branches, merges and the current checkout. Drag its upper divider to resize it, click its heading to collapse it, or switch between all locally known branches and the current branch. Select a commit to inspect its message and individual file diffs, or copy its SHA. Merge diffs use the first parent. History reads local objects only. Use **Refresh** to pick up new commits.
 

@@ -15,7 +15,10 @@ use std::{
     collections::HashMap,
     io::{Seek, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Reads the commits that are about to leave this computer and names each key or password in
@@ -94,18 +97,95 @@ pub(crate) struct Plan {
     pub left: usize,
     /// The last commit of that branch on the server.
     tip: Option<String>,
+    /// The default branch there, if the server names one.
+    pub default: Option<String>,
+    server: Arc<Server>,
     want: Want,
+    /// A remote can be a path from here, so another folder is another place.
+    root: PathBuf,
     way: Way,
 }
 impl Plan {
     /// Whether everything that the person agreed to is the same.
     fn same(&self, other: &Self) -> bool {
-        let place = |p: &Self| (p.branch.clone(), p.way.clone(), p.name.clone());
+        let place = |p: &Self| {
+            let place = (p.root.clone(), p.branch.clone());
+            (place, p.way.clone(), p.name.clone())
+        };
         let what = |p: &Self| (p.head.clone(), p.tip.clone(), p.state, p.main, p.first);
         place(self) == place(other) && what(self) == what(other) && self.ids() == other.ids()
     }
     fn ids(&self) -> Vec<String> {
         self.commits.iter().map(|c| c.0.clone()).collect()
+    }
+    /// Where it goes, with a sign-in. It is never shown.
+    pub(super) fn address(&self) -> &str {
+        &self.way.address
+    }
+    /// Whether it is the branch that others go into.
+    pub fn trunk(&self) -> bool {
+        self.server.main(&self.name)
+    }
+    pub fn has(&self, branch: &str) -> bool {
+        self.server.tips.contains_key(branch)
+    }
+    /// What a pull request into `base` would bring, oldest first, as subject and text. When this
+    /// computer does not have `base`, only what no other branch there has.
+    pub(super) fn brings(&self, base: &str, stop: &AtomicBool) -> Result<Vec<(String, String)>> {
+        let tips = &self.server.tips;
+        let known = tips.get(base).filter(|tip| {
+            history::git(&self.root).is_ok_and(|mut git| {
+                git.args(["cat-file", "-e", &format!("{tip}^{{commit}}")]);
+                process::output(&mut git, 20, 1024).is_ok()
+            })
+        });
+        // The branch of a fork can be old. The one of the original is here if it was fetched.
+        let mut git = history::git(&self.root)?;
+        let format = "--format=%(objectname) %(refname:lstrip=3)";
+        git.args(["for-each-ref", format, "refs/remotes"]);
+        let fetched = process::output(&mut git, 20, 16 * 1024 * 1024)?;
+        let fetched = String::from_utf8_lossy(&fetched);
+        let fetched = fetched.lines().filter_map(|line| line.split_once(' '));
+        let mut without: Vec<_> = fetched
+            .filter(|(_, name)| *name == base)
+            .map(|(tip, _)| tip)
+            .collect();
+        match known {
+            Some(tip) => without.push(tip),
+            None => {
+                let others = tips.iter().filter(|(name, _)| **name != self.name);
+                without.extend(others.map(|(_, tip)| tip.as_str()));
+            }
+        }
+        let args = ["--reverse", "--no-merges", "--format=%s%x00%b"];
+        log(&self.root, &args, &self.head, without.into_iter(), stop)
+    }
+    /// The files that this commit has in these folders. Those end with a slash.
+    pub(super) fn files(&self, folders: &[&str]) -> Vec<String> {
+        let read = || {
+            let mut git = history::git(&self.root)?;
+            git.args(["ls-tree", "-z", "--name-only", &self.head, "--"]);
+            process::output(git.args(folders), 20, 4 * 1024 * 1024)
+        };
+        let text = String::from_utf8_lossy(&read().unwrap_or_default()).into_owned();
+        text.split_terminator('\0').map(str::to_owned).collect()
+    }
+    pub(super) fn file(&self, path: &str) -> Option<String> {
+        let mut git = history::git(&self.root).ok()?;
+        git.args(["show", "--no-textconv", &format!("{}:{path}", self.head)]);
+        String::from_utf8(process::output(&mut git, 20, 64 * 1024).ok()?).ok()
+    }
+    /// The other remotes with their addresses, which can have a sign-in.
+    pub(super) fn others(&self, env: Env, stop: &AtomicBool) -> Result<Vec<(String, String)>> {
+        let git = OwnGit::new(&self.root, env, stop)?;
+        let names = git.read(&["remote"], 10)?;
+        let names = names.lines().filter(|name| *name != self.way.remote);
+        Ok(names
+            .filter_map(|name| {
+                let address = git.read(&["remote", "get-url", "--", name], 10).ok()?;
+                Some((name.to_owned(), address.lines().next()?.to_owned()))
+            })
+            .collect())
     }
     /// The branch on the server, for the person.
     pub fn place(&self) -> String {
@@ -167,8 +247,9 @@ impl Way {
                 !settings.any(|(key, start)| key.starts_with("url.")
                     && key.ends_with(".pushinsteadof")
                     && remote.starts_with(start)),
-                "Git's pushInsteadOf setting sends a push to {} elsewhere. Add that address as \
-                 a remote, or push in a terminal.",
+                "Git's pushInsteadOf setting sends a push to {} elsewhere. Push in a \
+                 terminal. Or add that address as a remote and put its name where the address is \
+                 now, for example with git config branch.<name>.pushRemote <remote>.",
                 shown(remote, listed)
             );
             line(git, &[&asked[..], &[address]].concat())?
@@ -181,6 +262,11 @@ impl Way {
             ask,
         })
     }
+}
+
+/// The name of a remote for a button.
+pub(crate) fn named(remote: &str) -> String {
+    shown(remote, true)
 }
 
 /// The name of a remote. An address can stand there too, and that can have a sign-in.
@@ -259,6 +345,7 @@ pub(crate) enum There {
 }
 
 /// What the server has now.
+#[derive(Debug)]
 struct Server {
     default: Option<String>,
     tips: HashMap<String, String>,
@@ -298,6 +385,12 @@ impl Server {
             Some(default) => default == name,
             None => matches!(name, "main" | "master"),
         }
+    }
+
+    /// Whether a push needs the tick. A server names no default branch while that is not there
+    /// yet, so any new one could be it.
+    fn guards(&self, name: &str) -> bool {
+        !self.tips.is_empty() && (self.default.is_none() || self.main(name))
     }
 }
 
@@ -383,7 +476,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         Some(_) => State::Behind,
     };
     Ok(Look::Ready(Box::new(Plan {
-        main: server.main(&name) && !server.tips.is_empty(),
+        main: server.guards(&name),
         first: server.tips.is_empty(),
         left: changes(root).map_or(0, |(_, _, rows)| rows.len()),
         address: known_as(&way.address),
@@ -394,7 +487,10 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         head,
         state,
         commits,
+        default: server.default.clone(),
+        server: Arc::new(server),
         want,
+        root: root.to_owned(),
         way,
     })))
 }
@@ -417,6 +513,23 @@ fn missing<'a>(
     tips: impl Iterator<Item = &'a str>,
     stop: &AtomicBool,
 ) -> Result<Vec<(String, String)>> {
+    let mut commits = log(root, &["--format=%H%x00%s"], head, tips, stop)?;
+    for (id, subject) in &mut commits {
+        ensure!(history::object_id(id), "Invalid Git log");
+        // A character that turns the text around could make it read as another one.
+        *subject = visible(subject, &[]);
+    }
+    Ok(commits)
+}
+
+/// Two fields of every commit that `head` has and these tips do not.
+fn log<'a>(
+    root: &Path,
+    options: &[&str],
+    head: &str,
+    tips: impl Iterator<Item = &'a str>,
+    stop: &AtomicBool,
+) -> Result<Vec<(String, String)>> {
     let mut list = tempfile::tempfile()?;
     for tip in tips {
         writeln!(list, "^{tip}")?;
@@ -431,19 +544,16 @@ fn missing<'a>(
         "--no-notes",
         "--no-show-signature",
         "--no-patch",
-        "--format=%H%x00%s",
         "--ignore-missing",
         "--stdin",
-        head,
     ]);
+    git.args(options).arg(head);
     let bytes = process::read_output(&mut git, 60, 64 * 1024 * 1024, list.into(), stop)?;
     let text = String::from_utf8_lossy(&bytes);
     let mut fields = text.split_terminator('\0');
     let mut commits = vec![];
-    while let (Some(id), Some(subject)) = (fields.next(), fields.next()) {
-        ensure!(history::object_id(id), "Invalid Git log");
-        // A character that turns the text around could make it read as another one.
-        commits.push((id.to_owned(), visible(subject, &[])));
+    while let (Some(one), Some(two)) = (fields.next(), fields.next()) {
+        commits.push((one.to_owned(), two.to_owned()));
     }
     Ok(commits)
 }
@@ -457,6 +567,7 @@ pub(crate) fn push(order: &Order, stop: &AtomicBool) -> Result<Done> {
 fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -> Result<Done> {
     let (root, plan) = (&order.root, &order.plan);
     ensure!(root.is_dir(), "This folder is no longer there.");
+    ensure!(*root == plan.root, "This was looked up for another folder.");
     let branch = trees::branch(root).unwrap_or_default();
     ensure!(
         branch == plan.branch,
@@ -474,7 +585,7 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
     );
     ensure!(
         !plan.main || order.straight,
-        "{} is the main branch on the server. Tick the box for it first.",
+        "{} is or may be the main branch on the server. Tick the box for it first.",
         plan.name
     );
     let agreed = order.anyway.as_ref().is_some_and(|f| f.is_for(plan));
@@ -538,6 +649,16 @@ fn refused(report: &str) -> bool {
     lines.any(|line| line.contains("\t[rejected]") || line.contains("\t[remote rejected]"))
 }
 
+/// Whether the branch on the server still ends with this commit.
+pub(super) fn stands(plan: &Plan, stop: &AtomicBool) -> Result<bool> {
+    let mut git = OwnGit::new(&plan.root, own_git::shell(), stop)?;
+    if Way::of(&mut git, &plan.way.remote)? != plan.way {
+        return Ok(false);
+    }
+    let server = Server::ask(&git, &plan.way.ask, 60)?;
+    Ok(server.tips.get(&plan.name) == Some(&plan.head))
+}
+
 /// Whether the server has the commit now.
 pub(crate) fn landed(root: &Path, plan: &Plan) -> There {
     arrived(root, plan, own_git::shell())
@@ -545,7 +666,12 @@ pub(crate) fn landed(root: &Path, plan: &Plan) -> There {
 
 fn arrived(root: &Path, plan: &Plan, env: Env) -> There {
     let stop = AtomicBool::new(false);
-    let ask = || Server::ask(&OwnGit::new(root, env, &stop)?, &plan.way.ask, 20);
+    let ask = || {
+        let mut git = OwnGit::new(root, env, &stop)?;
+        // A remote with a new address would answer for another server.
+        ensure!(Way::of(&mut git, &plan.way.remote)? == plan.way);
+        Server::ask(&git, &plan.way.ask, 20)
+    };
     let Ok(server) = ask() else {
         return There::Unknown;
     };
@@ -811,6 +937,13 @@ mod tests {
             Ok(Report::default())
         };
         order.straight = true;
+        // From a copy of the folder, the same address can lead to another server.
+        let copy = Order {
+            root: shop.dir.join("fork"),
+            ..shop.order(order.plan.clone())
+        };
+        let error = push(&copy, &false.into()).unwrap_err().to_string();
+        assert!(error.contains("another folder"), "{error}");
         let done = push_with(&order, own_git::shell(), Some(check), &false.into())?;
         assert!(
             matches!(&done, Done::Changed(Look::Ready(plan)) if plan.address == "../fork"),
@@ -872,6 +1005,24 @@ mod tests {
         assert_eq!(shop.git(&["rev-parse", "HEAD"])?, head);
         shop.git(&["push", "-q", "-f", "origin", "main:fix"])?;
         assert_eq!(there(), There::Moved);
+        // Another server under the same name says nothing about the first one.
+        shop.server("fork")?;
+        shop.git(&["push", "-q", "../fork", &format!("{head}:refs/heads/fix")])?;
+        shop.git(&["remote", "set-url", "origin", "../fork"])?;
+        assert_eq!(there(), There::Unknown);
+        Ok(())
+    }
+
+    #[test]
+    fn any_branch_can_be_the_main_one_while_the_server_does_not_name_it() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["switch", "-qc", "trunk"])?;
+        shop.commit("trunk")?;
+        assert!(!shop.plan().main);
+        let server = shop.dir.join("server");
+        fixture_git(&server, &["symbolic-ref", "HEAD", "refs/heads/trunk"])?;
+        assert!(shop.plan().main);
         Ok(())
     }
 
@@ -1185,9 +1336,8 @@ mod tests {
         )?;
         let env = || -> Env {
             let mut env = own_git::shell();
-            env.retain(|(name, _)| *name != "GIT_ALLOW_PROTOCOL");
+            env.retain(|(name, _)| *name != "GIT_SSH_COMMAND");
             env.extend([
-                ("GIT_ALLOW_PROTOCOL", "ssh".into()),
                 ("GIT_SSH", ssh.clone().into()),
                 ("GIT_SSH_VARIANT", "ssh".into()),
             ]);
@@ -1207,7 +1357,8 @@ mod tests {
         // The server has everything and still works when the person stops it.
         script(
             &server.join("hooks/pre-receive"),
-            "#!/bin/sh\necho > started; sleep 2\n",
+            "#!/bin/sh\necho > started\n\
+             for i in $(seq 400); do [ -e go ] && exit 0; sleep 0.05; done\n",
         )?;
         let plan = look()?;
         assert!(!plan.address.contains(&token), "{}", plan.address);
@@ -1225,6 +1376,7 @@ mod tests {
             matches!(&done, Done::Missing(why) if why == "Stopped."),
             "{done:?}"
         );
+        fs::write(server.join("go"), "")?;
         while arrived(&shop.root, &plan, env()) == There::No
             && start.elapsed() < Duration::from_secs(20)
         {

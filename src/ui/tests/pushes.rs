@@ -9,7 +9,7 @@ use crate::workspace::fixture_git;
 use std::fs;
 
 /// The project with an empty server.
-fn served() -> Result<(tempfile::TempDir, PathBuf, PathBuf, App, Context)> {
+pub(super) fn served() -> Result<(tempfile::TempDir, PathBuf, PathBuf, App, Context)> {
     let (dir, shop, app, ctx) = shop()?;
     let server = shop.with_file_name("server");
     let bare = ["init", "-q", "--bare", "-b", "main", "server"];
@@ -49,7 +49,7 @@ fn open(app: &mut App, ctx: &Context) {
 /// Also run in a release build, where nothing may be pushed until commits are checked for keys.
 #[test]
 fn only_a_build_that_may_push_shows_the_way_to_it() -> Result<()> {
-    use crate::workspace::push;
+    use crate::workspace::{host, push};
     let (_dir, shop, server, mut app, ctx) = served()?;
     let offered = push::CHECKED || cfg!(debug_assertions);
     let out = now(&mut app, &ctx, SIZE);
@@ -67,6 +67,16 @@ fn only_a_build_that_may_push_shows_the_way_to_it() -> Result<()> {
         plan: *plan,
         fine: Default::default(),
     };
+    let look = host::Look {
+        plan: order.plan.clone(),
+        source: None,
+        links: vec![],
+        saved: vec![],
+        tools: None,
+    };
+    let page = host::look(&look, &false.into());
+    let requests = offered && (host::CHECKED || cfg!(debug_assertions));
+    assert_eq!((host::offered(), page.is_ok()), (requests, requests));
     assert_eq!(push::push(&order, &false.into()).is_ok(), offered);
     assert_eq!(tip(&server, "main").is_some(), offered);
     Ok(())
@@ -247,6 +257,19 @@ fn no_token_of_an_address_is_on_the_screen() -> Result<()> {
     let out = wait_for(&mut app, &ctx, &said);
     assert!(!mentions(&out, &token));
     assert_eq!(tip(&server, "fix"), tip(&shop, "HEAD"));
+
+    // Such an address can even be the name of a remote.
+    wait_for(&mut app, &ctx, "Everything is on the server.");
+    git(&["config", "--unset", "branch.fix.pushRemote"])?;
+    git(&["remote", "rename", "origin", "work"])?;
+    git(&["config", &format!("remote.{address}.url"), "../server"])?;
+    press(&mut app, &ctx, SIZE, "Ask the server again");
+    let ask = "Git does not say where this branch goes. Choose a remote.";
+    let out = wait_for(&mut app, &ctx, ask);
+    assert!(!mentions(&out, &token));
+    press(&mut app, &ctx, SIZE, "git.example.com/shop");
+    let out = wait_for(&mut app, &ctx, "Everything is on the server.");
+    assert!(!mentions(&out, &token));
     Ok(())
 }
 
