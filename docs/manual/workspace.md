@@ -6,7 +6,7 @@
 
 ## The workspace
 
-Flick, the fox on the app icon, waves when you open a new chat. Flick sits beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
+Flick, the fox on the app icon, waves when you open a new chat. Flick sits beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and a small grid of moving dots shows that something runs: a wave while an agent thinks or writes, a circle while a command runs or something changes, and a diagonal while something is read, searched or checked. The dots go when an agent waits for you, stops or has been silent for two minutes.
 
 Each top tab has its own draft, folder list and side panel. Drag a tab to change the order. Tabs pointing to the same folder edit the same files. Manage folders in the **Files** sidebar. Use the folder-plus icon to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 

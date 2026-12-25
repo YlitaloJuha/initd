@@ -556,12 +556,12 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
         .size()
         .x;
     // Keep space for the live step list on short windows.
-    let typing = working
-        && ui.ctx().content_rect().height() >= 620.
-        && ui.available_width() >= trailing + 160.;
+    let typing =
+        ui.ctx().content_rect().height() >= 620. && ui.available_width() >= trailing + 160.;
     let sign = working.then(|| Sign::of(job)).flatten();
     let place = if typing { 56. } else { size + 13. };
-    let inset = place + sign.map_or(0., |_| dots::SIZE + 7.);
+    // The place of the sign stays, so that the words do not move when it goes.
+    let inset = place + dots::SIZE + 7.;
     let height = if typing { 48. } else { (size + 12.).max(28.) };
     let width = (inset + width.ceil() + trailing).min(ui.available_width());
     let sense = if toggle {
@@ -576,22 +576,31 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
     }
     if typing {
         let rect = egui::Rect::from_center_size(row.left_center() + vec2(26., 0.), vec2(48., 48.));
-        mascot::Pose::Code.still(ui, rect);
-    } else if working {
-        Flick::Working.still(paint, row.left_center() + vec2(5. + size * 0.5, 0.), 16.);
+        let pose = if working {
+            mascot::Pose::Code
+        } else {
+            mascot::Pose::Idle
+        };
+        pose.still(ui, rect);
     } else {
-        let center = row.left_center() + vec2(5. + size * 0.5, 0.);
-        let dot = if waiting || stalled {
+        let flick = if waiting || stalled {
+            Flick::Waiting
+        } else {
+            Flick::Working
+        };
+        flick.draw(paint, row.left_center() + vec2(5. + size * 0.5, 0.), 16.);
+    }
+    // Flick sits still beside the dots. One sign that moves is enough.
+    let at = row.left_center() + vec2(place + dots::SIZE * 0.5, 0.);
+    if let Some(sign) = sign {
+        dots::paint(paint, at, dots::SIZE, sign);
+    } else {
+        let ink = if waiting || stalled {
             colors().warn
         } else {
             colors().good
         };
-        paint.circle_filled(center, size * 0.22, dot);
-    }
-    // Flick sits still beside the dots. One sign that moves is enough.
-    if let Some(sign) = sign {
-        let at = row.left_center() + vec2(place + dots::SIZE * 0.5, 0.);
-        dots::paint(paint, at, dots::SIZE, sign);
+        paint.circle_filled(at, size * 0.22, ink);
     }
     let mut line = row;
     line.min.x += inset;

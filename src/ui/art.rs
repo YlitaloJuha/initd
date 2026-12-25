@@ -66,28 +66,8 @@ pub(super) enum Flick {
     Failed,
 }
 impl Flick {
-    pub fn busy(ui: &mut Ui) {
-        let (r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
-        Self::Working.draw(ui.painter(), r.center(), 16.);
-    }
-
+    /// It keeps still. The dots are what moves while something runs.
     pub fn draw(self, p: &Painter, center: Pos2, size: f32) {
-        let blink = self == Self::Working && motion::on(p.ctx());
-        let dim = if blink {
-            p.ctx().request_repaint_after(Duration::from_millis(600));
-            p.ctx().input(|i| (i.time / 0.6) as u64 % 2 == 1)
-        } else {
-            false
-        };
-        self.pixels(p, center, size, dim);
-    }
-
-    /// Without a movement of its own, beside something that moves.
-    pub fn still(self, p: &Painter, center: Pos2, size: f32) {
-        self.pixels(p, center, size, false);
-    }
-
-    fn pixels(self, p: &Painter, center: Pos2, size: f32, dim: bool) {
         let light = colors().light;
         let pixels = match self {
             Self::Tail if light => TAIL_LIGHT,
@@ -134,7 +114,6 @@ impl Flick {
                     b'W' => Color32::from_gray(245),
                     b'S' => Color32::from_gray(174),
                     b'B' => accent,
-                    b'C' if dim && y == 14 => Color32::from_gray(15),
                     b'C' => Color32::from_gray(220),
                     b'N' => Color32::from_gray(15),
                     _ => continue,

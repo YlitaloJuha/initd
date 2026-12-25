@@ -195,10 +195,7 @@ impl App {
                         if busy {
                             // From right to left here.
                             ui.label("Waiting for repositories or Git clone…");
-                            // Flick is at work in the GitHub dialog itself.
-                            if finding {
-                                dots::show(ui, Sign::Work);
-                            }
+                            dots::show(ui, Sign::Work);
                         }
                     });
                 });
@@ -1209,9 +1206,6 @@ impl App {
         });
         if !view.notice.is_empty() {
             ui.colored_label(colors().warn, &view.notice);
-        }
-        if view.busy {
-            Flick::busy(ui);
         }
         if scan || more {
             view.busy = true;

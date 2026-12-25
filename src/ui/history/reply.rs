@@ -195,7 +195,7 @@ impl Past {
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         if running {
-                            Flick::busy(ui);
+                            dots::show(ui, Sign::Work);
                         }
                         ui.add(egui::Label::new(label(&text).color(ink)).truncate())
                             .on_hover_text(&text);
