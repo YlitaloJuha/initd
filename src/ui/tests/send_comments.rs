@@ -213,6 +213,42 @@ fn a_change_just_before_sending_is_shown_first() -> Result<()> {
 }
 
 #[test]
+fn a_comment_on_a_removed_line_is_not_sent_about_a_similar_one() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    t.session().comments.clear();
+    let cart = t.shop.join("src/cart.ts");
+    let find = |name: &str, line: &str| {
+        format!(
+            "export function {name}(id: string) {{\n  const found = {name}s.get(id);\n  if (!found) {{\n{line}  }}\n  return found;\n}}\n\n"
+        )
+    };
+    let line = "    return null;\n";
+    fs::write(&cart, find("order", line) + &find("item", line))?;
+    t.app.refresh(&t.ctx, 0);
+    let row = "+    return null;";
+    wait_for(&mut t.app, &t.ctx, "+  const found = items.get(id);");
+    let at = beside(&mut t.app, &t.ctx, row);
+    click(&mut t.app, &t.ctx, SIZE, at);
+    t.now();
+    send_events(
+        &mut t.app,
+        &t.ctx,
+        vec![egui::Event::Text("Throw here".into())],
+    );
+    assert_eq!(comments(&t.app)[0].lines.new, Some((12, 12)));
+    fs::write(
+        &cart,
+        format!("// New\n{}{}", find("order", line), find("item", "")),
+    )?;
+    let out = t.send("Send 1 comment");
+    let why = "Nothing was sent. The lines of 1 comment have changed. Check, then send again.";
+    label_pos(&out, why);
+    assert!(t.session().queue.is_empty() && t.app.jobs.is_empty());
+    assert_eq!(comments(&t.app)[0].place, Place::Changed);
+    Ok(())
+}
+
+#[test]
 fn the_chat_that_sends_gets_the_turn_whatever_is_in_front_by_then() -> Result<()> {
     let mut t = commented("Is this right?")?;
     let at = label_pos(&t.now(), "Send 1 comment");
